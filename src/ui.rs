@@ -503,13 +503,35 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 .filter(|n| *n > 0)
                 .map(|n| format!("   ·   {n} new   [,] Catch up"))
                 .unwrap_or_default();
-            format!(
-                "GLADSHEIM   ROOM   ·   {}   ·   {} thread{}{}{clock}{updates}   [?] Help   [z] Groups{}",
-                if native_enabled {
-                    "Native enabled"
+            let engine = if native_enabled {
+                "Native enabled"
+            } else {
+                "Manual engine"
+            };
+            // Inside a thread with an order switch the header names the order and
+            // its key. While typing, O is a letter: Esc comes first.
+            let head = if reading
+                && room::commands(&view, native_enabled)
+                    .iter()
+                    .any(|(c, _)| *c == 'O')
+            {
+                let key = if entry && typing {
+                    "Esc, Shift+O"
                 } else {
-                    "Manual engine"
-                },
+                    "Shift+O"
+                };
+                let order = reading::order_label(&view);
+                if w < 108 {
+                    // ponytail: a narrow header drops the engine mode, [5] still shows it.
+                    format!("GLADSHEIM · [{key}] Order: {order}")
+                } else {
+                    format!("GLADSHEIM   ROOM   ·   [{key}] Order: {order}   ·   {engine}")
+                }
+            } else {
+                format!("GLADSHEIM   ROOM   ·   {engine}")
+            };
+            format!(
+                "{head}   ·   {} thread{}{}{clock}{updates}   [?] Help   [z] Groups{}",
                 total,
                 if total == 1 { "" } else { "s" },
                 if raw { "   ·   Original text" } else { "" },

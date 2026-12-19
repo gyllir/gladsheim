@@ -800,6 +800,34 @@ class Pilot(unittest.TestCase):
         self.assertEqual(len(self.ok("show",i)["jobs"]),2)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_order_in_header(self):
+        # Inside a thread the first row names the order and its key, without the
+        # list or scrolling. While typing, O stays a letter and the hint says Esc first.
+        import fcntl, signal, struct, termios
+        i=self.answered_chat()
+        ui,step,master=self.open_room()
+        def head(data):
+            row=data[data.rindex(b"\x1b[1;2H")+6:]
+            return re.sub(rb"\x1b\[[0-9;]*m","",row).split(b"\x1b")[0].decode()
+        # The index stays an overview; opening the thread from it brings the order up.
+        self.assertNotIn("Shift+O",head(step(b"1 thread")))
+        os.write(master,b"\r")
+        page=step((b"[Shift+O] Order: Together",b"m or Enter to write",b"hello"),b"m")
+        self.assertTrue(head(page).startswith("GLADSHEIM   ROOM   \u00b7   [Shift+O] Order: Together"))
+        page=step((b"[Esc, Shift+O] Order: Together",b"Esc commands"),b"Ok O")
+        page=step("\u203a Ok O".encode(),b"\x1b")
+        self.assertNotIn("order",self.ok("show",i))
+        step((b"[Shift+O] Order: Together",b"m or Enter to write"),b"O")
+        page=step((b"[Shift+O] Order: Round robin, B first","\u203a Ok O".encode(),b"hello"))
+        self.assertEqual(self.ok("show",i)["order"],"round-robin")
+        # A narrow terminal keeps key and order whole in the first row.
+        fcntl.ioctl(master,termios.TIOCSWINSZ,struct.pack("HHHH",20,58,0,0))
+        os.kill(ui.pid,signal.SIGWINCH)
+        page=step(b"GLADSHEIM \xc2\xb7 [Shift+O] Order: Round robin, B first",b"m")
+        page=step((b"GLADSHEIM \xc2\xb7 [Esc, Shift+O] Order: Round robin, B first","\u203a Ok O".encode()))
+        self.assertEqual(len(self.ok("show",i)["jobs"]),2)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_chords_are_not_commands(self):
         # Ctrl+P used to pause and Ctrl+R to reveal: a chord is never a command key.
         i=self.ok("new","Check zero")["id"]

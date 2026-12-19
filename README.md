@@ -799,6 +799,8 @@ and eventually reach model context limits.
   The higher roll goes first and ties reroll. For a new chat or brainstorm,
   choose `d20` in the order field to roll for the opening message.
 - **O** (Shift+O) is the room's order switch: together, round robin or D20. It
+  shows in the first row of an open thread as `[Shift+O] Order: Together`. While
+  you type, O is a letter and the row reads `[Esc, Shift+O]`: Esc first. It also
   leads the action bar and the Ctrl+P list and names the current order. It applies to
   every shared question that names no order, in the terminal and in the
   Mattermost thread, until you change it. The status column shows the setting
