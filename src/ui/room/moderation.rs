@@ -123,6 +123,15 @@ pub(super) fn highlights(view: &Value) -> Vec<(String, String)> {
         {
             continue;
         }
+        // A moderation turn is read through the shared contract, never line by line.
+        if j["forseti"] == "moderation" {
+            let review = gladsheim_core::forseti::review(view, field(&j["job"]));
+            for (label, text) in review.outline() {
+                let origin = format!("{label} · {} · answer {}", reading::author(view, j), i + 1);
+                items.push((origin, text));
+            }
+            continue;
+        }
         let mut fence = None;
         for l in field(&j["answer"]).lines() {
             let l = l.trim();

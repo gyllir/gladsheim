@@ -900,9 +900,10 @@ class Bridge:
                 "Mitlesende nach einer Mitgliederänderung mit !glad readers bestätigen. Alle Threads mit !glad inbox, hier !glad waiting. Mit !glad defer P1 | Grund vertagen. !glad decide Beschluss | Beleg schließt das Thema. !glad why zeigt den Verlauf. !glad guide Vorlage zeigt den nächsten Vorlagenschritt mit Anlass und Folgen. "
                 "!glad recheck P2 kriterium Windows prüft nur diese Aussage erneut, ebenso mit frage oder material. "
                 f"{work_help}"
-                "Forseti als neue Nachricht mit !glad advice B Ziel | Frage um Rollen bitten, statt B auch ein Modell wie claude:sonnet:high. Nur Forseti sieht den Auftrag. "
-                "Im Forseti-Thread startet !glad adopt das Gespräch mit den vorgeschlagenen Rollen und derselben Frage, !glad adopt Rolle | Rolle mit eigenen. "
-                "Im Thread fasst !glad forseti A den Verlauf zusammen. Du entscheidest. "
+                "Forseti als neue Nachricht mit !glad advice B Gedanke oder !glad advice B Ziel | Frage um einen Plan bitten (Ablauf, Rollen, Leitfrage), statt B auch ein Modell wie claude:sonnet:high. Nur Forseti sieht den Auftrag. "
+                "Stellt Forseti eine Rückfrage, antwortet !glad clarify Antwort, ohne die Frage zu wiederholen. "
+                "Im Forseti-Thread startet !glad adopt das Gespräch mit Ablauf, Rollen und Leitfrage des Plans, !glad adopt Rolle | Rolle mit eigenen Rollen. "
+                "Im Thread fasst !glad forseti A Einigkeit, Widerspruch und Lücken zusammen und schlägt eine Frage oder einen Beschluss vor. Nichts wird gesendet oder beschlossen. Du entscheidest. "
                 "Einzelantworten gehören zum gemeinsamen Verlauf. Nur Text, keine Dateien.")
             return
         # The newest *topic* stays current. Replies in older threads never
@@ -999,12 +1000,13 @@ class Bridge:
         special = []
         if op == "advice":
             # Forseti runs on seat A or B, or on any profile named here.
-            request = re.fullmatch(r"([aAbB]|[a-z]+:[\w.\-]+:[a-z]+)\s+([^|]+)\|(.+)", question, re.S)
-            if (room or not request or not request[2].strip() or len(question.encode()) > 8192):
-                say("Neue Nachricht mit Ziel und Frage senden. Beispiel !glad advice B Ausfälle vermeiden | Welche Queue? "
+            request = re.fullmatch(r"([aAbB]|[a-z]+:[\w.\-]+:[a-z]+)\s+(?:([^|]+)\|)?(.+)", question, re.S)
+            if (room or not request or not request[3].strip() or len(question.encode()) > 8192):
+                say("Neue Nachricht mit deinem Gedanken senden. Beispiel !glad advice B Welche Queue? "
+                    "oder mit Ziel !glad advice B Ausfälle vermeiden | Welche Queue? "
                     "Statt B auch ein Modell, etwa claude:sonnet:high.")
                 return
-            advisor, goal, question = (v.strip() for v in request.groups())
+            advisor, goal, question = ((v or "").strip() for v in request.groups())
             special = ["--advice-goal=" + goal]
         if not room and ((msg != root and not retry) or op not in ("advice", "chat", "review", "project", "solo", "brainstorm")):
             say("Dieser Thread hat kein Gespräch. Starte ein neues Thema mit `!glad chat Frage`.")
@@ -1034,6 +1036,9 @@ class Bridge:
                 return
             if op == "adopt":
                 self.adopt(p, root, msg, choice, view, question, busy, say)
+                return
+            if op == "clarify":
+                self.clarify(p, root, msg, choice, view, question, busy, say)
                 return
             if op == "recheck":
                 self.recheck(p, root, msg, room, profiles, question, busy, say)
@@ -1270,6 +1275,7 @@ class Bridge:
                 return
             profiles = choice["pair"]
             if op == "advice":
+                special += ["--advice-seats", str(len(profiles))]
                 profiles = [advisor if ":" in advisor else profiles[addressing.SEATS.index(advisor.lower())]]
                 # M12: adopt later starts with these recipients, whatever the defaults are then.
                 choice = dict(choice, pair=profiles, turns=1, hours=1, advice=True, advice_question=question,
@@ -1477,7 +1483,7 @@ class Bridge:
                 seat = j["seat"].upper()
                 label = choice["pair"][addressing.SEATS.index(seat.lower())]
                 label = label.split()[0] if label.startswith("Sitzung") else label
-                body = addressing.safe(j["answer"])
+                body = addressing.safe(j["answer"]) + self.forseti_note(room, j)
                 index = view["jobs"].index(j)+1
                 role = " · "+addressing.safe(j["role"]) if j.get("role") else ""
                 for i in range(0, len(body), 3500):
@@ -1634,13 +1640,19 @@ class Bridge:
         if busy:
             say("Forseti antwortet noch. Danach erneut `!glad adopt`.")
             return
+        # The engine reads the reply. Order, roles and first message come from its plan.
+        plan = self.call("forseti", view["id"])
+        planned = plan["kind"] == "plan"
+        if plan["kind"] == "clarify" and not text:
+            say(addressing.safe("Forseti fragt zuerst: " + plan["question"]) + "\nAntworten mit `!glad clarify Antwort`. "
+                "Oder Rollen selbst wählen mit `!glad adopt Rolle | Rolle`.")
+            return
         if text:
             names = [n.strip() for n in text.split("|")]
         else:
-            answer = (view["jobs"][-1].get("answer") or "") if view["jobs"] else ""
-            line = next((s for s in answer.splitlines() if s.startswith("ROLES:")), "")
-            names = [n.strip() for n in line[len("ROLES:"):].split("|")] if line else []
-        if len(names) != 2 or not all(names):
+            names = [seat["role"] for seat in plan["seats"]] if planned else []
+        size = len((choice.get("advice_base") or {}).get("pair") or "ab")
+        if len(names) != size or not all(names):
             say("Kein übernehmbarer Vorschlag. Rollen selbst wählen mit `!glad adopt Rolle | Rolle`, "
                 "etwa Architect, Operations, Explorer, Practitioner oder Skeptic. Ohne Forseti: `!glad chat Frage`.")
             return
@@ -1659,8 +1671,9 @@ class Bridge:
                 *[a for n in names for a in ("--role", n)]]
         if self.desktop:
             args += ["--channel-origin", self.scope]
-        args += ["chat", "--budget", str(base["turns"]), "--seconds", str(base["hours"] * 3600),
-                 "--", choice["advice_question"]]
+        args += ["chat", *(["--order", plan["order"]] if planned else []),
+                 "--budget", str(base["turns"]), "--seconds", str(base["hours"] * 3600),
+                 "--", plan["message"] if planned else choice["advice_question"]]
         choice_room = view["id"]
         try:
             view = self.call(*args)
@@ -1673,6 +1686,55 @@ class Bridge:
                         (json.dumps(dict(choice, adopted=[*choice.get("adopted", []), names])), choice_room))
         self.db.commit()
         self.started(p, root, view, chosen, len(base["pair"]), say)
+
+    def clarify(self, p, root, msg, choice, view, text, busy, say):
+        """Answer Forseti's one clarifying question. The engine holds the original thought,
+        so the owner sends only the answer. The next reply is the plan."""
+        base = choice.get("advice_base")
+        if not choice.get("advice") or not base:
+            say("Nur im Forseti-Thread. Neue Nachricht: `!glad advice A Gedanke`.")
+            return
+        if busy:
+            say("Forseti antwortet noch. Danach erneut `!glad clarify Antwort`.")
+            return
+        asked = self.call("forseti", view["id"])
+        if asked["kind"] != "clarify":
+            say("Hier ist keine Rückfrage offen. `!glad adopt` übernimmt einen Plan, "
+                "`!glad adopt Rolle | Rolle` startet mit eigenen Rollen.")
+            return
+        if not text.strip() or len(text.encode()) > 8192:
+            say("Antwort fehlt. Beispiel `!glad clarify Für das Homelab`.")
+            return
+        self.checked(root, msg, signature(p))
+        args = ["--send-id", "mm-" + msg, "--profile", choice["pair"][0], "--advice-goal=",
+                "--advice-seats", str(len(base["pair"])), "--clarified", asked["question"], text.strip()]
+        if self.desktop:
+            args += ["--channel-origin", self.scope]
+        args += ["chat", "--budget", "1", "--seconds", "3600", "--", asked["thought"]]
+        try:
+            view = self.call(*args)
+        except Blocked as error:
+            say(addressing.safe("Kein Start: " + (getattr(error, "detail", "") or "lokalen Stand prüfen.")[:300]))
+            return
+        self.bind(root, view["id"], choice, signature(p), True)
+        self.started(p, root, view, choice, 1, say)
+
+    def forseti_note(self, room, job):
+        """What the owner can do with Forseti's reply. The engine reads it; nothing here sends or decides."""
+        if job.get("forseti") == "opening":
+            kind = self.call("forseti", room)["kind"]
+            return "\n\n" + dict(
+                plan="Plan, nichts gestartet. Übernehmen mit `!glad adopt`, eigene Rollen mit `!glad adopt Rolle | Rolle`.",
+                clarify="Rückfrage. Nur die Antwort senden: `!glad clarify Antwort`.").get(
+                kind, "Kein übernehmbarer Plan. Rollen selbst wählen mit `!glad adopt Rolle | Rolle` oder ohne Forseti `!glad chat Frage`.")
+        if job.get("forseti") == "moderation":
+            read = self.call("forseti", room, "--job", job["job"])
+            kind = read.get("next", {}).get("kind")
+            return "\n\n" + dict(
+                question="Vorschlag für die nächste Runde, nicht gesendet. Übernehmen mit `!glad next` und der Frage.",
+                proposal="Beschlussentwurf, nichts beschlossen. Du entscheidest mit `!glad decide Beschluss | Beleg`.").get(
+                kind, "Zusammenfassung nicht auswertbar, nichts gesendet oder beschlossen. Selbst weiter mit `!glad next Frage`.")
+        return ""
 
     def guide_step(self, room, view, profiles, text, say):
         """A checked guide from the host: show the path with reasons and consequences,

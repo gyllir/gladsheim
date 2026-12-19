@@ -648,12 +648,25 @@ pub(super) fn edit_fields(
                 continue;
             }
             let profile = pair.first().map_or("", |i| values[*i].as_str());
-            if let Err(err) = advice::ask(e, &values[0], profile, seats) {
-                setup::read(
+            match advice::ask(e, &values[0], profile, seats) {
+                Ok(Some((message, order))) => {
+                    // The plan's first message and order land in the draft for editing.
+                    values[0] = message;
+                    if selected == 0 {
+                        pos = values[0].chars().count();
+                    }
+                    for (i, field) in fields.iter().enumerate() {
+                        if field.0.starts_with("First speaker") && field.0.contains(order) {
+                            values[i] = order.into();
+                        }
+                    }
+                }
+                Ok(None) => (),
+                Err(err) => setup::read(
                     "Forseti",
                     "Draft unchanged. Check recent threads before retrying.",
                     &format!("{err:#}"),
-                )?;
+                )?,
             }
             continue;
         }

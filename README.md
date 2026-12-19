@@ -409,28 +409,55 @@ working directories under your own account, with no operating system sandbox.
 
 ### Ask Forseti who should join
 
-In a new draft with native clients enabled, type your question and press
-**F5**. Say what you want to achieve. For example, when comparing queues
-you might care most about recovering messages after a restart. Tab lets
-you change the moderator profile independently. Sending from the goal field
-requests **one additional model turn** in its own local thread. The request
-contains the draft question, your goal, the seat count and built-in role
-names. Gladsheim leaves out attached documents, project files and history.
-Esc before sending costs nothing. Esc while waiting returns to your draft
-and leaves the request running.
+In a new draft with native clients enabled, type your thought and press
+**F5**. A goal is optional. For example, when comparing queues you might
+care most about recovering messages after a restart. Tab lets you change
+the moderator profile independently. Sending requests **one additional
+model turn** in its own local thread. The request contains your thought,
+the goal, the seat count and built-in role names. Gladsheim leaves out
+attached documents, project files and history. Esc before sending costs
+nothing. Esc while waiting returns to your draft and leaves the request
+running.
 
-Review the suggested assignments. Enter applies the roles to your draft,
-Esc keeps the current lineup and **F4** lets you replace individual roles,
-including with your own. The reviewers, attachments and question stay in
-place. The advice thread remains available in search. Its model does not
-replace your usual reviewer defaults. Only sending the main draft starts
-the discussion. Skip F5 to work without a moderator.
+Forseti replies with a plan, or first with one clarifying question:
 
-In the private Mattermost channel, send `!glad advice B minimize data loss | Compare two queues`.
-Profile B suggests two perspectives in a separate thread. Your ongoing discussion
-stays current. In an open thread, `!glad forseti B` asks B to summarize the
-disagreement and missing evidence. Both requests are optional. Each costs one
-reply. [See how the two commands differ](integrations/mattermost/README.md#ask-forseti).
+```text
+Order · together     Independent first voices.
+A · Operations       Tests recovery.
+B · Skeptic          Doubts the claim.
+Guiding question     Which queue survives a restart?
+```
+
+Enter applies the order and roles and puts your thought with the guiding
+question into the draft. Esc keeps the draft as it was and **F4** replaces
+individual roles, including with your own. Reviewers and attachments stay
+in place. A clarifying question takes only your answer. The second request
+carries the thought for you and returns the plan. A reply that fits neither
+form is shown as written and changes nothing. The advice thread remains
+available in search. Its model does not replace your usual reviewer
+defaults. Only sending the main draft starts the discussion. Skip F5 to
+work without a moderator.
+
+The same steps from the shell:
+
+```sh
+gladsheim --send-id plan-1 --profile claude:sonnet:high --advice-goal "minimize data loss" \
+  chat --budget 1 "Compare two queues"
+gladsheim forseti ROOM
+```
+
+`--advice-seats 5` plans for five participants. `--clarified QUESTION ANSWER`
+answers the clarifying question in a second request. `gladsheim forseti ROOM`
+prints what the reply offers, here the plan and its first message. In a
+conversation it prints the latest moderation summary, or the one named
+with `--job`.
+
+In the private Mattermost channel, send `!glad advice B Compare two queues`.
+Profile B plans in a separate thread and `!glad adopt` starts that plan.
+Your ongoing discussion stays current. In an open thread, `!glad forseti B`
+asks B for a summary with agreement, disagreement and missing evidence.
+Both requests are optional. Each costs one reply.
+[See how the two commands differ](integrations/mattermost/README.md#ask-forseti).
 
 ### Bring an existing project into the conversation
 
@@ -833,9 +860,15 @@ At most ten questions can be authorized. The owner still makes the decision.
 
 Press **!** to ask an existing participant to moderate one turn as Forseti.
 Choose the speaker and edit the brief. The shared reply costs one turn.
-The moderator can outline disagreement, missing evidence and a next
-question or tentative decision. Its reply gives nobody a turn, even where it
-addresses a participant with `@Name?`. Only the owner
+The moderator states where the discussion stands, who visibly agrees, who
+contradicts whom and which evidence is missing. It ends with one next
+question or a tentative decision with its uncertainties. The moderator
+starts fresh from what the room published, even where its seat continues
+an earlier session. Its reply gives nobody a turn, even where it
+addresses a participant with `@Name?`. **;** lists these parts. Pick the
+question and press **m** to edit it as your next message. Nothing is sent
+or decided for you. A reply in another form stays readable and offers no
+draft. Only the owner
 can accept a decision. **h** offers a guided discussion without an extra model.
 
 #### When a guide needs your decision

@@ -3083,13 +3083,15 @@ esac
         step(b"Which outcome",b"\x1b")
         step(b"Compare two queues",b"\x1b[15~")
         self.assertFalse(calls.exists() and calls.read_text())
-        step(b"Goal for the discussion",b"minimize data loss\t\x15codex:fixture:medium\r\r")
-        step(b"proposed roles",b"\x1b")
+        # One clarifying question, answered alone. The plan that follows is declined.
+        step(b"Goal for the discussion",b"clarify-case\t\x15codex:fixture:medium\r\r")
+        step(b"Homelab or work?",b"Homelab\r")
+        step(b"Order \xc2\xb7 together",b"\x1b")
         page=step(b"A Architect",b"\x1b[15~")
         self.assertIn(b"Shared 1",page)
         self.assertEqual(self.ok("last-profiles"),{})
         step(b"Goal for the discussion",b"minimize data loss\r")
-        step(b"proposed roles",b"\r")
+        step(b"Guiding question",b"\r")
         step(b"A Operations",b"\x1bOS")
         step(b"Room setup",b"b")
         step(b"Assign a role",b"\x1b[B\r")
@@ -3100,18 +3102,27 @@ esac
         step(b"Ask A",b"!")
         step(b"choose a moderator",b"\r")
         step(b"Moderator brief",b"\r")
-        step(b"Defer selection pending a failover test.",b"q")
+        # The old-form reply is not adoptable: highlights say so and offer no draft.
+        step(b"[!] Forseti",b";")
+        step(b"Not usable",b"\x1b")
+        step(b"[!] Forseti",b"q")
         step(b"Leave active thread?",b"k")
         self.assertEqual(wait_terminal(ui,master),0)
-        room,second,first=[self.ok("show",r["id"]) for r in self.ok("list")]
-        self.assertEqual([x["jobs"][0]["native"]["provider"] for x in (first,second)],["codex","claude"])
-        self.assertTrue(all(x["remaining"]==0 and len(x["jobs"])==1 for x in (first,second)))
+        room,*threads=[self.ok("show",r["id"]) for r in self.ok("list")]
+        self.assertEqual([x["jobs"][0]["native"]["provider"] for x in threads[::-1]],["codex","codex","claude"])
+        self.assertTrue(all(x["remaining"]==0 and len(x["jobs"])==1 for x in threads))
+        # The answer travels with the thought. The question is not asked again.
+        self.assertIn('"clarified":{"answer":"Homelab","question":"Homelab or work?"}',threads[1]["jobs"][0]["question"])
         self.assertEqual(room["phase"],"open")
-        self.assertEqual(room["question"],"Compare two queues")
+        self.assertEqual(room["question"],"Compare two queues\nGoal: minimize data loss\n\nWhich queue survives a restart?")
+        # The unusable summary stays readable and offers nothing to adopt.
+        read=self.ok("forseti",room["id"])
+        self.assertEqual((read["kind"],read["outline"][0][0]),("unusable","Not usable"))
+        self.assertEqual(self.ok("forseti",threads[0]["id"])["message"],room["question"])
         self.assertEqual([j["role"] for j in room["jobs"][:2]],["Operations","Architect"])
         self.assertEqual([j["native"]["provider"] for j in room["jobs"][:2]],["claude","codex"])
         self.assertEqual(len(room["setup"]["sources"]),1)
-        self.assertEqual(len(calls.read_text().splitlines()),5)
+        self.assertEqual(len(calls.read_text().splitlines()),6)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_forseti(self):
@@ -4977,24 +4988,36 @@ esac
             self.addCleanup(b.db.close)
             write_catalog(self.home,b,cfg)
             root,i=topic("chat Compare two queues",2)
-            for request,thread in [("advice B Question", ""), ("advice A goal | question",root),
+            for request,thread in [("advice B", ""), ("advice A goal | question",root),
                                    ("forseti",root), ("forseti C",root), ("forseti B","")]:
                 send("!glad "+request,thread)
             self.assertEqual(len(calls.read_text().splitlines()),2)
             _,advice=topic("advice B minimize data loss | Compare two queues",1)
             job=self.ok("show",advice)["jobs"][0]
             self.assertEqual(job["native"]["provider"],"codex")
-            self.assertIn("ROLES: Operations | Skeptic",str(job))
+            self.assertIn("Goal: minimize data loss",job["question"])
+            self.assertIn("ROLE: Operations",job["answer"])
+            self.assertIn("Übernehmen mit `!glad adopt`",wire.out[-1][1])
             send("What about failover?")
             self.assertEqual(len(self.ok("show",i)["jobs"]),4)
             post,reply=send("!glad forseti B",root)
             self.assertIn("Defer selection pending",reply)
+            self.assertIn("nicht auswertbar, nichts gesendet oder beschlossen",reply)
             b.incoming(wire.get(post))
             view=self.ok("show",i)
             self.assertEqual(view["phase"],"open")
             self.assertEqual(len(view["jobs"]),5)
             self.assertEqual(view["jobs"][-1]["seat"],"b")
             self.assertEqual(len(calls.read_text().splitlines()),6)
+            # A readable summary offers its question as a draft. Nobody gets a turn.
+            reply=send("!glad forseti A summary-case",root)[1]
+            self.assertIn("nicht gesendet",reply)
+            view=self.ok("show",i)
+            self.assertEqual((view["phase"],len(view["jobs"]),view.get("decision")),("open",6,None))
+            read=self.ok("forseti",i)
+            self.assertEqual((read["next"]["kind"],read["agreement"][0]["seats"]),("question",["a","b"]))
+            self.assertEqual(self.ok("forseti",i,"--job",view["jobs"][4]["job"])["kind"],"unusable")
+            self.assertEqual(len(calls.read_text().splitlines()),7)
             # AP21: Forseti on a freely chosen model, then adopt or change the proposal.
             free_root,free=topic("advice codex:other:high minimize data loss | Compare two queues",1)
             native=self.ok("show",free)["jobs"][0]["native"]
@@ -5004,9 +5027,9 @@ esac
             send("!glad adopt",free_root)
             adopted=b.one("SELECT room FROM review_threads WHERE root=?",free_root)
             view=self.ok("show",adopted)
-            self.assertEqual(view["question"],"Compare two queues")
+            self.assertEqual(view["question"],"Compare two queues\nGoal: minimize data loss\n\nWhich queue survives a restart?")
             self.assertEqual([view["setup"][s] for s in "ab"],["Operations","Skeptic"])
-            self.assertEqual(len(view["jobs"]),2)
+            self.assertEqual((len(view["jobs"]),view["jobs"][0]["discussion"]["summary"]),(2,"Together"))
             self.assertIn("Zurück im Gespräch",send("!glad back",free_root)[1])
             # W10: the same proposal again refers to the adopted conversation.
             self.assertIn("schon übernommen",send("!glad adopt",free_root)[1])
@@ -5029,6 +5052,19 @@ esac
             self.assertIsNone(b.one("SELECT room FROM review_threads WHERE root=?",old_root))
             # The advice itself is kept and no further model call went to Forseti.
             self.assertEqual(len(self.ok("show",own)["jobs"]),1)
+            # A bare thought is enough. One clarifying question is answered alone, then the plan is adopted.
+            ask_root,ask=topic("advice A Compare two queues clarify-case",1)
+            self.assertIn("`!glad clarify Antwort`",wire.out[-1][1])
+            self.assertIn("Forseti fragt zuerst: Homelab or work?",send("!glad adopt",ask_root)[1])
+            self.assertIn("keine Rückfrage offen",send("!glad clarify Homelab",free_root)[1])
+            send("!glad clarify Homelab",ask_root)
+            plan=self.ok("show",b.one("SELECT room FROM review_threads WHERE root=?",ask_root))
+            self.assertNotEqual(plan["id"],ask)
+            self.assertIn('"clarified":{"answer":"Homelab","question":"Homelab or work?"}',plan["jobs"][0]["question"])
+            send("!glad adopt",ask_root)
+            view=self.ok("show",b.one("SELECT room FROM review_threads WHERE root=?",ask_root))
+            self.assertEqual(view["question"],"Compare two queues clarify-case\n\nWhich queue survives a restart?")
+            self.assertEqual([view["setup"][s] for s in "ab"],["Operations","Skeptic"])
 
     def test_channel_rosters(self):
         from unittest.mock import patch

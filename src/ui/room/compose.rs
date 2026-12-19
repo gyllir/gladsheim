@@ -370,14 +370,22 @@ pub(super) fn write(
             "Guide complete. No new question to send."
         );
     }
+    // The published brief comes from the shared contract. The owner may add a focus.
+    let brief = match (key, recipient) {
+        ('!', Some(seat)) => match gladsheim_core::forseti::moderation(view, seat, None)? {
+            Action::Challenge { question, .. } => Some(question),
+            _ => None,
+        },
+        _ => None,
+    };
     let initial = drafts
         .text
         .get(&draft_key)
         .filter(|d| key != 'h' || d.setup == plan)
         .map(|d| d.values[0].clone())
         .unwrap_or_else(|| {
-            if key == '!' {
-                gladsheim_core::guide::moderator_brief(Some(view))
+            if let Some(brief) = &brief {
+                brief.clone()
             } else if key == '@' {
                 "@".into()
             } else if let Some(p) = point {

@@ -215,6 +215,15 @@ pub fn turn(question: &str) -> bool {
     question.starts_with(TURN)
 }
 
+/// Marks Forseti's turns in a room view, so a surface knows which replies to
+/// read through `read`.
+pub fn kind(question: &str) -> Option<&'static str> {
+    if turn(question) {
+        return Some("moderation");
+    }
+    question.starts_with(OPENING).then_some("opening")
+}
+
 /// What the engine lets a turn carry: the session it continues and whether
 /// the seat's notebook is attached. A moderation turn speaks to the whole
 /// room, so it starts a fresh session without a notebook, whatever the seat
@@ -462,6 +471,146 @@ fn cite(value: &str, voices: &[&str], least: usize) -> Read<Cited> {
     Ok(Cited { seats, text })
 }
 
+/// The owner's draft as one thought. A goal is optional.
+pub fn thought(question: &str, goal: &str) -> String {
+    match goal.trim() {
+        "" => question.trim().to_owned(),
+        goal => format!("{}\nGoal: {goal}", question.trim()),
+    }
+}
+
+/// The thought an opening thread was asked about.
+fn asked(view: &Value) -> Option<Value> {
+    let question = view["jobs"][0]["question"].as_str()?;
+    serde_json::from_str(question.rsplit_once('\n')?.1).ok()
+}
+
+impl Plan {
+    /// The first message of the planned conversation: the owner's thought,
+    /// then the guiding question. The owner edits it before sending.
+    pub fn message(&self, thought: &str) -> String {
+        format!("{}\n\n{}", thought.trim(), self.question)
+    }
+}
+
+type Outline = Vec<(String, String)>;
+
+impl Opening {
+    /// Labelled lines for display. Both surfaces show the same content.
+    pub fn outline(&self) -> Outline {
+        match self {
+            Opening::Clarify { question } => vec![("Question for you".into(), question.clone())],
+            Opening::Plan(plan) => {
+                let order = discussion::name(plan.order);
+                let mut lines = vec![(format!("Order · {order}"), plan.order_reason.clone())];
+                for (key, seat) in participants::SEATS.iter().zip(&plan.seats) {
+                    let label = format!("{} · {}", key.to_uppercase(), seat.role);
+                    lines.push((label, seat.reason.clone()));
+                }
+                lines.push(("Guiding question".into(), plan.question.clone()));
+                lines
+            }
+            Opening::Unusable { reason } => {
+                let way = "Nothing changed. Choose order and roles yourself, or ask again.";
+                vec![("Not usable".into(), format!("{reason} {way}"))]
+            }
+        }
+    }
+}
+
+impl Review {
+    /// Labelled lines for display. A question or proposal is a draft: taking
+    /// it over is a separate step by the owner.
+    pub fn outline(&self) -> Outline {
+        let (state, agreement, disagreement, gaps, next, silent, standstill) = match self {
+            Review::Unusable { reason } => {
+                let way = "Nothing was sent or decided. The reply stays in the room. \
+                    Ask your own next question.";
+                return vec![("Not usable".into(), format!("{reason} {way}"))];
+            }
+            Review::Summary {
+                state,
+                agreement,
+                disagreement,
+                gaps,
+                next,
+                silent,
+                standstill,
+            } => (
+                state,
+                agreement,
+                disagreement,
+                gaps,
+                next,
+                silent,
+                standstill,
+            ),
+        };
+        let upper = |seats: &[String]| seats.join(", ").to_uppercase();
+        let mut lines = vec![("State".into(), state.clone())];
+        for (label, points) in [("Agreement", agreement), ("Disagreement", disagreement)] {
+            for point in points {
+                let label = format!("{label} · {}", upper(&point.seats));
+                lines.push((label, point.text.clone()));
+            }
+        }
+        lines.extend(gaps.iter().map(|gap| ("Gap".into(), gap.clone())));
+        if !silent.is_empty() {
+            lines.push(("No reply".into(), upper(silent)));
+        }
+        if let Some(fact) = standstill {
+            lines.push(("Standstill".into(), fact.to_string()));
+        }
+        match next {
+            Next::Question { text } => lines.push(("Question".into(), text.clone())),
+            Next::Proposal {
+                seats,
+                text,
+                uncertain,
+            } => {
+                lines.push((format!("Proposal · {}", upper(seats)), text.clone()));
+                let open = uncertain.iter().map(|u| ("Uncertain".into(), u.clone()));
+                lines.extend(open);
+            }
+        }
+        lines
+    }
+}
+
+/// What a surface shows for a room: the opening of an advice thread, or a
+/// moderation turn (the latest one unless a job is named). The result carries
+/// the parsed reply, its outline and, for a plan, the first message to edit.
+pub fn read(view: &Value, roles: &[meeting::Role], job: Option<&str>) -> Result<Value> {
+    let jobs = view["jobs"].as_array().context("missing turns")?;
+    if let Some(request) = asked(view).filter(|_| job.is_none() && jobs.len() == 1) {
+        let opening = opening(view, roles);
+        let mut out = serde_json::to_value(&opening)?;
+        out["outline"] = json!(opening.outline());
+        out["thought"] = request["thought"].clone();
+        out["seats"] = match &opening {
+            Opening::Plan(plan) => json!(plan.seats),
+            _ => request["count"].clone(),
+        };
+        if let (Opening::Plan(plan), Some(thought)) = (&opening, request["thought"].as_str()) {
+            out["message"] = json!(plan.message(thought));
+        }
+        return Ok(out);
+    }
+    let job = match job {
+        Some(job) => job,
+        None => jobs
+            .iter()
+            .rev()
+            .find(|j| j["question"].as_str().is_some_and(turn))
+            .and_then(|j| j["job"].as_str())
+            .context("no Forseti turn in this room")?,
+    };
+    let review = review(view, job);
+    let mut out = serde_json::to_value(&review)?;
+    out["outline"] = json!(review.outline());
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,6 +730,19 @@ mod tests {
         assert_eq!(draft.sources, before.sources);
         assert!(plan.apply(&mut draft, &roles()[..1]).is_err());
 
+        assert_eq!(wire["seats"].as_array().unwrap().len(), 5);
+        let shown = read(&thread(&first, Some(PLAN)), &roles(), None)?;
+        assert_eq!(shown["outline"][0][0], "Order · together");
+        assert_eq!(shown["outline"][2][0], "B · Operations");
+        assert_eq!(shown["thought"], "Maybe queues?");
+        let message = shown["message"].as_str().unwrap();
+        assert!(message.starts_with("Maybe queues?\n\nWhich queue loses"));
+        assert_eq!(thought(" Which queue? ", " "), "Which queue?");
+        assert_eq!(
+            thought("Which queue?", "No loss"),
+            "Which queue?\nGoal: No loss"
+        );
+
         // One targeted question, once.
         let ask = "I need one fact first.\n**CLARIFY:** Is this for the homelab or for work?";
         let asked = thread(&first, Some(ask));
@@ -594,6 +756,13 @@ mod tests {
             panic!()
         };
         assert!(question.contains("Homelab") && !question.contains("CLARIFY"));
+        // The clarification is shown alone and carries the original thought along.
+        let shown = read(&asked, &roles(), None)?;
+        assert_eq!(shown["kind"], "clarify");
+        assert_eq!(shown["thought"], "Maybe queues?");
+        assert_eq!(shown["outline"].as_array().unwrap().len(), 1);
+        let unusable = read(&thread(&second, Some(ask)), &roles(), None)?;
+        assert_eq!(unusable["outline"][0][0], "Not usable");
         let planned = opening(&thread(&second, Some(PLAN)), &roles());
         assert!(matches!(planned, Opening::Plan(_)));
         unusable_opening(&thread(&second, Some(ask)));
@@ -809,6 +978,16 @@ mod tests {
         assert_eq!(wire["next"], expected);
         // Unshared replies never reach the result.
         assert!(!wire.to_string().contains("PRIVATE"));
+        // The latest moderation turn is found without naming it.
+        let shown = read(&moderated(Some(&draft)), &roles(), None)?;
+        let labels: Vec<_> = shown["outline"].as_array().unwrap().iter().collect();
+        let label = |i: usize| labels[i][0].as_str().unwrap();
+        assert_eq!((label(0), label(1)), ("State", "Agreement · A, C"));
+        assert_eq!((label(5), label(6)), ("No reply", "Proposal · A, B, D"));
+        assert_eq!(labels.len(), 9);
+        let unusable = read(&moderated(Some("Looks fine.")), &roles(), None)?;
+        assert_eq!(unusable["outline"][0][0], "Not usable");
+        assert!(read(&room(), &roles(), None).is_err());
         Ok(())
     }
 
@@ -862,5 +1041,8 @@ mod tests {
     fn marker_follows_the_existing_brief() {
         assert!(turn(&guide::moderator_brief(None)));
         assert!(!turn("Summarize. Act as Forseti for this turn."));
+        assert_eq!(kind(&guide::moderator_brief(None)), Some("moderation"));
+        assert_eq!(kind("Forseti opening for 2 participants."), Some("opening"));
+        assert_eq!(kind("Compare two queues"), None);
     }
 }
