@@ -1352,6 +1352,24 @@ Final acceptance is local to the owner. For the CLI use
 and current mandate from `status`. Use `gladsheim work REVIEW history`
 to compare previous verdicts and the owner's recorded decisions.
 
+### Take accepted work into your repository
+
+After acceptance, open **8** again and type **adopt**. Gladsheim offers the
+accepted commit, your registered checkout and a branch name, shows a preview
+and creates the branch after you confirm. Your files, your other branches and
+every remote stay as they are. Nothing is merged or pushed.
+
+```sh
+gladsheim adopt branch "$REVIEW"                    # preview, ends with the next command
+gladsheim adopt branch "$REVIEW" --source app --branch accepted-1a2b3c4d --approve CODE
+gladsheim adopt handover "$REVIEW"                  # push and pull request commands to run yourself
+```
+
+In the work thread use `!glad work adopt` and `!glad work handover`. If the
+target branch moved on, the preview names the conflicting files and a safe
+way to resolve them. The resolved commit is a new revision and needs its own
+review. Details: [Git handover](docs/git-handover.md).
+
 ## Control and recovery
 
 - `history REVIEW` lists lifecycle events in review order. Use `--json`

@@ -4,14 +4,28 @@ Contract between the core and its surfaces (CLI, terminal UI, private
 Mattermost thread). The core decides, previews and acts. A surface collects
 the request, shows the preview unchanged and returns the owner's approval.
 
-**Status:** core only. No surface offers these operations yet. Wire them only
-as described here.
+**Status:** wired to all three surfaces. Each calls the same core entry and
+adds input and display only.
 
 | Operation | Core entry | What it changes |
 |---|---|---|
 | Switch a downloaded source to another branch | `sources::run` with `Op::Switch` | Gladsheim's own copy and its entry |
 | Adopt accepted work as a new branch | `adopt::run` with `Op::Branch` | One new branch in a registered local checkout, one record in the engine |
 | Prepare push and pull request | `adopt::run` with `Op::Handover` | Nothing. Returns commands for a person |
+
+| Operation | CLI | Terminal UI | Mattermost |
+|---|---|---|---|
+| Switch | `gladsheim source switch NAME BRANCH` | **Manage repositories**, the source, **Switch branch** | `!glad repo switch NAME BRANCH` |
+| Adopt | `gladsheim adopt branch ROOM` | **8** on accepted work, `adopt` | `!glad work adopt` in the work thread |
+| Handover | `gladsheim adopt handover ROOM` | **8** on accepted work, `handover` | `!glad work handover` in the work thread |
+
+```sh
+gladsheim source switch app next                 # preview with CODE
+gladsheim source switch app next --approve CODE
+gladsheim adopt branch ROOM                      # preview with CODE and the full next command
+gladsheim adopt branch ROOM --source app --branch accepted-1a2b3c4d --approve CODE
+gladsheim adopt handover ROOM
+```
 
 Git runs in the owner's process, as argument lists without a shell. The engine
 stores entries and records (`Action::SourceRecord` with `Kind::Switch`,
@@ -39,13 +53,14 @@ Rules for every surface:
   approval to the owner:
   - CLI and terminal UI run as the owner on the host. Repeating the command
     with `--approve CODE`, or confirming the shown preview, is the approval.
-  - Mattermost accepts the approval only in the owner's private thread, only
-    from the owner's own account, and only as a reaction or reply to the
-    preview post that carries this code. The bridge checks the sender before
-    it calls the core. For the deadline and single use it wraps the code in
-    an engine approval (`approvals::Op::Grant` with the thread as scope and
-    the code as binding, `Redeem` on approval, `Withdraw` when a newer
-    preview replaces it). Readers of a channel cannot approve.
+  - Mattermost accepts the approval only from the owner's own account, and
+    only as ✅ on the preview card the bridge posted, unedited, in the thread
+    it was posted to, within ten minutes. Adoption is offered only in the
+    thread of that work. For the deadline and single use the bridge wraps
+    the request in an engine approval (`approvals::Op::Grant` with the
+    thread as scope and the previewed command with its code as binding,
+    `Redeem` on ✅). A newer preview in the same thread replaces the grant,
+    so the older card is void. Readers of a channel cannot approve.
 - **One approval, one operation.** Accepting work, adopting it and preparing
   the handover are three separate requests. None implies the next, and no
   surface chains them.
@@ -90,12 +105,23 @@ Limits a surface must not hide:
 `Op::Branch { id, revision, source, branch, onto, ticket, approve }`.
 
 - `id`: the room. `ticket` selects an earlier accepted assignment of it.
-- `revision`: the accepted commit in full, as `work status` shows it. The
-  owner names it; nothing is adopted as "the latest".
+  Terminal UI and Mattermost always pass the ticket of the work on screen.
+- `revision`: the accepted commit in full. Left out, it is the commit the
+  owner accepted for this assignment. Any other value is refused.
 - `source`: a checkout registered with `source local`. Gladsheim's own
-  copies are refused, because they only mirror their remote.
-- `branch`: the new branch. `onto`: the branch the work is meant for,
-  by default the one checked out in that project.
+  copies are refused, because they only mirror their remote. Left out, the
+  core takes the only registered checkout that contains the commit the work
+  started from. With none or several it refuses and names them.
+- `branch`: the new branch, by default `accepted-` and the first eight
+  characters of the commit. `onto`: the branch the work is meant for, by
+  default the one checked out in that project.
+
+Nobody has to remember a commit or a path: the preview states every value
+the core filled in, and its `next` is the full command with these values and
+the code. `Op::Offer { id, ticket }` returns the same known data without a
+preview (`revision`, `base`, `task`, fitting `sources`, suggested `branch`,
+`adopted`), so a form can show it before the owner decides. The approval
+covers the values of the preview, however they were chosen.
 
 The preview holds `revision`, `base`, `source`, `path`, `branch`, `onto`,
 `tip`, `state`, `behind`, `commits`, `files` with `files_total`,
@@ -146,6 +172,7 @@ The record appears in `work status` ("Adopted as branch …") and under
 
 `Op::Handover { id, source, branch, remote, ticket }`. Explicit and separate:
 no surface shows it as a consequence of an adoption, the owner asks for it.
+Without `source` and `branch` it is the branch adopted last from this work.
 
 The core reads the project's settings and contacts no remote. It refuses if
 the branch was not adopted from this work or no longer names the accepted
@@ -164,17 +191,30 @@ commit. It returns `handover` with:
 - `missing`: what is absent, such as an unknown remote.
 - `url`: the remote URL, or null if it contains a password or token.
 - `note`: the statement that Gladsheim ran nothing.
+- `summary`: `note`, every command with its purpose and `missing` as one
+  text.
 
-Surfaces show `note`, `missing` and the commands. They run none of them, in
-no mode, and offer no button that does.
+Surfaces show `summary` unchanged, or `note`, `missing` and the commands.
+They run none of them, in no mode, and offer no button that does.
 
-## Requirements and open points for wiring
+## Requirements and limits
 
 - Git 2.38 or newer for the trial merge. Older versions end with an error
   that names the version.
-- `Op::Switch` and `Action::Adopt` carry `#[command(skip)]`. A surface that
-  exposes them also adds `Action::Adopt` to the trusted-client check and to
-  the protocol version in `src/main.rs`.
-- Tests: `sources::tests::switch_*`,
-  `sources::tests::failed_or_interrupted_switch_*` and `adopt::tests` use
-  local Git fixtures only.
+- `Action::Adopt` stays hidden from the command line (`#[command(skip)]`):
+  it is the engine side of `gladsheim adopt`. It is part of the
+  trusted-client check. The protocol number stays at 16: an engine of that
+  protocol built before this change refuses the request as unknown. Restart
+  the engine after the update; raise the number with the next protocol
+  change.
+- Mattermost offers no `onto`. Choose another target branch in the terminal
+  or on the command line.
+- The terminal UI and Mattermost prepare the handover for the remote
+  `origin`. Name another with `gladsheim adopt handover ROOM --remote NAME`.
+- Tests, all with local Git fixtures: `sources::tests::switch_*`,
+  `sources::tests::failed_or_interrupted_switch_*` and `adopt::tests` for the
+  core; `test_switch_branch_in_manage_repositories` and
+  `test_adopt_accepted_work_from_the_work_view` in `tests/pilot.py` for CLI
+  and terminal UI; `test_repo_management` and
+  `test_accepted_work_becomes_a_branch` in
+  `integrations/mattermost/check.py` for the simulated channel.

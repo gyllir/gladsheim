@@ -8,14 +8,17 @@ import threading
 import time
 from pathlib import Path
 
+from addressing import safe
 from transport import Blocked
 
 USAGE = ("**Quellen verwalten**\n"
          "`!glad repo add NAME URL [BRANCH]` Vorschau, dann ✅ zum Herunterladen\n"
          "`!glad repo update NAME` neuesten Stand per Fast-Forward holen\n"
          "`!glad repo pin NAME COMMIT` Commit festhalten · `!glad repo unpin NAME`\n"
+         "`!glad repo switch NAME BRANCH` Vorschau, dann ✅ zum Wechsel auf einen anderen Branch\n"
          "`!glad repo remove NAME` Vorschau, dann ✅ zum Entfernen\n"
          "`!glad repos` zeigt alle Quellen")
+STARTED = {"switch": "Branchwechsel läuft.", "adopt": "Übernahme läuft."}
 WINDOW = 600000
 LIMIT = 900  # seconds for one clone or fetch
 
@@ -53,7 +56,9 @@ def start(bridge, key, root, args, kind="source"):
     env = dict(os.environ)
     env.pop("CREDENTIALS_DIRECTORY", None)
     with open(out.with_suffix(".json"), "w") as stdout, open(out.with_suffix(".err"), "w") as stderr:
-        process = subprocess.Popen([os.environ.get("GLADSHEIM_BIN", "gladsheim"), "--json", "source", *args],
+        # Adoption of accepted work is its own command; everything else is a source operation.
+        words = args if args[0] == "adopt" else ["source", *args]
+        process = subprocess.Popen([os.environ.get("GLADSHEIM_BIN", "gladsheim"), "--json", *words],
                                    stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, env=env,
                                    start_new_session=True)
     bridge.source_processes = getattr(bridge, "source_processes", {})
@@ -123,9 +128,16 @@ def poll(bridge):
 def report(bridge, args, data, error, root=None):
     if data is None:
         return f"Nicht ausgeführt: {error}"
+    if args[0] == "adopt":
+        # The core's own sentence and steps, unchanged.
+        return safe("Übernommen. " + data["message"] + "".join("\n" + step for step in data["steps"])
+                    + "\nPush-Befehle zum Selbstausführen zeigt `!glad work handover`.")[:3500]
     refresh(bridge)
     bridge.write_catalog()
     s = data["source"]
+    if args[0] == "switch":
+        return (f"Branch gewechselt von `{data['previous']['branch']}`: " + line(s["name"], s, s)
+                + ("" if data["pin_on_branch"] else "\nDer angeheftete Commit liegt nicht auf diesem Branch und gilt weiter."))
     if args[0] == "add":
         waiting = root and bridge.one("SELECT data FROM proposals WHERE root=?", root)
         hint = ("\nMit `!glad refresh` in diesem Thread die Review-Vorschau für den Link öffnen."
@@ -197,7 +209,8 @@ def command(bridge, root, text, say, reply):
     sub = words[0].lower() if words else "help"
     rest = words[1:]
     # Registering a host path stays with the operator on the host (CLI or terminal).
-    shapes = {"add": (2, 3), "update": (1, 1), "pin": (2, 2), "unpin": (1, 1), "remove": (1, 1)}
+    shapes = {"add": (2, 3), "update": (1, 1), "pin": (2, 2), "unpin": (1, 1), "remove": (1, 1),
+              "switch": (2, 2)}
     if sub not in shapes or not shapes[sub][0] <= len(rest) <= shapes[sub][1] or any(w.startswith("-") for w in rest):
         say(USAGE)
         return
@@ -225,6 +238,11 @@ def command(bridge, root, text, say, reply):
                      f"Name **{p['name']}** · {p['url']}\nBranch `{p['branch']}` · Commit `{p['revision']}`\n"
                      f"Ziel `{p['path']}` · braucht vorher {p['reserve_mib']} MiB freien Platz\nMit ✅ auf dieser Nachricht herunterladen, innerhalb von zehn Minuten.")
         remember(bridge, post, root, args + ["--approve", p["approval"]])
+    elif sub == "switch":
+        p = data["preview"]
+        post = reply("**Branch wechseln**\n" + safe(p["summary"])[:3000]
+                     + "\nMit ✅ auf dieser Nachricht wechseln, innerhalb von zehn Minuten.")
+        remember(bridge, post, root, args + ["--approve", p["approval"]], scope="mm:git:" + root)
     elif sub == "remove":
         what = ("Die von Gladsheim angelegte Kopie wird gelöscht." if data["delete_copy"]
                 else "Nur der Eintrag wird entfernt. Der Checkout bleibt unverändert.")
@@ -239,7 +257,11 @@ def command(bridge, root, text, say, reply):
         say(f"{result}: " + line(s["name"], s, s))
 
 
-def remember(bridge, post, root, args):
+def remember(bridge, post, root, args, scope=None):
+    if post and scope:
+        # docs/git-handover.md: the engine keeps deadline and single use for the core's code,
+        # and a newer preview in the same thread withdraws this one.
+        args = {"args": args, "scope": scope, "grant": bridge.approvals.grant(scope, json.dumps(args), replace=True)}
     if post:
         # A card is bound to its own preview. A used or expired card never comes back.
         bridge.db.execute("INSERT OR IGNORE INTO source_previews VALUES(?,?,?,?,0)",
@@ -272,9 +294,17 @@ def reactions(bridge):
                         "Vorschau geändert oder nicht mehr verfügbar. Nichts geändert. Bitte neu anfordern.")
             continue
         args = json.loads(args)
+        if isinstance(args, dict):
+            try:
+                bridge.approvals.redeem(args["grant"], args["scope"], json.dumps(args["args"]))
+            except Blocked:
+                bridge.send(root, "source-replaced-" + post,
+                            "Diese Vorschau wurde durch eine neuere ersetzt oder ist abgelaufen. Nichts geändert.")
+                continue
+            args = args["args"]
         bridge.send(root, "source-started-" + post,
                     "Herunterladen läuft. Der Kanal bleibt bedienbar, das Ergebnis folgt hier."
-                    if args[0] == "add" else "Entfernen läuft.")
+                    if args[0] == "add" else STARTED.get(args[0], "Entfernen läuft."))
         start(bridge, post, root, args)
     poll(bridge)
     checks(bridge)

@@ -55,12 +55,16 @@ pub enum Op {
     Branch {
         /// Room of the accepted assignment.
         id: String,
-        /// The accepted commit, in full, as `work status` shows it.
-        revision: String,
-        /// Name of a checkout registered with `source local`.
-        source: String,
-        /// Name of the new branch. It must not exist.
-        branch: String,
+        /// The accepted commit in full. Defaults to it; the preview shows it.
+        #[arg(long)]
+        revision: Option<String>,
+        /// A checkout registered with `source local`. Defaults to the only one
+        /// that contains the commit the work started from.
+        #[arg(long)]
+        source: Option<String>,
+        /// Name of the new branch. Defaults to accepted-COMMIT.
+        #[arg(long)]
+        branch: Option<String>,
         /// Branch the work is meant for. Defaults to the one checked out there.
         #[arg(long)]
         onto: Option<String>,
@@ -74,10 +78,20 @@ pub enum Op {
     /// person. Gladsheim runs none of them and contacts no remote.
     Handover {
         id: String,
-        source: String,
-        branch: String,
+        /// Defaults to the latest adoption of this work.
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(long)]
+        branch: Option<String>,
         #[arg(long, default_value = "origin")]
         remote: String,
+        #[arg(long)]
+        ticket: Option<String>,
+    },
+    /// What a surface can offer for the accepted work of a room: its commit, the
+    /// checkouts that fit, a branch name and earlier adoptions. Changes nothing.
+    Offer {
+        id: String,
         #[arg(long)]
         ticket: Option<String>,
     },
@@ -176,10 +190,34 @@ pub fn run(
             approve,
         } => {
             let work = load(&mut store, &id, ticket)?;
-            let target = local(&entries, &source)?;
+            // What is already known is offered; the preview shows every choice.
+            let revision = revision.unwrap_or_else(|| work.revision.clone());
+            let branch = branch.unwrap_or_else(|| suggested(&work));
+            let target = match &source {
+                Some(name) => local(&entries, name)?,
+                None => match fitting(&work, &entries)[..] {
+                    [one] => one,
+                    [] => anyhow::bail!(
+                        "No registered checkout contains {}, the commit this work started from. Register yours with gladsheim source local NAME PATH",
+                        work.base
+                    ),
+                    ref many => anyhow::bail!(
+                        "Several checkouts fit: {}. Name one with --source",
+                        many.iter()
+                            .map(|e| e.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                },
+            };
             let plan = plan(&work, target, &revision, &branch, onto.as_deref())?;
             let Some(code) = approve else {
-                return Ok(json!({"preview":plan,"adopt":true}));
+                let onto = onto.map(|o| format!(" --onto {o}")).unwrap_or_default();
+                let next = format!(
+                    "gladsheim adopt branch {id} --source {} --branch {branch}{onto} --approve {}",
+                    target.name, plan.approval
+                );
+                return Ok(json!({"preview":plan,"adopt":true,"next":next}));
             };
             ensure!(
                 code == plan.approval,
@@ -239,9 +277,47 @@ pub fn run(
             ticket,
         } => {
             let work = load(&mut store, &id, ticket)?;
-            handover(&work, local(&entries, &source)?, &branch, &remote)
+            let rec = work
+                .adopted
+                .iter()
+                .rev()
+                .find(|r| {
+                    source
+                        .as_ref()
+                        .is_none_or(|s| r.source.eq_ignore_ascii_case(s))
+                        && branch.as_ref().is_none_or(|b| r.branch == *b)
+                })
+                .context("No such branch was adopted from this work. Adopt it first")?;
+            handover(&work, local(&entries, &rec.source)?, rec, &remote)
+        }
+        Op::Offer { id, ticket } => {
+            let work = load(&mut store, &id, ticket)?;
+            let sources: Vec<_> = fitting(&work, &entries)
+                .iter()
+                .map(|e| json!({"name":e.name,"path":e.path,"branch":e.branch}))
+                .collect();
+            Ok(
+                json!({"room":work.room,"ticket":work.ticket,"revision":work.revision,
+                "base":work.base,"task":work.task,"sources":sources,
+                "branch":suggested(&work),"adopted":work.adopted}),
+            )
         }
     }
+}
+
+/// Branch name offered when the owner names none.
+fn suggested(work: &Accepted) -> String {
+    format!("accepted-{}", &work.revision[..8.min(work.revision.len())])
+}
+
+/// The owner's registered checkouts that contain the commit the work started from.
+fn fitting<'a>(work: &Accepted, entries: &'a [Entry]) -> Vec<&'a Entry> {
+    let base = format!("{}^{{commit}}", work.base);
+    entries
+        .iter()
+        .filter(|e| !e.managed && e.path.is_dir())
+        .filter(|e| workspace::git(&e.path, &["cat-file", "-e", &base]).is_ok())
+        .collect()
 }
 
 /// A checkout the owner registered. Gladsheim's own copies only mirror a remote.
@@ -677,16 +753,8 @@ fn create(work: &Accepted, target: &Entry, plan: &Plan) -> Result<()> {
 }
 
 /// Commands a person can check and run to publish an adopted branch.
-fn handover(work: &Accepted, target: &Entry, branch: &str, remote: &str) -> Result<Value> {
-    let (name, dir) = (&target.name, &target.path);
-    let rec = work
-        .adopted
-        .iter()
-        .rev()
-        .find(|r| r.source == *name && r.branch == branch)
-        .with_context(|| {
-            format!("Branch {branch} of {name} was not adopted from this work. Adopt it first")
-        })?;
+fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Result<Value> {
+    let (name, dir, branch) = (&target.name, &target.path, rec.branch.as_str());
     let revision = &work.revision;
     let at = workspace::resolve_commit(dir, &format!("refs/heads/{branch}"))
         .with_context(|| format!("Branch {branch} is gone from {name}. Adopt it again"))?;
@@ -762,16 +830,32 @@ fn handover(work: &Accepted, target: &Entry, branch: &str, remote: &str) -> Resu
             "{name} has no remote named {remote}. Add one or name another with --remote."
         )),
     }
+    let note = format!(
+        "Prepared for a person. Run the commands in {} after reading them. Gladsheim ran none of them and contacted no remote.",
+        dir.display()
+    );
+    // One text for every surface, so each shows the same commands.
+    let mut summary = format!("{note}\nBranch {branch} in {name} at {revision}\n");
+    for c in &commands {
+        summary.push_str(&format!(
+            "\n# {}\n{}\n",
+            c["purpose"].as_str().unwrap_or_default(),
+            c["text"].as_str().unwrap_or_default()
+        ));
+    }
+    for m in &missing {
+        summary.push_str(&format!("\n{m}"));
+    }
     Ok(json!({"handover":{
         "source":name,"cwd":dir,"branch":branch,"revision":revision,"base":work.base,
-        "remote":remote,
+        "remote":remote,"summary":summary,
         // A URL with a password or token is not repeated here.
         "url":url.filter(|u| sources::valid_url(u).is_ok()),
         "onto":rec.onto,"state_at_adoption":rec.state,
         "commands":commands,
         "pull_request":{"title":title,"body":body,"base":rec.onto,"head":branch},
         "missing":missing,
-        "note":format!("Prepared for a person. Run the commands in {} after reading them. Gladsheim ran none of them and contacted no remote.", dir.display())}}))
+        "note":note}}))
 }
 
 /// One word for a POSIX shell, so the shown line is the argv it was built from.
@@ -932,9 +1016,9 @@ mod tests {
         fn branch(&mut self, branch: &str, approve: Option<&str>) -> Result<Value> {
             self.run(Op::Branch {
                 id: self.room.clone(),
-                revision: self.revision.clone(),
-                source: "app".into(),
-                branch: branch.into(),
+                revision: Some(self.revision.clone()),
+                source: Some("app".into()),
+                branch: Some(branch.into()),
                 onto: None,
                 ticket: None,
                 approve: approve.map(str::to_owned),
@@ -1192,9 +1276,9 @@ mod tests {
         assert_eq!(w.checkout_state(), busy);
         let err = fails(w.run(Op::Branch {
             id: w.room.clone(),
-            revision: resolved.clone(),
-            source: "app".into(),
-            branch: "again".into(),
+            revision: Some(resolved.clone()),
+            source: Some("app".into()),
+            branch: Some("again".into()),
             onto: None,
             ticket: None,
             approve: None,
@@ -1224,8 +1308,8 @@ mod tests {
         let handover = |w: &mut World| {
             w.run(Op::Handover {
                 id: w.room.clone(),
-                source: "app".into(),
-                branch: "topic".into(),
+                source: Some("app".into()),
+                branch: Some("topic".into()),
                 remote: "origin".into(),
                 ticket: None,
             })
@@ -1247,9 +1331,9 @@ mod tests {
         let op = |w: &World, revision: &str, source: &str, branch: &str, onto: Option<&str>| {
             Op::Branch {
                 id: w.room.clone(),
-                revision: revision.into(),
-                source: source.into(),
-                branch: branch.into(),
+                revision: Some(revision.into()),
+                source: Some(source.into()),
+                branch: Some(branch.into()),
                 onto: onto.map(str::to_owned),
                 ticket: None,
                 approve: None,
@@ -1272,9 +1356,9 @@ mod tests {
         }
         let request = Op::Branch {
             id: w.room.clone(),
-            revision: w.revision.clone(),
-            source: "app".into(),
-            branch: "topic".into(),
+            revision: Some(w.revision.clone()),
+            source: Some("app".into()),
+            branch: Some("topic".into()),
             onto: None,
             ticket: Some("another".into()),
             approve: None,
@@ -1371,9 +1455,9 @@ mod tests {
         let entries = sources::list(&w.db)?;
         let request = |w: &World, approve: Option<String>| Op::Branch {
             id: w.room.clone(),
-            revision: w.revision.clone(),
-            source: "app".into(),
-            branch: "topic".into(),
+            revision: Some(w.revision.clone()),
+            source: Some("app".into()),
+            branch: Some("topic".into()),
             onto: None,
             ticket: None,
             approve,
@@ -1415,8 +1499,8 @@ mod tests {
         assert!(accepted(&w.db, &w.room, None)?.adopted.is_empty());
         let handover = Op::Handover {
             id: w.room.clone(),
-            source: "app".into(),
-            branch: "topic".into(),
+            source: Some("app".into()),
+            branch: Some("topic".into()),
             remote: "origin".into(),
             ticket: None,
         };
@@ -1452,8 +1536,8 @@ mod tests {
         let handover = |w: &mut World, branch: &str, remote: &str| {
             w.run(Op::Handover {
                 id: w.room.clone(),
-                source: "app".into(),
-                branch: branch.into(),
+                source: Some("app".into()),
+                branch: Some(branch.into()),
                 remote: remote.into(),
                 ticket: None,
             })
@@ -1523,6 +1607,12 @@ mod tests {
             "Add the owner's `$(second)` line"
         );
         assert!(plan["note"].as_str().unwrap().contains("ran none of them"));
+        // Every surface shows this one text: the note and each command as built.
+        let text = plan["summary"].as_str().unwrap();
+        assert!(text.starts_with(plan["note"].as_str().unwrap()));
+        for c in commands {
+            assert!(text.contains(c["text"].as_str().unwrap()));
+        }
 
         let disk = handover(&mut w, "topic", "disk")?["handover"].clone();
         assert_eq!(disk["commands"].as_array().unwrap().len(), 3);
@@ -1578,6 +1668,78 @@ mod tests {
         sh(&bare, &["update-ref", "refs/heads/topic", &w.base]);
         assert!(!push(argv), "not even a fast-forward of an existing branch");
         assert_eq!(sh(&bare, &["rev-parse", "refs/heads/topic"]), w.base);
+        Ok(())
+    }
+
+    #[test]
+    fn known_commit_checkout_and_branch_name_are_offered() -> Result<()> {
+        let mut w = World::accepted();
+        let bare = |w: &World| Op::Branch {
+            id: w.room.clone(),
+            revision: None,
+            source: None,
+            branch: None,
+            onto: None,
+            ticket: None,
+            approve: None,
+        };
+        let name = format!("accepted-{}", &w.revision[..8]);
+        let offer = w.run(Op::Offer {
+            id: w.room.clone(),
+            ticket: None,
+        })?;
+        assert_eq!(
+            (
+                &offer["revision"],
+                &offer["branch"],
+                &offer["sources"][0]["name"]
+            ),
+            (&json!(w.revision), &json!(name), &json!("app"))
+        );
+        // Nothing to remember: the room is enough, and the preview shows the rest.
+        let request = bare(&w);
+        let preview = w.run(request)?["preview"].clone();
+        assert_eq!(
+            (&preview["revision"], &preview["source"], &preview["branch"]),
+            (&json!(w.revision), &json!("app"), &json!(name))
+        );
+        let mut request = bare(&w);
+        if let Op::Branch { approve, .. } = &mut request {
+            *approve = preview["approval"].as_str().map(str::to_owned);
+        }
+        w.run(request)?;
+        assert_eq!(
+            sh(&w.project, &["rev-parse", &format!("refs/heads/{name}")]),
+            w.revision
+        );
+        let plan = w.run(Op::Handover {
+            id: w.room.clone(),
+            source: None,
+            branch: None,
+            remote: "origin".into(),
+            ticket: None,
+        })?;
+        assert_eq!(plan["handover"]["branch"], name.as_str());
+
+        // A second checkout of the same project: the owner chooses, nothing is guessed.
+        let twin = w.root.join("twin");
+        sh(
+            &w.root,
+            &["clone", "-q", w.project.to_str().unwrap(), "twin"],
+        );
+        let entries = sources::list(&w.db)?;
+        sources::run(
+            &w.root.join("home/sources"),
+            sources::Op::Local {
+                name: "twin".into(),
+                path: twin,
+            },
+            entries,
+            |a| crate::apply(&mut w.db, a),
+        )?;
+        let request = bare(&w);
+        let err = fails(w.run(request));
+        assert!(err.contains("Several checkouts fit: app, twin"), "{err}");
         Ok(())
     }
 

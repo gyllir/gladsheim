@@ -139,6 +139,12 @@ enum Cmd {
         #[command(subcommand)]
         op: gladsheim_core::sources::Op,
     },
+    /// After `work accept`: take the accepted commit into a new branch of your
+    /// own checkout, or prepare its push. Nothing is merged or pushed.
+    Adopt {
+        #[command(subcommand)]
+        op: gladsheim_core::adopt::Op,
+    },
     /// Preview or acquire one immutable public GitHub snapshot. No model starts.
     GithubSnapshot {
         source: String,
@@ -366,6 +372,7 @@ fn check_isolation(cmd: &Action, client: &Value) -> Result<()> {
     if matches!(
         cmd,
         Action::Work { .. }
+            | Action::Adopt { .. }
             | Action::Send(_)
             | Action::ConfirmReview(_)
             | Action::New { .. }
@@ -475,8 +482,10 @@ fn request_version(cmd: &Action) -> u8 {
     {
         return 6;
     }
+    // ponytail: no protocol of its own. An engine of this protocol without
+    // adoption names the unknown request; bump with the next protocol change.
     // An older engine would accept the send without checking the guide (R18).
-    if guide_of(cmd).is_some() {
+    if guide_of(cmd).is_some() || matches!(cmd, Action::Adopt { .. }) {
         return 16;
     }
     if matches!(cmd, Action::Discuss { guard: Some(_), .. })
@@ -1196,6 +1205,13 @@ fn run() -> Result<()> {
                     entries,
                     |a| call(&home, a),
                 )?,
+                args.json,
+            )
+        }
+        Cmd::Adopt { op } => {
+            let entries = serde_json::from_value(call(&home, Action::SourceList)?)?;
+            print_value(
+                gladsheim_core::adopt::run(op, entries, |a| call(&home, a))?,
                 args.json,
             )
         }

@@ -1410,6 +1410,84 @@ exec """ + shlex.quote(git) + ' "$@"\n')
         b.db.close()
 
 
+    def test_accepted_work_becomes_a_branch(self):
+        """The thread only shows the core's preview and passes ✅ on. Nothing is decided here."""
+        import assignment, sources
+        wire=Wire()
+        state=dict(state="accepted",plan=dict(ticket="t1"),summary="done")
+        preview=dict(source="app",branch="accepted-0123abcd",approval="c0de",
+                     summary="Branch accepted-0123abcd in app @here\nNo file changes.")
+        asked=[]
+        def call(*args):
+            asked.append(args)
+            if args[0]=="work":
+                return dict(state,stamp="s",missing=["criteria"])
+            if args[:2]==("adopt","handover"):
+                return dict(handover=dict(summary="Prepared for a person.\n# Publish the branch\ngit push origin topic"))
+            if "--source" in args and args[args.index("--source")+1]=="gone":
+                error=Blocked("Check local engine and turn state")
+                error.detail="No registered checkout is named gone"
+                raise error
+            return dict(preview=preview,adopt=True)
+        b=Bridge(wire,dict(desktop=False,profiles=["claude:fixture:low","codex:fixture:low"]),":memory:",call)
+        self.addCleanup(b.db.close)
+        root=wire.post("thread")
+        b.db.execute("INSERT INTO work_threads VALUES('room',?,'t1')",(root,))
+        said=[]
+        def send(text):
+            post=wire.posts[wire.post("!glad work "+text,root)]
+            assignment.request(b,"room",root,post,"work",text,lambda p:"sig",said.append)
+            return post["id"]
+        started=[]
+        def react(card):
+            wire.votes[card]=now()
+            with patch.object(sources,"start",lambda bridge,key,thread,args:started.append(args)):
+                sources.reactions(b)
+        # Nothing to remember: the core offers checkout and branch name.
+        card="adopt-"+send("adopt")
+        self.assertEqual(asked[-1],("adopt","branch","room","--ticket","t1"))
+        self.assertIn("Branch accepted-0123abcd in app @​here\nNo file changes.",wire.cards[card]["message"])
+        self.assertIn("Kein Push, kein Merge",wire.cards[card]["message"])
+        self.assertEqual(started,[])
+        react(card)
+        self.assertEqual(started,[["adopt","branch","room","--ticket","t1","--source","app",
+                                   "--branch","accepted-0123abcd","--approve","c0de"]])
+        self.assertIn("Übernahme läuft",wire.out[-1][1])
+        react(card)
+        self.assertEqual(len(started),1)
+        # An edited card starts nothing.
+        card="adopt-"+send("adopt app topic")
+        self.assertEqual(asked[-1][-4:],("--source","app","--branch","topic"))
+        wire.cards[card]["edit_at"]=now()
+        react(card)
+        self.assertEqual(len(started),1)
+        self.assertIn("Nichts geändert",wire.out[-1][1])
+        # A newer preview in the thread withdraws the older one.
+        old,new="adopt-"+send("adopt"),"adopt-"+send("adopt")
+        react(old)
+        self.assertEqual(len(started),1)
+        self.assertIn("durch eine neuere ersetzt",wire.out[-1][1])
+        react(new)
+        self.assertEqual(len(started),2)
+        # The core names the cause; the thread shows it and how to ask.
+        send("adopt gone")
+        self.assertIn("No registered checkout is named gone",said[-1])
+        self.assertIn("!glad work adopt [QUELLE [BRANCH]]",said[-1])
+        send("handover")
+        self.assertIn("git push origin topic",said[-1])
+        self.assertIn("Nichts wurde gesendet",said[-1])
+        done=dict(message="Branch topic in app now names the accepted commit.",steps=["Review: git log topic"])
+        self.assertIn("Branch topic in app now names",sources.report(b,["adopt","branch"],done,None))
+        self.assertIn("Nicht ausgeführt: Work or target changed",
+                      sources.report(b,["adopt","branch"],None,"Work or target changed since the preview. Preview again"))
+        # An option is never passed on, and before acceptance the words are an assignment text.
+        before=len(asked)
+        send("adopt --onto=main")
+        self.assertEqual([a[:3] for a in asked[before:]],[("work","room","plan")])
+        state["state"]="complete"
+        send("adopt")
+        self.assertEqual(asked[-1][:3],("work","room","plan"))
+
     def test_repo_management(self):
         """AP41: add a remote, update, pin, unpin and remove from the channel."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -1510,6 +1588,29 @@ exec """ + shlex.quote(git) + ' "$@"\n')
                     b.tick()
                     self.assertIn("Abgebrochen nach",wire.out[-1][1])
                     hang.wait(timeout=5)
+                    # Branch switch: preview, ✅, and a preview that a new remote state makes invalid.
+                    def side(text):
+                        (work/"f").write_text(text)
+                        git("commit","-qam",text)
+                        git("push","-q",str(bare),"HEAD:next")
+                        return git("rev-parse","HEAD")
+                    git("checkout","-qb","next")
+                    fourth=side("four")
+                    self.assertIn("Nicht ausgeführt",send("!glad repo switch gl absent")[1])
+                    self.assertIn("Quellen verwalten",send("!glad repo switch gl")[1])
+                    msg,card=send("!glad repo switch gl next")
+                    self.assertIn("Branch wechseln",card)
+                    self.assertIn(fourth[:12],card)
+                    self.assertEqual(b.projects["gl"]["revision"],third)
+                    fifth=side("five")
+                    wire.votes["source-"+msg]=now()
+                    self.assertIn("Nicht ausgeführt: Source or remote changed. Preview again",settle())
+                    self.assertEqual(b.projects["gl"]["revision"],third)
+                    msg,card=send("!glad repo switch gl next")
+                    wire.votes["source-"+msg]=now()
+                    self.assertIn("Branch gewechselt von `trunk`",settle())
+                    self.assertEqual(b.projects["gl"]["revision"],fifth)
+                    self.assertIn("folgt `next`",send("!glad repos")[1])
                     msg,card=send("!glad repo remove gl")
                     self.assertIn("Kopie wird gelöscht",card)
                     self.assertTrue((root/"home-sources/gl").is_dir())

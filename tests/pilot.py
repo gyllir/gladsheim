@@ -749,6 +749,92 @@ class Pilot(unittest.TestCase):
         self.assertFalse((self.home.with_name(self.home.name+"-sources")/"big").exists())
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_switch_branch_in_manage_repositories(self):
+        """Manage repositories shows the core's preview; only the confirmed switch changes the entry."""
+        bare=self.root/"bare.git"
+        sp.check_call(["git","clone","-q","--bare",str(self.repo),str(bare)])
+        sp.check_call(["git","-c","user.name=Sample","-c","user.email=s@example.invalid",
+                       "-c","commit.gpgSign=false","commit","-q","--allow-empty","-m","next"],cwd=self.repo)
+        sp.check_call(["git","push","-q",str(bare),"HEAD:refs/heads/next"],cwd=self.repo)
+        ahead=sp.check_output(["git","rev-parse","HEAD"],cwd=self.repo,text=True).strip()
+        url="file://"+str(bare)
+        self.ok("source","add","up",url,"--approve",self.ok("source","add","up",url)["preview"]["approval"])
+        entry=lambda: self.ok("source","list")["sources"][0]
+        first=entry()["branch"]
+        self.env["GLADSHEIM_ROOM_EXIT"]="detach"
+        ui,step,master=self.open_room()
+        step(b"Git chat",b"G")
+        step(b"F8 repos",b"\x1b[19~")
+        def switch(branch):
+            step(b"choose a checkout",b"\x1b[A\r")
+            step(b"Add from a Git URL",b"\r")
+            step(b"Switch branch",b"\x1b[B\x1b[B\r")
+            step(b"Now on",branch+b"\r")
+        switch(b"absent")
+        step(b"Not changed",b"\r")
+        switch(b"next")
+        data=step(b"Read the whole preview",b"\r")
+        self.assertIn(ahead[:12].encode(),data)
+        step(b"Nothing changes",b"\r")
+        self.assertEqual((entry()["branch"],entry()["head"]),(first,self.sha))
+        switch(b"next")
+        step(b"Read the whole preview",b"\r")
+        step(b"Nothing changes",b"\x1b[B\r")
+        step(ahead[:12].encode(),b"\r")
+        step(b"choose a checkout",b"\x1b")
+        ui.kill()
+        self.assertEqual((entry()["branch"],entry()["head"]),("next",ahead))
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_adopt_accepted_work_from_the_work_view(self):
+        """After acceptance: adopt offers what is known, handover only shows commands."""
+        args=self.implementation("correct",1,4)
+        self.ok(*args,"approve",self.stamp)
+        revision=self.wait_work("complete")["revision"]
+        self.ok(*args,"accept",revision,self.stamp)
+        def git(*words):
+            return sp.run(["git",*words],cwd=self.repo,text=True,capture_output=True).stdout.strip()
+        before=(git("rev-parse","HEAD"),git("for-each-ref"),git("status","--porcelain"))
+        branch="accepted-"+revision[:8]
+        ui,step,master=self.open_room("--review",self.work_id)
+        def control(word):
+            step(b"Implementation",b"8")
+            step(b"accepted",b"\r")
+            step(b"Implementation controls",word+b"\r")
+        # Nothing adopted yet, and no checkout registered: the core says what is missing.
+        control(b"handover")
+        step(b"Adopt it first",b"\r")
+        control(b"adopt")
+        step(branch.encode(),b"\r\r")
+        step(b"No registered checkout contains",b"\r")
+        self.ok("source","local","proj",str(self.repo))
+        control(b"adopt")
+        step(branch.encode(),b"\r\r")
+        data=step(b"Read the whole preview",b"\r")
+        self.assertIn(revision[:12].encode(),data)
+        step(b"Nothing changes",b"\r")
+        self.assertEqual(git("rev-parse","--verify","-q","refs/heads/"+branch),"")
+        control(b"adopt")
+        step(branch.encode(),b"\r\r")
+        step(b"Read the whole preview",b"\r")
+        step(b"Nothing changes",b"\x1b[B\r")
+        step(b"now names the accepted commit",b"\r")
+        control(b"handover")
+        step((b"ran none of them",b"rev-parse refs/heads/"+branch.encode()),b"\r")
+        step(b"Nothing was pushed",b"q")
+        self.assertEqual(wait_terminal(ui,master),0)
+        self.assertEqual(git("rev-parse","refs/heads/"+branch),revision)
+        self.assertEqual((git("rev-parse","HEAD"),git("status","--porcelain")),(before[0],before[2]))
+        self.assertEqual(set(git("for-each-ref").splitlines())-set(before[1].splitlines()),
+                         {revision+" commit\trefs/heads/"+branch})
+        self.assertEqual((self.repo/"example").read_text(),"private change")
+        self.assertIn(branch,self.ok(*args,"status")["summary"])
+        # The same commands on the command line; a stale code changes nothing.
+        self.reject("adopt","branch",self.work_id,"--branch","second","--approve","0"*12)
+        self.assertEqual(git("rev-parse","--verify","-q","refs/heads/second"),"")
+        self.assertIn("no remote named origin",self.ok("adopt","handover",self.work_id)["handover"]["missing"][0])
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_open_git_chat(self):
         calls=self.launch_fixture_pair()
         (self.home/"config.toml").write_text(

@@ -76,7 +76,7 @@ pub(super) fn choose(home: &Path, automatic: bool) -> Result<Option<(String, Str
     ));
     labels.push((
         "Manage repositories".into(),
-        "Add from a Git URL, update, pin, unpin or remove. Same list as the channel.".into(),
+        "Add from a Git URL, update, pin, unpin, switch branch or remove. Same list as the channel.".into(),
     ));
     let Some(i) = setup::choose("Repository   ·   choose a checkout", labels)? else {
         return Ok(None);
@@ -313,6 +313,12 @@ fn manage(home: &Path) -> Result<()> {
         if e.pinned.is_some() {
             actions.push(("Unpin", "Follow the branch again."));
         }
+        if e.managed {
+            actions.push((
+                "Switch branch",
+                "Follow another branch of the same repository. Shows a preview first.",
+            ));
+        }
         actions.push((
             "Remove",
             "Shows first whether a copy is deleted. Existing conversations keep their copies.",
@@ -337,6 +343,23 @@ fn manage(home: &Path) -> Result<()> {
                 Op::Pin { name, revision }
             }
             "Unpin" => Op::Unpin { name },
+            "Switch branch" => {
+                let Some(branch) = setup::ask(
+                    "Switch branch   ·   branch",
+                    &format!(
+                        "A branch of the remote. Now on {}",
+                        e.branch.as_deref().unwrap_or("HEAD")
+                    ),
+                )?
+                else {
+                    return Ok(());
+                };
+                Op::Switch {
+                    name,
+                    branch,
+                    approve: None,
+                }
+            }
             _ => Op::Remove {
                 name,
                 approve: None,
@@ -403,6 +426,30 @@ fn manage(home: &Path) -> Result<()> {
             setup::waiting("Repository   ·   updating", "Fetching the branch")?;
             run(op).map(Some)
         }
+        Op::Switch { name, branch, .. } => {
+            setup::waiting("Repository   ·   reading the remote branch", &branch)?;
+            run(op).and_then(|v| {
+                // The core's preview text, unchanged.
+                let p = &v["preview"];
+                let text = p["summary"].as_str().unwrap_or_default();
+                setup::read(
+                    "Switch branch?",
+                    "Read the whole preview before deciding",
+                    text,
+                )?;
+                if !confirm(&format!("Switch {name} to {branch}?"), "Switch", text)? {
+                    return Ok(None);
+                }
+                setup::waiting("Repository   ·   switching", &branch)?;
+                let approve = p["approval"].as_str().map(String::from);
+                run(Op::Switch {
+                    name,
+                    branch,
+                    approve,
+                })
+                .map(Some)
+            })
+        }
         _ => run(op).map(Some),
     };
     match result {
@@ -419,7 +466,7 @@ fn manage(home: &Path) -> Result<()> {
 }
 
 /// Back comes first, so Enter alone changes nothing (N28).
-fn confirm(title: &str, action: &str, text: &str) -> Result<bool> {
+pub(super) fn confirm(title: &str, action: &str, text: &str) -> Result<bool> {
     Ok(setup::choose(
         title,
         vec![

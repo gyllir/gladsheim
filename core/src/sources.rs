@@ -188,11 +188,10 @@ pub enum Op {
     },
     /// Preview moving a downloaded source to another branch of its remote. Repeat
     /// with `approve` to switch. Pin, work permission and earlier conversations stay.
-    // No command line yet: surfaces follow docs/git-handover.md after review.
-    #[command(skip)]
     Switch {
         name: String,
         branch: String,
+        #[arg(long)]
         approve: Option<String>,
     },
 }
@@ -605,7 +604,8 @@ pub fn run(
                     "current":old.head,"revision":revision,"pinned":old.pinned,
                     "effective":old.pinned.as_ref().unwrap_or(&revision),"work":old.work,
                     "path":old.path,"summary":switch_summary(&old, &branch, &revision),
-                    "approval":code},"switch":true}),
+                    "approval":code},"switch":true,
+                    "next":format!("gladsheim source switch {name} {branch} --approve {code}")}),
                 );
             };
             ensure!(given == code, "Source or remote changed. Preview again");
