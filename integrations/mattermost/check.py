@@ -1556,7 +1556,8 @@ exec """ + shlex.quote(git) + ' "$@"\n')
             root=Path(tmp)
             repo,work,home,scratch=(root/n for n in ("source","owned","home","scratch"))
             for folder in (repo,work,home,scratch):
-                folder.mkdir()
+                # The engine insists on a private home, whatever umask the test inherits.
+                folder.mkdir(mode=0o700)
             def git(*args):
                 return sp.run(["git","-c","user.name=T","-c","user.email=t@example.invalid","-c","commit.gpgSign=false",
                                *args],cwd=repo,text=True,capture_output=True).stdout.strip()
