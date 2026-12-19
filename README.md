@@ -834,7 +834,8 @@ At most ten questions can be authorized. The owner still makes the decision.
 Press **!** to ask an existing participant to moderate one turn as Forseti.
 Choose the speaker and edit the brief. The shared reply costs one turn.
 The moderator can outline disagreement, missing evidence and a next
-question or tentative decision. Only the owner
+question or tentative decision. Its reply gives nobody a turn, even where it
+addresses a participant with `@Name?`. Only the owner
 can accept a decision. **h** offers a guided discussion without an extra model.
 
 #### When a guide needs your decision

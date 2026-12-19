@@ -96,7 +96,7 @@ fn last_first(db: &Connection, id: &str) -> Result<Option<String>> {
     Ok(db.query_row("SELECT seat FROM jobs JOIN round_turns USING(job) WHERE review=? AND position=0 ORDER BY jobs.rowid DESC LIMIT 1",[id],|r|r.get(0)).optional()?)
 }
 
-fn name(order: Order) -> String {
+pub(super) fn name(order: Order) -> String {
     use clap::ValueEnum;
     order.to_possible_value().unwrap().get_name().to_owned()
 }

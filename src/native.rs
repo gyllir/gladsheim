@@ -609,11 +609,13 @@ fn launch_one(
     };
     validate_profile(&provider, &model, &effort)?;
     clients::available(&provider)?;
-    let (id, seat): (String, String) = db.query_row(
-        "SELECT review,seat FROM jobs WHERE job=? AND state='ready'",
+    let (id, seat, question): (String, String, String) = db.query_row(
+        "SELECT review,seat,question FROM jobs WHERE job=? AND state='ready'",
         [&job],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
+    // A moderation turn is public: never a resumed session, never a notebook.
+    let (continue_from, notes) = gladsheim_core::forseti::carried(&question, continue_from);
     let session = if let Some(previous) = &continue_from {
         let session:String=db.query_row(
             "SELECT n.session FROM jobs current JOIN reviews r ON r.id=current.review
@@ -633,23 +635,21 @@ fn launch_one(
     } else {
         uuid::Uuid::new_v4().to_string()
     };
-    knowledge::exchange::bind(
-        home,
-        db,
-        &id,
-        &seat,
-        &format!("{provider}:{model}:{effort}"),
-        &job,
-        continue_from.as_deref(),
-    )?;
-    let notebook = knowledge::exchange::brief(
-        home,
-        db,
-        &id,
-        &seat,
-        &format!("{provider}:{model}:{effort}"),
-        &job,
-    )?;
+    let notebook = if notes {
+        let profile = format!("{provider}:{model}:{effort}");
+        knowledge::exchange::bind(
+            home,
+            db,
+            &id,
+            &seat,
+            &profile,
+            &job,
+            continue_from.as_deref(),
+        )?;
+        knowledge::exchange::brief(home, db, &id, &seat, &profile, &job)?
+    } else {
+        String::new()
+    };
     let info = apply(db, Action::Prompt { id, seat })?;
     ensure!(info["job"] == job, "stale job");
     let checkout = PathBuf::from(info["path"].as_str().context("missing checkout")?);

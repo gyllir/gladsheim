@@ -12,6 +12,7 @@ mod discussion;
 mod dispatch;
 pub mod draft;
 mod erase;
+pub mod forseti;
 pub mod project;
 pub use discussion::{Order, request_marker};
 mod adr;
@@ -2033,6 +2034,9 @@ fn apply_room(
                     enabled(&tx, id)?;
                     ensure!(phase == "open" && pending == 0, "finish the current round");
                     discussion::check_latest(&tx, id, after.as_deref())?;
+                    if forseti::turn(question) {
+                        forseti::open_seat(&tx, id, seat)?;
+                    }
                     ensure!(
                         !(*shared_context && *criterion),
                         "independent criteria cannot inherit answers"

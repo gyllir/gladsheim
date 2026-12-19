@@ -63,6 +63,7 @@ def review(provider, prompt):
         assert not Path("example").exists()
         return "We need operational and technical challenge.\nROLES: Operations | Skeptic"
     if "Act as Forseti for this turn" in prompt:
+        assert "--resume" not in sys.argv
         assert "Compare two queues" in prompt and "missing evidence" in prompt
         return "PROPOSAL: Defer selection pending a failover test."
     if "empty-reply-case" in prompt:
