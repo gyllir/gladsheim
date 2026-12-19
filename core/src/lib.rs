@@ -15,6 +15,7 @@ mod erase;
 pub mod forseti;
 pub mod project;
 pub use discussion::{Order, request_marker};
+pub mod adopt;
 mod adr;
 mod catch_up;
 pub use catch_up::first_unread;
@@ -285,6 +286,16 @@ pub enum Action {
     #[command(skip)]
     SourceForget {
         previous: sources::Entry,
+    },
+    /// Engine side of `adopt`: the accepted assignment of a room, or with
+    /// `record` the note that its commit became a branch of a local project.
+    #[command(skip)]
+    Adopt {
+        id: String,
+        #[serde(default)]
+        ticket: Option<String>,
+        #[serde(default)]
+        record: Option<adopt::Record>,
     },
     /// Remove a named group. Existing conversations are unaffected.
     ForgetLineup {
@@ -1354,6 +1365,16 @@ fn apply_room(
     let mut isolated = None;
     let v = match cmd {
         Work { id, command } => work::apply(&tx, &id, command, None)?,
+        Adopt { id, ticket, record } => {
+            if let Some(rec) = &record {
+                ensure!(
+                    ticket.as_ref() == Some(&rec.ticket),
+                    "wrong assignment for this record"
+                );
+                adopt::record(&tx, &id, rec)?;
+            }
+            json!(adopt::accepted(&tx, &id, ticket.as_deref())?)
+        }
         Approval { op } => approvals::apply(&tx, op)?,
         Correction { op } => corrections::apply(&tx, op, &|id| state(&tx, id))?,
         Waiting { id, after } => inbox::waiting(&tx, id.as_deref(), after)?,

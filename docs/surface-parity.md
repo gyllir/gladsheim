@@ -73,9 +73,16 @@ refresh its list.
 | Refresh the source | `gladsheim source update NAME` | `!glad repo update NAME` |
 | Keep new rooms on one revision | `gladsheim source pin NAME COMMIT` | `!glad repo pin NAME COMMIT` |
 | Return to the recorded branch tip | `gladsheim source unpin NAME` | `!glad repo unpin NAME` |
+| Follow another branch | `gladsheim source switch NAME BRANCH` | `!glad repo switch NAME BRANCH` |
 | Preview removal | `gladsheim source remove NAME` | `!glad repo remove NAME` |
+| Adopt accepted work as a branch | `gladsheim adopt branch REVIEW` | `!glad work adopt` in the work thread |
+| Show push and pull request commands | `gladsheim adopt handover REVIEW` | `!glad work handover` |
 
-For a managed download or removal, read the preview. Repeat the CLI command
+In the terminal, **Manage repositories** offers **Switch branch** for a
+managed copy, and **8** offers **adopt** and **handover** once work is
+accepted. All three surfaces show the preview text of the core.
+
+For a managed download, branch switch, removal or adoption, read the preview. Repeat the CLI command
 with `--approve CODE` using the code it returned, or approve the current
 card in Mattermost. Omit the branch option or final branch name to use the
 remote default. A pin stays active across updates. Existing conversations
@@ -103,9 +110,12 @@ gets that exact revision in a separate checkout. Inspect
 
 The owner accepts work locally and integrates it through the project's
 normal Git process. Gladsheim performs no automatic push or merge into the
-target branch. If integration conflicts, preserve the reviewed commit,
-resolve separately and test and review the resulting revision. Earlier
-acceptance applies only to the commit it names.
+target branch. `adopt` names the accepted commit with a new branch in a
+registered checkout and changes nothing else there. Its preview tries the
+merge in a throwaway repository and lists conflicting files with the steps
+to resolve them in a separate worktree. Test and review the resulting
+revision. Earlier acceptance applies only to the commit it names.
+[Git handover](git-handover.md) has the full contract.
 
 ## Verification
 

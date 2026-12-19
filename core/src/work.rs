@@ -902,7 +902,7 @@ pub fn apply(db: &Connection, id: &str, cmd: Command, policy: Option<Value>) -> 
                     .flatten()
                     .filter(|h| h["role"] == "reviewer")
                     .collect();
-                out.push(json!({"ticket":row.get::<_,String>(0)?,"state":row.get::<_,String>(1)?,"task":p["task"],"base":p["base"],"findings":findings,"accepted":r["accepted"]}));
+                out.push(json!({"ticket":row.get::<_,String>(0)?,"state":row.get::<_,String>(1)?,"task":p["task"],"base":p["base"],"findings":findings,"accepted":r["accepted"],"adopted":r["adopted"]}));
             }
             return Ok(json!(out));
         }
@@ -976,6 +976,13 @@ pub fn apply(db: &Connection, id: &str, cmd: Command, policy: Option<Value>) -> 
             text(&result["next"]),
             text(&result["message"])
         ));
+        for taken in result["adopted"].as_array().into_iter().flatten() {
+            description.push_str(&format!(
+                "\nAdopted as branch {} in {}",
+                text(&taken["branch"]),
+                text(&taken["source"])
+            ));
+        }
         for record in result["history"].as_array().into_iter().flatten() {
             if record["verdict"] == "fix" {
                 description.push_str(if result["reviewed"].is_string() {

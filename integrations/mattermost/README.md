@@ -142,8 +142,23 @@ the CLI. A change in one place shows up in the others within 30 seconds.
 | `!glad repo update NAME` | Fast-forwards a managed copy. For a registered local checkout it reads the current HEAD without changing files. |
 | `!glad repo pin NAME COMMIT` | New conversations use this commit while the branch moves on. `!glad repos` shows when a newer commit is available. |
 | `!glad repo unpin NAME` | Follow the branch again. |
+| `!glad repo switch NAME BRANCH` | Shows the new branch, its commit and what stays (pin, earlier conversations), then ✅ switches a managed copy. A new commit on the remote after the preview voids it. |
 | `!glad repo remove NAME` | Shows whether a copy Gladsheim created will be deleted, then ✅ confirms. A checkout you registered yourself is never changed or deleted. |
 | `!glad repos` | Lists every repository with branch, effective commit and pin. |
+
+After you accepted work in the terminal, its thread takes two more messages:
+
+| Message | Result |
+|---|---|
+| `!glad work adopt` | Previews a new branch for the accepted commit in your registered checkout. ✅ on that card creates it. No file, other branch or remote changes. With several fitting checkouts name one: `!glad work adopt SOURCE [BRANCH]`. |
+| `!glad work handover` | Shows the push and pull request commands for you to run. The bridge runs none of them. |
+
+Previews and commands appear complete and unchanged in a code block. A
+preview too long for one post gets no card: the thread names the host
+command that shows and approves it, for example
+`gladsheim adopt branch ROOM --source app --branch topic`. A mistyped
+`!glad work adopt` or one sent before acceptance is answered with the right
+form and never starts an assignment.
 
 Managed clones live in the `sources` directory configured in the engine
 home's `config.toml`. Use an absolute path outside the home. The default
