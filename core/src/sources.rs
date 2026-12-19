@@ -110,6 +110,7 @@ pub enum Kind {
     Unpin,
     Allow,
     Revoke,
+    Switch,
 }
 
 #[derive(clap::Subcommand, Serialize, Deserialize, Clone, Debug)]
@@ -185,6 +186,15 @@ pub enum Op {
         #[arg(long)]
         approve: Option<String>,
     },
+    /// Preview moving a downloaded source to another branch of its remote. Repeat
+    /// with `approve` to switch. Pin, work permission and earlier conversations stay.
+    // No command line yet: surfaces follow docs/git-handover.md after review.
+    #[command(skip)]
+    Switch {
+        name: String,
+        branch: String,
+        approve: Option<String>,
+    },
 }
 
 /// Engine side: storage and history only.
@@ -219,6 +229,17 @@ pub(crate) fn record(
             ensure!(
                 kind != Kind::Add && old.name == entry.name,
                 "Invalid change"
+            );
+            // A switch can neither drop a pin or permission nor move the copy.
+            ensure!(
+                kind != Kind::Switch
+                    || entry.managed
+                        && Entry {
+                            branch: old.branch.clone(),
+                            head: old.head.clone(),
+                            ..entry.clone()
+                        } == *old,
+                "A branch switch changes only branch and commit"
             );
             let n = db.execute(
                 "UPDATE sources SET entry=? WHERE name=? AND entry=?",
@@ -419,6 +440,7 @@ pub fn run(
             let mut entry = old.clone();
             let before = entry.head.clone();
             entry.head = if entry.managed {
+                restore(dir, &entry)?;
                 fast_forward(dir, &entry)?
             } else {
                 workspace::resolve_commit(&entry.path, "HEAD")?
@@ -544,7 +566,107 @@ pub fn run(
             }
             Ok(json!({"result":"remove","source":entry.view(),"deleted_copy":delete}))
         }
+        Op::Switch {
+            name,
+            branch,
+            approve,
+        } => {
+            let old = find(&name)?;
+            let name = &old.name;
+            ensure!(
+                old.managed,
+                "{name} is your own checkout and only read. Switch its branch there, then run gladsheim source update {name}"
+            );
+            let from = old.branch.clone().context("Missing branch")?;
+            let url = old.remote.clone().context("Missing remote")?;
+            valid_branch(&branch)?;
+            ensure!(
+                branch != from,
+                "Source {name} is already on branch {branch}"
+            );
+            // Local edits, commits, branches or a stash stop here, untouched.
+            leftover(dir, &old)?;
+            let empty = tempfile::tempdir()?;
+            remote(empty.path(), &["check-ref-format", "--branch", &branch])
+                .context("Invalid branch name")?;
+            let refname = format!("refs/heads/{branch}");
+            let revision = remote(empty.path(), &["ls-remote", "--", &url, &refname])
+                .with_context(|| format!("No access to {url} from this host"))?
+                .lines()
+                .find_map(|l| l.strip_suffix(&format!("\t{refname}")))
+                .with_context(|| format!("Branch {branch} not found on {url}"))?
+                .to_owned();
+            // Bound to the whole entry and the remote commit: a new remote state,
+            // pin or permission makes an earlier preview invalid.
+            let code = digest(&json!(["switch", old, branch, revision]));
+            let Some(given) = approve else {
+                return Ok(
+                    json!({"preview":{"name":name,"url":url,"from":from,"branch":branch,
+                    "current":old.head,"revision":revision,"pinned":old.pinned,
+                    "effective":old.pinned.as_ref().unwrap_or(&revision),"work":old.work,
+                    "path":old.path,"summary":switch_summary(&old, &branch, &revision),
+                    "approval":code},"switch":true}),
+                );
+            };
+            ensure!(given == code, "Source or remote changed. Preview again");
+            restore(dir, &old)?;
+            switch_to(&old, &branch, &revision)?;
+            let on_branch = old.pinned.as_ref().map(|p| {
+                workspace::git(&old.path, &["merge-base", "--is-ancestor", p, &revision]).is_ok()
+            });
+            let mut entry = old.clone();
+            entry.branch = Some(branch.clone());
+            entry.head = revision;
+            let saved = save(&mut store, entry, Kind::Switch, Some(old.clone()));
+            let mut done = saved.inspect_err(|_| {
+                // A lost answer may follow a stored entry: keep the new branch then.
+                let new = |x: &Entry| x.name == old.name && x.branch.as_ref() == Some(&branch);
+                let stored = store(Action::SourceList)
+                    .ok()
+                    .and_then(|v| serde_json::from_value::<Vec<Entry>>(v).ok())
+                    .is_none_or(|list| list.iter().any(new));
+                if !stored {
+                    let _ = restore(dir, &old);
+                }
+            })?;
+            done["previous"] = json!({"branch":from,"head":old.head});
+            done["pin_on_branch"] = json!(on_branch);
+            Ok(done)
+        }
     }
+}
+
+/// What the owner approves with a branch switch, in the words every surface shows.
+fn switch_summary(old: &Entry, branch: &str, revision: &str) -> String {
+    let short = |s: &str| s[..12.min(s.len())].to_owned();
+    let from = old.branch.as_deref().unwrap_or("?");
+    [
+        format!(
+            "Switch {} from branch {from} to {branch} of {}.",
+            old.name,
+            old.remote.as_deref().unwrap_or("?")
+        ),
+        format!("{from} {} → {branch} {}", short(&old.head), short(revision)),
+        match &old.pinned {
+            Some(p) => format!(
+                "Pin {} stays. New conversations keep using it until you unpin.",
+                short(p)
+            ),
+            None => format!("No pin. New conversations use {}.", short(revision)),
+        },
+        format!(
+            "Earlier conversations keep their commits. {} stays in the copy.",
+            short(&old.head)
+        ),
+        if old.work.is_some() {
+            "The work permission stays as it is."
+        } else {
+            "No work permission is set."
+        }
+        .to_owned(),
+        "The copy has no local changes. Nothing is switched before you approve.".to_owned(),
+    ]
+    .join("\n")
 }
 
 #[derive(Serialize, Debug)]
@@ -558,11 +680,11 @@ pub struct Plan {
     pub approval: String,
 }
 
-fn digest(value: &Value) -> String {
+pub(crate) fn digest(value: &Value) -> String {
     format!("{:x}", Sha256::digest(value.to_string()))[..12].to_owned()
 }
 
-fn valid_name(name: &str) -> Result<()> {
+pub(crate) fn valid_name(name: &str) -> Result<()> {
     ensure!(
         (1..=64).contains(&name.len())
             && !name.starts_with(['.', '-'])
@@ -574,7 +696,7 @@ fn valid_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn valid_branch(branch: &str) -> Result<()> {
+pub(crate) fn valid_branch(branch: &str) -> Result<()> {
     ensure!(
         !branch.is_empty()
             && !branch.starts_with(['-', '/'])
@@ -589,7 +711,7 @@ fn valid_branch(branch: &str) -> Result<()> {
 
 /// Plain characters only, so a URL is safe to show in a shell hint, and no
 /// password or token is stored with it.
-fn valid_url(url: &str) -> Result<()> {
+pub(crate) fn valid_url(url: &str) -> Result<()> {
     ensure!(
         url.bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"-._~:/@+%=,".contains(&c)),
@@ -801,7 +923,7 @@ fn test_github() -> Option<String> {
         .filter(|d| !d.is_empty())
 }
 
-fn branch_of(path: &Path) -> Option<String> {
+pub(crate) fn branch_of(path: &Path) -> Option<String> {
     workspace::git(path, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()
 }
 
@@ -1074,9 +1196,8 @@ fn sweep(parent: &Path) {
     }
 }
 
-fn fast_forward(sources: &Path, entry: &Entry) -> Result<String> {
-    owned(sources, entry)?;
-    let branch = entry.branch.as_deref().context("Missing branch")?;
+/// Fetch one branch of the approved remote into the copy and return its commit.
+fn fetch(entry: &Entry, branch: &str) -> Result<String> {
     let dir = &entry.path;
     let url = entry.remote.as_deref().context("Missing remote")?;
     // The fetch goes where the owner's own Git setup sends this URL, never to a
@@ -1095,17 +1216,86 @@ fn fast_forward(sources: &Path, entry: &Entry) -> Result<String> {
             "--quiet",
             "--no-tags",
             "--",
-            entry.remote.as_deref().context("Missing remote")?,
+            url,
             &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"),
         ],
     )
-    .with_context(|| {
-        format!(
-            "No access to {} from this host",
-            entry.remote.as_deref().unwrap_or("?")
-        )
-    })?;
-    let new = workspace::resolve_commit(dir, "FETCH_HEAD")?;
+    .with_context(|| format!("No access to {url} from this host"))?;
+    workspace::resolve_commit(dir, "FETCH_HEAD")
+}
+
+/// Move the clean copy to another branch at its fetched commit. The only branch
+/// is renamed, then moved: after every step the copy holds one clean branch,
+/// which `leftover` recognizes if the process dies before the entry is stored.
+fn switch_to(entry: &Entry, branch: &str, revision: &str) -> Result<()> {
+    let dir = &entry.path;
+    let from = entry.branch.as_deref().context("Missing branch")?;
+    ensure!(
+        fetch(entry, branch)? == revision,
+        "Remote changed during download. Preview again"
+    );
+    // Earlier conversations and the pin keep their commits without the old branch.
+    for sha in std::iter::once(&entry.head).chain(&entry.pinned) {
+        workspace::git(
+            dir,
+            &["update-ref", &format!("refs/gladsheim/kept/{sha}"), sha],
+        )?;
+    }
+    workspace::git(dir, &["branch", "-m", from, branch])?;
+    // --keep never discards a local change; `owned` found none before.
+    // ponytail: the upstream setting still names the old branch; nothing here reads it.
+    workspace::git(dir, &["reset", "--quiet", "--keep", revision])?;
+    Ok(())
+}
+
+/// The branch an interrupted switch left the copy on, checked as strictly as
+/// `owned`. None when the copy sits clean on its recorded branch.
+fn leftover(sources: &Path, entry: &Entry) -> Result<Option<String>> {
+    let Err(refused) = owned(sources, entry) else {
+        return Ok(None);
+    };
+    let dir = &entry.path;
+    // No Git command in a folder that is not this home's marked copy.
+    let marked = ours(sources, entry)
+        && fs::read_to_string(dir.join(".git").join(MARKER)).ok() == entry.remote;
+    let on = marked
+        .then(|| branch_of(dir))
+        .flatten()
+        .filter(|on| Some(on) != entry.branch.as_ref());
+    let (Some(on), Ok(head)) = (on, workspace::resolve_commit(dir, "HEAD")) else {
+        return Err(refused);
+    };
+    // Only what `switch_to` leaves: the recorded commit or the fetched tip of that branch.
+    let fetched = workspace::resolve_commit(dir, &format!("refs/remotes/origin/{on}")).ok();
+    if head != entry.head && fetched.as_deref() != Some(head.as_str()) {
+        return Err(refused);
+    }
+    owned(
+        sources,
+        &Entry {
+            branch: Some(on.clone()),
+            head,
+            ..entry.clone()
+        },
+    )?;
+    Ok(Some(on))
+}
+
+/// Put a copy an interrupted switch left behind back on its recorded branch.
+fn restore(sources: &Path, entry: &Entry) -> Result<()> {
+    if let Some(on) = leftover(sources, entry)? {
+        let branch = entry.branch.as_deref().context("Missing branch")?;
+        workspace::git(&entry.path, &["reset", "--quiet", "--keep", &entry.head])?;
+        workspace::git(&entry.path, &["branch", "-m", &on, branch])?;
+    }
+    Ok(())
+}
+
+fn fast_forward(sources: &Path, entry: &Entry) -> Result<String> {
+    owned(sources, entry)?;
+    let branch = entry.branch.as_deref().context("Missing branch")?;
+    let dir = &entry.path;
+    let new = fetch(entry, branch)?;
     let current = workspace::resolve_commit(dir, "HEAD")?;
     if new == current {
         return Ok(new);
@@ -2060,6 +2250,343 @@ mod tests {
             failed.is_err() && w.one().path.join(".git").is_dir(),
             "copy restored"
         );
+        Ok(())
+    }
+
+    impl World {
+        /// A second remote branch with one commit of its own on top of trunk.
+        fn side(&self, branch: &str, text: &str) -> String {
+            let known = sh(&self.work, &["branch", "--list", branch]);
+            let create = if known.is_empty() { "-b" } else { "-q" };
+            sh(&self.work, &["checkout", "-q", create, branch]);
+            let c = commit(&self.work, text);
+            sh(
+                &self.work,
+                &[
+                    "push",
+                    "-q",
+                    "-f",
+                    self.url.trim_start_matches("file://"),
+                    branch,
+                ],
+            );
+            sh(&self.work, &["checkout", "-q", "trunk"]);
+            c
+        }
+        fn switch(&self, branch: &str, approve: Option<String>) -> Result<Value> {
+            self.run(Op::Switch {
+                name: "g".into(),
+                branch: branch.into(),
+                approve,
+            })
+        }
+        fn at(&self) -> (String, String) {
+            let dir = self.one().path;
+            (
+                sh(&dir, &["symbolic-ref", "--short", "HEAD"]),
+                sh(&dir, &["rev-parse", "HEAD"]),
+            )
+        }
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn switch_keeps_pin_permission_and_earlier_conversations() -> Result<()> {
+        let mut w = added();
+        let first = w.one().head;
+        let second = w.push("two");
+        w.run(Op::Update { name: "g".into() })?;
+        w.run(Op::Pin {
+            name: "g".into(),
+            revision: first.clone(),
+        })?;
+        w.run(Op::Allow {
+            name: "g".into(),
+            profiles: vec!["codex:gpt-6.3-astra:high".into()],
+            reviewer: None,
+            test_minutes: 15,
+            unsandboxed_test: false,
+            test_read: vec![],
+            test: vec![],
+        })?;
+        // An earlier conversation about the old branch tip.
+        let copy = w.one().path;
+        let rooms = w.home.join("rooms");
+        fs::create_dir_all(&rooms)?;
+        let room = crate::apply(
+            &mut w.db,
+            Action::ProjectChat {
+                setup: None,
+                question: "discuss".into(),
+                repo: copy.clone(),
+                revision: second.clone(),
+                root: Some(rooms.clone()),
+                budget: 7,
+                seconds: 3600,
+                order: crate::Order::RoundRobin,
+            },
+        )?["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let third = w.side("next", "three");
+        let before = w.one();
+
+        let p = w.switch("next", None)?;
+        let preview = &p["preview"];
+        assert_eq!(
+            (&preview["from"], &preview["branch"], &preview["revision"]),
+            (&json!("trunk"), &json!("next"), &json!(third))
+        );
+        assert_eq!(preview["pinned"], first.as_str());
+        assert_eq!(preview["effective"], first.as_str());
+        let text = preview["summary"].as_str().unwrap();
+        assert!(text.contains("Pin") && text.contains("work permission stays"));
+        assert_eq!(w.one(), before, "preview must not record");
+        assert_eq!(
+            w.at(),
+            ("trunk".into(), second.clone()),
+            "preview must not switch"
+        );
+        assert!(
+            w.switch("next", Some("wrong".into())).is_err() && w.one() == before,
+            "a wrong code switches nothing"
+        );
+
+        let code = preview["approval"].as_str().unwrap().to_owned();
+        let done = w.switch("next", Some(code.clone()))?;
+        assert_eq!(done["result"], "switch");
+        assert_eq!(done["pin_on_branch"], true);
+        let e = w.one();
+        assert_eq!(
+            e,
+            Entry {
+                branch: Some("next".into()),
+                head: third.clone(),
+                ..before.clone()
+            },
+            "only branch and commit change"
+        );
+        assert_eq!(e.revision(), first, "the pin still decides");
+        assert!(e.work.is_some());
+        assert_eq!(w.at(), ("next".into(), third.clone()));
+        assert_eq!(fs::read_to_string(copy.join("f"))?, "three");
+        assert!(w.switch("next", Some(code)).is_err(), "a code is spent");
+
+        // The earlier conversation still finds its source and its commit, even
+        // after Git dropped everything unreachable.
+        sh(&copy, &["update-ref", "-d", "refs/remotes/origin/trunk"]);
+        sh(&copy, &["reflog", "expire", "--expire=now", "--all"]);
+        sh(&copy, &["gc", "-q", "--prune=now"]);
+        let pins = std::collections::BTreeMap::from([(
+            "g".to_owned(),
+            crate::project::Pin {
+                path: copy.clone(),
+                revision: second.clone(),
+            },
+        )]);
+        assert!(matches!(
+            crate::project::resolve(&w.db, &room, &pins)?,
+            crate::project::Match::Found { .. }
+        ));
+        let (sha, _copies) = workspace::prepare(&copy, &second, Some(&rooms), 1)?;
+        assert_eq!(sha, second);
+        workspace::resolve_commit(&copy, &first)?;
+
+        // The switched source updates, pins and switches back like any other.
+        let fourth = w.side("next", "four");
+        assert_eq!(w.run(Op::Update { name: "g".into() })?["result"], "update");
+        assert_eq!(w.one().head, fourth);
+        let back = w.switch("trunk", None)?["preview"]["approval"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        w.switch("trunk", Some(back))?;
+        assert_eq!(w.at(), ("trunk".into(), second));
+        w.run(Op::Unpin { name: "g".into() })?;
+        w.run(Op::Remove {
+            name: "g".into(),
+            approve: None,
+        })?;
+        let kinds: Vec<String> =
+            w.db.prepare("SELECT kind FROM source_events WHERE kind='switch'")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+        assert_eq!(kinds.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn switch_preview_expires_with_the_remote_and_never_touches_local_work() -> Result<()> {
+        let w = added();
+        let first = w.one().head;
+        w.side("next", "three");
+        let before = w.one();
+        let code = w.switch("next", None)?["preview"]["approval"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        // The remote branch moves after the preview.
+        let newer = w.side("next", "four");
+        let err = w.switch("next", Some(code)).unwrap_err().to_string();
+        assert!(err.contains("Preview again"), "{err}");
+        assert_eq!((w.one(), w.at()), (before.clone(), ("trunk".into(), first)));
+
+        // A pin set after the preview makes it invalid too.
+        let code = w.switch("next", None)?["preview"]["approval"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        w.run(Op::Pin {
+            name: "g".into(),
+            revision: before.head.clone(),
+        })?;
+        assert!(w.switch("next", Some(code)).is_err());
+        w.run(Op::Unpin { name: "g".into() })?;
+
+        // Local work in the copy: named, left alone, in preview and approval.
+        let copy = before.path.clone();
+        for case in ["edit", "untracked", "commit", "stash"] {
+            let code = w.switch("next", None)?["preview"]["approval"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            match case {
+                "edit" => fs::write(copy.join("f"), "mine")?,
+                "untracked" => fs::write(copy.join("notes"), "mine")?,
+                "commit" => {
+                    commit(&copy, "mine");
+                }
+                _ => {
+                    fs::write(copy.join("f"), "mine")?;
+                    sh(&copy, &["stash", "-q"]);
+                }
+            }
+            let state = (
+                w.at(),
+                sh(&copy, &["status", "--porcelain"]),
+                sh(&copy, &["stash", "list"]),
+            );
+            for approve in [None, Some(code)] {
+                let err = w.switch("next", approve).unwrap_err().to_string();
+                assert!(err.contains("Left untouched"), "{case}: {err}");
+            }
+            assert_eq!(
+                state,
+                (
+                    w.at(),
+                    sh(&copy, &["status", "--porcelain"]),
+                    sh(&copy, &["stash", "list"])
+                ),
+                "{case}"
+            );
+            assert_eq!(w.one(), before, "{case}");
+            match case {
+                "edit" => {
+                    sh(&copy, &["checkout", "-q", "--", "f"]);
+                }
+                "untracked" => fs::remove_file(copy.join("notes"))?,
+                "commit" => {
+                    sh(&copy, &["reset", "-q", "--hard", &before.head]);
+                }
+                _ => {
+                    sh(&copy, &["stash", "drop", "-q"]);
+                }
+            }
+        }
+
+        // Named refusals.
+        let err = |r: Result<Value>| format!("{:#}", r.unwrap_err());
+        assert!(err(w.switch("missing", None)).contains("not found"));
+        assert!(err(w.switch("trunk", None)).contains("already on branch"));
+        assert!(w.switch("-x", None).is_err());
+        w.run(Op::Local {
+            name: "mine".into(),
+            path: w.work.clone(),
+        })?;
+        assert!(
+            err(w.run(Op::Switch {
+                name: "mine".into(),
+                branch: "next".into(),
+                approve: None
+            }))
+            .contains("only read")
+        );
+        assert_eq!(sh(&w.work, &["symbolic-ref", "--short", "HEAD"]), "trunk");
+        // The engine refuses a switch that would drop the pin.
+        let mut forged = before.clone();
+        forged.branch = Some("next".into());
+        forged.pinned = Some(newer);
+        assert!(record(&w.db, &forged, Kind::Switch, Some(&before)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn failed_or_interrupted_switch_returns_to_the_recorded_branch() -> Result<()> {
+        let w = added();
+        let first = w.one().head;
+        let third = w.side("next", "three");
+        let before = w.one();
+        let code = w.switch("next", None)?["preview"]["approval"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let op = || Op::Switch {
+            name: "g".into(),
+            branch: "next".into(),
+            approve: Some(code.clone()),
+        };
+        // The engine refuses the entry and says so: the copy goes back.
+        let refused = run(&w.home.join("sources"), op(), list(&w.db)?, |a| match a {
+            Action::SourceList => Ok(json!(list(&w.db)?)),
+            _ => anyhow::bail!("engine refused"),
+        });
+        assert!(refused.is_err());
+        assert_eq!(w.at(), ("trunk".into(), first.clone()));
+        assert_eq!(w.one(), before);
+        assert_eq!(
+            w.run(Op::Update { name: "g".into() })?["result"],
+            "unchanged"
+        );
+
+        // The engine is gone before it answers: the copy stays on the new branch,
+        // the entry on the old one. The next update or switch puts it back.
+        for heal in ["update", "switch"] {
+            let lost = run(&w.home.join("sources"), op(), list(&w.db)?, |_| {
+                anyhow::bail!("engine gone")
+            });
+            assert!(lost.is_err());
+            assert_eq!(w.at(), ("next".into(), third.clone()));
+            assert_eq!(w.one(), before);
+            if heal == "update" {
+                assert_eq!(
+                    w.run(Op::Update { name: "g".into() })?["result"],
+                    "unchanged"
+                );
+                assert_eq!(w.at(), ("trunk".into(), first.clone()));
+            } else {
+                // Own work on the leftover branch is never rolled back.
+                let copy = before.path.clone();
+                fs::write(copy.join("f"), "mine")?;
+                assert!(w.run(Op::Update { name: "g".into() }).is_err());
+                assert_eq!(fs::read_to_string(copy.join("f"))?, "mine");
+                sh(&copy, &["checkout", "-q", "--", "f"]);
+                w.run(op())?;
+                assert_eq!(w.at(), ("next".into(), third.clone()));
+                assert_eq!(w.one().branch.as_deref(), Some("next"));
+            }
+        }
         Ok(())
     }
 }
