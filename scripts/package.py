@@ -8,7 +8,8 @@ import stat
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
-ASSETS = ["README.md", "LICENSE", "AUTHORS", "ATTRIBUTION.md", "TRADEMARKS.md", "SECURITY.md",
+ASSETS = ["README.md", "docs/screenshots/conversation.png", "docs/screenshots/review-hidden.png",
+          "docs/screenshots/review-revealed.png", "LICENSE", "AUTHORS", "ATTRIBUTION.md", "TRADEMARKS.md", "SECURITY.md",
           "examples/config.toml", "examples/verification.toml", "docs/verification.md",
           "skills/gladsheim-review/SKILL.md", "skills/gladsheim-ops/SKILL.md",
           "skills/gladsheim-ops/agents/openai.yaml", "Cargo.lock",

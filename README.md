@@ -12,11 +12,46 @@ with fresh clients. Gladsheim holds the answers until you reveal them.
 You can then discuss the disagreement, ask for a check and record what
 you decided, why and what remains open.
 
+![Terminal room with one question, two differing answers from Claude and Codex and a follow-up being typed](docs/screenshots/conversation.png)
+
 [Try it offline](#try-it-offline) · [Get a pilot build running](#start-from-a-pilot-zip) ·
 [Use Mattermost](integrations/mattermost/README.md#configure-on-a-linux-host-with-user-systemd) ·
 [Follow the data](docs/data.md#what-leaves-the-machine) · [Understand the limits](docs/scope.md)
 
 ## Choose where to work
+
+```mermaid
+flowchart LR
+    subgraph where["Where you ask"]
+        terminal["Terminal"]
+        chat["Mattermost thread"]
+    end
+    room(["Room<br/>shared history"])
+    subgraph how["How you ask"]
+        one["Ask one"]
+        together["Discuss together"]
+        review["Independent review<br/>answers hidden until you reveal them"]
+    end
+    subgraph who["Who answers"]
+        sessions["Running sessions<br/>on seats"]
+        fresh["Fresh clients"]
+    end
+    terminal --> room
+    chat --> room
+    room --> one
+    room --> together
+    room --> review
+    one --> sessions
+    one --> fresh
+    together --> sessions
+    together --> fresh
+    review --> fresh
+```
+
+The room keeps the shared history. Each running session keeps its own
+context and tools. [See what leaves the machine](docs/data.md#what-leaves-the-machine).
+A discussion that starts in the terminal can continue in the Mattermost
+thread of the same room.
 
 One person owns the engine, its local data and the model accounts.
 A room has one to eight seats. Two seats can use the same model.
@@ -51,6 +86,10 @@ Both observations are true. Only one answers the question. In the source build,
 run `python3 scripts/demo.py --tui` after building. Press **r** to
 reveal the answers, **b** to ask the second reviewer to evaluate zero, then
 **f** to record the proposed fix or **d** to defer. The demo changes no code.
+
+| Before reveal | After reveal |
+|---|---|
+| [![Offline demo with both answers hidden until reveal](docs/screenshots/review-hidden.png)](docs/screenshots/review-hidden.png) | [![Offline demo after reveal: one reviewer discusses zero, the other negative balances](docs/screenshots/review-revealed.png)](docs/screenshots/review-revealed.png) |
 
 For a real Git review in Mattermost, replace NAME with an approved project
 and send `!glad source NAME Does the quota reject zero?`. Check the commit
