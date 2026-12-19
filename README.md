@@ -121,7 +121,7 @@ Use the CLI or terminal room locally. The only chat integration is the
 | Talk through code together | **Shift+G** in the project | Use `!glad repos`, approve the project card and ask your question |
 | Get independent opinions on a commit | **n**, then **r** to reveal | `!glad source NAME Question`, approve, then `!glad reveal` in its thread |
 | Follow up with everyone | Type in a conversation; in a review **m** rotates, **w** rolls a D20 | Reply in the thread, or use `!glad d20 Question` there |
-| Set the order for every later shared question | **O** cycles together, round robin and D20; the status column shows it | `!glad order reihum`, `gleichzeitig` or `w20` in the thread |
+| Set the order for every later shared question | **O** cycles together, round robin and D20; the status column shows it | `!glad order round-robin`, `together` or `d20` in the thread (German `reihum`, `gleichzeitig`, `w20` also work) |
 | Check what is shared | **F6** in the draft | `!glad context` in the thread |
 
 See [how to switch clients and where they differ](docs/surface-parity.md).

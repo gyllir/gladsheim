@@ -99,8 +99,8 @@ def signature(p):
 
 
 ORDERS = {"gleichzeitig":"together","zusammen":"together","together":"together",
-          "reihum":"round-robin","rr":"round-robin","round-robin":"round-robin",
-          "w20":"d20","d20":"d20"}
+          "reihum":"round-robin","rr":"round-robin","round-robin":"round-robin","rotate":"round-robin",
+          "w20":"d20","d20":"d20","dice":"d20"}
 
 def standing(view, label=True):
     """The order a group question gets when it names none: the room's switch, else the old default."""
@@ -894,7 +894,7 @@ class Bridge:
             say(f"**Gladsheim** · {self.describe(choice)}\n"
                 f"{hint}Als neue Nachricht: `!glad chat Frage` oder `!glad review Vorschlag`. `!glad solo Frage`, `!glad brainstorm Thema`, `!glad groups`. "
                 "Bei solo erhält nur A deinen Text. !glad repos für freigegebene Projekte, !glad context für Quellen und !glad defaults für Profile.\n"
-                "Im Thread: `!glad reveal`, `!glad next Frage`, `!glad d20 Frage`, `!glad order reihum` (oder gleichzeitig, w20) für die Reihenfolge aller weiteren Fragen, "
+                "Im Thread: `!glad reveal`, `!glad next Frage`, `!glad d20 Frage`, `!glad order reihum` (oder gleichzeitig, w20; englisch together, round-robin, d20) für die Reihenfolge aller weiteren Fragen, "
                 "`!glad a Frage`, `!glad b Frage`, `!glad status`, `!glad pause`, `!glad resume`, `!glad stop`. "
                 "Gespeicherte Gruppen mit `!glad groups`. Absatz prüfen mit `!glad quote Rolle 2.1`. "
                 "Mitlesende nach einer Mitgliederänderung mit !glad readers bestätigen. Alle Threads mit !glad inbox, hier !glad waiting. Mit !glad defer P1 | Grund vertagen. !glad decide Beschluss | Beleg schließt das Thema. !glad why zeigt den Verlauf. !glad guide Vorlage zeigt den nächsten Vorlagenschritt mit Anlass und Folgen. "
@@ -1103,7 +1103,8 @@ class Bridge:
             if op == "order":
                 wanted = ORDERS.get(question.lower())
                 if question and (not wanted or view["phase"] not in ("open", "blind")):
-                    say("Nutze `!glad order gleichzeitig`, `!glad order reihum` oder `!glad order w20` in einem offenen Raum.")
+                    say("Nutze `!glad order gleichzeitig`, `!glad order reihum` oder `!glad order w20` in einem offenen Raum. "
+                        "Englisch geht auch: `together`, `round-robin` (kurz `rr`), `d20`.")
                     return
                 if wanted:
                     try:

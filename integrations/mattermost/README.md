@@ -273,7 +273,7 @@ The pilot's messages are in German.
 | `!glad reveal` | Publish both initial reviews to this thread. |
 | `!glad next Which assumption would change your answer?` | Ask both together in a chat or brainstorm. In a review, rotate who goes first. |
 | `!glad d20 What happens exactly at the boundary?` | Roll for speaking order. The second participant sees the first answer. |
-| `!glad order reihum`, `!glad order gleichzeitig` or `!glad order w20` | Set the order for every later question to the group, here and in the terminal, until you change it. `!glad order` and `!glad status` show it. `!glad d20 Question` stays a one-off. |
+| `!glad order round-robin`, `!glad order together` or `!glad order d20` | Short and German forms also work: `rr`, `rotate`, `dice`, `reihum`, `gleichzeitig`, `w20`. Set the order for every later question to the group, here and in the terminal, until you change it. `!glad order` and `!glad status` show it. `!glad d20 Question` stays a one-off. |
 | `!glad a Check the example` or `!glad b Check the example` | Ask one participant. The reply is shared history. |
 | `!glad correct Consider Windows too.` | Save a correction in this thread. No model call. Replaces the previous draft and cancels any queued automatic follow-up. |
 | `!glad next` or `!glad w20` | Send that draft to both participants once the room is ready. Use the normal order or roll for order. |
