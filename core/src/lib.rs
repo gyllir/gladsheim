@@ -12,6 +12,7 @@ mod discussion;
 mod dispatch;
 pub mod draft;
 mod erase;
+pub mod forseti;
 pub mod project;
 pub use discussion::{Order, request_marker};
 mod adr;
@@ -737,6 +738,7 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
         item["basis"]=json!(r.get::<_,i64>(5)?);
         item["new_criterion"]=json!(r.get::<_,bool>(6)?);
         item["shared"]=json!(r.get::<_,bool>(10)?);
+        if let Some(kind)=forseti::kind(&r.get::<_,String>(3)?) {item["forseti"]=json!(kind);}
         if r.get::<_,bool>(8)? {item["room_reply"]=json!(r.get::<_,bool>(9)?);}
         if public {
             item["answer"]=json!(r.get::<_,Option<String>>(4)?);
@@ -2033,6 +2035,9 @@ fn apply_room(
                     enabled(&tx, id)?;
                     ensure!(phase == "open" && pending == 0, "finish the current round");
                     discussion::check_latest(&tx, id, after.as_deref())?;
+                    if forseti::turn(question) {
+                        forseti::open_seat(&tx, id, seat)?;
+                    }
                     ensure!(
                         !(*shared_context && *criterion),
                         "independent criteria cannot inherit answers"

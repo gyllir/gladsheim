@@ -1,54 +1,32 @@
-//! Optional advice while the owner is composing. Only the names of built-in
-//! roles may be proposed. No profile, source or decision comes from an answer.
+//! Optional advice while the owner is composing. The shared contract reads the
+//! reply; this file only asks, shows and puts an accepted plan into the draft.
 use super::*;
 use gladsheim_core::{
-    guide::{advice_request, proposed_roles as proposal},
+    Order,
+    forseti::{self, Opening},
     send::Submission,
 };
 use std::time::Duration;
 
-pub(super) fn ask(
-    editor: &mut setup::Editor<'_>,
-    question: &str,
-    profile: &str,
-    count: usize,
-) -> Result<()> {
-    let Some(input) = edit_fields(
-        "Forseti   ·   Which outcome are you aiming for?",
-        "Shares your draft question and goal only. No project, notes or room history.",
-        &[
-            ("Goal for the discussion", String::new()),
-            ("Profile for Forseti", profile.into()),
-        ],
-        Submit::Message("Enter ask once   Tab change model", None),
-    )?
-    else {
-        return Ok(());
-    };
-    let builtins = crate::presets::Config::parse("")?;
+/// One personal turn in a thread of its own. None when the owner leaves early.
+fn turn(home: &Path, message: Action, profile: &str) -> Result<Option<Value>> {
     let submission = Submission {
-        message: advice_request(
-            question,
-            &input[0],
-            count,
-            &builtins.roles,
-            compose::work_root()?,
-        )?,
-        profiles: vec![input[1].clone()],
+        message,
+        profiles: vec![profile.into()],
         resume: None,
         mattermost: None,
         token: uuid::Uuid::new_v4().to_string(),
     };
-    let mut view = call(editor.home, Action::Send(Box::new(submission)))?;
+    let mut view = call(home, Action::Send(Box::new(submission)))?;
     let id = view["id"]
         .as_str()
         .context("missing advice thread")?
         .to_owned();
-    setup::activity(&input[1])?;
-    let answer = loop {
+    setup::activity(profile)?;
+    loop {
         let job = &view["jobs"][0];
-        if let Some(text) = job["answer"].as_str() {
-            break text;
+        if job["answer"].is_string() {
+            return Ok(Some(view));
         }
         ensure!(
             view["paused"] != true
@@ -61,54 +39,85 @@ pub(super) fn ask(
         if event::poll(Duration::from_millis(300))? {
             match event::read()? {
                 Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::Esc => {
-                    return Ok(());
+                    return Ok(None);
                 }
-                Event::Resize(..) => setup::activity(&input[1])?,
+                Event::Resize(..) => setup::activity(profile)?,
                 _ => (),
             }
         }
-        view = call(editor.home, Action::Show { id: id.clone() })?;
-    };
-    let Some(roles) = proposal(answer, &builtins.roles, count) else {
-        return setup::read(
-            "Forseti",
-            "No exact role match. Use F4 to choose roles yourself.",
-            answer,
-        );
-    };
-    let mut next = editor.plan.clone();
-    for (slot, role) in next.roles_mut().into_iter().zip(&roles) {
-        *slot = Some(role.clone());
+        view = call(home, Action::Show { id: id.clone() })?;
     }
-    let mut text = format!("Current   {}\n\n", setup::summary(&editor.plan, count));
-    for (seat, r) in gladsheim_core::participants::SEATS.into_iter().zip(&roles) {
-        text += &format!("{}   {}   {}\n", seat.to_uppercase(), r.name, r.brief);
-    }
-    text += &format!("\nAdvice from {}\n{answer}", input[1]);
-    if setup::suggest(
-        "Only roles change. F4 edits individual roles in your draft.".into(),
-        text,
-    )? {
-        editor.plan = next;
-    }
-    Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn accept_only_a_single_exact_assignment() -> Result<()> {
-        let roles = crate::presets::Config::parse("")?.roles;
-        assert!(proposal("ROLES: Architect | Skeptic", &roles, 2).is_some());
-        for v in [
-            "ROLES: Architect",
-            "ROLES: Architect | LocalRole",
-            "ROLES: Architect | Skeptic\nROLES: Architect | Operations",
-            "PROPOSAL: ship",
-        ] {
-            assert!(proposal(v, &roles, 2).is_none());
+/// The first message and order of an accepted plan. Roles go into the editor's plan.
+pub(super) fn ask(
+    editor: &mut setup::Editor<'_>,
+    question: &str,
+    profile: &str,
+    count: usize,
+) -> Result<Option<(String, &'static str)>> {
+    let Some(input) = edit_fields(
+        "Forseti   ·   Which outcome are you aiming for?",
+        "Shares your draft question and goal only. No project, notes or room history.",
+        &[
+            ("Goal for the discussion   ·   optional", String::new()),
+            ("Profile for Forseti", profile.into()),
+        ],
+        Submit::Message("Enter ask once   Tab change model", None),
+    )?
+    else {
+        return Ok(None);
+    };
+    let roles = crate::presets::Config::parse("")?.roles;
+    let thought = forseti::thought(question, &input[0]);
+    let mut clarified: Option<(String, String)> = None;
+    // At most two turns: the contract accepts one clarifying question per thought.
+    loop {
+        let answered = clarified.as_ref().map(|(q, a)| (q.as_str(), a.as_str()));
+        let root = compose::work_root()?;
+        let request = forseti::opening_request(&thought, answered, count, &roles, root)?;
+        let Some(view) = turn(editor.home, request, &input[1])? else {
+            return Ok(None);
+        };
+        let opening = forseti::opening(&view, &roles);
+        let mut text = String::new();
+        for (label, line) in opening.outline() {
+            text += &format!("{label}   {line}\n");
         }
-        Ok(())
+        let answer = field(&view["jobs"][0]["answer"]);
+        match opening {
+            Opening::Clarify { question } => {
+                let Some(reply) = edit_fields(
+                    "Forseti   ·   one question first",
+                    &question,
+                    &[("Your answer", String::new())],
+                    Submit::Message("Enter answer and ask once more   Esc keep draft", None),
+                )?
+                else {
+                    return Ok(None);
+                };
+                clarified = Some((question, reply[0].clone()));
+            }
+            Opening::Plan(plan) => {
+                let before = setup::summary(&editor.plan, count);
+                let advice = format!("Advice from {}\n{answer}", input[1]);
+                text = format!("Current   {before}\n\n{text}\n{advice}");
+                let label = "Roles, order and guiding question go to your draft. Edit there.";
+                if !setup::suggest(label.into(), text)? {
+                    return Ok(None);
+                }
+                plan.apply(&mut editor.plan, &roles)?;
+                let order = match plan.order {
+                    Order::Together => "together",
+                    Order::RoundRobin => "rotate",
+                    Order::D20 => "d20",
+                };
+                return Ok(Some((plan.message(&thought), order)));
+            }
+            Opening::Unusable { .. } => {
+                setup::read("Forseti", text.trim_end(), answer)?;
+                return Ok(None);
+            }
+        }
     }
 }

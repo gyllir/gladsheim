@@ -49,9 +49,16 @@ struct Args {
     /// Native profile, once per recipient, in seat order.
     #[arg(long, requires = "send_id")]
     profile: Vec<String>,
-    /// Ask one profile for suggested roles for a pair. Starts a separate one-turn chat.
+    /// Ask one profile for a clarifying question or a plan (order, roles, guiding
+    /// question) for this draft. The goal may be empty. Starts a separate one-turn chat.
     #[arg(long, requires="send_id", conflicts_with_all=["group_version","forseti"])]
     advice_goal: Option<String>,
+    /// Participants the plan is for (1 to 8, default 2).
+    #[arg(long, requires = "advice_goal")]
+    advice_seats: Option<usize>,
+    /// Forseti's clarifying question and your answer. The next reply is the plan.
+    #[arg(long, requires = "advice_goal", num_args = 2, allow_hyphen_values = true, value_names = ["QUESTION", "ANSWER"])]
+    clarified: Vec<String>,
     /// Ask one participant to summarize the shared thread and propose a next step.
     #[arg(long, requires = "send_id", conflicts_with = "group_version")]
     forseti: bool,
@@ -134,6 +141,14 @@ enum Cmd {
     },
     /// Does this sentence ask for implementation plus review? Local, no engine or model.
     Intent { text: String },
+    /// Read Forseti's recorded reply: a plan, a clarifying question or a summary.
+    /// Nothing is sent, changed or decided.
+    Forseti {
+        id: String,
+        /// A moderation turn other than the latest one.
+        #[arg(long)]
+        job: Option<String>,
+    },
     /// Manage Git sources: add from a remote, update, pin, unpin, remove. No model starts.
     Source {
         #[command(subcommand)]
@@ -1187,6 +1202,14 @@ fn run() -> Result<()> {
                    "visibility": gladsheim_core::work::visibility_question(&text)}),
             args.json,
         ),
+        Cmd::Forseti { id, job } => print_value(
+            gladsheim_core::forseti::read(
+                &call(&home, Action::Show { id })?,
+                &presets::Config::parse("")?.roles,
+                job.as_deref(),
+            )?,
+            args.json,
+        ),
         Cmd::Source { op } => {
             let entries = serde_json::from_value(call(&home, Action::SourceList)?)?;
             print_value(
@@ -1778,33 +1801,37 @@ fn run() -> Result<()> {
                     bail!("role advice requires a new chat");
                 };
                 ensure!(members.is_empty(), "role advice runs alone");
-                cmd = gladsheim_core::guide::advice_request(
-                    question,
-                    &goal,
-                    2,
+                let clarified = match &args.clarified[..] {
+                    [question, answer] => Some((question.as_str(), answer.as_str())),
+                    _ => None,
+                };
+                cmd = gladsheim_core::forseti::opening_request(
+                    &gladsheim_core::forseti::thought(question, &goal),
+                    clarified,
+                    args.advice_seats.unwrap_or(2),
                     &presets::Config::parse("")?.roles,
                     None,
                 )?;
             }
             if args.forseti {
                 let Action::Challenge {
+                    id,
+                    seat,
                     question,
                     shared_context: true,
                     criterion: false,
-                    after: Some(_),
-                    ..
-                } = &mut cmd
+                    after: Some(after),
+                } = &cmd
                 else {
                     bail!("moderation requires a shared challenge bound to the latest reply");
                 };
-                let mut brief = gladsheim_core::guide::moderator_brief(None);
-                if !question.trim().is_empty() {
-                    brief.push_str(&format!(
-                        " Owner focus (quoted): {}",
-                        serde_json::to_string(question)?
-                    ));
-                }
-                *question = brief;
+                let view = call(&home, Action::Show { id: id.clone() })?;
+                let request = gladsheim_core::forseti::moderation(&view, seat, Some(question))?;
+                ensure!(
+                    matches!(&request, Action::Challenge { after: latest, .. } if latest.as_ref() == Some(after)),
+                    "Conversation changed. Check the latest replies before sending."
+                );
+                cmd = request;
             }
             if let Some(version) = args.group_version {
                 let groups = call(&home, Action::Lineups)?;

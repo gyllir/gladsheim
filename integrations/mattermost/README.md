@@ -438,18 +438,33 @@ original threads. These commands do not call a model.
 
 ### Ask Forseti
 
-* For help choosing two perspectives, start a separate message such as
+* For a plan before you start, send a separate message such as
+  `!glad advice B Compare two queues`, or with a goal
   `!glad advice B minimize data loss | Compare two queues`. Choose A or B
-  from `!glad defaults`. Only the chosen profile receives the question and
+  from `!glad defaults`. Only the chosen profile receives the thought and
   goal with the built-in role names. The model gets a fresh workspace without
-  project files or history. The reply suggests roles in text. Choose your
-  own group, or ignore the suggestions. Regular channel messages continue
+  project files or history. The reply proposes an order, a role per default
+  participant and a guiding question. Regular channel messages continue
   the previous topic.
+
+  ```text
+  !glad advice B Compare two queues
+  !glad clarify For the homelab        (only if Forseti asked one question first)
+  !glad adopt                          (or: !glad adopt Architect | Skeptic)
+  ```
+
+  `!glad clarify` takes only your answer and returns the plan. `!glad adopt`
+  starts the conversation with the plan's order and roles. Its first message
+  is your thought followed by the guiding question. With your own roles it
+  starts with your thought alone. A reply that is no usable plan says so and
+  names both ways on.
 * To get a summary, reply in the open thread with `!glad forseti B` or
   `!glad forseti B focus on failover`. Choose any occupied seat. That participant
   gets the shared context and spends one of the thread's remaining turns.
-  The reply can suggest a decision or a follow-up. Neither takes effect
-  automatically.
+  It starts fresh, without its earlier session or notebook. The reply names
+  agreement, disagreement and missing evidence, then one next question or a
+  decision draft. Neither takes effect automatically. Send the question
+  yourself with `!glad next`, or decide with `!glad decide`.
 
 ### Choose participants
 

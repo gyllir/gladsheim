@@ -174,8 +174,8 @@ pub(super) fn write(
     let (title, hint, label) = match key {
         '!' => (
             "Forseti",
-            "One public moderation turn. You decide what to do next.",
-            "Moderator brief",
+            "Fixed brief: state, agreement, disagreement, gaps, then one question or decision draft. Fresh session, published replies only.",
+            "Focus   ·   optional",
         ),
         '@' => (
             "Mention in room",
@@ -370,15 +370,18 @@ pub(super) fn write(
             "Guide complete. No new question to send."
         );
     }
+    // The brief is the contract's and stays out of the form: the owner edits a focus only.
+    // Asking here refuses a seat that cannot moderate before anything is typed.
+    if let ('!', Some(seat)) = (key, recipient) {
+        gladsheim_core::forseti::moderation(view, seat, None)?;
+    }
     let initial = drafts
         .text
         .get(&draft_key)
         .filter(|d| key != 'h' || d.setup == plan)
         .map(|d| d.values[0].clone())
         .unwrap_or_else(|| {
-            if key == '!' {
-                gladsheim_core::guide::moderator_brief(Some(view))
-            } else if key == '@' {
+            if key == '@' {
                 "@".into()
             } else if let Some(p) = point {
                 p["draft"]
@@ -474,7 +477,9 @@ pub(super) fn write(
         })
         .collect();
     let bridge = (!opening).then(|| view["mattermost"].as_str()).flatten();
-    let label = if bridge.is_some() {
+    let label = if bridge.is_some() && key == '!' {
+        "Focus   ·   optional   ·   brief and reply go to the original Mattermost thread"
+    } else if bridge.is_some() {
         "Shared · question and replies go to the original Mattermost thread"
     } else {
         label
@@ -834,7 +839,9 @@ pub(super) fn write(
                 },
             }
         } else if let Some(seat) = recipient {
-            if let Some((source, paragraph)) = quote {
+            if key == '!' {
+                gladsheim_core::forseti::moderation(view, seat, Some(&question))?
+            } else if let Some((source, paragraph)) = quote {
                 Action::Check {
                     id,
                     source: field(&source["job"]).into(),

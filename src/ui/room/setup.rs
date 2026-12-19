@@ -291,13 +291,13 @@ pub(super) fn mark_read(label: &str, text: &str) -> Result<bool> {
 
 pub(super) fn suggest(label: String, text: String) -> Result<bool> {
     scroll(
-        "Forseti   ·   proposed roles",
+        "Forseti   ·   proposed plan: order, roles, guiding question",
         &Source { label, text },
         View::Suggestion,
     )
 }
 pub(super) fn activity(profile: &str) -> Result<()> {
-    let (mut screen, x, w, _) = panel("Forseti   ·   choosing roles")?;
+    let (mut screen, x, w, _) = panel("Forseti   ·   planning the opening")?;
     screen.put(x, 2, w, profile, BLUE);
     screen.put(x, 4, w, "One personal turn. Your draft stays here.", GOLD);
     screen.put(

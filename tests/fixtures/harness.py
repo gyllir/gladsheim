@@ -62,7 +62,24 @@ def review(provider, prompt):
         assert "NEVER_ATTACH" not in prompt
         assert not Path("example").exists()
         return "We need operational and technical challenge.\nROLES: Operations | Skeptic"
+    if "Forseti opening for" in prompt:
+        import re
+        assert "Compare two queues" in prompt
+        assert "NEVER_ATTACH" not in prompt
+        assert not Path("example").exists()
+        if "clarify-case" in prompt and '"clarified"' not in prompt:
+            return "CLARIFY: Homelab or work?"
+        count=int(re.search(r'"count":(\d+)',prompt)[1])
+        seats=["ROLE: Operations | Tests recovery."]+["ROLE: Skeptic | Doubts the claim."]*(count-1)
+        order="round-robin | Each builds on the other." if "rotate-case" in prompt else "together | Independent first voices."
+        return "\n".join(["Two risks stand out.","PROCEDURE: "+order,
+                          *seats,"QUESTION: Which queue survives a restart?"])
+    if "summary-case" in prompt and "Act as Forseti for this turn" in prompt:
+        assert "--resume" not in sys.argv
+        return ("STATE: Two queues remain.\nAGREEMENT: A, B | Loss on restart decides.\n"
+                "GAP: Nobody ran a restart test.\nQUESTION: Which restart test settles it?")
     if "Act as Forseti for this turn" in prompt:
+        assert "--resume" not in sys.argv
         assert "Compare two queues" in prompt and "missing evidence" in prompt
         return "PROPOSAL: Defer selection pending a failover test."
     if "empty-reply-case" in prompt:
