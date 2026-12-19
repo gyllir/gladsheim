@@ -1,0 +1,701 @@
+# One private Mattermost room on a local engine
+
+This opt-in pilot takes text questions from one private channel. Its owner
+and a dedicated service account work there; anyone else the owner invites
+[reads along](#let-others-read-along). It uses HTTPS polling
+and a local engine on the bridge host. The selected profiles run under the engine
+owner's account. Use only a trusted personal test channel. A Mattermost
+account with access to the owner's session can spend the owner's model turns.
+
+**Mattermost can be your only front end.** [Set up the Linux host once](#configure-on-a-linux-host-with-user-systemd)
+from a shell. The engine and bridge run as user services. No terminal UI
+needs to be running. The host still needs working client logins and access
+to the repositories you choose. To also use the terminal, connect it to
+[that same home](#continue-on-the-desktop). See [what leaves the host](../../docs/data.md#what-leaves-the-machine).
+
+## Use it
+
+Start with `!glad help` in the channel. This lists the profiles without
+launching a model. By default only commands starting with `!glad` can
+start a turn.
+
+For a dedicated private channel you can set `"conversation": true` in
+`room.json` and restart the bridge. **Every new ordinary text message
+from the operator can then spend two turns and share its text with both
+configured providers.** Enabling this leaves older messages alone and keeps
+your existing discussions. Set it back to `false` and restart to return to
+commands only.
+
+- Just type a question. Your first message opens a discussion. Further
+  channel messages continue the latest topic. Both participants receive
+  the shared context. A standard two-seat text chat opens in order.
+  Ordinary chat and brainstorm follow-ups go to everyone together.
+  Use `!glad d20 Question` for an ordered follow-up.
+- Replies appear under the message you sent. Reply inside any previous
+  discussion thread to pick up that topic without changing the channel's
+  current topic. One follow-up can wait for an open round to finish.
+  Pause or stop cancels that follow-up. Edits and deletions invalidate it.
+- Use `!glad chat` with a question to start fresh. Use `!glad review` for
+  independent answers. A plain message never reveals a blind review.
+  A closed or exhausted topic needs an explicit new start.
+
+| Message | Result |
+|---|---|
+| `!glad chat What would make a good rainy Sunday?` | Two participants answer in sequence. |
+| `!glad review Does remaining >= 0 reject a zero balance?` | Two independent answers stay hidden until both are ready and you reveal them. |
+
+### Find a repository and ask both reviewers
+
+1. Ask “Which repositories are available here?” in conversation mode
+   or send `!glad repos`. The bridge lists the channel's approved repositories
+   and tells you whether this conversation already has a checkout.
+   This also works when the current conversation has no turns left.
+2. With one available repository, react with ✅ on the proposal. With several,
+   reply with the number in that thread first (`!glad pick 2` also works).
+   Check the commit, recipients and limits. You can use the displayed
+   `!glad start CODE` instead of the reaction.
+3. In conversation mode, if the card says channel and thread, ask your
+   question in either place within ten minutes. For example, send
+   `!glad d20 What changed overnight?` for a dice roll, or just ask
+   the question for round robin. The first question opens a project
+   discussion. Each reviewer gets a checkout of the displayed commit
+   with history. Both answers appear in order. There is no reveal step.
+   For questions about recent changes, Gladsheim can also supply up to
+   40 dated commit titles. Titles are evidence to check against the code.
+4. Keep writing in the channel to discuss that same revision. The status
+   and answers identify the checkout. Older threads keep their own context.
+   Use `!glad chat QUESTION` for a new text-only conversation.
+
+A selection made inside an existing thread stays there. In command-only
+mode use `!glad next QUESTION` in the selection thread. Remove the reaction
+before sending the question or use `!glad cancel` to withdraw. The bridge
+rechecks the approval, recipients and source before starting. During the
+first day after an expired channel selection (including a previous version's
+thread-only card posted in that channel), a new channel question may receive
+a fresh proposal containing the question. It requires a new approval.
+While that question is pending, `!glad status` and `!glad help` point to the
+proposal. Further channel questions stay unsent. Approve the exact question
+or use `!glad cancel` to return to the previous topic. Older threads still
+use their own context.
+An old reaction cannot authorize a broader audience or replay an old question.
+The bridge does not impose OS-level read restrictions.
+
+Use `!glad help` for the next step in this thread. `!glad help all` lists
+the longer command reference. A project conversation shows the commit in
+`!glad status`. In a conversation-enabled channel a message such as
+“Codex implementiert, Claude prüft” can open an assignment draft for the
+current project decision. Reply to that message to edit the draft. Only ✅
+on the current proposal authorizes work. Use the original review thread
+for a decision that belongs to a different project.
+
+In a shared Git review use the letters in the assignment draft to change
+either role. For example, send `!glad adjust writer H` and then
+`!glad adjust reviewer C`. A letter selects the completed profile for
+that seat, including its model and effort. The bridge offers only profiles
+matching the original thread selection. If a local follow-up has changed
+a profile, check the draft in the terminal. Changes invalidate earlier
+approval cards. The final preview still describes two work roles.
+
+For an independent blind review stay in the proposal thread and use `!glad source NAME QUESTION`.
+The equivalent CLI for an ordered Git discussion is
+`gladsheim project-chat --repo PATH --revision SHA --order d20 -- QUESTION`.
+Upgrade the bridge, CLI and engine together before using project discussions.
+
+`!glad context` adds details about the current participants and supplied
+material. Use `!glad context sample` to select a specific project. A bare
+`!glad link` shows available repositories unless it replies to a GitHub
+link. Simple repository list questions in German or English, including
+`!glad chat welche repos sind hier freigegeben`, are answered locally.
+Use `!glad next` to address the models explicitly in an ongoing chat.
+
+An operator can opt into local code review by adding a projects object to
+room.json. Each name maps to an absolute path on the engine host and a
+full commit ID. Example (replace the sample ID with a real commit) —
+
+    "projects": {"sample": {"path": "/srv/sample", "revision": "0123456789abcdef0123456789abcdef01234567"}}
+
+Use !glad project sample Check the installer as a new message. This
+authorizes both configured reviewers to read their own checkout, including
+local history. The channel cannot supply arbitrary paths or URLs. A source
+change requires an updated pin. With no projects configured only text is
+available. If preparation fails, the private thread can show the hostname,
+workspace path and free space. Correct the problem and reply with !glad retry.
+The bridge checks the original message, commit and recipients again before
+attempting the same request. An ambiguous launch has no such retry.
+
+If the private bridge loses the engine reply while opening an approved
+two-person Git review with desktop access, it checks the existing receipt
+once. Both starts must be confirmed for that exact, still hidden review.
+The bridge rechecks the audience, source, approval and settings before
+connecting the thread. This check cannot start a job. If it cannot confirm
+the review, inspect both jobs in the terminal before taking further action.
+A bridge crash or an interrupted worker requires separate recovery.
+
+### Manage repositories from the channel
+
+The engine keeps one list of repositories for the channel, the terminal and
+the CLI. A change in one place shows up in the others within 30 seconds.
+
+| Message | Result |
+|---|---|
+| `!glad repo add NAME URL [BRANCH]` | Shows URL, branch, commit, target folder and required free space. Nothing is downloaded yet. React with ✅ on that card within ten minutes to clone. Private repositories use the Git login (SSH key or credential helper) of the account running the engine. |
+| `!glad repo update NAME` | Fast-forwards a managed copy. For a registered local checkout it reads the current HEAD without changing files. |
+| `!glad repo pin NAME COMMIT` | New conversations use this commit while the branch moves on. `!glad repos` shows when a newer commit is available. |
+| `!glad repo unpin NAME` | Follow the branch again. |
+| `!glad repo remove NAME` | Shows whether a copy Gladsheim created will be deleted, then ✅ confirms. A checkout you registered yourself is never changed or deleted. |
+| `!glad repos` | Lists every repository with branch, effective commit and pin. |
+
+Managed clones live in the `sources` directory configured in the engine
+home's `config.toml`. Use an absolute path outside the home. The default
+for a standalone Unix installation is `~/.gladsheim-sources`. The user
+units below use `~/.local/share/gladsheim-mattermost/home-sources`.
+Leave these copies clean for fast-forward updates. Work assignments use
+separate clones. Register an existing checkout on the host with
+`gladsheim source local NAME PATH`. Use the same engine home as the bridge.
+Projects declared in `room.json` remain read-only in the picker.
+
+Keep credentials out of URLs. For private repositories the service user
+needs Git access in its service environment, including access to the SSH
+agent if used. Clones and updates run in the background with a 15-minute
+limit. [Updating a source](../../docs/surface-parity.md#updating-code-and-integrating-work)
+keeps the commits of existing discussions intact.
+
+A GitHub link for a new repository, including a pull request, issue or file
+link, can trigger an anonymous HTTPS lookup. Inspect the proposed branch,
+commit and destination. The link alone does not establish which changes
+are under review. Approve with ✅ to download that commit, use
+`!glad cancel` to drop the offer or `!glad link` to check again. For a
+private source, use the offered command to add it through the host's Git
+account.
+
+### Download a public commit on first use
+
+To start without a local clone, add a separate entry under `projects`.
+Use a trusted public repository and an approved full commit. For example,
+replace the example commit and path below and restart the bridge.
+
+    "projects": {"pilot": {"path": "/srv/gladsheim/sources/pilot",
+      "github_snapshot": "example/demo",
+      "revision": "0123456789abcdef0123456789abcdef01234567", "reserve_mib": 128}}
+
+Create only the private parent directory. On Linux and macOS it must be
+owned by the current account with mode 0700. On Windows provision a
+private ACL for the account running Gladsheim. Check any additional ACLs
+yourself. Use a fresh target for each revision. An existing unrelated
+directory or changed checkout blocks the operation.
+
+1. Paste `https://github.com/example/demo Can this install offline?` in
+   conversation mode, or send `!glad source pilot Can this install offline?`.
+   For multiple allowed links, pick a number. The preview checks the
+   destination, free space and recipients. No repository is downloaded yet.
+2. Check the host, commit, question and recipients. Cancel with `!glad cancel`
+   or approve the exact preview. With `!glad repos`, selection alone also
+   waits for a question. The bridge checks consent again after the download.
+   Removing a reaction during transfer can leave a local checkout. It
+   prevents the model start if detected at the second check.
+3. Gladsheim fetches only the pinned commit over anonymous HTTPS. It keeps
+   the clean shallow checkout for reuse. Earlier commits are unavailable.
+   This option does not move branches or apply a later upstream change.
+   For a saved group, download first via **F8** on the host.
+
+The reserve is an operator estimate in MiB. The transfer size is unknown
+and can exceed the estimate. Set a filesystem quota where a hard cap is
+required. After fetching, Gladsheim checks the tree before checkout and
+checks the combined workspace estimate before starting reviewers. On a
+failure check the directory and permissions, then reply `!glad refresh`
+to review the retained question. Inspect interrupted staging directories
+named `gladsheim-fetch-*` before manual cleanup.
+
+### Move a conversation to a specific revision
+
+- In the thread, send `!glad source sample Can this install offline?` for
+  a preview of the configured local commit. Omit the question to reuse the
+  opening question of that room.
+- To allow a public GitHub source, add `"github": "owner/repository"` to
+  the matching project entry. Maintain a dedicated clean copy on the host.
+  Its Git history can reach both reviewers. Keep private refs out of it.
+  In conversation mode paste the repository URL. The bridge looks up public
+  HEAD for that exact approved name over anonymous HTTPS. It verifies
+  that commit in the local copy. It never fetches missing files, moves
+  branches or contacts an arbitrary pasted URL. Sync a stale copy and
+  use `!glad pick 1` to recheck without retyping the question.
+- For a private repository or a development branch, map its GitHub name
+  to a fixed local commit using `github_pinned`. Choose either `github`
+  or `github_pinned` and use each repository name only once. The pinned
+  form never looks up GitHub HEAD. The operator supplies a local copy
+  with approved history and updates the revision when needed. For example,
+
+      "projects": {"pilot": {"path": "/srv/pilot", "revision": "0123456789abcdef0123456789abcdef01234567", "github_pinned": "example/private"}}
+
+- Send `!glad link https://github.com/example/private Check the installer`
+  or post the link and question as plain text in conversation mode.
+  If the project is missing, the bridge retains a reference to the original
+  post. A short follow-up such as “Und das heißt?” in the same thread
+  or directly after the rejected channel post gets a local explanation.
+  After the operator adds the mapping and restarts the bridge, reply
+  `!glad refresh` in the original thread. To retrieve an older rejected
+  link without a saved proposal, reply `!glad link` to an unchanged
+  top-level link post. The bridge only prepares a preview. Neither a
+  configuration change nor a restart approves it. Use `!glad cancel` to
+  discard the proposal. Changing access does not refill an old discussion.
+- For two links in one message, choose `!glad pick 1` or `!glad pick 2`.
+  The preview shows the selected commit, recipients, question and limits.
+  Within ten minutes react with ✅ (white_check_mark) on the exact
+  preview, or send the `!glad start CODE` shown there in the same thread.
+  The service checks the owner's identity, source message, recipients,
+  revision and preview again. Bare `!glad start` cannot authorize a review.
+  A later default branch change cannot replace the pinned commit.
+- If the proposal changed or expired, use `!glad refresh`. The bridge
+  rebuilds the preview from your original message, including an edited
+  question. Inspect the changes before approving. The old check mark
+  cannot approve this replacement. `!glad cancel` drops the proposal.
+  The private service polls reactions while previews are open.
+- Reviewers start fresh with the requested question. No earlier discussion
+  is copied. Use `!glad reveal` to compare both reviews. After delivery
+  `!glad back` returns to the parent conversation in that thread.
+
+Watch the reactions on your question. 👀 means A is working and 🧠 means B
+is working. A single status reply shows both profiles and who is waiting.
+In a discussion you can read the first answer while the second participant
+works. In a blind review both can work at once and neither answer appears
+before reveal. Status follows the engine on a roughly three-second poll.
+Short jobs may finish between polls. The service needs permission to edit
+its own posts and manage its own reactions. If a status update fails,
+answers can still arrive. Use `!glad status` for a fresh snapshot.
+
+Send the following as **thread replies**. With conversation enabled, you
+can also send them in the channel for the current topic. Attachments,
+webhooks and edited messages do not start turns. The command prefix is literal.
+The pilot's messages are in German.
+
+| Thread reply | Result |
+|---|---|
+| `!glad reveal` | Publish both initial reviews to this thread. |
+| `!glad next Which assumption would change your answer?` | Ask both together in a chat or brainstorm. In a review, rotate who goes first. |
+| `!glad d20 What happens exactly at the boundary?` | Roll for speaking order. The second participant sees the first answer. |
+| `!glad a Check the example` or `!glad b Check the example` | Ask one participant. The reply is shared history. |
+| `!glad correct Consider Windows too.` | Save a correction in this thread. No model call. Replaces the previous draft and cancels any queued automatic follow-up. |
+| `!glad next` or `!glad w20` | Send that draft to both participants once the room is ready. Use the normal order or roll for order. |
+| `!glad discard` | Drop the correction without removing the original chat message. |
+| `!glad interrupt` | End outstanding replies in an open discussion and pause. Spent turns stay spent. Remote requests can still finish. |
+| `!glad status` | Inspect the phase, active participants, pause state, turns, draft and gaps in posted answers. |
+| `!glad pause` or `!glad resume` | Control new starts. A running request may finish. Resuming alone sends no question. |
+| `!glad stop` | Close this thread. Calls already sent might keep running. |
+
+Use `!glad w20 Question` as a short form of `!glad d20 Question`.
+The progress post shows the rolls and actual speaking order. A draft belongs
+to the current thread and last turn. Changing or deleting its source or
+advancing the room invalidates it. A draft is visible to channel members.
+Use the separate private notes in the terminal for personal material.
+
+If a reply vanishes, status reports its position. Check the original in
+the terminal. The bridge can recover a lost acknowledgement by matching
+one unedited post in the same thread. It never silently reposts a missing
+answer. This check covers answers tracked since this bridge upgrade.
+
+Check `!glad defaults` before starting and `!glad status` in the thread.
+With shared defaults a new room starts with 20 turns and 24 hours unless
+configured otherwise. Legacy profile pairs in `room.json` use 12 turns and
+24 hours. Limits apply to the room. There is no global spending limit.
+
+## Configure on a Linux host with user systemd
+
+These steps cover a **new** installation. For an existing service see
+[rollout](#roll-out-a-new-build-on-the-host). Use a normal account with
+user systemd, LoadCredential support, Git, Python 3.11+ and your chosen
+native clients on the service PATH. Sign in as the engine owner. Check
+that the services can run while you are away from the terminal.
+
+### Install the host files
+
+Run these commands in one shell from the root of an extracted Linux
+pilot ZIP. For a source build, set `binary=./target/debug/gladsheim`
+instead after [building](../../README.md#try-it-offline).
+
+```sh
+umask 077
+binary=./gladsheim
+lib="$HOME/.local/lib/gladsheim-mattermost"
+cfg="$HOME/.config/gladsheim-mattermost"
+state="$HOME/.local/share/gladsheim-mattermost"
+units="$HOME/.config/systemd/user"
+export GLADSHEIM_HOME="$state/home" GLADSHEIM_WORK="$state/work"
+mkdir -p "$lib" "$cfg" "$GLADSHEIM_HOME" "$GLADSHEIM_WORK" "$units"
+install -m 700 "$binary" "$lib/gladsheim"
+cd integrations/mattermost
+install -m 600 bridge.py addressing.py assignment.py projects.py sources.py transport.py "$lib/"
+install -m 600 gladsheim-engine.service gladsheim-mattermost.service "$units/"
+python3 "$lib/bridge.py" --help
+"$lib/gladsheim" setup
+"$lib/gladsheim" defaults --global
+```
+
+Choose two profiles in `setup`. You can repeat a number to use the same
+model twice. Check that the output of `defaults` names both seats.
+If setup finds no usable profiles, check sign-in on this host and repeat
+setup. For an existing config use `configure`. The prompt to open
+`room` after setup is optional. The units start the native engine for you.
+
+### Connect one private channel
+
+Create a private channel with only the owner and a separate service
+identity. Give that identity a limited-lifetime access token and store
+only the token in `$cfg/access` with mode 0600. Keep it out of Git, logs
+and command arguments. Save the following as `$cfg/room.json`. Replace
+the origin and IDs with your own immutable Mattermost IDs.
+
+```json
+{
+  "url": "https://mattermost.example.org",
+  "team": "TEAM_ID",
+  "channel": "PRIVATE_CHANNEL_ID",
+  "owner": "USER_ID",
+  "conversation": false,
+  "bot": "SERVICE_ACCOUNT_ID",
+  "shared_defaults": true
+}
+```
+
+Run the read check first. It verifies the channel and service identity
+and reports additional readers. Resolve any unexpected audience before
+enabling the bridge.
+
+```sh
+python3 "$lib/transport.py" "$cfg/room.json" "$cfg/access"
+```
+
+### Start and check the services
+
+Enabling the bridge allows the owner to spend turns on these accounts.
+The first poll starts at setup time. Leave `conversation` off to require
+explicit commands.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now gladsheim-mattermost.service
+systemctl --user is-active gladsheim-engine.service gladsheim-mattermost.service
+```
+
+Look for two `active` lines. In the channel, send `!glad help` and
+`!glad defaults`. Check the replies and profiles before spending turns.
+Then try a text-only review entirely in Mattermost.
+
+1. Post `!glad review Does remaining >= 0 reject zero?` in the channel.
+2. In its thread, wait for both replies to be ready and send `!glad reveal`.
+3. Send `!glad b Evaluate the expression at zero.` in that thread.
+4. After the answer, send `!glad decide Require a positive balance | 0 >= 0 is true`.
+   Inspect the result with `!glad why`.
+
+The review uses two model turns and the follow-up uses one. The decision
+records your conclusion. For missing replies, inspect
+[status and delivery](#recovery-and-limits) before retrying.
+
+### Roll out a new build on the host
+
+From the root of a source checkout on the host that runs both units,
+run the rollout script. It is only available in the source tree.
+
+    scripts/rollout.sh
+
+It builds the checkout, stops the bridge, waits up to 15 minutes until the
+engine is idle, keeps the previous programs and both databases under
+`~/.local/state/gladsheim-rollouts/`, installs and restarts. A failed
+start restores the previous state. With `--detach` it runs as its own user
+unit, so a turn inside the engine can ask for the rollout and end before
+the engine restarts. Clients that wait with `turn --follow` keep waiting.
+
+## Record the outcome in a private thread
+
+Send `!glad inbox` in the private channel to see pending decisions. Follow
+a thread link, read the evidence with `!glad why` and use `!glad waiting`
+to see the current references. Each page inspects up to eight bound
+threads, newest first. `!glad inbox 2` checks the next page. If a thread
+cannot be verified, the page reports an incomplete result. A point that
+was deferred stays on the list. Refresh the list after deciding.
+
+The overview shows only thread links, times, point references and status.
+It never requests a global list from the engine. Resolve points in their
+original threads. These commands do not call a model.
+
+- `!glad waiting` shows the current open and deferred points. Review changed
+  criteria or evidence with `!glad why` before deciding. A reassessed point
+  uses its current version, for example `!glad confirm P2v2 | Tested on Windows`.
+  P2 by itself always means the first assessment. If the evidence changes
+  after the list appears, the bridge shows the current list and records
+  no verdict. Changes to requirements and new checks start on the host.
+- `!glad defer P1 | Missing upgrade test | Does Windows require elevation?`
+  keeps P1 open. Use `confirm` or `reject` in place of `defer` to settle it.
+- `!glad decide Document setup | INSTALL.md line 2 | Windows upgrades still open`
+  closes the conversation. The last field is optional. Include the evidence
+  in the second field. The checked revision comes from the room.
+- `!glad why` posts the decision, evidence, quoted findings and their history
+  in the private thread. This includes human findings recorded in the terminal.
+  A later assessment leaves earlier reasons and objections in the history.
+  Use **1** for the same view in the terminal or **y** for a local ADR draft.
+
+## Start with one person or a group
+
+### Ask Forseti
+
+* For help choosing two perspectives, start a separate message such as
+  `!glad advice B minimize data loss | Compare two queues`. Choose A or B
+  from `!glad defaults`. Only the chosen profile receives the question and
+  goal with the built-in role names. The model gets a fresh workspace without
+  project files or history. The reply suggests roles in text. Choose your
+  own group, or ignore the suggestions. Regular channel messages continue
+  the previous topic.
+* To get a summary, reply in the open thread with `!glad forseti B` or
+  `!glad forseti B focus on failover`. Choose any occupied seat. That participant
+  gets the shared context and spends one of the thread's remaining turns.
+  The reply can suggest a decision or a follow-up. Neither takes effect
+  automatically.
+
+### Choose participants
+
+Start a new channel topic with `!glad solo Question` for profile A alone,
+`!glad brainstorm Idea` for the default brainstorming pair, or
+`!glad chat Question` for an ordinary conversation. Use a saved group to
+pick other profiles. Replies in a shared thread stay visible to everyone.
+Address a single participant with `@C Question` or `!glad c Question`.
+Use `!glad context` to see which letters, profiles and roles apply.
+A normal reply asks everyone in conversation mode. Use `!glad d20 Question`
+to roll for speaking order. A full round needs one turn per participant.
+The progress post lists each participant. Only A and B have reactions on
+the original question.
+
+## Ask one role about a paragraph
+
+Save a group with `z` after everyone has answered in the terminal. In Mattermost,
+`!glad groups` lists groups of one to eight with complete profiles. Start a new thread
+with `!glad group Installation | Can I update without administrator rights?`.
+This reuses the saved roles, model profiles and speaking order. It starts
+with fresh history and no previous source attachments.
+
+For independent reviews, send `!glad group-review sample Installation | Does the installer need root?`
+as a new message. Pick a pinned project from `!glad repos` and a saved
+group from `!glad groups`. Each member gets a fresh copy including local Git
+history. The saved group supplies roles and profiles. The selected project
+supplies the commit and, with shared defaults, the time and turn limits.
+A limit below the group size prevents the entire start. Use `!glad reveal`
+to publish the answers together. A preparation retry checks the saved
+group version, checkout, commit and recipients again.
+
+In that thread use `!glad quote Betrieb 2.1` to preview the first paragraph
+of answer 2. `!glad quote Betrieb` picks the first paragraph of the latest
+answer. A seat letter works if two roles have the same name. The preview
+shows the exact text, speaker and audience. No turn is spent on previews.
+Use `!glad ask What is your evidence?`, or simply write the question as a
+reply in conversation mode. Only Betrieb answers. Everyone in the group and
+the private channel can see the exchange. Use `!glad cancel` to discard the
+selection. A new turn or ten minutes invalidate the selection.
+
+A quote check supplies the excerpt alone with the question and role brief.
+In a code review, use `!glad original Betrieb` to preview a check against
+the pinned checkout. Use `!glad argument Betrieb` to switch back. These
+checks use fresh sessions without unrelated attachments or room history.
+Immediately after a published check you can switch modes or roles and
+use `!glad ask` to repeat the same question. The first assessment remains
+visible. To include room history, use a regular directed reply such as
+`!glad @Betrieb What about upgrades?` or ask both with `!glad next` and
+your question. Avoid channel-wide mentions that may notify people.
+
+## Choose the same checkout in the terminal
+
+The running bridge writes the approved project names, paths, fixed revisions
+and destination metadata to `mattermost.json` in its private engine home on
+startup. Restart the bridge after changing project pins. No login token is
+copied. In the same home, **G** (chat) and **n** (review) open the chooser
+outside a checkout. From the message field press **F8** to change projects.
+Local history is separate and never changes the bridge's allowlist.
+Choose **Manage repositories** in that chooser to add, update, pin, unpin
+or remove the same repositories as `!glad repo` in the channel.
+
+## Continue a terminal discussion on mobile
+
+Use the engine home of the running bridge with desktop and conversation
+enabled. Open **g**, **G** or **n**. For **n**, reveal both independent
+answers first. After the round ends, press **Shift+M**.
+Check the destination, exact text, profiles and remaining turns. **Esc** backs
+out. **Enter** publishes to the configured private channel. Wait for the
+linked status. Reply in the new thread or continue the current topic in the
+channel. Sharing starts no models. Your next question uses the original
+room, history, budget and deadline. To continue from another computer run
+the terminal client on this host over SSH. Other homes stay separate.
+
+Linking disables notebook permissions that you granted locally. Previewing
+or cancelling before publication leaves them intact. Review access in the
+terminal with **6**. If necessary, grant access again before starting a
+fresh turn. Previously proposed notebook edits cannot be approved after
+linking. Review the messages for quotes from private sources before sharing.
+
+Only open, revealed groups with remaining time and turns are eligible.
+Every seat needs a completed reply, from a model start or from the running
+session that holds the seat. Such a seat shows as `A Name (session)`. A
+message in the thread then gives the session a turn. No fresh client starts for that seat. The
+status card names such a seat `Sitzung`. It reads "wartet auf die Sitzung"
+while the session waits for its turn with `gladsheim turn`, and "nicht
+verbunden, antwortet nach dem Wiederverbinden" while nobody does. The turn
+stays open for the session. No fresh client takes over.
+
+This indicator measures recent polling. While a session writes a reply to
+a one-shot `turn`, it can appear disconnected. A seat can only reply to an
+assigned turn. To check on progress, see [what the session flags mean](../../README.md#seat-a-running-agent-session)
+before requesting another answer.
+
+Git requires exactly one approved pin for the
+original local Git root and the full commit. If two names match, keep one
+and restart the bridge. A different clone at the same commit cannot take
+its place. For a room created before schema 9, start a new review from
+the approved checkout. In the thread, use `!glad context` to see whether
+the first answers were independent or the second speaker saw the first.
+The export excludes private notes, isolated exchanges and files. Published
+replies may still quote sensitive sources. Previews cover up to 128 KiB.
+The request expires after 60 seconds. A changed preview needs a new approval.
+If delivery is uncertain, check the channel and bridge records. Some posts
+may already be visible. The bridge never automatically creates a second
+thread for that room. Back up the bridge database with the engine.
+
+## Continue on the desktop
+
+For the supplied units run the following on the bridge host. Substitute
+`attach` for `room` for a read-only view.
+
+```sh
+GLADSHEIM_HOME="$HOME/.local/share/gladsheim-mattermost/home" \
+  "$HOME/.local/lib/gladsheim-mattermost/gladsheim" room
+```
+
+Search with `/` and open the result to see
+the latest unread answer. Press `.` for a private note stored on this
+engine. Anyone with owner access to its data can read it. Notes stay out
+of prompts and chat. Use `m` to ask everyone or address one reviewer.
+The shared message field tells you when your question and replies will go
+back to the original private Mattermost thread. Send once with Enter.
+Keep the initial reveal in chat. CLI submissions, earlier jobs, hidden
+answers and other rooms are never automatically posted by this path.
+Use a separate home for unrelated private work. Shared room history can
+enter later prompts.
+
+The status below each desktop answer survives restart. Queued means the
+bridge is waiting to publish. A changed or deleted original, changed
+audience or replaced thread can hold a message. After a lost receipt the
+bridge looks for one matching, unedited service post in the same thread.
+It never automatically retries an ambiguous post. Check the thread before
+taking any manual action. This also applies to individual parts of long replies.
+
+Upgrade the engine and bridge together. Stop both and back up the engine
+home and bridge database first. Opening an engine database from schemas 1 to 5 upgrades it to
+schema 6. A rollback requires the matching backups. Linking existing rooms
+does not publish their history.
+
+## One settings file for the terminal and chat
+
+With the service home selected, use `gladsheim configure` to change
+`[profiles]` and `[limits]`. In a checkout, `gladsheim configure --project`
+edits the full project override. Compare `gladsheim defaults` with
+`!glad defaults sample` in chat. For text-only questions the bridge uses
+home settings. `!glad defaults` previews those settings without starting a
+turn. An invalid pair blocks new sends. Use `!glad status` in an existing
+thread to see its pinned profiles and remaining turns.
+
+For a legacy room.json containing profiles, keep the same binary directory,
+service home and bridge database. Stop the bridge and run
+
+```sh
+export GLADSHEIM_HOME="$HOME/.local/share/gladsheim-mattermost/home"
+gladsheim configure --import-room "$HOME/.config/gladsheim-mattermost/room.json"
+gladsheim defaults --global
+```
+
+Restart the bridge. The import keeps the previous pair and limits
+(12 turns, 24 hours) and enables shared settings. If home settings already
+differ, the command refuses to overwrite either file. Compare the values
+and explicitly opt into the desired defaults by setting `shared_defaults`
+to `true` in room.json. Keep the legacy profiles there unchanged. They
+bind older threads to the original recipients. Verify project overrides
+before creating project reviews. New threads store their own settings,
+including when they are still awaiting a reply. Existing conversations keep
+their choices across restarts. Unmigrated legacy rooms retain the old behavior.
+
+## Recovery and limits
+
+- Verify the channel membership before use. The bridge checks exact IDs,
+  a private channel and the current source before starting and publishing.
+  Membership checks and remote posting are separate network requests.
+  Previously posted messages remain on the server. Adding another member
+  can expose history. Local processes under the same OS identity remain trusted.
+- Keep one bridge per channel and one state directory per configuration.
+  Changes to legacy profile IDs or audience require a fresh bridge database and new
+  threads. Preserve the previous state. For a token rotation replace only
+  the protected access file, then restart the bridge and verify access.
+- Check `journalctl --user -u gladsheim-mattermost` and the engine view after
+  interruptions. The local bridge.db records incoming IDs and outbound
+  intents. A missing receipt is ambiguous. Check the thread and engine before
+  retrying. An interrupted or blocked command may require a new message.
+  Avoid replaying an old database. There is no guaranteed delivery.
+- A gap of 100 or more posts holds polling for inspection. Model commands
+  and queued questions older than two minutes are refused. Keep both host clocks synchronized.
+  Stop intake with `systemctl --user disable --now gladsheim-mattermost`.
+  Inspect active jobs before stopping the separate engine.
+- Working files, command arguments, provider histories and chat data can
+  contain sensitive text. Gladsheim is single-user: it does not implement
+  delegation to other people or independent approvals.
+
+## Rehearse
+
+On Linux with a debug build from the repository root, run
+`PATH="$PWD/target/debug:$PATH" python3 integrations/mattermost/check.py`.
+This drives the actual engine with local fixtures and a simulated channel.
+For a live rehearsal use a separate two-account private test channel.
+Open two unrelated topics with distinct markers, restart the bridge, check
+that an unrelated reveal leaves the first review hidden, pause in the TUI,
+inspect status from chat, resume, reveal and compare the answers in attach.
+Run one D20 follow-up. Count provider turns and unresolved receipts.
+
+### Read a terminal review on mobile
+
+Use the running bridge's account, configuration, state database and engine.
+Preview locally with the same three paths you use to run the bridge.
+
+```sh
+python3 bridge.py CONFIG STATE CREDENTIAL --follow "$REVIEW" --with-reply
+```
+
+Omit `--with-reply` for status alone. Check the destination and preview.
+To share with everyone in that private channel, post the printed
+`!glad watch` command as a new message from the configured owner within
+ten minutes. The code works once. Keep replies in this thread.
+
+- `!glad status` refreshes the checkpoint, revision, remaining turns and deadline.
+- `!glad read` shares only the previewed published answer. If the latest
+  answer changed, make a fresh preview.
+- `!glad unwatch` closes the view early. It expires 24 hours after issue.
+  Existing channel messages remain visible.
+
+This thread cannot send questions, change the review or start models.
+After losing a connection, compare the checkpoint with the terminal
+before taking any further action. A chat delivery can lag behind the engine.
+
+Use `!glad waiting` inside a linked thread for open and deferred points in
+that conversation. `!glad flag P1 environment | Need a runner` records the
+reason and identifies the responsible role. Other categories are `criterion`,
+`scope` and `defect`. This leaves the verdict open and triggers no job.
+Reasons can appear in `!glad why`. Keep private details out of this record.
+
+## Let others read along
+
+Gladsheim works for one person. To let colleagues follow, invite them to
+the channel in Mattermost and send `!glad readers`. The reply names the
+readers the service now accepts.
+
+- Readers see **everything in the channel, including its earlier history**:
+  questions, answers, previews, project names and paths.
+- Only the owner's posts and reactions count. A reader's `!glad` command, ✅
+  or plain message starts and approves nothing.
+- Any change of members holds the service ("Channel or audience changed")
+  until the owner sends `!glad readers` again. This also catches a member
+  added by an administrator.
+- Platform administrators remain trusted, and a reader can copy a post.
+
+Letting other people ask or steer an agent is outside Gladsheim; see
+[One person, their agents](../../docs/scope.md#one-person-their-agents).

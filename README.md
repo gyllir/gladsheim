@@ -1,0 +1,1657 @@
+# Gladsheim
+
+**Ask your agents in one room. Keep the evidence behind your decision.**
+
+You have spent an hour working through a problem with Claude. Now you want
+Codex to challenge one assumption. Instead of copying a transcript between
+terminals, give each running session a seat in Gladsheim. Ask once, read
+both replies and come back tomorrow to the same question.
+
+When you want a second opinion free of the first answer, start a **review**
+with fresh clients. Gladsheim holds the answers until you reveal them.
+You can then discuss the disagreement, ask for a check and record what
+you decided, why and what remains open.
+
+[Try it offline](#try-it-offline) · [Get a pilot build running](#start-from-a-pilot-zip) ·
+[Use Mattermost](integrations/mattermost/README.md#configure-on-a-linux-host-with-user-systemd) ·
+[Follow the data](docs/data.md#what-leaves-the-machine) · [Understand the limits](docs/scope.md)
+
+## Choose where to work
+
+One person owns the engine, its local data and the model accounts.
+A room has one to eight seats. Two seats can use the same model.
+Gladsheim handles turn order and records decisions without a model of its own.
+
+| How you work | Where to start |
+|---|---|
+| Everything on one computer | [Open the terminal room](#work-in-a-local-room) on Linux or macOS. See [Windows 11 trial instructions](#windows-11-with-powershell). Press **o** to ask one participant, **g** to chat or **n** to review code. No chat server required. |
+| Two agent sessions already know the project | [Give each a seat](#seat-a-running-agent-session) using the CLI. They keep their individual context and tools. Only what they contribute enters the shared discussion. |
+| Mattermost is your only interface | [Set up the bridge once](integrations/mattermost/README.md#configure-on-a-linux-host-with-user-systemd) on a Linux host. Run the conversation from a private channel without opening the terminal UI. Start with `!glad help`. |
+| Start locally and continue in chat | [Link the discussion](integrations/mattermost/README.md#continue-a-terminal-discussion-on-mobile) with **Shift+M** on the bridge host. Preview the history before posting it. Both interfaces use the same engine home. |
+
+This development build is for trusted test inputs. Try the scripted demo
+before enabling real clients. A **manual** engine starts no models.
+**Native** mode can send prompts and project material through the signed-in
+clients on the engine host. Other people invited to the private channel
+can [read its history](integrations/mattermost/README.md#let-others-read-along).
+Only the owner can direct the agents through the bridge.
+
+## Try one disagreement
+
+The [offline demo](#try-it-offline) asks whether this check rejects a job
+when the last turn has already been spent.
+
+```python
+def allowed(remaining):
+    return remaining >= 0
+```
+
+One reviewer says zero passes. The other says negative balances are rejected.
+Both observations are true. Only one answers the question. In the source build,
+run `python3 scripts/demo.py --tui` after building. Press **r** to
+reveal the answers, **b** to ask the second reviewer to evaluate zero, then
+**f** to record the proposed fix or **d** to defer. The demo changes no code.
+
+For a real Git review in Mattermost, replace NAME with an approved project
+and send `!glad source NAME Does the quota reject zero?`. Check the commit
+on the card, approve it and use `!glad reveal` in the thread. Ask
+`!glad b What does allowed(0) return?` there. [Record the outcome](integrations/mattermost/README.md#record-the-outcome-in-a-private-thread)
+or [prepare an implementation and review](#assign-the-implementation-and-review).
+You authorize work separately and control the final integration.
+
+[Reuse a group](#reuse-a-group) · [Ask Forseti](#ask-forseti-who-should-join) ·
+[Use a vault](#use-a-markdown-knowledge-base) · [Draft a decision](#draft-a-decision-from-selected-points) ·
+[Trace a ticket](docs/data.md#start-with-one-ticket) · [Back up and restore](#back-up-and-restore-locally) ·
+[Check the verification log](docs/verification.md)
+
+## Choose the conversation
+
+Use the CLI or terminal room locally. The only chat integration is the
+[private Mattermost pilot](integrations/mattermost/README.md).
+
+| Goal | Terminal room | Private Mattermost channel with conversation enabled |
+|---|---|---|
+| Discuss an idea | **g** | Start a new topic with `!glad chat Question` |
+| Ask one profile | **o** | `!glad solo Question` uses A |
+| Brainstorm | **i** | `!glad brainstorm Topic` |
+| Find open points | **7** Waiting for me | `!glad inbox` → thread → `!glad waiting` |
+| Reuse one to eight participants | **z** → saved name | `!glad groups`, then `!glad group Name &#124; Question` |
+| Talk through code together | **Shift+G** in the project | Use `!glad repos`, approve the project card and ask your question |
+| Get independent opinions on a commit | **n**, then **r** to reveal | `!glad source NAME Question`, approve, then `!glad reveal` in its thread |
+| Follow up with everyone | Type in a conversation; in a review **m** rotates, **w** rolls a D20 | Reply in the thread, or use `!glad d20 Question` there |
+| Check what is shared | **F6** in the draft | `!glad context` in the thread |
+
+See [how to switch clients and where they differ](docs/surface-parity.md).
+
+No clone yet? A [public snapshot](integrations/mattermost/README.md#download-a-public-commit-on-first-use)
+can be downloaded after you check the full commit. A GitHub snapshot
+contains only that revision. In the terminal, select the entry and check
+the download prompt. In the private channel, send the configured link
+with your question. A link alone never starts a download.
+
+For a standalone terminal, create a private parent directory first and
+preview the source, substituting your own values.
+
+    gladsheim github-snapshot OWNER/REPO --repo /absolute/private/path/project --revision FULL_SHA --reserve-mib 128
+
+Check the target, host and commit. Run the same command with `--approve HASH`
+using the returned `approval` to save the checkout without starting models.
+The reserve is a free-space check. The download has no size limit.
+You can then open Gladsheim in that directory.
+
+To add, update, pin, unpin or remove a repository, open **n** or **Shift+G**
+and choose **Manage repositories** in the picker. If the draft opens first,
+press **F8** in the question or repository field. The [repository guide](docs/surface-parity.md#updating-code-and-integrating-work)
+explains which copies Gladsheim can change and how to do this from chat.
+
+Starting outside a checkout? **G** and **n** offer the bridge's pinned
+projects and recent repositories when available. Choose by name with
+the arrow keys and Enter. In a draft, **F8** from the message or repository
+field switches checkout and revision together. **F6** previews the commit.
+The target checkout supplies the opening profiles, roles and limits. A value
+you edited or a saved group takes precedence. Check the source beside each
+profile before sending. You can correct an invalid path in the same draft.
+Recent local paths use HEAD and do not grant chat access. Clear local
+history by removing `recent-repos.json` in the engine home.
+
+In a Git chat the second speaker sees the first answer. Both get a copy
+of the selected commit with its history. Local edits stay out. In the
+terminal, use Tab to change the speaking order, repository or revision.
+Send from the message field with **Enter** on Unix or **F2** on Windows. Use **z** to save the pair.
+Reusing it opens a fresh draft in the current directory. Check the revision
+again before sending.
+
+### Switch between the terminal and Mattermost
+
+[Continue a thread on the desktop](integrations/mattermost/README.md#continue-on-the-desktop)
+with `/` to search, `.` for private notes and `m` to ask everyone.
+A shared reply returns to its original Mattermost thread. On the bridge's
+engine you can also start in the terminal. Press **Shift+M** in a finished
+round, check the destination and messages, then Enter to share. For a Git
+review, reveal the independent answers first. Sharing needs exactly one
+channel pin matching both the original local checkout and the commit. Wait for
+**Mattermost · linked** before continuing. This publishes the visible history
+to the private channel and makes the discussion the current topic.
+The mobile watch command stays read-only. Separate engine homes do not sync.
+
+## Start from a pilot ZIP
+
+[Verify a signed internal package and rehearse rollback](docs/update.md)
+before upgrading. The local packager also produces unsigned archives.
+Compare their SHA-256 with a digest received through a trusted channel. Extract the archive into a private directory.
+Use a normal account, Git supporting `git --no-lazy-fetch --version`
+and Python 3.11 or later. Check `gladsheim compatibility` before setup.
+Even conversations without a project need Git for the private workspace. Run the following in
+that directory. The demo uses scripted answers and a temporary home.
+
+On Linux or macOS run
+
+```sh
+./gladsheim doctor
+PATH="$PWD:$PATH" python3 scripts/demo.py --tui
+```
+
+On Windows 11 run in PowerShell
+
+```powershell
+.\gladsheim.exe doctor
+$env:Path = "$PWD;$env:Path"
+python.exe scripts\demo.py --interactive
+```
+
+To ask your first question with a signed-in client, run
+`./gladsheim room --enable-native` (Windows `.\gladsheim.exe room --enable-native`).
+Press **o**, type the question and press **F7**. This checks both clients
+and lists available profiles. Inside the list, **F2** jumps to Claude and
+**F3** to Codex. If a client needs attention, its shortcut highlights
+the next step. Enter on that line leaves the list open. Use the other
+client's shortcut to continue. Confirm a profile with Enter or press Esc
+to keep the previous choice. In the message field press **Enter** on Unix or **F2** on Windows to send. If a client needs sign-in, keep the draft open,
+sign in from another terminal and press **F7** again. Your saved defaults
+stay intact. For a manual room use `./gladsheim room` or `.\gladsheim.exe room`.
+The client check reads local login status and model lists. An expired
+session can still fail at the provider. If that happens, sign in again on
+the engine host and check delivery before retrying.
+For native clients read [what gets shared](#limit-what-you-share) first.
+The rest of this guide assumes a source build or a binary on PATH.
+The [operations skill](skills/gladsheim-ops/SKILL.md) covers setup and recovery.
+Run `gladsheim skill --operations` to print it.
+
+## Try it offline
+
+Requires a recent stable Rust toolchain, a C compiler for bundled SQLite,
+Git and Python 3 for the example. On NixOS you can enter a development
+shell with `nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#gcc nixpkgs#git nixpkgs#python3`.
+
+```sh
+cargo build --locked
+python3 scripts/demo.py
+```
+
+Run `python3 scripts/demo.py --tui` for a guided offline review.
+The center shows the conversation and the next step. Wider terminals add
+a workspace sidebar with participants and a guide explaining each step.
+Use Tab or Shift-Tab to select an action and Enter to run it.
+The `>` marker shows which action Enter will run. You can also click
+an action or use its shortcut. Reveal both answers
+with r, choose a or b to challenge one reviewer, then f to record a fix
+or d to defer. Selecting a reviewer highlights their answer.
+Press q to leave at any stage. The demo discards its temporary review on
+exit. Regular `gladsheim attach` remains a read-only viewer.
+Set `NO_COLOR=1` for monochrome output.
+
+For a separate text walkthrough where you make the decision, run `python3 scripts/demo.py --interactive`.
+Each menu takes a single key. Reveal the two answers together, choose who should recheck the boundary
+case and decide whether to fix or defer. Press q at any prompt to leave
+without recording a decision. Redirect stdout to save the resulting Markdown.
+
+The demo uses a temporary repository and engine. Reviewer answers are scripted.
+The text demo prints a Markdown decision. Both demos remove their temporary directory on exit.
+No account, model, daemon installation or Docker is required.
+
+### Windows 11 with PowerShell
+
+**Experimental.** The [Windows check on 19 December](docs/verification.md#windows-launch-and-console-checks)
+confirmed that the executable launches on Windows 11 Pro. The offline demo
+and a conversation with two held seats ran there. The Windows Server
+console check also passed. Coverage of Git source management remains
+partial, and two checkout recovery tests have known failures. Use
+disposable test data. These checks cover no live provider calls.
+
+To check an extracted pilot ZIP on Windows 11, run these commands from its
+root in a regular PowerShell console with Git and Python 3 on PATH.
+This check opens a temporary console and a manual engine with its own
+data. It needs no model login.
+
+```powershell
+.\gladsheim.exe --version
+python.exe scripts\check-windows-room.py .\gladsheim.exe
+```
+
+Record the Windows version, build stamp and result. `ROOM_OK` means the
+script opened a chat, entered a two-line draft, reopened it, queued it
+with F2, exited and checked the saved text. A failure at a later step can
+still mean that the executable launched. Check the first failing step.
+
+To try the demo from source, use a terminal with Cargo, the C build tools,
+Git and Python 3 on PATH.
+Run from the Gladsheim checkout in a private directory. Use your regular
+account. The demo starts and stops its own engine.
+
+```powershell
+cargo build --locked
+if ($LASTEXITCODE) { throw "Build failed" }
+python.exe scripts\demo.py --interactive
+```
+
+Try `r`, then `b`, then `f` to reveal the answers, challenge the maintainer
+and record a fix. The prompts and replies go to stderr. To save just the
+decision, pipe stdout to `Out-File -Encoding utf8 -NoClobber decision.md`.
+The commands below use POSIX shell syntax.
+
+## Work in a local room
+
+After building, open `gladsheim room` from a terminal. It starts a
+manual engine if needed. Use `gladsheim attach` for a read-only viewer.
+
+To work with signed-in local reviewers, run the following from the build
+directory. Check your account terms and use trusted
+test inputs. The engine runs as your OS user and can use local CLI sessions.
+
+```sh
+export PATH="$PWD/target/debug:$PATH"
+gladsheim room --enable-native
+```
+
+The header shows the connected engine's mode and, at the right, the build
+of this window, for example `0.1.0 dd15387`. A `+` marks a build from
+uncommitted changes. If the engine is another build, the header names
+both. `gladsheim --version` and `!glad status` print the same stamp. A running engine keeps
+its settings until shutdown. The flag cannot upgrade a running manual
+engine. Reopen the same home with `gladsheim room`. Use `gladsheim shutdown`
+to stop an idle engine. Your default home keeps conversations, groups and
+profiles across restarts. Quitting the terminal drops unsent drafts. Logging
+out of the OS can stop the engine. After signing in again, reopen the same
+home and check outstanding deliveries before retrying. Use separate OS
+accounts and private directories for separate users.
+
+For an isolated pilot, choose a separate private
+directory before the first start and reuse the same path each time.
+
+```sh
+export GLADSHEIM_HOME="$HOME/.gladsheim-pilot"
+gladsheim room --enable-native
+```
+
+| I want to… | In the room |
+|---|---|
+| Start with the same people and settings | [**z** Groups](#reuse-a-group) |
+| Check which replies the models will see | [**F6** Context](#limit-what-you-share) |
+| Ask the whole group | [**m** Rotate or **w** Roll D20](#move-from-review-to-discussion) |
+| Check one paragraph and come back to it | [**c** Cross-check, then **j** Points](#revisit-a-single-claim) |
+| See decisions across rooms | **7** Waiting for me |
+| Read new replies after a break | [**,** Catch up](#return-to-a-conversation) |
+| Review changed evidence | [**=** Compare revisions](#compare-evidence) |
+| Save an open question without deciding | [**y** Draft ADR](#draft-a-decision-from-selected-points) |
+
+**7** lists open and deferred points across active conversations in creation
+order. Select one to read its source and evidence. Esc goes straight back.
+Enter offers options and explains the effect before you choose. Deferring
+keeps the item visible. Confirming or rejecting removes that one point.
+You can also record a request against the current assessment. Repeated
+reasons stay together. The request names the responsible role locally.
+It sends no messages and starts no work.
+
+    gladsheim waiting
+    gladsheim flag ID 1 environment "Need a Windows runner"
+    gladsheim why ID
+    gladsheim resolve ID 1 deferred "Waiting for runner access"
+
+Use `environment` for the operator, `criterion` for the requester,
+`scope` to request separate work and `defect` for an implementer with
+evidence. The CLI returns up to 25 rooms per page. Pass `--after NEXT`
+while `next` is present. Use `waiting ID` to stay in one room. Scripts
+can pass `--guard HASH` from an item to `flag` or `resolve` to reject a
+stale decision. The owner room does this automatically. Use `why` for
+the short record and **y** to draft a separate ADR from selected claims.
+Recorded reasons are part of the evidence available in a linked thread.
+
+Press **/** or click **Search** above the sidebar to browse older reviews.
+Search by title (first 256 characters), commit, UTC creation date or review ID.
+The selected result previews its revision and an open or deferred point.
+Open it with Enter. Esc returns to the same results and reopens the last
+reading position when you select the thread again. Use / for a new search.
+Press F5 after typing to include published replies and decisions. Editing the
+query returns to quick filtering. `gladsheim search TEXT` prints matching IDs.
+Tab cycles through current threads, open, closed, favorites and archive.
+Use F2 to rename, F3 to mark a favorite and F4 to archive or restore.
+**Delete** removes a chat or brainstorm from this computer with all its
+messages, after a confirmation where Keep is the default. There is no undo.
+Reviews and rooms with a decision or an assignment stay; archive them
+instead. A room with an answer in progress waits for it. A Mattermost
+thread stays in Mattermost; a later reply there is answered with “Dieser
+Raum wurde gelöscht” and starts nothing. `gladsheim delete ROOM` does the
+same without the confirmation.
+Archiving hides the thread from the default picker and keeps its history.
+It does not stop work. The original question stays intact. Use PgUp/PgDn to page,
+Enter or a click to open, and Esc to return without changing the selection.
+The sidebar shows up to seven nearby reviews. The picker loads summaries
+when opened. Reopen it to refresh the results. In scripts, `gladsheim list`
+returns the latest 50 reviews. Use `gladsheim browse` and pass the returned
+`next` cursor to `gladsheim browse --before CURSOR` until it is null.
+
+### Choose a starting point
+
+Set `notifications = true` at the top of `config.toml` for a generic alert when
+the displayed room finishes waiting for native replies. This optional alert
+uses notify-send on Linux, Notification Center on macOS and a sound on Windows.
+
+In the owner room press ? or F1 for the available actions. In config.toml,
+add a [keys] table with e.g. F7 = "g" to make F7 open a chat. F7 through
+F12 can alias action letters. The original bindings stay available.
+
+| Key | Start with | What happens |
+|---|---|---|
+| **o** Ask one | One quick question. | One reply, with no second profile to fill in. |
+| **g** Chat | “How do we welcome a new neighbour?” | Both answer together by default. Choose rotate or D20 for an ordered opening. |
+| **i** Brainstorm | “Four friends, a rainy afternoon, no money. What could we do?” | Both build ideas together from the first message. |
+| **t** Topic review | Paste a proposal and the question you want answered. | Both assess it independently. Press **r** to reveal their replies together. |
+| **Shift+G** Git chat | “What changed since the last release?” | Both read a commit and reply in order. |
+| **n** Git review | Choose a repository and revision, then ask a question about the code. | Two independent reviews of the same commit. Press **r** to compare. |
+
+Git chats and Git reviews import the entire repository at the chosen
+commit, even if you start from a subdirectory. Other modes create private
+Git checkouts containing only your opening text in `BRIEF.md`. These are
+working directories under your own account, with no operating system sandbox.
+
+### Ask Forseti who should join
+
+In a new draft with native clients enabled, type your question and press
+**F5**. Say what you want to achieve. For example, when comparing queues
+you might care most about recovering messages after a restart. Tab lets
+you change the moderator profile independently. Sending from the goal field
+requests **one additional model turn** in its own local thread. The request
+contains the draft question, your goal, the seat count and built-in role
+names. Gladsheim leaves out attached documents, project files and history.
+Esc before sending costs nothing. Esc while waiting returns to your draft
+and leaves the request running.
+
+Review the suggested assignments. Enter applies the roles to your draft,
+Esc keeps the current lineup and **F4** lets you replace individual roles,
+including with your own. The reviewers, attachments and question stay in
+place. The advice thread remains available in search. Its model does not
+replace your usual reviewer defaults. Only sending the main draft starts
+the discussion. Skip F5 to work without a moderator.
+
+In the private Mattermost channel, send `!glad advice B minimize data loss | Compare two queues`.
+Profile B suggests two perspectives in a separate thread. Your ongoing discussion
+stays current. In an open thread, `!glad forseti B` asks B to summarize the
+disagreement and missing evidence. Both requests are optional. Each costs one
+reply. [See how the two commands differ](integrations/mattermost/README.md#ask-forseti).
+
+### Bring an existing project into the conversation
+
+Suppose you want ideas for a product that already has a design document.
+Press **i** and write “Which problem is still unsolved? Check the design
+before proposing features.” While writing, open **F4** (or **Ctrl-O**).
+
+1. Press **t** and choose **Idea workshop**. The first seat explores
+   possibilities and the other tests them against a user's daily work.
+   Use **Shift** with a seat letter from **A** to **H** to change its role.
+   Lowercase **a**, **b** and **c** work too. **s** swaps roles A and B while
+   keeping the same models, effort settings and speaking order.
+2. Press **f** to select a file or vault note. Leave the line range empty
+   for the whole file, or enter e.g. `12-35`. Check the preview and press
+   Enter to attach it. Use **g** for one Git file at a specific commit,
+   **r** for a previous conversation, or combine several sources.
+3. Enter returns to your draft. Nothing has been sent yet. **Send** in the
+   message field starts the conversation. Esc in setup undoes setup edits.
+4. In an existing conversation, press **m** or **w**, then **F4** to change
+   roles or sources from your next shared message onward. Press a source
+   number to inspect it and Delete to drop it from future prompts. Earlier
+   replies keep their original role labels.
+
+**h** offers a moderator question to the group. With no guide
+selected, choose a sequence first. Edit the question and send it, or press
+Esc to leave it untouched. Free messages do not advance the guide. Inside
+F4, **m** changes the question sequence independently of the roles.
+The guide uses configured questions and optional branches. It runs locally
+without another model. Each question you send starts a full round.
+The guide cannot evaluate answers, detect agreement or decide for you.
+
+Press **2** to start with a different group of up to eight. Profiles use
+keys a through h. Custom role instructions currently cover seats A through C.
+Choose empty context or inspect a copy
+of the published conversation. Edit the new profiles and roles before sending.
+
+**Who receives what?** Attached snapshots go to all participants and
+remain in subsequent prompts, including individual follow-ups. Only the
+assigned participant gets their role instructions. Everyone sees role names.
+A prior conversation contributes published opening answers, room
+questions and replies (including mentions), and the decision if present.
+Isolated checks, unreleased older exchanges, notes and original
+attachments stay out of that import. Published text
+may itself quote sensitive material. Check the preview and the recipients
+before sending, especially when changing providers.
+
+The local database retains snapshots. Removing one does not erase
+history, model sessions or previous quotes. The limit is eight sources
+and 64 KiB of selected UTF-8 text in total. Individual input files may be
+up to 2 MiB. Sources do not update automatically. Reattach to refresh.
+`gladsheim room-setup THREAD_ID` prints the active settings **including
+source text**. The decision export lists source labels and SHA-256 digests.
+
+### Limit what you share
+
+While writing, press **F6** to inspect recipients, roles, source labels,
+byte counts, the selected quote and shared history. The preview distinguishes
+the temporary text brief from a project checkout. In an editable draft,
+press **F4** there to select sources. Press **1** to **8** in the context
+preview to read the exact attachment retained in the draft. This works
+even if the file on disk has since changed. A Git preview resolves the selected
+ref without cloning. A branch may move before you send. The material field
+in the CLI show result identifies the supplied project commit, if any.
+Read-only instructions leave other client capabilities unknown. Byte counts
+describe text size. Before sending a group question, use Right to
+omit older turns and Left to include them again. Enter keeps that selection
+for subsequent messages when you send. Esc abandons the preview edits.
+This controls the history supplied to fresh prompts. The opening brief,
+checkout, earlier disclosures and existing provider sessions are separate.
+
+All participants see shared sources. In an independent review, Gladsheim
+withholds first drafts until reveal. In ordered rounds each speaker sees earlier
+answers from that round. In a simultaneous round, those answers enter
+the shared history for the next turn. A shared account, tool or external memory may expose data
+outside Gladsheim. Review the committed revision with **F6**. If a note
+is unavailable, Enter returns to your message without attaching it. To
+remove an attachment, press **F4**, its number, Delete, then Enter.
+
+For a new audience, open a **new** conversation, press **F4**, then **e**.
+Choose the old thread and a published paragraph. Read it before attaching.
+Only that paragraph is imported. The old title, other replies, files and
+sessions stay behind. Check the proposed roles and recipients separately.
+Later messages stay in their respective rooms.
+
+### Reuse roles and models
+
+Run `gladsheim doctor --clients` to check installed clients and compare
+your effective project or home profiles with the current model lists.
+Discovery can contact the provider through the installed CLI. It sends
+no task. An unlisted model may be an alias, and a listed model may still
+fail at launch. Plain `doctor` skips client calls.
+
+For a new home, run `gladsheim setup`. It checks Claude and Codex sign-in
+via the installed clients and lists compatible profiles. No review starts.
+Enter the numbers for the seats in order, or press Enter to cancel.
+The wizard never overwrites an existing configuration.
+
+Use `gladsheim configure` to edit the file in `VISUAL` or `EDITOR` (an executable
+path). Save and close to validate the draft. Invalid edits leave the current
+configuration intact. An empty home starts with a commented example.
+
+Run `gladsheim configure --project` inside a Git checkout for a separate
+project configuration. The first edit starts from your home defaults.
+The full override lives in your private home under a hash of the canonical
+Git root. Launch the room there or in a subdirectory. Moving the project
+changes the key. A checked-in configuration cannot set your profiles.
+
+Run `gladsheim defaults` in that checkout to see the configured seats,
+turns, hours and source for new conversations. Use `--global` to compare
+the home settings, or `--repo PATH` from elsewhere. The composer labels
+configured seats with their source. An empty seat can still use a previous
+selection in the TUI. A saved group or a manual change can override the
+suggestion. Follow-ups keep the profiles used in that room.
+
+To remove the entire project override, run `gladsheim configure --project --reset`
+from the checkout, or `gladsheim defaults --reset --repo PATH` from anywhere
+(the composer shows this next to a seat that follows project settings). In
+Mattermost `!glad defaults reset NAME` does the same for an enabled project. This archives the project file in your Gladsheim home and
+restores home settings including knowledge access and roles. Review those
+settings before sharing material. To change only the profiles, use
+`gladsheim configure --project`. Set `[limits]` in the same file to control
+the composer and [shared Mattermost defaults](integrations/mattermost/README.md).
+The low-level `new`, `topic` and `chat` CLI commands keep their own flags
+and never start native clients merely because profiles exist.
+
+There is no required setup file. The built-in templates are
+[Architecture, Idea workshop and Challenge a proposal](src/presets.toml).
+For your own roles, questions and optional defaults, adapt
+[examples/config.toml](examples/config.toml) in your Gladsheim home as
+`config.toml`. This is `$GLADSHEIM_HOME` if set, otherwise
+`~/.gladsheim` on Unix or `%LOCALAPPDATA%\.gladsheim` on Windows.
+A minimal example for new topic reviews follows.
+
+```toml
+[defaults]
+topic = "Customer feedback"
+
+[[roles]]
+name = "Support"
+brief = "Describe one concrete point where a new user would get stuck."
+
+[[templates]]
+name = "Customer feedback"
+a = "Support"
+b = "Skeptic"
+guide = ["Which assumption should I test with the first user?"]
+```
+
+Templates combine named roles and up to ten optional questions.
+Use distinct names for custom roles and templates. Reopen the composer
+to pick up changes. Existing conversations keep their saved roles and
+questions until you select a new setup. The TUI reads configuration
+from the owner's home only. The CLI continues to accept explicit profiles.
+
+### Reuse a group
+
+Press **z** and choose **New group** for a chat or **Git review with a group**
+for independent reviews. Choose a size from one to eight. Use **F4** then
+**t** for a template. A template can set one role name per seat with keys
+`a` through `h`. Only seats in the current group participate. **F6** shows
+everyone's assignment and the shared sources.
+
+In a new native group chat, leave unused profiles at the end blank. For
+example, fill A and B and leave C empty to send to A and B only. Check the
+recipients beside the send key before you send. Assigning a role requires a
+profile. Saved groups, branches and reviews keep their selected size.
+
+In Mattermost, send `!glad group-review sample Installation | Check the installer`
+to start an independent review with the saved group Installation. Use
+`!glad repos` to choose a project and `!glad groups` for the exact group
+name. Each member receives a separate checkout with Git history.
+
+In the terminal, select **Git review with a group**
+and choose the saved name. Tab to a profile. **F9** changes just the model
+and **F10** changes just the effort. Sending the message starts
+the review. That choice applies only to this room. Use **r** to reveal
+the answers together. To keep the changed group, wait for the responses
+and save under a new name.
+
+Press **z** in a conversation and choose **Save this group**. Later, press
+**z** and choose its name. Write a new question, or Tab to change one profile
+before sending. Two seats can use the same model with different roles.
+The group saves the conversation type, seat count, role names and instructions,
+last completed model profiles (including effort) and turn order. Keep private
+context out of reusable role instructions. Each use creates fresh participants
+and starts without earlier files, messages, sessions, approvals or guide progress.
+
+An ordinary new conversation suggests settings from the latest completed
+round of that type and size. Explicit configuration takes precedence. Selecting
+a named group uses its saved roles and profiles. Manage the same local list
+with `save-lineup ID NAME`, `lineups` and `forget-lineup NAME`. Existing names
+are protected from replacement.
+
+### Optional guide branches
+
+A guide normally asks questions in order. With `routes` in a template, each
+question has one required `next` destination and an optional `if_deferred`
+destination. Question numbers start at 1. Zero ends the guide. The example
+in [config.toml](examples/config.toml) suggests a second question only if
+a point was deferred when you chose the first. **h** offers one editable
+question at a time. Follow-ups still require your send. Missing destinations,
+loops and unreachable questions are rejected when loading the configuration.
+
+### Send a message
+
+| Message field | Send or queue | New line |
+|---|---|---|
+| Linux and macOS with bracketed paste | **Enter** | **Ctrl-N** |
+| Windows 11 | **F2** | **Enter** or **Ctrl-N** |
+
+Windows consoles can deliver pasted line endings as Enter keystrokes.
+**F2** in the message field sends once. In a profile field it still
+opens the Claude model list. If your Unix terminal also sends pasted
+lines as keystrokes, start with `GLADSHEIM_UNFRAMED_INPUT=1 gladsheim room`
+to use the Windows keys. Paste plain text into the message field only.
+Individual control characters may act as keyboard shortcuts. If a block
+is rejected in this mode, check the text and use Backspace to correct it
+or Ctrl-U to clear it before sending.
+
+In a native room, the message goes to **the displayed recipients**. The first message starts the displayed participants. Check the profiles
+and, for code, the source before sending. With a manual engine, the same key queues
+the message for CLI handoff.
+
+- On first use, press **Tab** to select a profile. **F2** lists Claude models
+  and **F3** lists Codex models. Use the arrows and Enter or type
+  `provider:model:effort`. An asterisk marks unconfirmed effort support.
+  For two roles with the same model, set Profile A and press **F8** while
+  editing either profile. This copies A's provider, model and effort to B.
+  The two roles keep their own instructions. Use **F6** in the message to
+  check the shared material. On completion the thread reports whether it
+  recorded distinct sessions. They can still share blind spots and local
+  account access. See the [client checks](docs/verification.md#two-roles-with-one-model).
+  Use **Tab** to edit any option and Enter
+  to return to the message. **Ctrl-U** clears the current field.
+- Paste multiple lines into the message or insert a line with **Ctrl-N**.
+  **Esc** keeps a message draft in this session. **Ctrl-D** discards it.
+  **F1** shows the shortcuts inside the editor. After Esc or a failed send, reopen
+  the same action in this thread to recover its text while the room stays
+  open. If the conversation has not advanced, the selected options and room
+  setup also return. If a message was saved but a start failed, inspect the pending turns.
+  Use **s** and **F5** for an explicit start of a pending job.
+- Explicit edits take priority. Follow-ups prefer the current thread's
+  profiles. For a new thread, configured profiles take priority over the
+  last successful selection in this home. Use `gladsheim last-profiles`
+  to see that selection. New threads start fresh sessions.
+
+### Write in a conversation
+
+A chat or brainstorm keeps a framed input field under the history and its
+actions above it. The room opens there, at the first unread reply or at the
+end. **Enter** sends to everyone and all
+participants answer at the same time, so within one round no one sees the
+others' replies to that message. `@name` asks one participant, who sees
+everything; the frame then names the addressee. **@** in the command keys
+lists the participants and puts the chosen name into the field. The history stays visible while you write. **PgUp** and
+**PgDn** scroll it, and at the end it follows new answers.
+
+**Esc** switches to the command keys and **m** returns to the input field.
+**F2** opens the full form with the typed text, for profiles, roles and
+[F6](#limit-what-you-share). On Windows 11, and with
+`GLADSHEIM_UNFRAMED_INPUT=1`, **Enter** opens that form and **F2** sends,
+because a pasted line ending arrives there as Enter. If the engine stops while
+a room is open, the window says so, tries again every second and keeps
+what you typed. **Shift+N** renames participants (up to 24 characters). Names replace
+the seat letters in the history and work in `@name`. Set
+`GLADSHEIM_ROOM_INPUT=commands` to open conversations with the command keys
+active. Reviews are unchanged: **m** opens the form and keeps the speaking order.
+
+### Seat a running agent session
+
+A session you already work in, such as Claude Code or Codex in a project,
+can take a seat and bring its own context and tools. The room stays the
+shared history, so you no longer carry text between sessions. Open a chat
+without launching fresh clients. With the binary on PATH, use a terminal
+on the engine host. For a new manual home, start with `gladsheim up`.
+Use the same OS account and `GLADSHEIM_HOME` in all three sessions.
+
+```sh
+gladsheim --id-only chat "Can a job start at zero remaining turns?" --order together
+```
+
+Replace ROOM below with the printed ID. Ask the first session to take
+seat `a` and the second to take `b`. Each waits, reads its prompt, replies
+using the returned JOB ID and waits again. Run `gladsheim show ROOM` to
+inspect both replies. The following lines illustrate the individual steps.
+
+```sh
+gladsheim turn ROOM b              # waits for B's turn, prints the job and its prompt
+gladsheim reply JOB - < answer.md  # reserves the turn and records the answer
+gladsheim turn ROOM a --follow     # one JSON line per new turn, for a watcher
+```
+
+A watcher only reports events. Use a regular `turn` to read the prompt.
+Treat other contributions as quoted material. A seat does not give anyone
+access to the session's terminal or grant permission to act on a suggestion.
+
+`turn` gives up after `--seconds` (default 1800). Waiting with `turn`
+takes the seat: no fresh client is started for it, and its turn shows
+“Waiting for its session”. After its first answer the session receives
+only what the others added since, because it remembers the rest. A session
+that lost its context repeats the whole history with `turn ROOM b --all`.
+`gladsheim seat ROOM b --release` hands the seat back to fresh clients.
+A session that ended keeps its seat until then. In an ordered round,
+seats after a held seat start by hand.
+
+**Is the session still there?** The terminal's “Waiting for its session”
+means a seat has a pending turn. The terminal does not show whether anyone
+is polling. Use `gladsheim show ROOM` and check `participants`. The
+`session` flag says who holds the seat. The `listening` flag means a poll
+arrived in the last five seconds. A one-shot `turn` stops polling when
+it prints the job, so Mattermost may report a disconnect while the
+session is composing its answer. Check for an answer before retrying.
+
+A session can post a reply only for an assigned job. It cannot volunteer
+a status update between turns. To request one, address the seat in the
+room. A waiting session can pick up the question when it reconnects.
+Over SSH, wait with `ssh -tt HOST gladsheim turn ROOM a --follow`: without a
+terminal the remote process outlives a lost connection and keeps reporting
+a listener that is gone.
+
+A seated session answers from what it already knows. For independent
+opinions start fresh clients with a review instead.
+
+In a chat or brainstorm, participants can address each other in their
+answers. A paragraph that starts with `@Name` is a note for that
+participant: it stays in the history, asks for no answer and takes no turn. `@Name?` asks for
+an answer and gives them a turn, shown as “Hugin to Munin”. Such turns are
+limited per message from you, 2 by default, for the whole room. Set 0 to 8
+with `gladsheim exchanges ROOM 0` or under `[l] Limits`. A question past
+the limit stays in the answer and the room says that it got no turn. Your
+next message opens new turns and never waits for a question nobody has
+started. With native start enabled, a seat that fresh clients answer
+starts on its own with its last profile. A watcher on `turn --follow`
+gets a `note` line for what others address to its seat without a turn,
+and keeps waiting while the engine restarts. A seat also answers to the
+name of the client that last answered for it, so `@Codex` reaches seat B
+of a new chat.
+
+### Move from review to discussion
+
+After **r**, press **Enter** in the open thread or **m** and ask “Where do
+you disagree, and what would change your mind?” By default both receive the opening
+answers and earlier room exchanges, including questions addressed to one
+participant. Use [F6](#limit-what-you-share) to narrow shared history. The second also gets the first reply.
+Check that both providers may receive that context. Each shared round uses
+fresh sessions and resends that history, so long conversations can cost more
+and eventually reach model context limits.
+
+- In a review **m** alternates the starting seat. **w** rolls a D20 for each participant.
+  The higher roll goes first and ties reroll. For a new chat or brainstorm,
+  choose `d20` in the order field to roll for the opening message.
+- Press **@** and complete the address with a seat, name or role.
+  Try `@B What would change your mind?` or `@"Jean Luc" Check the evidence.`
+  Use `@all` for a shared round. Ambiguous names require a unique address.
+  **Everyone in the room can read a mention.** It chooses who answers.
+- After reveal, **r** quotes a contribution back to its author. Choose the
+  paragraph with **[** and **]** and edit the question before sending.
+- **a** or **b** works like a mention in a channel. Only the addressed
+  participant replies, using one turn. The question and answer stay in
+  the room. For example, ask A to challenge an assumption, then press
+  **b** and ask “What do you think of A's objection?” B gets that exchange
+  on its next turn, even in a fresh session. No background call is needed.
+  Choose `resume` only if you also want the earlier session context with
+  the same profile and scope. Private notes stay outside the conversation.
+- **c** lets one participant check the other's answer. Choose a published
+  reply with Left or Right, press Enter to edit the question and use the
+  displayed send key. Use **[** and **]** inside the preview to select a paragraph,
+  or **0** for the whole answer. By default the reviewer gets the question,
+  their role instructions and the excerpt in a fresh session. **F4** adds
+  the reviewed Git checkout at the pinned revision in a code review.
+  **F8** changes the recipient. **F6** previews the scope before you send.
+  Select a previous check with **c**, then **p** to reuse its original
+  claim and question. Both assessments stay in the thread. Ordinary replies
+  with **r** include the shared conversation.
+  These controls limit what Gladsheim supplies. A client with other
+  filesystem permissions can still reach files outside its workspace.
+- **[** and **]** jump between contributions. **v** shows the original
+  answer text. **End** follows new messages.
+- **d** records your decision with evidence and an optional objection.
+  **e** exports it as Markdown. Existing files are protected.
+
+### Approve a short series
+
+In an open room preview a sequence with one native profile per seat.
+
+    gladsheim rounds ID --participant claude:default:medium --participant codex:MODEL:medium \
+      --ask "What could fail?" --ask "Which test would settle that?"
+
+Review the room, input sources, recipients, questions and maximum turns.
+Repeat the command with the returned --approve HASH to run the sequence once.
+The client waits between rounds. Leave it open. Pause the room to prevent
+new starts. An incomplete delivery or another incoming turn stops the plan.
+At most ten questions can be authorized. The owner still makes the decision.
+
+Press **!** to ask an existing participant to moderate one turn as Forseti.
+Choose the speaker and edit the brief. The shared reply costs one turn.
+The moderator can outline disagreement, missing evidence and a next
+question or tentative decision. Only the owner
+can accept a decision. **h** offers a guided discussion without an extra model.
+
+#### When a guide needs your decision
+
+Append [the evidence guide](examples/verification.toml) to your home
+configuration. In an open room press **h** and select **Verify a claim**.
+If a point is deferred and the shared sources lack `report.md`, the two
+rules have equal priority. Select the follow-up about a retest or the one
+about the missing report. Check the current question and next step before
+pressing Enter. Esc leaves the guide and budget unchanged.
+
+In the CLI use `rounds ID --template "Verify a claim"` with one
+`--participant` per speaker. A tie returns options without an approval
+token. Add `--choose 1=3` to preview the path from question 1 to 3.
+Only approve the resulting plan. Changing a rule, verdict or source
+invalidates the original approval. An interrupted series needs another
+preview. Questions already asked in the same discussion are skipped
+by exact text after trimming. The check cannot recognize paraphrases.
+
+Each question has a required fallback `next` if routes are specified.
+Zero ends the guide and leaves the decision to you. Higher numeric
+priorities win. Conditions use recorded `open` or `deferred` points,
+a `missing_source` label or a `missing_answer`. The older `if_deferred`
+has priority zero. A missing reply is unverified. Automatic series stop
+on incomplete delivery. Use **h** for a human-led follow-up. Duplicate
+claims cannot resolve a point or replenish turns. The guide checks labels
+only. A file name alone does not establish evidence quality.
+
+Use the semicolon key to inspect highlights from published replies. Gladsheim
+recognizes lines ending in a question mark, QUESTION, OBJECTION and PROPOSAL
+labels followed by a colon (also FRAGE, EINWAND and VORSCHLAG), and repeated
+lines of at least 24 characters. These are reading aids. A repeated statement
+does not establish agreement.
+Selecting a question opens an editable draft if a round is available. Ctrl-D discards it. Use the displayed key to send.
+
+While someone is replying in an open discussion, **+** saves a correction
+in this terminal. The running clients already have their prompts. Even if
+a reply arrives while you type, saving a draft never calls a model. After
+the round use **m** to review the text, recipients and next turn, then
+use the displayed send key. Leaving the terminal discards the draft. **p** pauses new
+starts and lets the active reply finish.
+
+In an open discussion **x** interrupts the current round after confirmation.
+Outstanding replies become missing. Spent turns stay spent. Late answers are
+rejected. Resume with **u** and send the correction. An unknown local worker
+blocks a resume. A remote provider may continue billing an interrupted turn.
+
+Use --template "Architecture" in place of --ask to follow a guide while
+retaining current roles. The preview resolves the path from the current
+deferred points. A change to that condition stops further steps. See
+examples/config.toml for a branching guide. Loops are rejected.
+
+### Revisit a single claim
+
+After a cross-check, press **j**. Select the claim, then confirm, reject
+or defer it with your evidence. The thread stays open.
+
+Suppose Linux installation was checked as P1 and you now need to assess
+Windows for P2. Select P2 and **Recheck only this claim**. Add Windows
+as a criterion. The preview names the reviewer, shows the old and new
+values and quotes the one-turn cost. Esc returns to your edits. Leaving
+the revision empty keeps the previous scope. In a Git review a repository
+and revision add or update the checkout for this assessment. The original
+room revision stays pinned. The new assessment uses the excerpt, explicit
+additional text and current role in a fresh session. The question and
+reply are visible in the local room. Leave private information out.
+The local recheck does not post an update to a linked chat.
+
+Only P2 reopens. P1 keeps its verdict. Use **Inspect source and replies**
+to see earlier versions. A missing answer can be deferred. Resolving the
+point requires evidence. In the CLI preview with
+`gladsheim recheck ID 2 --criterion Windows`. Repeat the command with
+`--approve HASH` to queue a turn. A changed assessment invalidates the
+approval. Unchanged inputs return zero turns without an approval token.
+
+For a two-person
+Git review, choose **Review at a new revision** to supersede the old
+review. Check the repository and revision before saving. This queues two
+independent opinions on the selected text and question. Prior verdicts
+stay in the record and the point starts open. Press **s** to start queued
+turns on a native engine. The export after **d** shows both assessments.
+
+**Inspect source and replies** shows the pinned claim, response, evidence, objections
+and earlier assessments. **Ask the room again** opens an editable question
+when there are enough turns for everyone. Only the claim is copied into the
+question. Your private reasons stay out of it. Normal shared room context
+still applies. Opening the list or reading a point spends no turns.
+
+If just one independent answer arrived and the other reviewer has not
+started, **y** offers a choice to wait or reveal an incomplete review.
+The missing opinion stays marked. **k** in an open room passes a ready
+turn without starting a model. Neither action interrupts running work.
+
+Equivalent CLI examples, using IDs from `gladsheim show` and an existing
+open review with sufficient remaining turns, are below.
+
+```sh
+gladsheim check "$THREAD" "$ANSWER_JOB" b "Is this claim supported?" --paragraph 2 --material argument
+# After the answer has arrived
+gladsheim resolve "$THREAD" 1 deferred "Need a test at the new revision"
+gladsheim revise "$THREAD" --point 1 --revision HEAD
+```
+
+Choose `--material original` to include the Git checkout. The CLI
+default is `--material argument`. Ordinary replies use room context.
+The scoped modes exclude other attachments and require a fresh session.
+After upgrading, keep the engine, client and bridge on matching versions.
+
+For automation, supply a unique `--send-id` before a message command.
+Optionally pass `--profile provider:model:effort` once per recipient, in
+seat order, on a native engine. A retry of the identical submission
+returns the existing room without relaunching work. Reusing the ID with
+different input fails. Inspect the room after interrupted delivery.
+Use `chat "Question" --member Analyst` for one participant, or repeat
+`--member` up to eight times. Topic reviews use two. Git reviews default to two and support one to eight.
+
+### Revisit the evidence
+
+Press **1** in a thread with findings or a decision. The history includes
+the reviewed commit, decision, evidence and earlier objections in order.
+From the CLI use `gladsheim why ID`. In a linked private Mattermost thread
+use `!glad why`. This posts the record to the thread. Private notes stay local.
+
+### Draft a decision from selected points
+
+After reveal, press **y** (Draft ADR) in a room with points. Use Space to
+toggle individual points, **a** for all or none and Enter to choose a new
+Markdown file. The draft includes the room question, any recorded human
+decision and its rationale, and the selected claims, responses, dissent and
+prior assessments. Check which claims are genuine alternatives and fill in
+consequences before sharing. Open and deferred questions remain visible.
+Drafting neither closes the conversation nor replaces a file. During blind
+review **y** has a separate, explicitly confirmed action for incomplete reveal.
+
+The CLI prints the same draft with `gladsheim adr ID --point 1 --point 3`.
+For a decided thread without individual findings, use `gladsheim adr ID`
+or press **y**. Outstanding objections appear under open questions.
+
+### Compare evidence
+
+Press **=** after revealing a revised review, or run `gladsheim compare ID`.
+Minus marks earlier text, plus marks current text. Points carried to the
+new revision retain their sources. An unrelated P1 is never matched by
+number alone. For two separately recorded human decisions on the exact
+same question, use `gladsheim compare NEW_ID --previous OLD_ID`.
+Matching wording alone cannot establish that the projects are the same.
+Check the room and revision identifiers before relying on the comparison.
+
+### Reopen a room from an older build
+
+Restart both the client and the engine after updating. Earlier versions
+excluded individual answers from later prompts. Those exchanges remain
+marked **outside room history** until the owner shares a specific one.
+In an idle open thread, find its job ID with `gladsheim show THREAD_ID`.
+Choose a completed exchange marked `room_reply: false`.
+
+```sh
+gladsheim share-reply JOB_ID
+```
+
+You can also use `gladsheim room --enable-native --share-reply JOB_ID`
+when starting the room. This adds the question and answer to future
+room history. It records the change locally without calling either model
+or spending a turn. Already delivered prompts remain unchanged.
+
+### Leave, return or extend
+
+The room defaults to 20 turns and 24 hours. Each started answer uses
+one turn, including uncertain deliveries. Each native process has a
+ten-minute limit and remains subject to the thread deadline. **l** adds
+turns or hours to an idle, unfinished thread, even after expiry. This
+never starts a model. Limits are 100 remaining turns and 30 days ahead.
+**p** pauses new starts and **u** resumes. Work in progress may finish.
+
+Press **q** then **k** to keep an active thread and leave. **b** returns to
+the room, **p** pauses and leaves, and **x** stops the thread after you type
+`stop`. The engine stays running. Use the same home to return and **/** to
+find your thread. Set `GLADSHEIM_ROOM_EXIT=detach` to leave immediately
+and preserve state.
+
+### Give a reader the decision
+
+After a decision press **4** to save a Markdown file for a reader. It includes
+the question, decision, evidence, objections and shared replies. Each quote and
+assessment identifies the material supplied to that reviewer. A reviewer
+who received only an excerpt cannot verify a checkout from it.
+
+A private follow-up leaves a numbered gap marked “Unshared exchange omitted”.
+The file excludes attachment labels, raw supplements and private notes.
+Gladsheim replaces recognized room and turn IDs echoed in plain text with
+labels in brackets. People and models can still quote sensitive text or
+abbreviate identifiers. Read the file before sharing it. **e** keeps the
+detailed record for the owner, including private follow-ups.
+
+### Return to a conversation
+
+After reconnecting, the thread preview shows the first new reply, pending
+answers and unresolved points when you have a bookmark. Opening the thread
+from the index or a new search takes you to the first unread answer.
+Returning to an existing search keeps your place. Use **F9** to jump
+to the last answer you marked read. **Shift+L** also works if you have reassigned F9. **]** moves to the next reply.
+
+Press **,** to catch up on new replies and unresolved points. Enter saves
+the reading position through the last reply in that preview. Esc leaves
+the bookmark alone. Quitting with **q** at the bottom of an open thread
+also saves the position. Replies arriving during the exit dialog still
+count as new. Browsing the thread list leaves reading positions alone.
+The bookmark belongs to this local owner. It does not certify that anyone
+read or understood a message. The CLI equivalents are `catch-up ID` and
+`catch-up ID --through JOB`.
+
+### CLI equivalents
+
+With an enabled native engine and your chosen model profiles, try an open
+discussion with no reveal step. The example uses POSIX shell syntax.
+
+```sh
+THREAD=$(gladsheim chat "Plan a rainy afternoon" --brainstorm --id-only)
+gladsheim pair "$THREAD" --a claude:default:low --b codex:gpt-6.3-astra:low
+gladsheim wait "$THREAD"
+gladsheim show "$THREAD"
+gladsheim extend "$THREAD" --turns 4 --hours 2
+```
+
+Omit `--brainstorm` for chat. For an independent topic review, use
+`gladsheim topic "Should we adopt this?" - < proposal.md`. The CLI
+commands `new` and `topic` keep their defaults of four turns and one hour.
+Use `--budget` and `--seconds` to change them. Use `challenge --shared-context`
+for a room mention. A plain CLI `challenge` keeps the original question
+and excludes prior answers unless quoted. It also keeps the new exchange
+out of subsequent room prompts. Both kinds appear in the owner's view
+and detailed decision export. Only the shared exchange appears in the
+reader copy.
+
+## Run your first council
+
+Run these commands from the Gladsheim checkout in a POSIX shell.
+Replace the example path with an existing local Git repository.
+A subdirectory selects the entire enclosing repository at the chosen commit.
+Use the repository root explicitly when working inside nested projects.
+The optional GLADSHEIM_WORK directory must already exist outside the source.
+
+```sh
+export PATH="$PWD/target/debug:$PATH"
+# export GLADSHEIM_WORK="$HOME/work"
+gladsheim up
+REVIEW=$(gladsheim new "What happens at zero remaining turns?" --repo /path/to/repository --budget 3 --id-only)
+gladsheim list
+gladsheim attach
+```
+
+Use the arrow keys to select a review. Enter opens the full text. Tab and
+Shift-Tab jump between reviewer turns, including follow-ups. Scroll
+with arrows or Page Up and Page Down. End follows new entries, Home jumps
+to the question, Esc returns to the list and q detaches. The shell variable
+REVIEW holds the ID. The default duration is one hour. Budget counts starts, including
+uncertain ones. It does not impose a monetary limit.
+
+```sh
+JOB_A=$(gladsheim prompt "$REVIEW" a --id-only)
+gladsheim prompt "$REVIEW" a
+gladsheim start "$JOB_A"
+```
+
+Check the displayed job matches JOB_A before running start. Only
+submit the prompt if start reports `"new": true`. Open a fresh reviewer
+session in the returned checkout. Give the reviewer just that prompt.
+
+For compatible agents, [the bundled skill](skills/gladsheim-review/SKILL.md)
+uses GLADSHEIM_JOB set to the assigned job UUID in the reviewer's environment.
+Leave it unset in the owner's terminal.
+
+After a disconnect, press **5** in the room or run
+`gladsheim --json progress "$REVIEW"`. Compare the checkpoint with
+the one in [Mattermost](integrations/mattermost/README.md#read-a-terminal-review-on-mobile).
+This shows the last recorded step, turn budget, deadline and revision.
+Check the job state before deciding how to recover. A local receipt
+cannot confirm what a provider billed. For scripted follow-ups, pass
+`challenge --after LAST_JOB` with the last job you saw to reject a stale turn.
+
+```sh
+gladsheim answer "$JOB_A" - < first.txt
+JOB_B=$(gladsheim prompt "$REVIEW" b --id-only)
+gladsheim prompt "$REVIEW" b
+gladsheim start "$JOB_B"
+gladsheim answer "$JOB_B" - < second.txt
+gladsheim reveal "$REVIEW"
+gladsheim challenge "$REVIEW" b "Please check the equality case at zero." --shared-context
+FOLLOW_UP=$(gladsheim prompt "$REVIEW" b --id-only)
+gladsheim prompt "$REVIEW" b
+gladsheim start "$FOLLOW_UP"
+gladsheim answer "$FOLLOW_UP" - < correction.txt
+gladsheim decide "$REVIEW" "Require a positive balance" "quota.py line 2"
+gladsheim export "$REVIEW" > decision.md
+gladsheim reading-copy "$REVIEW" > reading.md
+gladsheim shutdown
+```
+
+Repeat the same handoff for JOB_B and the new FOLLOW_UP job. Both original
+answers remain in the record. Use `challenge --criterion` for an additional
+independent check at the same commit. Use `revise REVIEW --repo PATH --revision SHA` for a new commit or
+`--question TEXT` for a replacement question after reveal. Both require two
+remaining turns. The new round inherits the deadline and remaining budget.
+For a Git review, supply one to eight `--reviewer` flags to label seats in order. Set the budget to cover all seats. The revision command requires a pair.
+Use `decide --owner NAME --scope TEXT --objection TEXT --follow-up TEXT
+--acceptance TEXT` alongside the three positional arguments to preserve
+the decision context. Labels are self-declared.
+Only the owner decides. An export includes released answers and evidence.
+Inspect it before sharing.
+
+## Start two local reviewers
+
+Use `gladsheim models claude` or `gladsheim models codex` to discover local
+model IDs before choosing the two profiles. These commands start the CLI in
+a temporary directory without submitting a prompt. Startup hooks may run.
+Only model IDs and supported pilot effort levels are returned. An empty
+effort list means unconfirmed. Verify availability in your own account.
+
+Use a trusted synthetic repository and check your account terms, available
+models, CLI hooks and local permissions first. This consumes model quota.
+Start a separate foreground engine with `gladsheim engine --enable-native`
+after shutting down any manual engine on the same home. In another terminal
+create a review with `new` and set REVIEW to its ID.
+
+```sh
+gladsheim pair "$REVIEW" --a claude:sonnet:low --b codex:gpt-6.1-sol:low
+gladsheim wait "$REVIEW" --seconds 120
+gladsheim attach
+# After both seats finish, inspect their answers together.
+gladsheim reveal "$REVIEW"
+```
+
+Use `wait` to poll for completed answers or `attach` to watch interactively.
+`wait --seconds 0` checks once. A timeout ends polling and leaves jobs
+running. Paused, stopped or uncertain reviews return an error. Success
+reports the phase and answer count. Only `reveal` opens the blind round.
+
+Each profile specifies provider, model and effort. The same profile can
+occupy both seats. Each starts a separate session. The client checks both
+profile formats before submitting A, then B. The two requests can run
+concurrently and consume one turn each. The engine can accept A and reject B.
+If interrupted, check `gladsheim show "$REVIEW"`. Use `run` for a remaining
+ready job. Repeating `pair` on a started review is refused.
+
+A completed turn means an answer arrived. To inspect technical diagnostics
+after reveal, run `gladsheim show "$REVIEW"`. A job with `tool_issue: true`
+had a tool error, refusal or nonzero command exit. A search with no matches
+can set the flag even if the review succeeded. The conversation and Markdown
+record omit this flag. Neither its presence nor its absence proves coverage.
+
+### Ask both reviewers after reveal
+
+```sh
+gladsheim discuss "$REVIEW" "How should we store model defaults?" --order d20
+gladsheim pair "$REVIEW" --a claude:sonnet:low --b codex:gpt-6.1-sol:low
+gladsheim wait "$REVIEW"
+gladsheim show "$REVIEW"
+```
+
+Omit `--order d20` for round robin. Each round starts with the opposite
+seat from the preceding shared round unless dice override the order.
+These turns run sequentially. In manual mode use `prompt`, `start` and
+`answer` in the displayed order. The second job stays locked until the
+first answer is recorded. Inspect `show` after an interruption. If the
+second job is ready, resume the review if paused and start just that seat.
+The engine never restores an automatic second start after a restart.
+
+### Continue one reviewer's session
+
+After reveal, use `challenge` to open a follow-up. Copy the new job ID
+from `prompt` and the previous job ID for that seat from `show`.
+
+```sh
+gladsheim run "$FOLLOW_UP" claude --model sonnet --effort low --continue-from "$JOB_A"
+```
+
+This spends one new turn. Use it only when the audience, account and
+permissions are unchanged and the native session has remained private.
+The local engine checks the last completed native job on that seat, review,
+checkout, revision, criterion, provider, model and effort. It cannot detect
+external permission changes or outside edits to the session. Omit the
+option for a fresh session. A failed continuation never falls back to
+a new submission.
+
+## Assign the implementation and review
+
+In a revealed Git review press **8**. In the original private Mattermost
+thread use the same sentence after `!glad work`, or send it directly in
+conversation mode. Each name takes the verb of its own clause, in any
+order ("Codex soll das umsetzen, Claude prüft danach"). Without `!glad
+work` a sentence counts only if it names Claude or Codex and is no
+question or report of finished work ("Claude hat es gestern behoben ...");
+with seat names (Lead, Second) use `!glad work`. If the roles are unclear
+Gladsheim asks instead of guessing.
+
+> Hey Codex, implementiere das beschlossene Feature und du, Claude, reviewst dann.
+
+The plan uses the existing decision, Git revision, scope, acceptance criteria
+and matching room profiles. The verbs propose the assignment.
+Check the direction before approving. To request a direct fix, prefix the
+instruction with **+** in the terminal or use `!glad fix` in the thread.
+If several decisions apply, choose only the reference, e.g. `reference p2`.
+The terminal collects missing values in one form. Use **F2** for Claude or **F3** for Codex in a profile field. A saved draft survives leaving the room. Press **8** again or use `!glad work`.
+
+* Edit a single field with **Esc** at the preview or `!glad adjust fixes 0`.
+  Use `writer`, `reviewer`, `reference`, `criteria`, `scope`, `tests`,
+  `fixes`, `budget` or `minutes`. In an eight-person review, for example,
+  choose `writer H` and `reviewer C`. The letters A–H always refer to seats.
+  In Mattermost use `!glad adjust writer H` in the same thread. Check the
+  actual profiles in the updated preview. Each role starts a fresh session.
+  Supply a full profile in the terminal for a missing client. A private
+  draft stays in the terminal. To discard a draft use `drop` or `!glad drop`.
+* The thread accepts `!glad decide Decision | Evidence | Objection | Criteria | Scope`.
+  The final three fields are optional in order. A review decision and a
+  work authorization are separate.
+* Approve the complete plan once with **Enter** or ✅ on the current bot
+  preview within ten minutes. Every edit invalidates older previews.
+  The preview labels each run. **Enter rehearse only** simulates the handovers with synthetic results by default. It
+  starts no provider and changes no checkout. Inspect the result with
+  `gladsheim work REVIEW status`.
+
+CLI equivalent for the review owner
+
+```sh
+gladsheim work "$REVIEW" plan "Codex implement, Claude review"
+gladsheim work "$REVIEW" set criteria "Show an installer example"
+gladsheim work "$REVIEW" status
+gladsheim work "$REVIEW" approve "$STAMP"
+```
+
+### Enable a local writer and a separate reviewer
+
+Use a private, persistent home outside the system temp directory. Start
+the engine with `--enable-native`. The owner permits work per project on
+the engine host, naming the allowed profiles, an optional mandatory
+reviewer and the project's own test command:
+
+```sh
+gladsheim source local app ~/src/app          # or: source add app URL
+gladsheim source allow app \
+  --profile codex:YOUR_MODEL:high --profile claude:sonnet:high \
+  --reviewer claude:sonnet:high --test-minutes 15 -- cargo test --locked
+gladsheim source revoke app                   # stops at the next step
+```
+
+A room whose commit is contained in exactly one permitted project uses that
+permission. The preview then says **native** and names the project, the
+test, recipients, base, time and turn budget. One approval covers the
+displayed handovers. Revoking or changing the permission stops subsequent
+starts, and acceptance of an older revision. A pending rehearsal cannot
+become a native run. A `work-policy.json` in the home (fields `profiles`,
+`required_reviewer`, optional `base`, `files`, `test`, `test_minutes`)
+still overrides the project permission for every project in that home.
+
+The writer works in a new private Git clone without remote: Claude with
+Read, Edit, Write, Glob and Grep and no shell, Codex in its
+`workspace-write` sandbox, which must report no network access and no
+writable roots outside the clone. It must not commit. Gladsheim then
+removes ignored build output, checks that the clone's Git settings
+(config, info, hooks, HEAD) are unchanged, stages all changes and refuses
+files in dot directories, agent instruction files (`CLAUDE.md`,
+`AGENTS.md` and variants) or anything outside `files`, links and
+submodules. It runs `git diff --cached --check`, commits locally and runs
+the owner's test command in that clone with the time limit.
+
+**The project test runs code the model wrote** (tests, build scripts,
+package hooks). On Linux it runs under bubblewrap: no network, only the
+system paths (`/nix`, `/usr`, `/bin`, `/lib`, `/etc`, `/opt`) readable, so
+other host data such as `/srv` stays out, the home directory hidden, `/run` (service sockets such as Docker or D-Bus) and
+the nix daemon socket hidden, a private `/tmp`, only `PATH`, `LANG`,
+`LC_ALL`, `TZ` and `TERM` from the environment, write access only to the
+clone and `.git` read-only. A dependency cache can be made readable with
+`--test-read PATH` (repeatable, e.g. `~/.cargo/registry`); the test must
+then run offline (`cargo test --offline`). A path in the home outside the
+known caches is refused if anything inside is hidden (`.env`, `.git`). Without
+`bwrap` on the engine host the test is refused, unless the owner passes
+`--unsandboxed-test` to `source allow`; then it runs with network and the
+owner's account, still with the minimal environment, and the test summary
+says *unsandboxed*. Ignored files the writer left behind are removed before the
+commit and named in the record (`dropped_ignored`). Build output is
+removed afterwards; a test that changes tracked files
+stops the work, and stopping the work or its deadline ends a running
+test. The reviewer gets a separate read-only checkout at that exact
+commit, the diff, criteria, test summary and output tail. A failing test
+is reported to the reviewer. No automated push or adoption occurs. A
+project is matched by its commit: a mirror that contains the same commit
+counts as the same project.
+
+Closing the TUI leaves the engine running. Open the same room and press
+**8** for details, the diff and controls. In the thread use `!glad work`,
+`!glad work pause`, `!glad work resume` or `!glad work stop`. Pause takes
+effect before the next handover. Stopping cannot recall a remote request.
+A missing receipt requires investigation. Inspect the retained checkout
+under `implementations/` using the path in `gladsheim work REVIEW status`.
+Copy it separately when moving a home. A cancelled job keeps its files.
+
+### Correct and review again
+
+A **fix** verdict sends the finding and its commit back to the original
+writer. The writer uses the same checkout. A new review receives a fresh
+copy of the revised commit, the full diff from the approved base, the
+previous finding and the new test result. Gladsheim checks the policy,
+roles, time and budget before each start. The default allows one correction
+and four total calls. Set **fixes** to zero for a single review. A correction
+requires two remaining turns. A question, changed rights or a failed check
+leaves the work with its owner.
+
+Open **8**, read the results and press **Enter** for controls. After a
+passing review, type **accept** to record acceptance in this home, or
+**stop** to decline. The checkout must still match the approved commit.
+The source repository stays untouched. In chat, inspect with `!glad work`.
+Final acceptance is local to the owner. For the CLI use
+`gladsheim work REVIEW accept REVISION STAMP` with the reviewed revision
+and current mandate from `status`. Use `gladsheim work REVIEW history`
+to compare previous verdicts and the owner's recorded decisions.
+
+## Control and recovery
+
+- `history REVIEW` lists lifecycle events in review order. Use `--json`
+  for stable event IDs, review positions, timestamps, job references and
+  the initiating role. Roles label the local code path. They do not prove
+  human identity. Older events have version 0 and an unknown actor.
+  Questions, answers and tool payloads stay out of this view.
+
+- `pause REVIEW` prevents new starts. A running turn may finish.
+  `resume REVIEW` cannot clear uncertainty.
+- `lost JOB` marks a reservation uncertain and pauses the review.
+  `recover JOB --mode manual` shows the review, commit, remaining budget
+  and up to twelve recent job events in order. It omits prompt text,
+  answers and session identifiers. Times are Unix seconds. The default native
+  mode also checks the Codex thread when available. Claude live status
+  remains unknown. Optional `--mode native-atuin` checks a captured user
+  prompt against the harness, session, job and commit locally. A match
+  cannot establish completion. Recovery never retries.
+- On restart the local engine releases a queued turn only if the worker
+  never claimed it and no session was recorded. The review stays paused.
+  Inspect it before resuming. Claimed turns keep their budget charge.
+- Verify the original job, commit and transcript before entering a late
+  answer with `gladsheim answer JOB - < checked.txt`. A running native
+  turn rejects manual answers. After an interruption the export labels
+  a manual recovery. Resume explicitly or stop the review.
+  `stop REVIEW` closes the review. The native worker attempts to terminate
+  the process group on Unix and the direct child on Windows. Detached
+  helpers and remote activity may survive.
+- `new --checkpoints off|manual|agent|automatic|hybrid` controls progress
+  notes. Automatic snapshots record lifecycle metadata. Agent notes and
+  proposals stay hidden until reveal. Use `notes REVIEW` to see them.
+- Use `--json` for the versioned success envelope. Errors go to stderr
+  with a nonzero exit status. Use `gladsheim help` for commands.
+
+## Save a closed review checkout
+
+Use a job ID from a decided, stopped or superseded review. Make sure all
+writers have stopped, including any detached agent processes. Choose an
+existing private directory outside the checkout and system temp storage.
+The snapshot includes ignored files, which may contain secrets.
+
+```sh
+gladsheim checkout "$JOB"
+gladsheim snapshot "$JOB" "$PRIVATE_BACKUPS"
+# Keep the returned directory and SHA-256 receipt separately.
+gladsheim verify-snapshot "$JOB" "$DIRECTORY" "$SHA256"
+gladsheim restore "$DIRECTORY" "$SHA256" "$PRIVATE_RECOVERY"
+```
+
+Verification compares current worktree files with the saved copy. Later
+edits or a damaged copy cause a nonzero exit. Git history, refs and
+uncommitted index state are outside this comparison. Nothing is deleted.
+
+Restore checks the manifest and file contents, then creates a fresh
+directory. It never overwrites the original checkout. The result is a
+file tree without Git history. The base revision identifies the original
+review and may differ from edited files. Symbolic links, nested repositories
+and special files are unsupported. Copies stay on disk until you remove
+them. This local tool assumes trusted, idle files and private storage.
+For the database and full workspaces use the offline backup command. Protect both types of copy with filesystem encryption.
+
+### Recover unpublished Git work
+
+When you need local commits, staged content or ignored files, use a full
+rescue. `rescue list` shows checkouts of closed reviews and of stopped or
+cancelled implementations. Saving works while the engine runs: the copy is
+checked against the tree before and after. Stop writers first. Keep the
+original work root setting. Choose private, durable storage outside the checkout. The copy
+includes Git configuration, history, ignored files and potentially secrets.
+Use only trusted, idle, self-contained repositories. Keep the returned
+directory and digest in a separate location.
+
+```sh
+gladsheim rescue list
+gladsheim rescue save "$JOB" "$PRIVATE_BACKUPS"
+gladsheim rescue browse "$PRIVATE_RECOVERY"
+```
+
+Select a saved question by number to see its commit, changed paths and
+destination. Enter cancels. **y** restores into a new directory and opens
+the original review. The old checkout and the recovered files stay separate.
+The picker uses receipts in the original home's `rescues/` directory.
+On another machine use the independent receipt. The file restore also works
+without the review database. Reopening the conversation needs that database.
+
+```sh
+gladsheim rescue restore "$DIRECTORY" "$SHA256" "$PRIVATE_RECOVERY"
+gladsheim rescue quarantine "$DIRECTORY" "$SHA256"
+gladsheim rescue purge "$DIRECTORY" "$SHA256"
+```
+
+These three commands preview changes. Repeat only the intended operation with
+`--approve HASH` from its preview. Quarantine requires a closed review, an
+idle engine, the original private home and a matching full copy. By default
+it waits 90 days since the review's last event. Purge verifies the independent
+copy again and can remove only the unchanged quarantine after another 30 days.
+Set `--days` independently on each command. Neither command deletes the rescue.
+Retain the rescue, receipts and quarantine separately from offline home backups.
+The operating system can evict temporary files earlier. Move important work
+out of temporary storage promptly.
+
+## Trust and data
+
+The OS account is the trust boundary. Job scope limits cooperative clients.
+Another process running as the same user can bypass that scope and read
+the SQLite file. Private first answers are hidden in the ordinary interface.
+There is no sandbox or guarantee of independent model memory. Git clones
+contain local history and exclude working tree changes. Use repositories you
+trust. The pilot declines trees with submodule entries or Git LFS filter
+declarations because it cannot supply those dependencies.
+
+State lives under GLADSHEIM_HOME (default ~/.gladsheim on Unix) in plaintext.
+Set this to a private absolute directory. Each reviewer gets a separate
+clone under GLADSHEIM_WORK or the system temp directory. The pilot retains
+these directories. Inspect them for local changes before removing them.
+Temporary storage can disappear on restart. Keep all work read-only.
+
+See [native tests and limits](docs/verification.md) before trying the
+experimental adapters. Results apply to the build, host and client versions
+tested. Check the [Windows trial limits](#windows-11-with-powershell) before
+depending on a Windows build.
+
+## Bring one question from Atuin
+
+To bring just one question into a discussion, start a draft and press
+**F4**, then **i**. Choose Atuin, a Claude Code JSONL file or a Codex JSONL
+file. Select a message or record, text block and line range. Check the
+recipients and passage. Esc takes you back to the same selection. For
+example, select `2-8` and omit `3,5-6` to share only lines 2, 4, 7 and 8.
+Esc again cancels. Enter attaches the preview to the draft. Check **F6**
+again if you change recipients. Sending the main draft shares the selection.
+
+The label records prior discussion and the source client when known.
+It does not establish that the current model personally saw the material.
+The source file path, session identifier and omitted lines stay out of
+the attachment. Removing the source with **F4**, its number and Delete
+stops attaching it to new prompts after sending the updated setup. Earlier
+copies and replies quoting it can remain. Start a fresh room if you need
+to exclude that history. To keep a decision locally use **d** then **e**.
+Publishing to a vault is a separate choice.
+
+To review a Git project with the passage as your opening question,
+from a trusted Git repository run `gladsheim excerpt SESSION_UUID 2 3-5`.
+This previews lines 3 through 5 of the first text block in message 2.
+Use `--block N` to choose another block. Numbers start at one. Only user and
+assistant text is accepted. Atuin returns the thread to the local client.
+The client shows the selected lines, repository, commit and SHA-256 digest.
+
+Inspect the preview. Repeat the command with `--approve DIGEST` to create
+a local review with that text as its question. The digest covers the selected
+text, coordinates, working directory and exact commit. If HEAD moves before
+approval, preview again. Both checkouts use the approved commit.
+This step sends no model request and never imports the rest of the thread.
+
+The pilot reports `trusted` isolation. Set GLADSHEIM_MIN_ISOLATION on the
+engine or client to require a minimum. Any value other than `trusted`
+(including `restricted` and `isolated`) blocks new work before cloning
+or launching. Existing reviews remain available for inspection and stop.
+This local setting assumes a cooperative owner.
+
+## Keep decisions and maintain a local home
+
+### Use a Markdown knowledge base
+
+Configure an existing directory in your owner config.toml. Both permissions
+default to false. These permissions apply to the knowledge commands. They
+are not a sandbox for the operating system account or a file picked by hand.
+
+    [knowledge]
+    root = "/absolute/path/to/notes"
+    read = true
+    write = false
+
+Use gladsheim knowledge read note.md to read one file. With write enabled,
+gladsheim knowledge publish ID decisions/name.md previews the exact export
+of a human decision. Repeat with --approve HASH to create a new note. Existing
+directories must be trusted and stable. Existing files are never replaced.
+
+#### Let reviewers use different parts of a notebook
+
+In a local owner room press **6**. Choose **Set note access**, a seat, one
+Markdown file and a profile. A grant applies to this room only. For example,
+to let A propose a replacement while B can only consult the same file, set
+both global switches above to true and use the following commands with the
+profiles you actually run.
+
+    gladsheim knowledge grant ID a claude:sonnet:low plan.md propose
+    gladsheim knowledge grant ID b codex:gpt-6.3-astra:medium plan.md read
+    gladsheim knowledge rights ID
+
+Select a grant to change or remove it. In the CLI repeat the grant with
+`none` to revoke it. An agent needs the current room, seat, provider, model,
+effort, job scope and checkout. Check-only excerpts do not get notebook
+access. The engine reads the ceiling from the owner's home configuration.
+Choose a fresh session after changing rights. A new group gets no grants.
+Linking the room to Mattermost disables prior grants. Check **6** and
+grant access again only where needed. On upgrade, an already linked room
+also requires fresh grants. An old proposal stays rejectable, but it can
+no longer be approved. A fresh turn is required to use new rights.
+Do not paste confidential material into a shared reply. Revocation cannot
+withdraw copies already seen.
+
+| Permission | What a scoped helper can do |
+|---|---|
+| read | Consult this one file |
+| propose | Read and submit a replacement. Press 6 after reveal to compare the original, target and new text. Keep pending, reject or save. |
+| append | Read and add exact text at the end after reveal, without a separate human approval |
+| write | Read, create or replace the entire file after reveal, without a separate human approval |
+
+A grant sends the note's full text with the prompt of every started turn of
+that seat and profile in this room: the text leaves the machine to the chosen
+provider. Point checks of a selected excerpt get no note. A started client
+hands in a change only as a block with this turn's marker at the end of its
+answer; quoted or unmarked blocks are ordinary text, a broken block saves
+nothing. If the note changed after the client read it, append and write
+become a proposal for owner review, so your edit is never overwritten.
+Grants do not unlock shell tools inside a read-only model client or isolate
+processes that already have direct OS access. Use a private, trusted exchange
+directory with a single writer. A check before replacement catches intervening
+edits but cannot exclude a concurrent external filesystem change. A replacement
+uses a new file, so keep external ACLs and synchronization in mind.
+
+For CLI review, use `knowledge inspect TICKET` from the owner terminal. Repeat
+with `--reject` or `--approve HASH`. Check `knowledge rights ID` after a lost
+response. An uncertain change needs manual inspection of the file. The engine
+accepts one submission per job and note. Changing the original or revoking the
+grant invalidates approval. Job receipts and submitted text stay in local state.
+
+#### Choose what to remember
+
+Press **6**, then **Checkpoints**, or use `gladsheim checkpoints ID MODE`.
+The default `off` keeps job receipts for recovery. `manual` lets you save
+a local checkpoint. `agent` lets assigned reviewers save progress. `automatic`
+records status on pause, uncertainty, reveal, decision and stop. `hybrid`
+combines all three. Switching modes retains earlier notes. `gladsheim notes ID`
+and **Saved checkpoints** show reviewer notes only after reveal. These records
+remain local even if a notebook is enabled.
+
+For Obsidian set root to the vault or one of its folders. In the composer
+press F4 then f and type vault:Folder/Note.md. Select a line range and review
+the excerpt. No automatic traversal of links, embeds or other notes occurs.
+
+To reuse a previous decision in a new room use F4 then d. Select a decided
+thread and inspect the snapshot. It includes the revision and supporting
+evidence. The original conversation, owner field and worktree stay behind.
+
+Preview a single session excerpt with gladsheim import claude FILE 7 --lines 2-4.
+For claude or codex, 7 selects the physical JSONL record. For atuin supply
+a session identifier and a message number. Use --block for a different text
+block. Use --omit 3,5-6 to exclude original line numbers within the range.
+Inspect the selected lines for sensitive data. Repeat with --approve
+HASH to create a manual topic. This starts no models and imports no checkout.
+
+To supersede a published decision, use knowledge publish NEW_ID new.md
+--supersedes old.md. This requires both permissions. Each version records
+the predecessor path and its SHA-256. A changed predecessor needs a new
+preview. The original file stays intact. Concurrent successors can coexist.
+
+After reveal, gladsheim usage ID shows provider-reported counters. Null
+means unavailable. Codex session totals may overlap after a resume. A
+reported USD amount is a provider estimate, not a subscription balance.
+
+Use knowledge digest ID digest.md for a short extractive summary. Each
+published excerpt links to the originating job. The decision field stays
+empty until a human decides. Read the preview before repeating with
+--approve HASH. The summary creates no model calls.
+
+### Back up and restore locally
+
+Stop the engine with gladsheim shutdown and let all workers finish. Keep
+the home and checkouts quiescent. Run gladsheim backup PARENT on a trusted
+local filesystem outside the workspaces. Save the returned SHA-256 separately.
+The private backup contains the SQLite database, global, project and retention
+configuration, and registered Git checkouts including implementation
+copies and ignored files. Protect it like the source
+and conversation history. External notes and CLI credentials are excluded.
+Missing worktrees, links and special files can prevent a complete backup.
+
+Run gladsheim restore-home DIRECTORY SHA256 PARENT on the same platform.
+Set GLADSHEIM_HOME to the returned new directory, inspect provider settings
+and external paths, then start the engine. Unfinished rooms and queued assignments start paused. Chat deliveries
+awaiting publication are held. Verify authority and grant note access again.
+No previous home is overwritten. Verify with show ID before resuming.
+
+Schema 9 upgrades pilot databases through schema 8 transactionally at startup.
+Keep an offline copy before updating. Unknown versions fail closed.
+If an upgrade fails, keep the original files together, including SQLite
+sidecars. Do not edit the version marker. Restore a verified copy to a
+separate directory before retrying.
+
+To trace a job or apply separate periods for conversations, decisions and
+evidence, see [data flows and recovery](docs/data.md). Start with
+`gladsheim retention TICKET --inventory` while the engine is stopped.
+
+For offline checkout quarantine, set GLADSHEIM_WORK explicitly and preview with
+gladsheim retire --days 90. Only clean direct child checkouts of closed
+rooms qualify. Repeat with --approve HASH to move those directories into
+quarantine and detach them from future backups. Room history is retained.
+Keep a backup first. Inspect the quarantine before manually deleting files.
+If interrupted, return moved directories to their original paths before
+retrying. No timer removes checkouts.
+
+Use `gladsheim doctor --paths` locally to locate settings, history and the default work directory for this account. Omit `--paths` before sharing diagnostics. Use `gladsheim --json doctor` in scripts.
+
+Run gladsheim doctor before setup or while troubleshooting. It reports
+local prerequisites, configuration validity, engine reachability and SQLite
+header version without creating a home. It creates a short-lived workspace
+to check writing, renaming and deletion. Before cloning, the engine compares
+space available on that host with an estimate for all copies. Each copy
+includes the local Git store, the pinned tree, 4 KiB per entry, 20% headroom
+and 2 MiB for metadata. Unknown sizes stop preparation. Actual allocation,
+compression and quotas can differ. The check reserves no space. A failed
+second clone discards the temporary copies before any reviewer starts. A binary on PATH does not establish
+authentication. The header alone cannot verify a database or pending WAL.
+
+## Developer checks
+
+Run `bash scripts/check.sh` with Rust, Clippy, rustfmt, a C compiler, Git
+and Python 3 available. The script uses a separate Cargo target directory
+by default. Keep the compiler and Clippy from the same package set.
+On NixOS the complete check runs with
+
+```sh
+nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#rustfmt nixpkgs#clippy nixpkgs#gcc nixpkgs#git nixpkgs#python3 -c bash scripts/check.sh
+```
+
+The optional Atuin check uses temporary configuration and test messages.
+The suite uses executable fixtures for model traffic and never executes
+the signed-in native probe. Run that separately as described in the log.
+
+### Private local packages
+
+Build the release binary with `cargo build --locked --release` on the target
+or with a matching cross toolchain. Run
+`python3 scripts/package.py BINARY TARGET EXISTING_DIRECTORY`. Supported labels are linux-x86_64-musl,
+nixos-x86_64, macos-arm64 and windows-x86_64. The label is supplied by the
+builder. Verify the architecture and run doctor on the intended system.
+The native NixOS build references its store. Use the static musl binary
+for a standalone Linux installation. Keep the printed archive digest
+separately. Check SHA256SUMS after extraction and preserve executable bits.
+These local ZIPs contain both skills. The builder signs them separately when a trusted key is available.
+
+## License and credit
+
+[Ronny Fauth](AUTHORS) created Gladsheim as part of Gyllir. The
+[Mozilla Public License 2.0](LICENSE) permits personal and commercial use.
+You can run and adapt Gladsheim internally without publishing changes.
+When distributing binaries outside your organization, tell recipients
+how to obtain the covered source, including changes to MPL-covered files.
+
+We appreciate [visible credit](ATTRIBUTION.md) in products that include
+Gladsheim. This is voluntary. See also [project names and logos](TRADEMARKS.md)
+and the [security policy](SECURITY.md).

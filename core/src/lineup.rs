@@ -1,0 +1,138 @@
+//! Only portable presentation settings. In particular, do not persist a
+//! serialized room, session, previous message, approval or source here.
+use super::*;
+use rusqlite::OptionalExtension;
+
+pub(super) fn from_room(db: &Connection, id: &str) -> Result<Value> {
+    let members = participants::list(db, id)?;
+    ensure!(!members.is_empty(), "missing participants");
+    let mut profiles = json!({});
+    let mut profile=db.prepare("SELECT provider,model,effort FROM native_runs n JOIN jobs j USING(job)
+        JOIN deliveries d USING(job) WHERE j.review=? AND seat=? AND j.state='done' AND d.state='done' ORDER BY n.rowid DESC LIMIT 1")?;
+    for member in &members {
+        let seat = member["seat"].as_str().context("missing seat")?;
+        if let Some(spec) = profile
+            .query_row(params![id, seat], |row| {
+                Ok(format!(
+                    "{}:{}:{}",
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?
+                ))
+            })
+            .optional()?
+        {
+            profiles[seat] = json!(spec);
+        }
+    }
+    let settings = meeting::latest(db, id)?;
+    let order:Option<String>=db.query_row("SELECT summary FROM round_turns JOIN jobs USING(job) WHERE review=? ORDER BY jobs.rowid DESC LIMIT 1",[id],|r|r.get(0)).optional()?;
+    let purpose = discussion::purpose(db, id)?;
+    let git_chat = purpose == "review"
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM round_turns WHERE job=(
+        SELECT job FROM jobs WHERE review=? ORDER BY rowid LIMIT 1))",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )?;
+    Ok(json!({
+        "git_chat":git_chat,
+        "size":members.len(),"purpose":purpose,
+        "roles":settings.assignments(members.len()),
+        "profiles":profiles,
+        "order":if order.is_some_and(|s|s.starts_with("D20")){"d20"}else{"rotate"}
+    }))
+}
+pub(super) fn last(db: &Connection, purpose: &str, size: usize) -> Result<Value> {
+    let id:Option<String>=db.query_row("SELECT id FROM reviews r JOIN purposes p ON p.review=r.id WHERE p.kind=? AND (SELECT count(*) FROM participants WHERE review=r.id)=?
+        AND NOT EXISTS(SELECT 1 FROM events WHERE review=r.id AND kind='role advice')
+        AND EXISTS(SELECT 1 FROM jobs WHERE review=r.id AND answer IS NOT NULL)
+        AND NOT EXISTS(SELECT 1 FROM jobs WHERE review=r.id AND state!='done')
+        ORDER BY r.rowid DESC LIMIT 1",params![purpose,size],|r|r.get(0)).optional()?;
+    Ok(id
+        .map(|i| from_room(db, &i))
+        .transpose()?
+        .unwrap_or(Value::Null))
+}
+pub(super) fn list(db: &Connection) -> Result<Value> {
+    let mut q = db.prepare("SELECT name,settings FROM lineups ORDER BY name COLLATE NOCASE")?;
+    let mut rows = q.query([])?;
+    let mut out = vec![];
+    while let Some(r) = rows.next()? {
+        let mut item: Value = serde_json::from_str(&r.get::<_, String>(1)?)?;
+        item["name"] = json!(r.get::<_, String>(0)?);
+        use sha2::{Digest, Sha256};
+        item["version"] = json!(format!("{:x}", Sha256::digest(serde_json::to_vec(&item)?)));
+        out.push(item);
+    }
+    Ok(Value::Array(out))
+}
+
+impl Action {
+    /// Apply a saved roster to a new discussion or an independent Git review.
+    /// The caller supplies the current local catalog. Only role assignments
+    /// cross the room boundary. The destination owns its source and limits.
+    pub fn with_lineup(
+        mut self,
+        catalog: &Value,
+        version: &str,
+        profiles: &[String],
+        swaps: &[String],
+    ) -> Result<Self> {
+        let group = catalog
+            .as_array()
+            .context("missing groups")?
+            .iter()
+            .find(|g| g["version"] == version)
+            .context("group changed")?;
+        let n = profiles.len();
+        ensure!(
+            swaps
+                .iter()
+                .all(|s| participants::SEATS[..n.min(participants::SEATS.len())]
+                    .contains(&s.as_str())),
+            "swap only seats of this group"
+        );
+        let seats = &participants::SEATS;
+        ensure!(
+            (1..=seats.len()).contains(&n) && group["size"] == n,
+            "expected the saved participants"
+        );
+        let mut roles = meeting::Setup::default();
+        for ((key, profile), slot) in seats.iter().zip(profiles).zip(roles.roles_mut()) {
+            // A swapped seat keeps its saved role; the saved group itself never changes here.
+            ensure!(
+                group["profiles"][key] == *profile || swaps.iter().any(|s| s == key),
+                "group profile changed"
+            );
+            *slot = serde_json::from_value(group["roles"][key].clone())?;
+        }
+        roles.validate()?;
+        let (labels, setup) = match &mut self {
+            Action::Chat {
+                members,
+                setup,
+                order,
+                ..
+            } => {
+                if group["order"] == "d20" {
+                    *order = Order::D20;
+                }
+                (members, setup)
+            }
+            Action::New {
+                reviewer, setup, ..
+            } => (reviewer, setup),
+            _ => anyhow::bail!("expected a new chat or Git review"),
+        };
+        ensure!(
+            labels.is_empty() && setup.is_none(),
+            "group conflicts with explicit participants"
+        );
+        if n != 2 {
+            *labels = seats[..n].iter().map(|s| s.to_uppercase()).collect();
+        }
+        *setup = Some(Box::new(roles));
+        Ok(self)
+    }
+}

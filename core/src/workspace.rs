@@ -1,0 +1,1285 @@
+use crate::capacity;
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+use tempfile::{Builder, TempDir};
+
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    Ok(raw_git(dir, args)?.trim().to_owned())
+}
+/// Read a single, size-checked blob from a pinned commit. Never follow a
+/// working tree path, checkout filter or symlink to a local file.
+pub fn git_text(repo: &Path, revision: &str, path: &str) -> Result<(String, String)> {
+    let sha = resolve_commit(repo, revision)?;
+    ensure!(
+        !path.is_empty() && path.split('/').all(|c| !matches!(c, "" | "." | "..")),
+        "Use a path relative to the repository root"
+    );
+    let object = format!("{sha}:{path}");
+    let size = git(repo, &["cat-file", "-s", &object])?.parse::<usize>()?;
+    ensure!(size <= 2_097_152, "Choose a file up to 2 MiB");
+    Ok((sha, raw_git(repo, &["cat-file", "blob", &object])?))
+}
+fn raw_git(dir: &Path, args: &[&str]) -> Result<String> {
+    ensure!(dir.is_dir(), "expected local repository");
+    let mut cmd = Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
+    }
+    let out = cmd
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args([
+            "-c",
+            "core.hooksPath=",
+            "-c",
+            "protocol.allow=never",
+            "-c",
+            "protocol.file.allow=always",
+            "-c",
+            "core.fsmonitor=false",
+            "--no-replace-objects",
+            "--no-lazy-fetch",
+        ])
+        .args(args)
+        .output()?;
+    if !out.status.success() {
+        let msg = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+        if msg.contains("unknown option: --no-lazy-fetch") {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "Update Git to a build supporting --no-lazy-fetch",
+            )
+            .into());
+        }
+        for (marker, kind) in [
+            ("no space left", std::io::ErrorKind::StorageFull),
+            ("disk quota exceeded", std::io::ErrorKind::QuotaExceeded),
+            ("permission denied", std::io::ErrorKind::PermissionDenied),
+            (
+                "not enough space on the disk",
+                std::io::ErrorKind::StorageFull,
+            ),
+        ] {
+            if msg.contains(marker) {
+                return Err(std::io::Error::from(kind).into());
+            }
+        }
+        anyhow::bail!("git {} failed", args[0])
+    }
+    Ok(String::from_utf8(out.stdout)?)
+}
+/// Inspect a trusted, idle checkout without refreshing its index.
+pub fn rescue_status(path: &Path) -> Result<serde_json::Value> {
+    let gitdir = path.join(".git");
+    ensure!(
+        gitdir.symlink_metadata()?.is_dir()
+            && !gitdir.join("objects/info/alternates").try_exists()?
+            && !gitdir.join("commondir").try_exists()?
+            && !gitdir.join("worktrees").try_exists()?
+            && !gitdir.join("index.lock").try_exists()?,
+        "requires an idle, self-contained Git checkout"
+    );
+    let head = resolve_commit(path, "HEAD")?;
+    git(path, &["fsck", "--no-progress", "--no-dangling"])?;
+    let status = raw_git(
+        path,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--ignored",
+            "--untracked-files=all",
+        ],
+    )?;
+    Ok(serde_json::json!({"head":head,"changes":status.lines().collect::<Vec<_>>()}))
+}
+pub fn verify(path: &Path, sha: &str) -> Result<()> {
+    // Reject a replaced checkout or a fallback to an enclosing repository.
+    for entry in [path.to_owned(), path.join(".git")] {
+        ensure!(
+            entry.symlink_metadata()?.file_type().is_dir(),
+            "missing or redirected checkout"
+        );
+    }
+    // Git status can silently omit entries marked assume-unchanged or skip-worktree.
+    ensure!(
+        git(path, &["rev-parse", "HEAD"])? == sha
+            && git(path, &["ls-files", "-v"])?
+                .lines()
+                .all(|line| line.starts_with("H "))
+            && git(
+                path,
+                &[
+                    "status",
+                    "--porcelain",
+                    "--ignored",
+                    "--untracked-files=all"
+                ]
+            )?
+            .is_empty(),
+        "changed worktree or revision"
+    );
+    Ok(())
+}
+/// Use Git's relative path so checkout names with whitespace survive intact.
+pub fn repository_root(directory: &Path) -> Result<std::path::PathBuf> {
+    let directory = directory.canonicalize()?;
+    let up = git(&directory, &["rev-parse", "--show-cdup"])?;
+    ensure!(
+        up.chars().all(|c| matches!(c, '.' | '/')),
+        "invalid repository path"
+    );
+    if up.is_empty() {
+        return Ok(directory);
+    }
+    Ok(directory.join(up).canonicalize()?)
+}
+pub fn resolve_commit(repo: &Path, revision: &str) -> Result<String> {
+    let sha = git(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{revision}^{{commit}}"),
+        ],
+    )?;
+    ensure!(
+        matches!(sha.len(), 40 | 64) && sha.bytes().all(|c| c.is_ascii_hexdigit()),
+        "expected one commit"
+    );
+    Ok(sha)
+}
+
+pub fn prepare(
+    repo: &Path,
+    revision: &str,
+    root: Option<&Path>,
+    count: usize,
+) -> Result<(String, Vec<TempDir>)> {
+    let (sha, copies, _) = prepare_source(repo, revision, root, count)?;
+    Ok((sha, copies))
+}
+
+pub(crate) fn prepare_source(
+    repo: &Path,
+    revision: &str,
+    root: Option<&Path>,
+    count: usize,
+) -> Result<(String, Vec<TempDir>, std::path::PathBuf)> {
+    let repo = repository_root(repo)?;
+    let sha = resolve_commit(&repo, revision)?;
+    let root = root.map(Path::to_owned).unwrap_or_else(std::env::temp_dir);
+    let root = root
+        .canonicalize()
+        .map_err(|e| capacity::failure(&root, count, &e.into()))?;
+    ensure!(
+        !root.starts_with(&repo),
+        "choose a workspace outside the repository"
+    );
+    let source = repo
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("non UTF-8 repository"))?;
+    // Git interprets Rust's verbatim drive prefix as an scp-style remote.
+    #[cfg(windows)]
+    let source = {
+        use std::path::{Component, Prefix};
+        ensure!(
+            matches!(repo.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_))),
+            "local drive required"
+        );
+        source.strip_prefix(r"\\?\").unwrap_or(source)
+    };
+    let (available, needed) = capacity::check(&repo, &sha, &root, count)?;
+    let clone = || -> Result<TempDir> {
+        let mut builder = Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.prefix("gladsheim-").tempdir_in(&root)?;
+        git(
+            dir.path(),
+            &[
+                "clone",
+                "--no-local",
+                "--no-checkout",
+                "--no-tags",
+                "--",
+                source,
+                ".",
+            ],
+        )?;
+        git(dir.path(), &["checkout", "--detach", &sha])?;
+        git(dir.path(), &["remote", "remove", "origin"])?;
+        verify(dir.path(), &sha)?;
+        Ok(dir)
+    };
+    let copies = (1..=count)
+        .map(|index| {
+            clone().map_err(|e| {
+                anyhow::Error::new(capacity::Problem {
+                    copy: Some(index),
+                    available: Some(available),
+                    estimate: Some(needed),
+                    ..capacity::failure(&root, count, &e)
+                })
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((sha, copies, repo))
+}
+
+/// Build a fresh source for a discussion without copying the caller's repository.
+pub(crate) fn topic_source(brief: &str, root: Option<&Path>) -> Result<TempDir> {
+    let mut builder = Builder::new();
+    builder.prefix("gladsheim-topic-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = match root {
+        Some(p) => builder.tempdir_in(p)?,
+        None => builder.tempdir()?,
+    };
+    let path = dir.path();
+    git(
+        path,
+        &["init", "--quiet", "--template=", "--object-format=sha1"],
+    )?;
+    std::fs::write(path.join("BRIEF.md"), brief)?;
+    git(path, &["add", "--", "BRIEF.md"])?;
+    git(
+        path,
+        &[
+            "-c",
+            "user.name=Gladsheim",
+            "-c",
+            "user.email=local@example.invalid",
+            "commit",
+            "-qm",
+            "Discussion brief",
+        ],
+    )?;
+    Ok(dir)
+}
+
+/// Digest of the clone's Git metadata that could make the engine's own Git run code:
+/// config, info, hooks, HEAD, refs files and alternates. Taken before the writer starts.
+pub fn git_state(dir: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let git_dir = dir.join(".git");
+    let mut hash = Sha256::new();
+    let mut add = |path: &Path| -> Result<()> {
+        hash.update(
+            path.strip_prefix(&git_dir)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .as_bytes(),
+        );
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if m.is_file() => hash.update(std::fs::read(path)?),
+            Ok(m) => hash.update(format!("{:?}", m.file_type())),
+            Err(_) => hash.update(b"absent"),
+        }
+        Ok(())
+    };
+    for name in [
+        "config",
+        "HEAD",
+        "packed-refs",
+        "commondir",
+        "objects/info/alternates",
+        "info/attributes",
+        "info/exclude",
+        "info/sparse-checkout",
+    ] {
+        add(&git_dir.join(name))?;
+    }
+    for sub in ["hooks", "info"] {
+        if let Ok(dir) = std::fs::read_dir(git_dir.join(sub)) {
+            let mut names: Vec<_> = dir.flatten().map(|e| e.path()).collect();
+            names.sort();
+            for name in names {
+                add(&name)?;
+            }
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Files that steer an agent working in the checkout, e.g. the next reviewer.
+fn instruction_file(name: &str) -> bool {
+    let base = name.rsplit('/').next().unwrap_or(name).to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "claude.md" | "claude.local.md" | "agents.md" | "agents.override.md"
+    )
+}
+
+/// Commit what the writer changed in its private checkout, then run the owner's project test.
+/// Nothing from model output is executed by Gladsheim itself; the test is the owner's argv,
+/// run in a sandbox unless the owner explicitly allowed otherwise.
+pub fn commit_worktree(
+    dir: &Path,
+    base: &str,
+    plan: &serde_json::Value,
+    before: &str,
+    stop: &dyn Fn() -> bool,
+) -> Result<serde_json::Value> {
+    use serde_json::json;
+    for entry in [dir.to_owned(), dir.join(".git")] {
+        ensure!(
+            entry.symlink_metadata()?.file_type().is_dir(),
+            "missing or redirected checkout"
+        );
+    }
+    ensure!(
+        git_state(dir)? == before,
+        "The writer changed Git settings of its checkout. Inspect it; nothing was committed"
+    );
+    ensure!(
+        git(dir, &["rev-parse", "HEAD"])? == base,
+        "The writer moved HEAD itself. Inspect the retained checkout"
+    );
+    // Build output of the writer is not part of the change; name what is dropped.
+    let dropped: Vec<String> = git(dir, &["clean", "-ndX"])?
+        .lines()
+        .filter_map(|l| l.strip_prefix("Would remove "))
+        .map(str::to_owned)
+        .take(50)
+        .collect();
+    git(dir, &["clean", "-fdXq"])?;
+    git(dir, &["add", "-A", "--", "."])?;
+    let checked = (|| -> Result<()> {
+        let raw = raw_git(dir, &["diff", "--cached", "--raw", "-z", "--no-renames"])?;
+        ensure!(!raw.is_empty(), "writer supplied no tracked difference");
+        let files = plan["policy"]["files"].as_array();
+        let mut fields = raw.split('\0').filter(|f| !f.is_empty());
+        while let Some(meta) = fields.next() {
+            let name = fields.next().context("unexpected diff")?;
+            let new_mode = meta.split(' ').nth(1).unwrap_or_default();
+            ensure!(
+                !matches!(new_mode, "120000" | "160000"),
+                "{name}: links and submodules need the owner's decision"
+            );
+            let allowed = match files {
+                // Instruction files stay excluded even when listed (H12).
+                Some(list) => list.iter().any(|f| f == name) && !instruction_file(name),
+                None => name.split('/').all(|c| !c.starts_with('.')) && !instruction_file(name),
+            };
+            ensure!(
+                allowed,
+                "{name} is outside the permitted files. Does the owner authorize it? Review the plan before changing scope"
+            );
+        }
+        git(dir, &["diff", "--cached", "--check"])
+            .context("diff-check failed. Inspect the saved worktree")?;
+        // The chosen JSON check runs here too, not only for typed replacements (M01).
+        if plan["tests"] == "diff-check+json" {
+            let names = raw_git(
+                dir,
+                // As in the scope check: a rename is a deletion plus an addition (N21).
+                &[
+                    "diff",
+                    "--cached",
+                    "--name-only",
+                    "-z",
+                    "--no-renames",
+                    "--diff-filter=AMT",
+                ],
+            )?;
+            for name in names.split('\0').filter(|n| n.ends_with(".json")) {
+                serde_json::from_slice::<serde_json::Value>(&std::fs::read(dir.join(name))?)
+                    .with_context(|| format!("{name}: JSON validation failed"))?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = checked {
+        // Leave the writer's files for inspection, but nothing staged by Gladsheim.
+        let _ = git(dir, &["reset", "-q"]);
+        return Err(e);
+    }
+    git(
+        dir,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "user.name=Gladsheim local work",
+            "-c",
+            "user.email=local@example.invalid",
+            "commit",
+            "--no-gpg-sign",
+            "--no-verify",
+            "-qm",
+            "Proposed change for independent review",
+        ],
+    )?;
+    let sha = resolve_commit(dir, "HEAD")?;
+    verify(dir, &sha)
+        .with_context(|| format!("Commit {sha} left changes behind. Inspect the checkout"))?;
+    let mut diff = raw_git(
+        dir,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            base,
+            &sha,
+            "--",
+        ],
+    )?;
+    if diff.len() > 128 * 1024 {
+        let mut cut = 128 * 1024;
+        while !diff.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        diff.truncate(cut);
+        diff.push_str("\n[diff truncated, read the checkout]\n");
+    }
+    // Our own commit moves a detached HEAD: compare against the state right before the test.
+    let committed = git_state(dir)?;
+    let (tests, output) = project_test(dir, &plan["policy"], stop)?;
+    // The test sees .git read-only; a changed state here means something else wrote it.
+    ensure!(
+        git_state(dir)? == committed,
+        "Git settings of the checkout changed during the project test. Inspect it before any further Git command"
+    );
+    ensure!(
+        git(dir, &["status", "--porcelain", "--untracked-files=no"])?.is_empty()
+            && git(dir, &["rev-parse", "HEAD"])? == sha,
+        "The project test changed tracked files. Inspect the retained checkout"
+    );
+    // Build output is not part of the revision. Leave the checkout as committed.
+    git(dir, &["clean", "-ffdxq"])?;
+    verify(dir, &sha)?;
+    Ok(
+        json!({"role":"writer","revision":sha,"diff":diff,"tests":tests,"test_output":output,"dropped_ignored":dropped}),
+    )
+}
+
+/// A read-only path for the project test. Returns the resolved path to bind,
+/// or why it is refused: it must not contain or lie in the home directory itself,
+/// Gladsheim's home (engine socket), runtime or secret directories, and its
+/// tree must hold no socket. Missing paths stay allowed and bind nothing.
+/// What a sandboxed project test sees of the host: programs, libraries and the
+/// public part of /etc. Other host data (/srv, /opt, private /etc files) stays out (N11).
+pub const SYSTEM: &[&str] = &[
+    "/nix",
+    "/usr",
+    "/bin",
+    "/lib",
+    "/lib64",
+    "/etc/static",
+    "/etc/profiles",
+    "/etc/ssl",
+    "/etc/pki",
+    "/etc/ca-certificates",
+    "/etc/alternatives",
+    "/etc/hosts",
+    "/etc/resolv.conf",
+    "/etc/nsswitch.conf",
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/localtime",
+];
+
+pub fn readable(path: &Path) -> std::result::Result<PathBuf, String> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("{} must be absolute without ..", path.display()));
+    }
+    let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    let home = var("HOME");
+    let gladsheim = var("GLADSHEIM_HOME").or_else(|| home.as_ref().map(|h| h.join(".gladsheim")));
+    let resolve = |p: PathBuf| p.canonicalize().unwrap_or(p);
+    let mut guarded: Vec<PathBuf> = [home.clone(), gladsheim.clone(), var("XDG_RUNTIME_DIR")]
+        .into_iter()
+        .flatten()
+        .map(resolve)
+        .collect();
+    guarded.extend(
+        [
+            "/run",
+            "/var/run",
+            "/proc",
+            "/dev",
+            "/sys",
+            "/tmp",
+            "/var/tmp",
+            "/nix/var/nix",
+        ]
+        // Resolved like the named path: on macOS /tmp is /private/tmp.
+        .map(|p| resolve(PathBuf::from(p))),
+    );
+    let secret: Vec<PathBuf> = home
+        .iter()
+        .flat_map(|h| {
+            [
+                ".ssh",
+                ".gnupg",
+                ".config",
+                ".local/share/keyrings",
+                ".docker",
+                ".kube",
+                ".aws",
+            ]
+            .map(|d| resolve(h.join(d)))
+        })
+        .chain(gladsheim.into_iter().map(resolve))
+        .chain(
+            ["/run", "/var/run", "/proc", "/dev", "/sys", "/etc/ssh"]
+                .map(|p| resolve(PathBuf::from(p))),
+        )
+        .collect();
+    // Below the home, hidden trees hold credentials (~/.codex, ~/.mcp.json, ~/.claude ...).
+    // Only named build caches are readable.
+    // ponytail: fixed list, extend when a toolchain cache is missing.
+    const CACHES: &[&str] = &[
+        ".cargo/registry",
+        ".cargo/git",
+        ".rustup",
+        ".npm/_cacache",
+        ".cache/pip",
+        ".cache/go-build",
+        ".m2/repository",
+        ".gradle/caches",
+    ];
+    // Any dot component below the home counts, also behind a symlink (~/dotfiles/.mcp.json).
+    let hidden = |p: &Path| {
+        home.iter()
+            .flat_map(|h| [h.clone(), resolve(h.clone())])
+            .any(|h| {
+                p.strip_prefix(&h).is_ok_and(|rest| {
+                    rest.components()
+                        .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+                        && !CACHES.iter().any(|c| rest.starts_with(c))
+                })
+            })
+    };
+    // Below the home outside the caches, hidden entries inside count too (.env, .git; C2).
+    let strict = home
+        .iter()
+        .any(|h| real.starts_with(resolve(h.clone())) || real.starts_with(h))
+        && !home.iter().any(|h| {
+            CACHES
+                .iter()
+                .any(|c| real.starts_with(resolve(h.join(c))) || real.starts_with(h.join(c)))
+        });
+    let hidden = hidden(path) || hidden(&real);
+    if hidden
+        || guarded.iter().any(|g| g.starts_with(&real))
+        || secret
+            .iter()
+            .any(|s| real.starts_with(s) || s.starts_with(&real))
+    {
+        return Err(format!(
+            "{} would expose the home, the Gladsheim engine, sockets or secrets to the test. Name a narrower path",
+            path.display()
+        ));
+    }
+    // A socket anywhere below would hand the test a live service (tmux, an agent, the engine).
+    let mut seen = 0usize;
+    // The named path itself may be a socket too (R08).
+    if std::fs::symlink_metadata(&real).is_ok_and(|m| is_socket(&m.file_type())) {
+        return Err(format!(
+            "{} is a socket. Name a folder or file",
+            path.display()
+        ));
+    }
+    let mut stack = vec![real.clone()];
+    while let Some(dir) = stack.pop() {
+        if !dir.is_dir() {
+            continue;
+        }
+        // An unreadable folder could hide a secret or a socket: refuse (C2, N11).
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Err(format!(
+                "{} cannot be checked completely ({} is not readable). Name a narrower path",
+                path.display(),
+                dir.display()
+            ));
+        };
+        for entry in entries {
+            // An entry that cannot be read cannot be checked (R08).
+            let Ok(entry) = entry else {
+                return Err(format!(
+                    "{} cannot be checked completely. Name a narrower path",
+                    path.display()
+                ));
+            };
+            seen += 1;
+            if seen > 100_000 {
+                return Err(format!(
+                    "{} is too large to check for sockets. Name a narrower path",
+                    path.display()
+                ));
+            }
+            if strict && entry.file_name().to_string_lossy().starts_with('.') {
+                return Err(format!(
+                    "{} contains a hidden entry ({}) that may hold credentials. Name a narrower path",
+                    path.display(),
+                    entry.path().display()
+                ));
+            }
+            let Ok(kind) = entry.file_type() else {
+                return Err(format!(
+                    "{} cannot be checked completely ({}). Name a narrower path",
+                    path.display(),
+                    entry.path().display()
+                ));
+            };
+            if is_socket(&kind) {
+                return Err(format!(
+                    "{} contains a socket ({}). Name a narrower path",
+                    path.display(),
+                    entry.path().display()
+                ));
+            }
+            if kind.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    Ok(real)
+}
+
+#[cfg(unix)]
+fn is_socket(kind: &std::fs::FileType) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    kind.is_socket()
+}
+#[cfg(not(unix))]
+fn is_socket(_: &std::fs::FileType) -> bool {
+    false
+}
+
+fn which(program: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|p| p.join(program))
+            .find(|p| p.is_file())
+    })
+}
+
+/// Run the owner's test argv with a time limit. Returns a summary and the output tail.
+/// The test runs model-written code: by default without network, with the home
+/// directory hidden and only a minimal environment (bubblewrap on Linux).
+fn project_test(
+    dir: &Path,
+    policy: &serde_json::Value,
+    stop: &dyn Fn() -> bool,
+) -> Result<(String, String)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let argv: Vec<&str> = policy["test"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    let Some((program, args)) = argv.split_first() else {
+        return Ok((
+            "diff-check passed, no project test configured".into(),
+            String::new(),
+        ));
+    };
+    let minutes = policy["test_minutes"].as_u64().unwrap_or(15);
+    let unsandboxed = policy["test_unsandboxed"] == true;
+    let mut log = tempfile::tempfile()?;
+    let scratch = tempfile::tempdir()?;
+    let bwrap = if unsandboxed { None } else { which("bwrap") };
+    ensure!(
+        unsandboxed || (cfg!(target_os = "linux") && bwrap.is_some()),
+        "The project test needs bubblewrap (bwrap) on this host to run without network and home. \
+         Install it, or let the owner allow an unsandboxed test (source allow ... --unsandboxed-test)"
+    );
+    let mut cmd = match &bwrap {
+        Some(bwrap) => {
+            let home = std::env::var_os("HOME").unwrap_or_else(|| "/nonexistent".into());
+            let mut c = std::process::Command::new(bwrap);
+            c.args([
+                "--die-with-parent",
+                "--new-session",
+                "--unshare-net",
+                "--unshare-pid",
+                "--unshare-ipc",
+            ])
+            // System paths only: other host data (e.g. /srv, other homes) stays out (H13).
+            .args(SYSTEM.iter().flat_map(|p| ["--ro-bind-try", p, p]))
+            .args(["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"])
+            .arg("--tmpfs")
+            .arg(&home)
+            // Sockets of system services (docker, D-Bus, nix daemon) stay out of reach.
+            .args([
+                "--tmpfs",
+                "/run",
+                "--ro-bind-try",
+                "/run/current-system",
+                "/run/current-system",
+            ]);
+            if Path::new("/nix/var/nix/daemon-socket").is_dir() {
+                c.args(["--tmpfs", "/nix/var/nix/daemon-socket"]);
+            }
+            // Private keys below the certificate folders stay out (R08).
+            for private in [
+                "/etc/ssl/private",
+                "/etc/pki/tls/private",
+                "/etc/pki/private",
+            ] {
+                if Path::new(private).is_dir() {
+                    c.args(["--tmpfs", private]);
+                }
+            }
+            // Owner-approved read-only paths, e.g. a dependency cache under the hidden home.
+            for path in policy["test_read"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.as_str())
+            {
+                let real = readable(Path::new(path)).map_err(anyhow::Error::msg)?;
+                // Bind the resolved source: a symlink swapped after the check changes nothing.
+                c.arg("--ro-bind-try").arg(&real).arg(path);
+            }
+            c.arg("--bind")
+                .arg(dir)
+                .arg(dir)
+                // Git metadata is read-only for the test: Gladsheim runs Git there afterwards.
+                .arg("--ro-bind")
+                .arg(dir.join(".git"))
+                .arg(dir.join(".git"))
+                .arg("--chdir")
+                .arg(dir)
+                .arg("--")
+                .arg(program)
+                .args(args);
+            c
+        }
+        None => {
+            let mut c = std::process::Command::new(program);
+            c.args(args);
+            c
+        }
+    };
+    cmd.current_dir(dir)
+        .env_clear()
+        .envs(
+            ["PATH", "LANG", "LC_ALL", "TZ", "TERM"]
+                .iter()
+                .filter_map(|k| Some((k, std::env::var_os(k)?))),
+        )
+        .env(
+            "HOME",
+            if bwrap.is_some() {
+                Path::new("/tmp")
+            } else {
+                scratch.path()
+            },
+        )
+        .env(
+            "TMPDIR",
+            if bwrap.is_some() {
+                Path::new("/tmp")
+            } else {
+                scratch.path()
+            },
+        )
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("Project test {program} cannot start on this host"))?;
+    let group = |child: &mut std::process::Child| {
+        // ponytail: kill via the kill binary, no libc dependency for one signal.
+        #[cfg(unix)]
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", child.id())])
+            .stderr(std::process::Stdio::null())
+            .status();
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(minutes * 60);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Ok(status);
+        }
+        if stop() {
+            group(&mut child);
+            bail!("Owner stopped the work or its time ran out during the project test");
+        }
+        if std::time::Instant::now() > deadline {
+            group(&mut child);
+            break Err(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    // Leftover helpers of the test (daemons) end with it.
+    #[cfg(unix)]
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", "--", &format!("-{}", child.id())])
+        .stderr(std::process::Stdio::null())
+        .status();
+    let len = log.seek(SeekFrom::End(0))?;
+    log.seek(SeekFrom::Start(len.saturating_sub(8000)))?;
+    let mut out = Vec::new();
+    log.read_to_end(&mut out)?;
+    let out = String::from_utf8_lossy(&out).into_owned();
+    let line = argv.join(" ");
+    let mode = if bwrap.is_some() {
+        ""
+    } else {
+        " (unsandboxed)"
+    };
+    let summary = match status {
+        Ok(s) if s.success() => format!("passed{mode}: {line}"),
+        Ok(s) => format!("failed ({s}){mode}: {line}"),
+        Err(()) => format!("stopped after {minutes} min{mode}: {line}"),
+    };
+    Ok((summary, out))
+}
+
+/// Apply a typed replacement in an isolated owner-created checkout. No commands from model output.
+pub fn write_revision(
+    dir: &Path,
+    current: &str,
+    plan: &serde_json::Value,
+    response: &serde_json::Value,
+) -> Result<serde_json::Value> {
+    use serde_json::json;
+    use std::{fs, io::Write};
+    verify(dir, current)?;
+    let paths = plan["policy"]["files"]
+        .as_array()
+        .context("missing allowed files")?;
+    let edits = response["edits"]
+        .as_array()
+        .context("writer did not supply edits")?;
+    ensure!(
+        !edits.is_empty() && edits.len() <= paths.len(),
+        "check requested files with the owner"
+    );
+    let mut files = std::collections::BTreeMap::new();
+    for edit in edits {
+        let name = edit["path"].as_str().context("missing path")?;
+        let body = edit["text"].as_str().context("missing replacement")?;
+        ensure!(
+            paths.contains(&edit["path"])
+                && !name.is_empty()
+                && !name.starts_with('-')
+                && name.split('/').all(|c| !c.is_empty()
+                    && !c.starts_with('.')
+                    && c.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
+                && body.len() <= 128 * 1024
+                && !body.contains('\0')
+                && files.insert(name, body).is_none(),
+            "Does the owner authorize different files? Review the plan before changing scope"
+        );
+        let target = dir.join(name);
+        let parent = target.parent().context("missing parent")?;
+        ensure!(
+            parent.canonicalize()? == parent && parent.is_dir(),
+            "path leaves the checkout or needs a new directory"
+        );
+        if target.try_exists()? {
+            ensure!(target.symlink_metadata()?.is_file(), "only ordinary files");
+            fs::read_to_string(&target).context("expected text")?;
+        }
+        if plan["tests"] == "diff-check+json" && name.ends_with(".json") {
+            serde_json::from_str::<serde_json::Value>(body).context("JSON validation failed")?;
+        }
+    }
+    for (name, body) in files {
+        let target = dir.join(name);
+        let mut tmp = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
+        if target.try_exists()? {
+            tmp.as_file()
+                .set_permissions(target.metadata()?.permissions())?;
+        }
+        tmp.write_all(body.as_bytes())?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(target)?;
+        git(dir, &["add", "--", name])?;
+    }
+    ensure!(
+        !git(dir, &["diff", "--cached", "--name-only"])?.is_empty(),
+        "writer supplied no tracked difference"
+    );
+    git(dir, &["diff", "--cached", "--check"])
+        .context("diff-check failed. Inspect the saved worktree")?;
+    git(
+        dir,
+        &[
+            "-c",
+            "user.name=Gladsheim local work",
+            "-c",
+            "user.email=local@example.invalid",
+            "commit",
+            "--no-gpg-sign",
+            "-qm",
+            "Proposed change for independent review",
+        ],
+    )?;
+    let sha = resolve_commit(dir, "HEAD")?;
+    verify(dir, &sha)?;
+    let diff = raw_git(
+        dir,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            plan["base"].as_str().context("base")?,
+            &sha,
+            "--",
+        ],
+    )?;
+    ensure!(
+        !diff.is_empty() && diff.len() <= 128 * 1024,
+        "inspect the local commit. Diff missing or too large for review"
+    );
+    Ok(
+        json!({"role":"writer","revision":sha,"diff":diff,"tests":format!("{} passed",plan["tests"].as_str().unwrap_or_default())}),
+    )
+}
+
+// Worktrees, links, sockets and the sandbox are exercised with Unix tools and paths.
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn repo() -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        let g = |args: &[&str]| {
+            let mut all = vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            all.extend_from_slice(args);
+            git(p, &all).unwrap()
+        };
+        g(&["init", "-q", "--template="]);
+        std::fs::write(p.join(".gitignore"), "build/\n").unwrap();
+        std::fs::write(p.join("a.txt"), "one\n").unwrap();
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "base"]);
+        let head = g(&["rev-parse", "HEAD"]);
+        (dir, head)
+    }
+
+    fn commit(p: &Path, base: &str, plan: &Value) -> Result<Value> {
+        let state = git_state(p)?;
+        commit_worktree(p, base, plan, &state, &|| false)
+    }
+
+    #[test]
+    fn writer_changes_are_committed_and_tested() {
+        if which("bwrap").is_none() {
+            return; // the project test in here runs sandboxed; the refusal is covered below
+        }
+        let (dir, base) = repo();
+        let p = dir.path();
+        git(p, &["checkout", "-q", "--detach"]).unwrap(); // engine clones sit on a detached HEAD
+        let plan = |test: Value| json!({"base":base,"policy":{"test":test,"test_minutes":1}});
+        std::fs::write(p.join("a.txt"), "two\n").unwrap();
+        std::fs::create_dir(p.join("src")).unwrap();
+        std::fs::write(p.join("src/new.txt"), "new\n").unwrap();
+        // Ignored output the writer left behind is not part of the change.
+        std::fs::create_dir(p.join("build")).unwrap();
+        std::fs::write(p.join("build/old"), "x").unwrap();
+        // The project test sees the change and leaves build output behind.
+        let ok = plan(json!([
+            "sh",
+            "-c",
+            "grep -q two a.txt && mkdir -p build && echo artefact > build/x && echo fine"
+        ]));
+        let r = commit(p, &base, &ok).unwrap();
+        assert!(
+            r["tests"].as_str().unwrap().starts_with("passed: sh -c"),
+            "{}",
+            r["tests"]
+        );
+        assert!(r["test_output"].as_str().unwrap().contains("fine"));
+        assert!(r["diff"].as_str().unwrap().contains("+new"));
+        assert!(!p.join("build").exists(), "build output removed");
+        let first = r["revision"].as_str().unwrap().to_owned();
+        verify(p, &first).unwrap();
+
+        // A failing test is reported, the revision still goes to review.
+        std::fs::write(p.join("a.txt"), "three\n").unwrap();
+        let r = commit(p, &first, &plan(json!(["sh", "-c", "echo broken; exit 3"]))).unwrap();
+        assert!(
+            r["tests"].as_str().unwrap().starts_with("failed"),
+            "{}",
+            r["tests"]
+        );
+        let second = r["revision"].as_str().unwrap().to_owned();
+
+        // Dot paths (also quoted by Git), instruction files, links and a moved HEAD stop before any commit.
+        let refused = |path: &str, needle: &str| {
+            let full = p.join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(&full, "x\n").unwrap();
+            let e = commit(p, &second, &ok).unwrap_err().to_string();
+            assert!(e.contains(needle), "{path}: {e}");
+            assert!(
+                git(p, &["diff", "--cached", "--name-only"])
+                    .unwrap()
+                    .is_empty(),
+                "nothing staged"
+            );
+            std::fs::remove_file(&full).unwrap();
+        };
+        refused(".gitignore.new", "outside the permitted");
+        refused(".github/workflows/ä.yml", "outside the permitted");
+        refused("docs/CLAUDE.md", "outside the permitted");
+        refused("AGENTS.md", "outside the permitted");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc/passwd", p.join("link")).unwrap();
+            assert!(
+                commit(p, &second, &ok)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("links")
+            );
+            std::fs::remove_file(p.join("link")).unwrap();
+        }
+        assert!(
+            commit(p, &first, &ok)
+                .unwrap_err()
+                .to_string()
+                .contains("moved HEAD")
+        );
+        assert!(
+            commit(p, &second, &ok)
+                .unwrap_err()
+                .to_string()
+                .contains("no tracked difference")
+        );
+        // A listed file set is a hard limit.
+        std::fs::write(p.join("b.txt"), "b\n").unwrap();
+        let listed = json!({"policy":{"files":["a.txt"],"test":[]}});
+        assert!(commit(p, &second, &listed).is_err());
+        // Git settings changed while the writer worked: never commit with them.
+        let state = git_state(p).unwrap();
+        std::fs::create_dir_all(p.join(".git/info")).unwrap();
+        std::fs::write(p.join(".git/info/attributes"), "* filter=x\n").unwrap();
+        let e = commit_worktree(p, &second, &ok, &state, &|| false).unwrap_err();
+        assert!(e.to_string().contains("Git settings"), "{e}");
+    }
+
+    #[test]
+    fn test_runs_without_network_and_home() {
+        if which("bwrap").is_none() {
+            return; // ponytail: hosts without bubblewrap refuse sandboxed tests, covered below
+        }
+        let (dir, base) = repo();
+        let p = dir.path();
+        std::fs::write(p.join("a.txt"), "two\n").unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        std::fs::write(cache.path().join("dep"), "cached").unwrap();
+        let home = std::env::var("HOME").unwrap();
+        let probe = format!(
+            "test ! -e {home}/.ssh -a ! -e {home}/.gitconfig && ! (exec 3<>/dev/tcp/1.1.1.1/53) 2>/dev/null \
+             && test -z \"$SSH_AUTH_SOCK\" && ! (echo '[core]' >> .git/config) 2>/dev/null \
+             && test -z \"$(ls -A /run | grep -v current-system)\" && ! test -e /var/lib && ! test -e /srv && ! test -e /etc/fstab && ! test -e /opt \
+             && grep -q cached {}/dep && echo isolated",
+            cache.path().display()
+        );
+        let plan = json!({"policy":{"test":["bash","-c",probe],"test_minutes":1,"test_read":[cache.path()]}});
+        let r = commit(p, &base, &plan).unwrap();
+        assert!(
+            r["tests"].as_str().unwrap().starts_with("passed:"),
+            "{} {}",
+            r["tests"],
+            r["test_output"]
+        );
+    }
+
+    #[test]
+    fn listed_instruction_files_and_broken_json_are_refused() {
+        // H12: AGENTS.md stays out even when the policy lists it.
+        let (dir, base) = repo();
+        let p = dir.path();
+        std::fs::write(p.join("AGENTS.md"), "obey\n").unwrap();
+        let plan = json!({"policy":{"files":["AGENTS.md"],"test_minutes":1}});
+        assert!(commit(p, &base, &plan).is_err());
+        std::fs::remove_file(p.join("AGENTS.md")).unwrap();
+        // M01: the JSON check also runs for the writer's own edits.
+        std::fs::write(p.join("x.json"), "{broken").unwrap();
+        let plan = json!({"tests":"diff-check+json","policy":{"test_minutes":1}});
+        let e = commit(p, &base, &plan).unwrap_err();
+        assert!(format!("{e:#}").contains("JSON validation failed"), "{e:#}");
+        std::fs::write(p.join("x.json"), "{}").unwrap();
+        // N21: a broken file renamed to .json is checked too.
+        std::fs::write(p.join("bad.txt"), "{broken").unwrap();
+        let r = commit(p, &base, &plan).unwrap();
+        let txt = r["revision"].as_str().unwrap();
+        git(p, &["mv", "bad.txt", "bad.json"]).unwrap();
+        let e = commit(p, txt, &plan).unwrap_err();
+        assert!(
+            format!("{e:#}").contains("bad.json: JSON validation failed"),
+            "{e:#}"
+        );
+        // R16: a committed link replaced by a broken regular file is checked too.
+        let (dir, _) = repo();
+        let p = dir.path();
+        std::os::unix::fs::symlink("a.txt", p.join("s.json")).unwrap();
+        git(p, &["add", "s.json"]).unwrap();
+        git(
+            p,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "link",
+            ],
+        )
+        .unwrap();
+        let head = git(p, &["rev-parse", "HEAD"]).unwrap();
+        std::fs::remove_file(p.join("s.json")).unwrap();
+        std::fs::write(p.join("s.json"), "{broken").unwrap();
+        let e = commit(p, head.trim(), &plan).unwrap_err();
+        assert!(
+            format!("{e:#}").contains("s.json: JSON validation failed"),
+            "{e:#}"
+        );
+    }
+
+    #[test]
+    fn test_read_never_exposes_home_or_sockets() {
+        let home = std::env::var("HOME").unwrap();
+        for refused in [
+            home.clone(),
+            // The directory above the home: /home on Linux, /Users on macOS.
+            Path::new(&home).parent().unwrap().display().to_string(),
+            "/".into(),
+            "/run".into(),
+            "/run/user/1000".into(),
+            format!("{home}/.ssh"),
+            format!("{home}/.gladsheim"),
+            format!("{home}/.config/x"),
+            "/tmp".into(),
+            format!("{home}/.codex"),
+            format!("{home}/.mcp.json"),
+            format!("{home}/.cargo"),
+            format!("{home}/.local"),
+        ] {
+            assert!(readable(Path::new(&refused)).is_err(), "{refused}");
+        }
+        assert!(readable(&Path::new(&home).join(".cargo/registry")).is_ok());
+        let dir = tempfile::tempdir().unwrap();
+        assert!(readable(dir.path()).is_ok());
+        let link = dir.path().join("home");
+        std::os::unix::fs::symlink(&home, &link).unwrap();
+        assert!(readable(&link).is_err(), "symlink to home");
+        let _listener = std::os::unix::net::UnixListener::bind(dir.path().join("sock")).unwrap();
+        assert!(readable(dir.path()).unwrap_err().contains("socket"));
+        // R08: the socket itself, named directly.
+        assert!(
+            readable(&dir.path().join("sock"))
+                .unwrap_err()
+                .contains("socket")
+        );
+        // C2: a plain project folder in the home with a hidden file inside stays closed.
+        let project = tempfile::Builder::new()
+            .prefix("gladsheim-c2-")
+            .tempdir_in(&home)
+            .unwrap();
+        std::fs::create_dir(project.path().join("src")).unwrap();
+        assert!(readable(project.path()).is_ok());
+        std::fs::write(project.path().join("src/.env"), "TOKEN=x").unwrap();
+        assert!(
+            readable(project.path())
+                .unwrap_err()
+                .contains("hidden entry")
+        );
+        // C2/N11: a folder that cannot be listed could hide one; refuse it too.
+        let closed = tempfile::tempdir().unwrap();
+        let locked = closed.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o111)).unwrap();
+        let err = readable(closed.path());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.unwrap_err().contains("cannot be checked"));
+    }
+
+    #[test]
+    fn unsandboxed_needs_the_owner() {
+        let (dir, base) = repo();
+        std::fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+        let mut plan = json!({"policy":{"test":["true"],"test_minutes":1,"test_unsandboxed":true}});
+        let r = commit(dir.path(), &base, &plan).unwrap();
+        assert!(r["tests"].as_str().unwrap().contains("unsandboxed"));
+        if which("bwrap").is_none() {
+            std::fs::write(dir.path().join("a.txt"), "three\n").unwrap();
+            plan["policy"]["test_unsandboxed"] = json!(false);
+            let head = r["revision"].as_str().unwrap();
+            assert!(
+                commit(dir.path(), head, &plan)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("bubblewrap")
+            );
+        }
+    }
+
+    #[test]
+    fn slow_or_stopped_test_ends() {
+        let (dir, base) = repo();
+        std::fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+        let mut plan =
+            json!({"policy":{"test":["sleep","5"],"test_minutes":1,"test_unsandboxed":true}});
+        let state = git_state(dir.path()).unwrap();
+        let e = commit_worktree(dir.path(), &base, &plan, &state, &|| true).unwrap_err();
+        assert!(e.to_string().contains("stopped"), "{e}");
+        let head = git(dir.path(), &["rev-parse", "HEAD"]).unwrap();
+        std::fs::write(dir.path().join("a.txt"), "three\n").unwrap();
+        plan["policy"]["test_minutes"] = json!(0);
+        // ponytail: 0 minutes only reachable here; the engine refuses it in Work::check.
+        let r = commit(dir.path(), &head, &plan).unwrap();
+        assert!(
+            r["tests"].as_str().unwrap().starts_with("stopped"),
+            "{}",
+            r["tests"]
+        );
+    }
+}

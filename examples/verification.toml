@@ -1,0 +1,16 @@
+# Append this template to GLADSHEIM_HOME/config.toml.
+# Roles are used when opening a room. In an existing room they stay unchanged.
+[[templates]]
+name = "Verify a claim"
+a = "Architect"
+b = "Skeptic"
+guide = [
+  "Which claim still needs evidence?",
+  "Who can reproduce the deferred finding?",
+  "Where can we obtain the test report?",
+]
+routes = [
+  { next = 0, rules = [{ when = "deferred", priority = 5, next = 2 }, { when = "missing_source", source = "report.md", priority = 5, next = 3 }] },
+  { next = 0 },
+  { next = 0 },
+]

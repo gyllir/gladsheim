@@ -1,0 +1,1002 @@
+//! Experimental transport for trusted local test repositories.
+//! A single explicitly requested turn, with no automatic provider fallback.
+use super::*;
+use gladsheim_core::delivery::{self, Adapter};
+use rusqlite::{Connection, params};
+use std::{
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::Instant,
+};
+
+struct Process {
+    child: Child,
+    reaped: bool,
+    input: Option<mpsc::SyncSender<Value>>,
+    lines: Receiver<Value>,
+    until: Instant,
+}
+impl Drop for Process {
+    fn drop(&mut self) {
+        if self.reaped {
+            return;
+        }
+        // Signal before wait reaps the leader and makes its PID reusable.
+        #[cfg(unix)]
+        {
+            use rustix::process::{Pid, Signal, kill_process_group};
+            if let Some(group) = Pid::from_raw(self.child.id() as i32) {
+                let _ = kill_process_group(group, Signal::KILL);
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Process {
+    // A JSON document can arrive before an unsuccessful process exit.
+    fn finish_document(&mut self, deadline: Instant) -> Result<()> {
+        loop {
+            ensure!(Instant::now() < deadline, "document command timed out");
+            if let Some(status) = self.child.try_wait()? {
+                self.reaped = true;
+                ensure!(status.success(), "document command failed");
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    fn spawn(c: &mut Command) -> Result<Self> {
+        Self::read_process(c, false)
+    }
+    fn read_process(c: &mut Command, single: bool) -> Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            c.process_group(0);
+        }
+        let mut child = c
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let out = child.stdout.take().unwrap();
+        // Keep the worker responsive to stop and deadlines even if a harness
+        // stops draining stdin in the middle of a large request.
+        let mut stdin = child.stdin.take().context("missing stdin")?;
+        let (input, requests) = mpsc::sync_channel::<Value>(4);
+        thread::spawn(move || {
+            for request in requests {
+                if writeln!(stdin, "{request}").is_err() {
+                    break;
+                }
+            }
+        });
+        let (send, lines) = mpsc::sync_channel(16);
+        thread::spawn(move || {
+            let mut reader = BufReader::new(out);
+            if single {
+                let mut buf = Vec::new();
+                if reader.take(8_388_609).read_to_end(&mut buf).is_ok()
+                    && buf.len() <= 8_388_608
+                    && let Ok(v) = serde_json::from_slice(&buf)
+                {
+                    let _ = send.send(v);
+                }
+                return;
+            }
+            loop {
+                let mut raw = Vec::new();
+                if reader
+                    .by_ref()
+                    .take(2_000_000)
+                    .read_until(b'\n', &mut raw)
+                    .is_err()
+                    || raw.last() != Some(&b'\n')
+                {
+                    break;
+                }
+                let Ok(msg) = serde_json::from_slice(&raw) else {
+                    break;
+                };
+                if send.send(msg).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            reaped: false,
+            input: (!single).then_some(input),
+            lines,
+            // The review deadline and stop state are checked separately in next().
+            until: Instant::now() + Duration::from_secs(600),
+        })
+    }
+    fn send(&mut self, value: Value) -> Result<()> {
+        self.write(value)?;
+        self.input.take();
+        Ok(())
+    }
+    fn write(&mut self, value: Value) -> Result<()> {
+        self.input
+            .as_ref()
+            .context("closed stdin")?
+            .try_send(value)
+            .map_err(|_| anyhow::anyhow!("harness input unavailable"))
+    }
+    fn next(&self, db: &Connection, job: &str) -> Result<Value> {
+        loop {
+            let (active,expired):(bool,bool)=db.query_row(if job.starts_with("impl-"){"SELECT state='running' AND outcome='running', unixepoch()>=deadline FROM work_steps JOIN work_orders USING(ticket) WHERE job=?"}else{"SELECT state='reserved' AND phase!='stopped', unixepoch()>=deadline FROM jobs JOIN reviews ON review=id WHERE job=?"},[job],|r|Ok((r.get(0)?,r.get(1)?)))?;
+            ensure!(active, "job stopped");
+            if expired || Instant::now() >= self.until {
+                delivery::timed_out(db, job)?;
+                bail!("native timeout");
+            }
+            match self.lines.recv_timeout(Duration::from_millis(250)) {
+                Ok(msg) => {
+                    if msg["error"] == "authentication_failed" || msg["error"]["code"] == 401 {
+                        delivery::login_required(db, job)?;
+                        bail!("client authentication failed");
+                    }
+                    ensure!(msg.get("error").is_none(), "native error");
+                    ensure!(
+                        !(msg.get("method").is_some() && msg.get("id").is_some())
+                            && msg["type"] != "control_request",
+                        "interactive request requires manual review"
+                    );
+                    return Ok(msg);
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => bail!("no terminal event"),
+                _ => {}
+            }
+        }
+    }
+    fn rpc(
+        &mut self,
+        db: &Connection,
+        job: &str,
+        id: i64,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        self.write(json!({"id":id,"method":method,"params":params}))?;
+        loop {
+            let mut msg = self.next(db, job)?;
+            if msg["id"] == id {
+                ensure!(msg["result"].is_object(), "invalid reply");
+                return Ok(msg["result"].take());
+            }
+        }
+    }
+}
+
+fn record_tool_issue(db: &Connection, job: &str) -> Result<()> {
+    if job.starts_with("impl-") {
+        db.execute("UPDATE work_steps SET tool_issue=1 WHERE job=?", [job])?;
+    } else {
+        db.execute("INSERT OR IGNORE INTO tool_issues(job) VALUES(?)", [job])?;
+    }
+    Ok(())
+}
+
+struct Native {
+    provider: String,
+    model: String,
+    effort: String,
+    path: PathBuf,
+    prompt: String,
+    db: Connection,
+    proc: Option<Process>,
+    session: String,
+    continuing: bool,
+    turn: String,
+    /// Writer of an approved assignment: may edit its private checkout.
+    write: bool,
+}
+/// Read-only sign-in check before any turn is reserved. Sends no prompt.
+pub fn signed_in(provider: &str) -> Result<()> {
+    use std::io::{Read, Seek};
+    let work = tempfile::tempdir()?;
+    let mut cmd = owner_command(provider, work.path());
+    if provider == "claude" {
+        cmd.args(["auth", "status", "--json"]);
+    } else {
+        cmd.args(["login", "status"]);
+    }
+    // Codex reports on stderr, Claude on stdout. Read both from one file.
+    let mut log = tempfile::tempfile()?;
+    let mut child = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?)
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    log.rewind()?;
+    let mut out = String::new();
+    let _ = log.take(65536).read_to_string(&mut out);
+    let ok = status.is_some_and(|s| s.success())
+        && if provider == "claude" {
+            out.find('{').is_some_and(|at| {
+                serde_json::Deserializer::from_str(&out[at..])
+                    .into_iter::<Value>()
+                    .next()
+                    .and_then(Result::ok)
+                    .is_some_and(|v| {
+                        v["loggedIn"] == true
+                            && v["authMethod"] == "claude.ai"
+                            && v["apiProvider"] == "firstParty"
+                    })
+            })
+        } else {
+            // Same rule as start(): a ChatGPT account, never an API key.
+            out.contains("Logged in using ChatGPT")
+        };
+    ensure!(
+        ok,
+        "{provider} is not signed in with the owner's subscription on {}. {}. Nothing started, no turn used.",
+        gladsheim_core::capacity::hostname(),
+        crate::clients::login(provider)
+    );
+    Ok(())
+}
+
+fn owner_command(provider: &str, dir: &Path) -> Command {
+    let mut command = Command::new(provider);
+    command.current_dir(dir);
+    for name in [
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_MODEL",
+    ] {
+        command.env_remove(name);
+    }
+    command
+}
+
+impl Native {
+    fn command(&self, job: &str) -> Command {
+        let mut c = owner_command(&self.provider, &self.path);
+        c.env("GLADSHEIM_JOB", job);
+        c
+    }
+    fn record(&self, job: &str) -> Result<()> {
+        self.db.execute(
+            if job.starts_with("impl-") {
+                "UPDATE work_steps SET session=? WHERE job=?"
+            } else {
+                "UPDATE native_runs SET session=? WHERE job=?"
+            },
+            params![self.session, job],
+        )?;
+        Ok(())
+    }
+    fn finish(&mut self, job: &str) -> Result<String> {
+        let p = self.proc.as_mut().context("no native process")?;
+        let mut answer = String::new();
+        loop {
+            let v = p.next(&self.db, job)?;
+            if self.provider == "claude" {
+                if v["session_id"] == self.session
+                    && ((v["type"] == "user"
+                        && v["message"]["content"].as_array().is_some_and(|blocks| {
+                            blocks
+                                .iter()
+                                .any(|b| b["type"] == "tool_result" && b["is_error"] == true)
+                        }))
+                        || (v["type"] == "result"
+                            && v["permission_denials"]
+                                .as_array()
+                                .is_some_and(|d| !d.is_empty())))
+                {
+                    record_tool_issue(&self.db, job)?;
+                }
+                if v["type"] == "result" {
+                    ensure!(
+                        v["session_id"] == self.session
+                            && v["subtype"] == "success"
+                            && v["is_error"] == false,
+                        "unexpected Claude result"
+                    );
+                    let mut counts = v["usage"].clone();
+                    if let Some(cost) = v["total_cost_usd"].as_f64() {
+                        if !counts.is_object() {
+                            counts = json!({})
+                        }
+                        counts["total_cost_usd"] = json!(cost);
+                    }
+                    self.db.execute(
+                        if job.starts_with("impl-") {
+                            "UPDATE work_steps SET usage=? WHERE job=?"
+                        } else {
+                            "UPDATE native_runs SET usage=? WHERE job=?"
+                        },
+                        params![counts.to_string(), job],
+                    )?;
+                    let text = v["result"].as_str().context("no Claude answer")?;
+                    if text.trim().is_empty() {
+                        delivery::empty_reply(&self.db, job)?;
+                        bail!("empty answer");
+                    }
+                    return Ok(text.to_owned());
+                }
+                continue;
+            }
+            let data = &v["params"];
+            if data["threadId"] != self.session {
+                continue;
+            }
+            if v["method"] == "turn/completed" && data["turn"]["id"] == self.turn {
+                ensure!(data["turn"]["status"] == "completed", "turn incomplete");
+                if answer.trim().is_empty() {
+                    delivery::empty_reply(&self.db, job)?;
+                    bail!("empty answer");
+                }
+                // Let the server flush the session on EOF. Drop still owns
+                // the process group and bounds a client that won't exit.
+                p.input.take();
+                let until = Instant::now() + Duration::from_secs(2);
+                while let Some(left) = until.checked_duration_since(Instant::now()) {
+                    if p.lines.recv_timeout(left).is_err() {
+                        break;
+                    }
+                }
+                return Ok(answer);
+            }
+            if data["turnId"] != self.turn {
+                continue;
+            }
+            if v["method"] == "hook/completed"
+                && matches!(
+                    data["run"]["status"].as_str(),
+                    Some("blocked" | "failed" | "stopped")
+                )
+            {
+                record_tool_issue(&self.db, job)?;
+            }
+            if v["method"] == "item/completed"
+                && data["item"]["type"] == "commandExecution"
+                && (matches!(data["item"]["status"].as_str(), Some("failed" | "declined"))
+                    || data["item"]["exitCode"].as_i64().is_some_and(|n| n != 0))
+            {
+                record_tool_issue(&self.db, job)?;
+            }
+            if v["method"] == "item/completed" && data["item"]["type"] == "agentMessage" {
+                answer = data["item"]["text"]
+                    .as_str()
+                    .context("invalid message")?
+                    .to_owned()
+            }
+            if v["method"] == "thread/tokenUsage/updated" {
+                self.db.execute(
+                    if job.starts_with("impl-") {
+                        "UPDATE work_steps SET usage=? WHERE job=?"
+                    } else {
+                        "UPDATE native_runs SET usage=? WHERE job=?"
+                    },
+                    params![data["tokenUsage"].to_string(), job],
+                )?;
+            }
+        }
+    }
+}
+pub use gladsheim_core::defaults::validate_profile;
+impl Adapter for Native {
+    fn name(&self) -> &str {
+        &self.provider
+    }
+    fn ready(&self, _: &str, _: &str) -> Result<()> {
+        validate_profile(&self.provider, &self.model, &self.effort)?;
+        signed_in(&self.provider)
+    }
+    fn start(&mut self, job: &str, _: &str) -> Result<()> {
+        let mut cmd = self.command(job);
+        if self.provider == "claude" {
+            let mut check =
+                Process::read_process(self.command(job).args(["auth", "status", "--json"]), true)?;
+            check.until = Instant::now() + Duration::from_secs(10);
+            let auth = check.next(&self.db, job)?;
+            if auth["loggedIn"] != true
+                || auth["authMethod"] != "claude.ai"
+                || auth["apiProvider"] != "firstParty"
+            {
+                delivery::login_required(&self.db, job)?;
+                bail!("owner sign-in required");
+            }
+            check.finish_document(check.until)?;
+            drop(check);
+            let mut p = Process::spawn(cmd.args([
+                "-p",
+                "--verbose",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--strict-mcp-config",
+                "--tools",
+                if self.write {
+                    "Read,Edit,Write,Glob,Grep"
+                } else {
+                    "Read"
+                },
+                "--permission-mode",
+                if self.write { "acceptEdits" } else { "dontAsk" },
+                "--model",
+                &self.model,
+                "--effort",
+                &self.effort,
+                if self.continuing {
+                    "--resume"
+                } else {
+                    "--session-id"
+                },
+                &self.session,
+            ]))?;
+            self.record(job)?;
+            p.send(json!({"type":"user","message":{"role":"user","content":self.prompt}}))?;
+            loop {
+                let v = p.next(&self.db, job)?;
+                if v["type"] == "system" && v["subtype"] == "init" {
+                    ensure!(v["session_id"] == self.session, "wrong Claude session");
+                    break;
+                }
+            }
+            self.proc = Some(p);
+        } else {
+            let mut p = Process::spawn(cmd.args(["app-server", "--listen", "stdio://"]))?;
+            p.rpc(
+                &self.db,
+                job,
+                1,
+                "initialize",
+                json!({"clientInfo":{"name":"gladsheim","version":"0.1.0"}}),
+            )?;
+            p.write(json!({"method":"initialized","params":{}}))?;
+            let acct = p.rpc(
+                &self.db,
+                job,
+                2,
+                "account/read",
+                json!({"refreshToken":false}),
+            )?;
+            if acct["account"]["type"] != "chatgpt" {
+                delivery::login_required(&self.db, job)?;
+                bail!("requires owner sign-in");
+            }
+            let sandbox = if self.write {
+                "workspace-write"
+            } else {
+                "read-only"
+            };
+            let mut options = json!({"cwd":self.path,"sandbox":sandbox,"approvalPolicy":"never","model":self.model,"modelProvider":"openai"});
+            let method = if self.continuing {
+                options["threadId"] = json!(self.session);
+                "thread/resume"
+            } else {
+                "thread/start"
+            };
+            let thread = p.rpc(&self.db, job, 3, method, options)?;
+            ensure!(
+                !self.continuing || thread["thread"]["id"] == self.session,
+                "wrong resumed thread"
+            );
+            ensure!(
+                thread["sandbox"]["type"]
+                    == if self.write {
+                        "workspaceWrite"
+                    } else {
+                        "readOnly"
+                    }
+                    // A writer gets no network and no write access beyond its checkout,
+                    // whatever the owner's Codex config says.
+                    // Stated explicitly, not assumed from a missing field (H13).
+                    && thread["sandbox"]["networkAccess"] == false
+                    && (!self.write || thread["sandbox"]["writableRoots"].is_array())
+                    && thread["sandbox"]["writableRoots"]
+                        .as_array()
+                        .is_none_or(|roots| roots.iter().all(|r| r.as_str().is_some_and(|r| {
+                            // Resolved, so a link inside the checkout cannot point outside (N11).
+                            let r = Path::new(r);
+                            let base = self.path.canonicalize().unwrap_or_else(|_| self.path.clone());
+                            r.components().all(|c| !matches!(c, std::path::Component::ParentDir))
+                                && r.canonicalize().is_ok_and(|r| r.starts_with(&base))
+                        })))
+                    && thread["approvalPolicy"] == "never"
+                    && thread["model"] == self.model
+                    && thread["modelProvider"] == "openai",
+                "unexpected thread settings"
+            );
+            self.session = thread["thread"]["id"]
+                .as_str()
+                .context("no thread id")?
+                .to_owned();
+            self.record(job)?;
+            let turn=p.rpc(&self.db,job,4,"turn/start",json!({"threadId":self.session,"effort":self.effort,"input":[{"type":"text","text":self.prompt}]}))?;
+            self.turn = turn["turn"]["id"]
+                .as_str()
+                .context("no turn id")?
+                .to_owned();
+            self.proc = Some(p);
+        }
+        Ok(())
+    }
+}
+
+pub fn launch(home: &Path, db: &mut Connection, cmd: Action) -> Result<Value> {
+    if let Action::RunRound {
+        first,
+        second,
+        a,
+        b,
+    } = cmd
+    {
+        clients::required_all([a.as_str(), b.as_str()])?;
+        let seat: String = db
+            .query_row(
+                "SELECT j.seat FROM round_turns d JOIN jobs j ON j.job=d.first_job
+             JOIN jobs k ON k.job=d.job JOIN reviews r ON j.review=r.id
+             WHERE d.first_job=? AND d.job=? AND d.position=1 AND (SELECT count(*) FROM participants WHERE review=j.review)=2 AND j.state='ready' AND k.state='waiting'
+             AND k.review=j.review AND r.phase='open' AND r.remaining>=2",
+                params![first, second],
+                |r| r.get(0),
+            )
+            .context("round already started or unavailable")?;
+        let (left, right) = if seat == "a" { (a, b) } else { (b, a) };
+        let start = run_request(&first, &left, None)?;
+        let then = run_request(&second, &right, None)?;
+        return launch_one(home, db, start, vec![then]);
+    }
+    launch_one(home, db, cmd, vec![])
+}
+
+/// A participant asked another one for an answer: start a fresh client for
+/// every such turn whose seat no running session holds.
+pub fn start_asked(home: &Path, db: &mut Connection) {
+    for (job, profile) in gladsheim_core::mention::startable(db).unwrap_or_default() {
+        // A failed start leaves the turn visible for a manual start.
+        if let Ok(run) = run_request(&job, &profile, None) {
+            let _ = launch(home, db, run);
+        }
+    }
+}
+
+pub fn chain(home: &Path, db: &mut Connection, jobs: &[Value], profiles: &[String]) -> Result<()> {
+    let mut runs = Vec::new();
+    for j in jobs.iter().rev() {
+        let i = gladsheim_core::participants::SEATS
+            .iter()
+            .position(|s| j["seat"] == *s)
+            .context("unknown participant")?;
+        runs.push(run_request(
+            j["job"].as_str().context("missing turn")?,
+            profiles.get(i).context("profile missing")?,
+            None,
+        )?);
+    }
+    launch_one(home, db, runs.pop().context("empty round")?, runs)?;
+    Ok(())
+}
+
+fn launch_one(
+    home: &Path,
+    db: &mut Connection,
+    cmd: Action,
+    mut then: Vec<Action>,
+) -> Result<Value> {
+    let Action::Run {
+        job,
+        provider,
+        model,
+        effort,
+        continue_from,
+    } = cmd
+    else {
+        bail!("expected a model request")
+    };
+    validate_profile(&provider, &model, &effort)?;
+    clients::available(&provider)?;
+    let (id, seat): (String, String) = db.query_row(
+        "SELECT review,seat FROM jobs WHERE job=? AND state='ready'",
+        [&job],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let session = if let Some(previous) = &continue_from {
+        let session:String=db.query_row(
+            "SELECT n.session FROM jobs current JOIN reviews r ON r.id=current.review
+             JOIN jobs prior ON prior.review=current.review AND prior.seat=current.seat
+             JOIN native_runs n ON n.job=prior.job JOIN deliveries d ON d.job=prior.job
+             WHERE current.job=? AND r.phase='open' AND prior.job=? AND prior.path=current.path
+             AND NOT EXISTS(SELECT 1 FROM check_material WHERE job IN (current.job,prior.job))
+             AND prior.state='done' AND d.state='done' AND d.revision=r.revision
+             AND n.provider=? AND n.model=? AND n.effort=?
+             AND prior.rowid=(SELECT max(j.rowid) FROM jobs j WHERE j.review=r.id AND j.seat=current.seat AND j.rowid<current.rowid)
+             AND NOT EXISTS(SELECT 1 FROM room_settings s WHERE s.review=r.id AND s.offset>=(SELECT count(*) FROM jobs k WHERE k.review=r.id AND k.rowid<=prior.rowid))
+             AND NOT EXISTS(SELECT 1 FROM amendments a JOIN jobs j ON a.job=j.job WHERE a.review=r.id AND j.rowid>prior.rowid)",
+             params![job,previous,provider,model,effort], |row|row.get(0))
+             .context("continuation requires the last completed native job on this seat and unchanged scope")?;
+        uuid::Uuid::parse_str(&session).context("invalid previous session")?;
+        session
+    } else {
+        uuid::Uuid::new_v4().to_string()
+    };
+    knowledge::exchange::bind(
+        home,
+        db,
+        &id,
+        &seat,
+        &format!("{provider}:{model}:{effort}"),
+        &job,
+        continue_from.as_deref(),
+    )?;
+    let notebook = knowledge::exchange::brief(
+        home,
+        db,
+        &id,
+        &seat,
+        &format!("{provider}:{model}:{effort}"),
+        &job,
+    )?;
+    let info = apply(db, Action::Prompt { id, seat })?;
+    ensure!(info["job"] == job, "stale job");
+    let checkout = PathBuf::from(info["path"].as_str().context("missing checkout")?);
+    let path = home.join("state.sqlite3");
+    let mut adapter = Native {
+        provider,
+        model,
+        effort,
+        path: PathBuf::from(info["path"].as_str().unwrap()),
+        prompt: info["prompt"].as_str().unwrap().to_owned() + &notebook,
+        db: open(&path)?,
+        session,
+        continuing: continue_from.is_some(),
+        turn: String::new(),
+        proc: None,
+        write: false,
+    };
+    let t = delivery::prepare(db, &job, &adapter)?;
+    let mut worker = open(&path)?;
+    ensure!(
+        delivery::reserve_native(db, &t, &adapter.model, &adapter.effort)?,
+        "already reserved"
+    );
+    let reply = json!({"job":job,"state":"queued"});
+    let home = home.to_owned();
+    thread::spawn(move || {
+        let state = delivery::dispatch(&mut worker, &job, &mut adapter);
+        // Release allows a new attempt on this same job. Never touch the
+        // replacement worker's status from the old attempt.
+        if matches!(state.as_deref(), Ok("released_before_start")) {
+            return;
+        }
+        let result = (|| -> Result<()> {
+            ensure!(state? == "started", "no start");
+            let text = adapter.finish(&job)?;
+            drop(adapter.proc.take());
+            let text = knowledge::exchange::submit(&home, &worker, &job, &checkout, &text)?;
+            gladsheim_core::complete_native(&mut worker, job.clone(), text)?;
+            start_asked(&home, &mut worker);
+            Ok(())
+        })();
+        // The authorization lives only in this worker. Never replay it after
+        // recovery. Pause, stop and expiry are checked again at reservation.
+        if result.is_err() {
+            let _ = gladsheim_core::lost_native(&mut worker, job.clone());
+        } else if let Some(next) = then.pop() {
+            // A failed handoff leaves the second job visible for manual start.
+            let _ = launch_one(&home, &mut worker, next, then);
+        }
+        drop(adapter);
+        let _ = worker.execute(
+            "UPDATE local_workers SET status='finished' WHERE job=? AND status='active'",
+            [job],
+        );
+    });
+    Ok(reply)
+}
+
+fn lookup_codex(session: &str) -> Result<String> {
+    let mut p = Process::spawn(Command::new("codex").args(["app-server", "--listen", "stdio://"]))?;
+    let mut reply = |id: i64, method: &str, params: Value| -> Result<Value> {
+        p.write(json!({"id":id,"method":method,"params":params}))?;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            ensure!(Instant::now() < deadline, "status timeout");
+            let mut v = p
+                .lines
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+            if v["id"] == id && v.get("method").is_none() {
+                return Ok(v["result"].take());
+            }
+        }
+    };
+    let init = reply(
+        1,
+        "initialize",
+        json!({"clientInfo":{"name":"gladsheim","version":"0.1.0"}}),
+    )?;
+    ensure!(init.is_object(), "handshake failed");
+    // Discard all unrelated fields, including any preview text.
+    let session_read = |p: &mut Process| -> Result<String> {
+        p.write(json!({"method":"initialized","params":{}}))?;
+        p.write(json!({"id":2,"method":"thread/read","params":{"threadId":session,"includeTurns":false}}))?;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            ensure!(Instant::now() < deadline, "status timeout");
+            let v = p
+                .lines
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+            if v["id"] != 2 || v.get("method").is_some() {
+                continue;
+            }
+            let t = &v["result"]["thread"];
+            ensure!(t["id"] == session, "session mismatch");
+            let status = t["status"]["type"].as_str().context("missing status")?;
+            ensure!(
+                matches!(status, "active" | "idle" | "notLoaded" | "systemError"),
+                "unknown status"
+            );
+            return Ok(status.into());
+        }
+    };
+    session_read(&mut p)
+}
+fn atuin_read(session: &str) -> Result<Value> {
+    ensure!(
+        uuid::Uuid::parse_str(session).is_ok(),
+        "use a full harness session UUID"
+    );
+    let mut p = Process::read_process(
+        Command::new("atuin").args(["threads", "show", session, "--style", "json"]),
+        true,
+    )?;
+    drop(p.child.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let v = p.lines.recv_timeout(Duration::from_secs(8))?;
+    p.finish_document(deadline)?;
+    ensure!(v["session"]["session_id"] == session, "session mismatch");
+    Ok(v)
+}
+
+pub fn excerpt(
+    session: &str,
+    message: usize,
+    block: usize,
+    lines: &str,
+) -> Result<(String, String)> {
+    ensure!(
+        message > 0 && block > 0,
+        "message and block numbers start at 1"
+    );
+    let (a, b) = lines
+        .split_once('-')
+        .context("use a line range such as 2-4")?;
+    let (a, b) = (a.parse::<usize>()?, b.parse::<usize>()?);
+    ensure!(a > 0 && b >= a, "invalid line range");
+    let v = atuin_read(session)?;
+    let m = &v["messages"][message - 1];
+    let piece = &m["content"][block - 1];
+    ensure!(
+        matches!(m["role"].as_str(), Some("user" | "assistant")) && piece["type"] == "text",
+        "select an ordinary user or assistant text block"
+    );
+    let text = piece["text"].as_str().context("missing text")?;
+    let selected = text.lines().skip(a - 1).take(b - a + 1).collect::<Vec<_>>();
+    ensure!(selected.len() == b - a + 1, "range outside selected block");
+    let excerpt = selected.join("\n");
+    ensure!(
+        !excerpt.trim().is_empty() && excerpt.len() <= 65536,
+        "empty or oversized excerpt"
+    );
+    let origin = match v["session"]["harness"].as_str() {
+        Some("claude-code") => "Atuin / Claude Code",
+        Some("codex" | "codex-cli") => "Atuin / Codex",
+        _ => "Atuin",
+    };
+    Ok((excerpt, origin.into()))
+}
+
+fn atuin_match(session: &str, harness: &str, job: &str, revision: &str) -> Result<bool> {
+    let v = atuin_read(session)?;
+    ensure!(v["session"]["harness"] == harness, "foreign thread");
+    let prefix = gladsheim_core::request_marker(job, revision);
+    let legacy = format!("Read-only review. Job {job}, commit {revision}.");
+    Ok(v["messages"]
+        .as_array()
+        .context("invalid thread")?
+        .iter()
+        .any(|m| {
+            m["role"] == "user"
+                && m["content"].as_array().is_some_and(|blocks| {
+                    blocks.iter().any(|b| {
+                        b["type"] == "text"
+                            && b["text"]
+                                .as_str()
+                                .is_some_and(|s| s.starts_with(&prefix) || s.starts_with(&legacy))
+                    })
+                })
+        }))
+}
+
+pub fn evidence(trace: Value, mode: &str) -> Value {
+    let mut report = json!({"job":trace["job"],"state":trace["state"],"delivery":trace["delivery"],"mode":mode,"automatic_retry":false});
+    for key in [
+        "review",
+        "revision",
+        "paused",
+        "remaining",
+        "history",
+        "local_worker",
+    ] {
+        report[key] = trace[key].clone();
+    }
+    if mode == "manual" {
+        return report;
+    }
+    let Some(s) = trace["session"]
+        .as_str()
+        .filter(|s| uuid::Uuid::parse_str(s).is_ok())
+    else {
+        report["native"] = json!("no recorded session");
+        return report;
+    };
+    let codex = trace["provider"] == "codex";
+    report["native"] = if codex {
+        json!(lookup_codex(s).unwrap_or_else(|_| "unknown".into()))
+    } else {
+        json!("session recorded; live status unknown")
+    };
+    if mode == "native-atuin" {
+        let result = atuin_match(
+            s,
+            if codex { "codex" } else { "claude-code" },
+            trace["job"].as_str().unwrap(),
+            trace["revision"].as_str().unwrap(),
+        );
+        report["atuin"] = json!(match result {
+            Ok(true) => "matching request",
+            Ok(false) => "no match",
+            Err(_) => "unavailable or unrelated",
+        });
+    }
+    report
+}
+
+fn probe_reply(p: &Process, deadline: Instant, matches: impl Fn(&Value) -> bool) -> Result<Value> {
+    loop {
+        ensure!(Instant::now() < deadline, "model discovery timed out");
+        let value = p
+            .lines
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .context("model discovery unavailable")?;
+        if matches(&value) {
+            return Ok(value);
+        }
+    }
+}
+
+pub fn models(provider: &str) -> Result<Vec<Value>> {
+    let work = tempfile::tempdir()?;
+    let mut command = owner_command(provider, work.path());
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let mut found = Vec::new();
+    if provider == "claude" {
+        let mut auth = Process::read_process(command.args(["auth", "status", "--json"]), true)?;
+        let status = probe_reply(&auth, deadline, |_| true)?;
+        auth.finish_document(deadline)?;
+        ensure!(
+            status["loggedIn"] == true
+                && status["authMethod"] == "claude.ai"
+                && status["apiProvider"] == "firstParty",
+            "owner sign-in required"
+        );
+        let mut init = owner_command(provider, work.path());
+        let mut p = Process::spawn(init.args([
+            "-p",
+            "--verbose",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--no-session-persistence",
+        ]))?;
+        p.send(json!({"type":"control_request","request_id":"catalog","request":{"subtype":"initialize"}}))?;
+        let reply = probe_reply(&p, deadline, |m| {
+            m["type"] == "control_response" && m["response"]["request_id"] == "catalog"
+        })?;
+        let choices = reply["response"]["response"]["models"]
+            .as_array()
+            .context("missing model list")?;
+        for entry in choices {
+            if let Some(name) = entry["value"]
+                .as_str()
+                .filter(|n| validate_profile(provider, n, "low").is_ok())
+            {
+                found.push(json!({"model":name,"efforts":[]}));
+            }
+        }
+    } else {
+        let mut p = Process::spawn(command.args(["app-server", "--listen", "stdio://"]))?;
+        p.write(json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"gladsheim","version":env!("CARGO_PKG_VERSION")}}}))?;
+        let init = probe_reply(&p, deadline, |m| m["id"] == 1 && m.get("method").is_none())?;
+        ensure!(init["result"].is_object(), "handshake failed");
+        p.write(json!({"method":"initialized","params":{}}))?;
+        p.write(json!({"id":2,"method":"account/read","params":{"refreshToken":false}}))?;
+        let account = probe_reply(&p, deadline, |m| m["id"] == 2 && m.get("method").is_none())?;
+        ensure!(
+            account["result"]["account"]["type"] == "chatgpt",
+            "owner sign-in required"
+        );
+        let mut params = json!({});
+        for id in 3..35 {
+            p.write(json!({"id":id,"method":"model/list","params":params}))?;
+            let reply = probe_reply(&p, deadline, |m| m["id"] == id && m.get("method").is_none())?;
+            let result = &reply["result"];
+            for entry in result["data"].as_array().context("missing model list")? {
+                if let Some(name) = entry["model"]
+                    .as_str()
+                    .filter(|n| validate_profile(provider, n, "low").is_ok())
+                {
+                    let efforts = entry["supportedReasoningEfforts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v["reasoningEffort"].as_str())
+                        .filter(|e| validate_profile(provider, name, e).is_ok())
+                        .collect::<Vec<_>>();
+                    found.push(json!({"model":name,"efforts":efforts}));
+                }
+            }
+            let Some(cursor) = result["nextCursor"].as_str().filter(|s| !s.is_empty()) else {
+                break;
+            };
+            ensure!(id < 34, "too many model pages");
+            params = json!({"cursor":cursor});
+        }
+    }
+    ensure!(!found.is_empty(), "no compatible model IDs reported");
+    Ok(found)
+}
+
+/// A fresh read-only session. Only the local worker may apply the proposed edits.
+pub fn assignment(
+    home: &Path,
+    job: &str,
+    path: &Path,
+    profile: &str,
+    prompt: String,
+    write: bool,
+) -> Result<String> {
+    let (provider, model, effort) = parse_profile(profile)?;
+    let mut runner = Native {
+        provider: provider.into(),
+        model: model.into(),
+        effort: effort.into(),
+        prompt,
+        path: path.to_owned(),
+        db: open(&home.join("state.sqlite3"))?,
+        proc: None,
+        session: uuid::Uuid::new_v4().to_string(),
+        continuing: false,
+        turn: String::new(),
+        write,
+    };
+    runner.start(job, "")?;
+    runner.finish(job)
+}

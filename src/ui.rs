@@ -1,0 +1,1396 @@
+use super::*;
+mod browse;
+mod layout;
+mod notify;
+mod reading;
+mod room;
+use crossterm::{
+    cursor,
+    event::{
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, MouseButton, MouseEventKind,
+    },
+    execute, terminal,
+};
+use gladsheim_core::{first_unread, followup};
+use layout::{ACCENT, ACTIVE, BLUE, GOLD, Screen};
+use reading::{name, prose};
+
+struct Guard {
+    owns_screen: bool,
+}
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = terminal::disable_raw_mode();
+        let _ = execute!(
+            io::stdout(),
+            DisableMouseCapture,
+            event::DisableBracketedPaste
+        );
+        if self.owns_screen {
+            let _ = execute!(io::stdout(), cursor::Show, terminal::LeaveAlternateScreen);
+        }
+    }
+}
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum Step {
+    Reveal,
+    Challenge,
+    Decide,
+    Summary,
+}
+impl Step {
+    fn buttons(self) -> &'static [(char, &'static str)] {
+        match self {
+            Self::Reveal => &[('r', "Reveal both answers")],
+            Self::Challenge => &[('a', "Ask A about zero"), ('b', "Ask B about zero")],
+            Self::Decide => &[('f', "Fix comparison"), ('d', "Defer decision")],
+            Self::Summary => &[('q', "Close demo")],
+        }
+    }
+}
+
+pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String>) -> Result<char> {
+    ensure!(
+        io::stdout().is_terminal() && io::stdin().is_terminal(),
+        "attach requires a terminal"
+    );
+    terminal::enable_raw_mode()?;
+    let _guard = Guard {
+        owns_screen: demo.is_none(),
+    };
+    if demo.is_none() {
+        execute!(io::stdout(), terminal::EnterAlternateScreen, cursor::Hide)?;
+    }
+    execute!(
+        io::stdout(),
+        EnableMouseCapture,
+        event::EnableBracketedPaste
+    )?;
+    let mut reading = demo.is_some() || review.is_some();
+    let mut selection = review;
+    let mut focus = None::<usize>;
+    let mut action = 0usize;
+    let mut offset = 0usize;
+    let mut follow = false;
+    // Last scroll position of the previous frame; none before the first one.
+    let mut bottom = usize::MAX;
+    // Conversations keep an input field under the history. Typing is the
+    // normal state there; Esc switches to the command keys, m back.
+    let typing_default = env::var("GLADSHEIM_ROOM_INPUT").as_deref() != Ok("commands");
+    let mut typing = typing_default;
+    let mut inputs = std::collections::HashMap::<String, String>::new();
+    let mut opening = owner && demo.is_none() && typing_default;
+    let color = env::var_os("NO_COLOR").is_none();
+    let mut notice = String::new();
+    let config = if owner {
+        presets::Config::load(home).unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    let shortcuts = config.keys;
+    let mut notifications = notify::Monitor::default();
+    let mut drafts = room::Drafts::default();
+    let mut active = None;
+    let mut current = None;
+    let mut previous = String::new();
+    let mut raw = false;
+    let mut waiting = None;
+    let mut jump_latest = false;
+    let mut jump_unread = false;
+    let mut search = browse::Search::default();
+    let mut anchor: Option<(usize, usize)> = None;
+    loop {
+        let index = request(
+            home,
+            Action::Browse {
+                around: selection.clone(),
+                before: None,
+            },
+        );
+        // An engine that restarts keeps the room; this window keeps what was typed.
+        if index.is_err() && !previous.is_empty() {
+            let (_, h) = terminal::size()?;
+            let mut out = io::stdout().lock();
+            write!(
+                out,
+                "\x1b[{h};1H\x1b[2K Engine unreachable. Trying again every second. Ctrl-C quits."
+            )?;
+            out.flush()?;
+            previous = " ".into();
+            if event::poll(Duration::from_secs(1))?
+                && matches!(event::read()?, Event::Key(k) if k.code == KeyCode::Char('c')
+                    && k.modifiers.contains(event::KeyModifiers::CONTROL))
+            {
+                return Ok('q');
+            }
+            continue;
+        }
+        let (rows, native_enabled, compatible) = index
+            .context("Cannot load review index. If you updated Gladsheim, restart the engine")?;
+        let items = rows["items"].as_array().context("invalid review index")?;
+        let total = rows["total"].as_u64().context("missing review count")?;
+        if current.is_none() && reading && demo.is_none() && selection.is_some() {
+            ensure!(
+                items
+                    .iter()
+                    .any(|v| v["id"].as_str() == selection.as_deref()),
+                "review unavailable in this home"
+            );
+        }
+        let index = items
+            .iter()
+            .position(|v| v["id"].as_str() == selection.as_deref())
+            .unwrap_or(0);
+        selection = items
+            .get(index)
+            .and_then(|v| v["id"].as_str())
+            .map(String::from);
+        let (w, h) = terminal::size()?;
+        let mut screen = Screen::new(w, h, color, demo.is_some() || owner);
+        screen.native = native_enabled;
+        let width = screen.width;
+        let margin = screen.left as u16 + 2;
+        let mut view = Value::Null;
+        let mut headers = Vec::new();
+        let mut selected = None;
+        let mut visible = Vec::new();
+        screen.owner = owner;
+        let mut page = screen.page;
+        let mut lines = Vec::new();
+        let mut turns = Vec::new();
+        if let Some(id) = &selection {
+            view = call(home, Action::Show { id: id.clone() })?;
+            // A conversation opens ready to write: at the first unread reply, else at the end.
+            if std::mem::take(&mut opening)
+                && !reading
+                && view["phase"] == "open"
+                && matches!(field(&view["purpose"]), "chat" | "brainstorm")
+            {
+                reading = true;
+                jump_unread = true;
+                follow = first_unread(&view).is_none();
+            }
+            if !reading && screen.left == 0 {
+                let count = (page / 3).clamp(1, 6);
+                let start = (index + 1).saturating_sub(count);
+                for (i, item) in items.iter().enumerate().skip(start).take(count) {
+                    visible.push(i);
+                    if i == index {
+                        selected = Some(lines.len());
+                    }
+                    lines.push(format!(
+                        "{} {:10} {:2} left  {}",
+                        if i == index { ">" } else { " " },
+                        reading::phase(item),
+                        item["remaining"],
+                        field(&item["question"])
+                    ));
+                }
+                lines.push(String::new());
+            }
+            if owner
+                && !reading
+                && let Some(n) = view["unread"].as_u64()
+            {
+                let jobs = view["jobs"].as_array().context("missing answers")?;
+                let open = view["points"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| matches!(field(&p["status"]), "open" | "deferred"))
+                    .count();
+                let missing = jobs
+                    .iter()
+                    .filter(|j| j["state"] != "done" || j["omission"].is_string())
+                    .count();
+                let resume = format!(
+                    "{n} new replies   ·   {open} unresolved points   ·   {missing} missing or pending"
+                );
+                lines.extend(wrap(&resume, width));
+                lines.extend(wrap(
+                    if shortcuts.contains_key("F9") {
+                        "Shift+L last read   , catch up   [ ] step through replies"
+                    } else {
+                        "F9 last read   , catch up   [ ] step through replies"
+                    },
+                    width,
+                ));
+                if let Some(j) = first_unread(&view).and_then(|i| jobs.get(i)) {
+                    let first = field(&j["answer"])
+                        .lines()
+                        .find(|line| !line.trim().is_empty())
+                        .unwrap_or_default();
+                    lines.push(clip(
+                        &format!("First new · {}   {first}", field(&j["seat"]).to_uppercase()),
+                        width,
+                    ));
+                }
+            }
+            if owner && let Some(message) = room::mattermost::status(home, &view) {
+                lines.extend(wrap(&message, width));
+            }
+            if demo.is_some()
+                || (!reading
+                    && screen.left > 0
+                    && !matches!(field(&view["purpose"]), "chat" | "brainstorm"))
+            {
+                headers.push(lines.len());
+                lines.extend(wrap(field(&view["question"]), width));
+                if demo.is_some() {
+                    lines.push(String::new());
+                    lines.extend(wrap("  quota.py   L2   │   return remaining >= 0", width));
+                }
+            }
+            details(
+                &view,
+                width,
+                &mut lines,
+                &mut turns,
+                &mut headers,
+                reading && demo.is_none(),
+                raw,
+            );
+        } else {
+            lines.push(
+                if owner {
+                    "Choose how to start"
+                } else {
+                    "No reviews yet. Run gladsheim new from a Git repository."
+                }
+                .into(),
+            );
+        }
+        if owner && view.is_null() {
+            lines.extend(
+                [
+                    "",
+                    "[o] Ask one       Ask a single participant.",
+                    "[g] Chat          Ask both a question. They answer at the same time.",
+                    "[i] Brainstorm    Build ideas together on any subject.",
+                    "[t] Topic review  Get two independent views on a proposal.",
+                    "[G] Git chat      Discuss a commit together (Shift+G).",
+                    "[n] Git review    Compare independent reviews of a commit.",
+                    "[z] Groups        Reuse a group or choose 1 to 8 seats.",
+                    "",
+                    "Git chat and Git review share committed files only.",
+                ]
+                .into_iter()
+                .map(String::from),
+            );
+            if native_enabled {
+                lines.extend(wrap("First time? Press o, type your question, then F7 to check both logins and choose a model.",width));
+            }
+        }
+        let pending = view["jobs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|j| j["state"] == "reserved" && j["native"]["state"] == "started")
+            .collect::<Vec<_>>();
+        if config.notifications
+            && notifications.completed(selection.as_deref(), !pending.is_empty())
+        {
+            notify::desktop();
+        }
+        let mut activity = String::new();
+        if pending.is_empty() {
+            waiting = None;
+        } else {
+            if current != selection {
+                waiting = None;
+            }
+            let elapsed = waiting
+                .get_or_insert_with(std::time::Instant::now)
+                .elapsed()
+                .as_secs();
+            let names = pending
+                .iter()
+                .map(|j| name(&view, field(&j["seat"])))
+                .collect::<Vec<_>>()
+                .join(", ");
+            activity = format!(
+                "Waiting for {names}   ·   {}:{:02} in this view   ·   Auto-refresh",
+                elapsed / 60,
+                elapsed % 60
+            );
+        }
+        let entry = owner
+            && reading
+            && demo.is_none()
+            && view["phase"] == "open"
+            && matches!(field(&view["purpose"]), "chat" | "brainstorm");
+        let room_id = field(&view["id"]).to_owned();
+        let mut input_rows = Vec::new();
+        if entry {
+            let text = inputs.get(&room_id).map_or("", String::as_str);
+            let cursor = if typing { "▏" } else { "" };
+            input_rows = wrap(&format!("› {text}{cursor}"), width);
+            // ponytail: the last three rows of a long message; F2 opens the full form.
+            input_rows.drain(..input_rows.len().saturating_sub(3));
+            // Its own frame between the history and the actions.
+            page = page.saturating_sub(input_rows.len() + 2).max(1);
+            screen.input = screen.page - page;
+            screen.page = page;
+            screen.top += layout::ACTIONS;
+        }
+        let last = lines.len().saturating_sub(page);
+        if let Some((i, relative)) = anchor.take()
+            && let Some(start) = turns.get(i)
+        {
+            let next = turns.get(i + 1).copied().unwrap_or(lines.len());
+            offset = (start + relative).min(next.saturating_sub(1));
+        }
+        if jump_unread {
+            jump_unread = false;
+            // Search historically opens the latest answer when the user has
+            // never bookmarked this room. The index starts at the top instead.
+            let target = first_unread(&view).or_else(|| {
+                if !search.returning || view["last_read"].is_string() {
+                    return None;
+                }
+                view["jobs"]
+                    .as_array()?
+                    .iter()
+                    .rposition(|j| j["answer"].is_string() && j["omission"].is_null())
+            });
+            if let Some(i) = target
+                && let Some(line) = turns.get(i)
+            {
+                focus = Some(i);
+                offset = line.saturating_sub(1);
+            }
+        }
+        if jump_latest {
+            focus = view["jobs"].as_array().and_then(|js| {
+                let last = js.last()?;
+                if last["discussion"].is_object() {
+                    js.iter().rposition(|j| j["discussion"]["first"] == true)
+                } else {
+                    js.len().checked_sub(1)
+                }
+            });
+            offset = focus.map_or(0, |i| turns[i].saturating_sub(3));
+            jump_latest = false;
+        }
+        // In a conversation, reading at the end keeps following new answers and
+        // scrolling up holds the place. Judged against the end before the new
+        // lines arrived. A review opens at the top.
+        follow |= entry && offset >= bottom;
+        offset = if follow { last } else { offset.min(last) };
+        bottom = last;
+        let title = if let Some(step) = demo {
+            format!(
+                "GLADSHEIM   OFFLINE DEMO    {}",
+                match step {
+                    Step::Reveal => "1/3    Blind review",
+                    Step::Challenge => "2/3    Follow-up",
+                    Step::Decide => "3/3    Your decision",
+                    Step::Summary => "Complete    Decision recorded",
+                }
+            )
+        } else if reading {
+            format!(
+                "GLADSHEIM   REVIEW    {}-{} of {}",
+                offset + 1,
+                (offset + page).min(lines.len()),
+                lines.len()
+            )
+        } else {
+            format!("GLADSHEIM   REVIEWS    {total} total")
+        };
+        let help = if let Some(step) = demo {
+            if w < 78 {
+                "Tab select   Enter confirm   q quit"
+            } else if step.buttons().len() > 1 {
+                "Tab / Shift-Tab select   Enter confirm   Click or press a shortcut   q quit"
+            } else {
+                "Enter confirm   Click or press a shortcut   q quit"
+            }
+        } else if entry && typing && room::unframed() {
+            "Enter review, then F2 sends   @name asks one   PgUp/Dn scroll   Esc commands"
+        } else if entry && typing {
+            "Enter send   @name asks one   PgUp/Dn scroll   F2 full form   Esc commands"
+        } else if reading {
+            "Tab/Shift-Tab turns   PgUp/PgDn   Home/End   Esc back   q detach   / search"
+        } else {
+            "Up/Down select   Enter read   q detach   / search, delete"
+        };
+        let help = if owner {
+            if entry && typing {
+                help
+            } else if reading {
+                if view["phase"] == "open"
+                    && room::commands(&view, native_enabled)
+                        .iter()
+                        .any(|(c, _)| *c == 'm')
+                    && active.is_none()
+                {
+                    "Enter reply   [ ] answers   PgUp/Dn scroll   / search   v original   Tab actions   Esc back   q leave"
+                } else {
+                    "/ search   [ ] answers   PgUp/Dn scroll   v original   Tab actions   Enter select   Esc back   q leave"
+                }
+            } else {
+                "/ search, delete   g new chat   7 Waiting for me   Up/Down thread   Enter read   Tab actions   q detach"
+            }
+        } else {
+            help
+        };
+        let help = if owner && view.is_null() {
+            "Press a shortcut or Tab then Enter   ? actions   q leave"
+        } else if owner && w < 108 {
+            if reading {
+                "[ ] answers  PgUp/Dn read  / search  Tab actions  Esc back  q leave"
+            } else {
+                "Up/Down thread  Enter open  / search, delete  g new chat  Tab actions  q leave"
+            }
+        } else {
+            help
+        };
+        let title = if owner {
+            let clock = if screen.left == 0 && matches!(field(&view["phase"]), "blind" | "open") {
+                format!(
+                    "   ·   {} turns   ·   {}",
+                    view["remaining"],
+                    reading::time_left(&view)
+                )
+            } else {
+                String::new()
+            };
+            let updates = view["unread"]
+                .as_u64()
+                .filter(|n| *n > 0)
+                .map(|n| format!("   ·   {n} new   [,] Catch up"))
+                .unwrap_or_default();
+            format!(
+                "GLADSHEIM   ROOM   ·   {}   ·   {} thread{}{}{clock}{updates}   [?] Help   [z] Groups{}",
+                if native_enabled {
+                    "Native enabled"
+                } else {
+                    "Manual engine"
+                },
+                total,
+                if total == 1 { "" } else { "s" },
+                if raw { "   ·   Original text" } else { "" },
+                if view["id"].is_string() {
+                    "   [5] Status & evidence"
+                } else {
+                    ""
+                }
+            )
+        } else {
+            title
+        };
+        screen.workspace(&title, items, index, &view, demo);
+        // Which build is this window, and is the engine another one?
+        let engine = super::ENGINE_BUILD
+            .lock()
+            .map(|b| b.clone())
+            .unwrap_or_default();
+        let stamp = match engine.as_str() {
+            e if e == super::BUILD => super::BUILD.to_owned(),
+            "" => format!("{}   engine older", super::BUILD),
+            e => format!("{}   engine {e}", super::BUILD),
+        };
+        let (columns, _) = terminal::size()?;
+        let columns = usize::from(columns);
+        if title.chars().count() + stamp.chars().count() + 6 < columns {
+            let x = columns - stamp.chars().count() - 2;
+            screen.put(x, 0, stamp.chars().count(), &stamp, layout::MUTED);
+        }
+        for (i, line) in lines.iter().enumerate().skip(offset).take(page) {
+            let focused = (if matches!(demo, Some(Step::Challenge)) {
+                Some(action)
+            } else {
+                focus
+            })
+            .is_some_and(|n| turns.get(n) == Some(&i));
+            let style = if focused || selected == Some(i) {
+                ACTIVE
+            } else if let Some(n) = turns.iter().position(|&t| t == i) {
+                // One colour per seat. ponytail: six colours, then they repeat.
+                const SEAT: [&str; 6] = [
+                    BLUE,
+                    ACCENT,
+                    "\x1b[1;95m",
+                    "\x1b[1;92m",
+                    "\x1b[1;91m",
+                    "\x1b[1;97m",
+                ];
+                let seat = field(&view["jobs"][n]["seat"]);
+                SEAT[seat
+                    .bytes()
+                    .next()
+                    .map_or(0, |b| usize::from(b.saturating_sub(b'a')))
+                    % 6]
+            } else if headers.contains(&i) {
+                GOLD
+            } else if !raw {
+                reading::syntax(line)
+            } else {
+                ""
+            };
+            if focused {
+                screen.line(i - offset, &format!("> {line}"), style);
+            } else {
+                screen.line(i - offset, line, style);
+            }
+        }
+        if entry {
+            let to = match view["participants"].as_array().map_or(2, Vec::len) {
+                _ if view["mattermost"].is_string() => {
+                    "Shared · question and replies go to the original Mattermost thread"
+                }
+                1 => "Message",
+                2 => "Message to both",
+                _ => "Message to all",
+            };
+            let label = if typing {
+                format!("{to}   ·   Enter send   ·   Esc commands")
+            } else {
+                format!("{to}   ·   m or Enter to write")
+            };
+            let text = inputs.get(&room_id).map_or("", String::as_str);
+            let label = match room::addressee(&view, text) {
+                Some(name) => label.replacen(to, &format!("Message to {name}"), 1),
+                None => label,
+            };
+            screen.panel(
+                screen.left,
+                screen.top + page + 1,
+                screen.width + 5,
+                screen.input,
+                &label,
+            );
+            for (i, row) in input_rows.iter().enumerate() {
+                screen.line(page + 2 + i, row, if typing { "" } else { BLUE });
+            }
+        }
+        let commands = if owner {
+            let mut keys = room::commands(&view, native_enabled);
+            if view["phase"] == "open"
+                && !view["mattermost"].is_string()
+                && home.join("mattermost.json").is_file()
+            {
+                keys.insert(1, ('M', "Share to Mattermost"));
+            }
+            if drafts.pending(&view) {
+                for (key, label) in &mut keys {
+                    if *key == 'm' {
+                        *label = "Review draft";
+                    }
+                    if *key == '+' {
+                        *label = "Edit draft";
+                    }
+                }
+            }
+            keys
+        } else {
+            Vec::new()
+        };
+        if current != selection {
+            current = selection.clone();
+            active = None;
+        }
+        if !commands.iter().any(|(c, _)| Some(*c) == active) {
+            active = None;
+        }
+        let mut hits = Vec::new();
+        let buttons = if owner {
+            let message = if notice.is_empty() && !activity.is_empty() {
+                &activity
+            } else if !compatible && notice.is_empty() {
+                "Engine mismatch. Finish work, run gladsheim shutdown, then reopen with this build."
+            } else if !native_enabled && notice.is_empty() && view["phase"] == "blind" {
+                "CLI handoffs only. Start a fresh engine with room --enable-native for models."
+            } else {
+                &notice
+            };
+            hits = screen.actions(&commands, message, help, active);
+            Vec::new()
+        } else {
+            screen.footer(demo, help, action)
+        };
+        let frame = screen.finish();
+        if frame != previous {
+            let mut out = io::stdout().lock();
+            out.write_all(frame.as_bytes())?;
+            out.flush()?;
+            previous = frame;
+        }
+        if event::poll(Duration::from_millis(800))? {
+            let read = event::read()?;
+            let mut quick = false;
+            // F2 opens the full form with the typed text, from either mode.
+            let form = entry
+                && matches!(&read, Event::Key(k) if k.kind == event::KeyEventKind::Press && k.code == KeyCode::F(2))
+                && commands.iter().any(|(c, _)| *c == 'm');
+            if form {
+                if let Some(text) = inputs.get(&room_id).filter(|t| !t.is_empty()) {
+                    drafts.quick = Some((text.clone(), false));
+                }
+            } else if entry && typing {
+                let input = inputs.entry(room_id.clone()).or_default();
+                match &read {
+                    Event::Paste(text) => {
+                        input.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                        continue;
+                    }
+                    Event::Key(k) if k.kind == event::KeyEventKind::Press => match k.code {
+                        // ponytail: append and Backspace only; arrows scroll the history.
+                        KeyCode::Char(c)
+                            if !k.modifiers.intersects(
+                                event::KeyModifiers::CONTROL | event::KeyModifiers::ALT,
+                            ) =>
+                        {
+                            input.push(c);
+                            continue;
+                        }
+                        KeyCode::Char(_) => continue,
+                        KeyCode::Backspace => {
+                            input.pop();
+                            continue;
+                        }
+                        KeyCode::Esc => {
+                            typing = false;
+                            continue;
+                        }
+                        KeyCode::Enter => {
+                            if input.trim().is_empty() {
+                                continue;
+                            }
+                            if !commands.iter().any(|(c, _)| *c == 'm') {
+                                // With every answer in, only the turn limit can block sending.
+                                notice = if commands.iter().any(|(c, _)| *c == 'l') {
+                                    "Too few turns left to ask everyone. Esc, then l adds turns. Your text stays here."
+                                } else {
+                                    "Answers are still pending. Your text stays here."
+                                }
+                                .into();
+                                continue;
+                            }
+                            // Consoles that deliver a paste as keystrokes would send after
+                            // its first line: there Enter opens the form, which sends with F2.
+                            drafts.quick = Some((input.clone(), !room::unframed()));
+                            quick = true;
+                        }
+                        KeyCode::Tab | KeyCode::BackTab => typing = false,
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+            let code = match read {
+                _ if quick || form => KeyCode::Char('m'),
+                Event::Key(k) if k.kind == event::KeyEventKind::Press => k.code,
+                Event::Mouse(m)
+                    if m.kind == MouseEventKind::Down(MouseButton::Left)
+                        && let Some((_, _, _, key)) =
+                            hits.iter().find(|(row, start, end, _)| {
+                                usize::from(m.row) == *row
+                                    && (*start..*end).contains(&usize::from(m.column))
+                            }) =>
+                {
+                    KeyCode::Char(*key)
+                }
+                Event::Mouse(m) => match m.kind {
+                    MouseEventKind::Down(MouseButton::Left)
+                        if demo.is_none() && m.row == 3 && usize::from(m.column) < screen.left =>
+                    {
+                        KeyCode::Char('/')
+                    }
+                    MouseEventKind::ScrollUp => KeyCode::Up,
+                    MouseEventKind::ScrollDown => KeyCode::Down,
+                    MouseEventKind::Down(MouseButton::Left)
+                        if m.column > 0
+                            && usize::from(m.column) < screen.left.saturating_sub(2) =>
+                    {
+                        if demo.is_none()
+                            && let Some((_, target)) =
+                                screen.rooms.iter().find(|(y, _)| *y == usize::from(m.row))
+                        {
+                            search.returning = false;
+                            selection = Some(field(&items[*target]["id"]).to_owned());
+                            reading = true;
+                            jump_unread = owner;
+                            offset = 0;
+                            follow = false;
+                            focus = None;
+                        }
+                        continue;
+                    }
+                    MouseEventKind::Down(MouseButton::Left)
+                        if m.column >= margin && m.column - margin < width as u16 =>
+                    {
+                        if let Some((_, _, key)) = buttons.iter().find(|(row, len, _)| {
+                            *row == m.row && usize::from(m.column - margin) < *len
+                        }) {
+                            return Ok(*key);
+                        }
+                        if usize::from(m.row) < screen.top
+                            || usize::from(m.row) - screen.top >= page
+                        {
+                            continue;
+                        }
+                        let pos = offset + usize::from(m.row) - screen.top;
+                        if !reading && let Some(&target) = visible.get(pos) {
+                            selection = Some(field(&items[target]["id"]).to_owned());
+                            reading = true;
+                            jump_unread = owner;
+                            follow = false;
+                            continue;
+                        }
+                        if let Some(n) = turns.iter().position(|&i| i == pos) {
+                            match demo {
+                                Some(Step::Challenge) if n < buttons.len() => action = n,
+                                None => focus = Some(n),
+                                _ => {}
+                            }
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            notice.clear();
+            let code = match code {
+                KeyCode::F(n @ 7..=12) if owner => shortcuts
+                    .get(&format!("F{n}"))
+                    .copied()
+                    .map_or(code, KeyCode::Char),
+                _ => code,
+            };
+            if owner && matches!(code, KeyCode::Char('?') | KeyCode::F(1)) {
+                let mut text = String::from(
+                    "Navigation\n/   Find threads, F5 includes published text\n[ ]   Jump between answers\nShift+L   Last read answer\nv   Original text\nTab / Shift-Tab   Select actions\nEsc   Back     q   Leave\n\nAvailable here\n",
+                );
+                for (key, label) in &commands {
+                    let aliases = shortcuts
+                        .iter()
+                        .filter(|(_, k)| *k == key)
+                        .map(|(f, _)| format!(" / {f}"))
+                        .collect::<String>();
+                    text += &format!("{key}{aliases}   {label}\n");
+                }
+                text += "\nComposing\n";
+                text += &room::message_keys(native_enabled);
+                text += "\nTab   Edit settings\nF4   Roles and sources when available\nF6   Inspect context";
+                previous.clear();
+                room::help(&text)?;
+                continue;
+            }
+            let back_to_hits =
+                reading && search.returning && code == KeyCode::Esc && active.is_none();
+            if demo.is_none() && (code == KeyCode::Char('/') || back_to_hits) {
+                if reading && let Some(id) = &selection {
+                    search.positions.insert(id.clone(), (offset, focus));
+                }
+                if !back_to_hits {
+                    search = browse::Search::default();
+                }
+                previous.clear();
+                active = None;
+                match browse::open(&mut search, home, selection.as_deref(), color) {
+                    Ok(Some(id)) => {
+                        selection = Some(id);
+                        reading = true;
+                        let saved = selection.as_ref().and_then(|id| search.positions.get(id));
+                        jump_unread = saved.is_none();
+                        (offset, focus) = saved.copied().unwrap_or_default();
+                        follow = false;
+                    }
+                    Ok(None) => search.returning = false,
+                    Err(error) => {
+                        search.returning = false;
+                        notice = error.to_string()
+                    }
+                }
+                continue;
+            }
+            let code = if owner {
+                match (code, active) {
+                    (KeyCode::Tab | KeyCode::BackTab, _) => {
+                        let len = commands.len();
+                        let prev = commands.iter().position(|(c, _)| Some(*c) == active);
+                        let next = if code == KeyCode::Tab {
+                            prev.map_or(0, |i| (i + 1) % len)
+                        } else {
+                            prev.map_or(len - 1, |i| (i + len - 1) % len)
+                        };
+                        active = Some(commands[next].0);
+                        continue;
+                    }
+                    (KeyCode::Enter, Some(c)) => KeyCode::Char(c),
+                    (KeyCode::Enter, None)
+                        if reading && commands.iter().any(|(c, _)| *c == 'm') =>
+                    {
+                        KeyCode::Char('m')
+                    }
+                    (KeyCode::Esc, Some(_)) => {
+                        active = None;
+                        continue;
+                    }
+                    _ => {
+                        active = None;
+                        code
+                    }
+                }
+            } else {
+                code
+            };
+            // Ask one participant: pick from the roster, then go on typing.
+            if entry && code == KeyCode::Char('@') && commands.iter().any(|(c, _)| *c == '@') {
+                previous.clear();
+                active = None;
+                match room::ask(&view) {
+                    Ok(Some(mention)) => {
+                        let input = inputs.entry(room_id.clone()).or_default();
+                        if !input.starts_with('@') {
+                            input.insert_str(0, &mention);
+                        }
+                        typing = true;
+                    }
+                    Ok(None) => (),
+                    Err(e) => notice = format!("Error  {e:#}"),
+                }
+                continue;
+            }
+            // A pending draft is reviewed in the form, as its label says.
+            if entry && !quick && !form && code == KeyCode::Char('m') && !drafts.pending(&view) {
+                typing = true;
+                active = None;
+                continue;
+            }
+            if owner
+                && let KeyCode::Char(key) = code
+                // Keep the old 3 shortcut and user-defined aliases working.
+                && (key == '3' || commands.iter().any(|(c, _)| *c == key))
+            {
+                active = None;
+                previous.clear();
+                let selected_answer = focus.filter(|&i| {
+                    turns
+                        .get(i)
+                        .is_some_and(|&row| row >= offset && row < offset + page)
+                });
+                match room::perform(
+                    home,
+                    &view,
+                    key,
+                    native_enabled,
+                    &mut drafts,
+                    selected_answer,
+                ) {
+                    Ok(Some((id, message))) => {
+                        if quick || form {
+                            inputs.remove(&room_id);
+                        }
+                        jump_latest = !quick
+                            && matches!(key, 'a' | 'b' | 'f' | 'c' | 'm' | 'w' | 'h')
+                            || (key == 's' && view["phase"] == "open");
+                        if selection.as_ref() != Some(&id) {
+                            search.returning = false;
+                        }
+                        selection = Some(id);
+                        notice = message;
+                        reading = true;
+                        offset = 0;
+                        follow = quick;
+                        if quick {
+                            // Started with the command keys: back to them after each message.
+                            typing = typing_default;
+                        }
+                        focus = None;
+                    }
+                    Ok(None) => (),
+                    Err(e) => notice = format!("Error  {e:#}"),
+                }
+                drafts.quick = None;
+                continue;
+            }
+            if let Some(step) = demo {
+                let choices = step.buttons();
+                let count = choices.len();
+                match code {
+                    KeyCode::Enter => return Ok(choices[action].0),
+                    KeyCode::Char(key) if choices.iter().any(|&(c, _)| c == key) => return Ok(key),
+                    KeyCode::Tab | KeyCode::Right | KeyCode::BackTab | KeyCode::Left => {
+                        action = if matches!(code, KeyCode::Tab | KeyCode::Right) {
+                            (action + 1) % count
+                        } else {
+                            (action + count - 1) % count
+                        };
+                        if matches!(step, Step::Challenge)
+                            && let Some(&row) = turns.get(action)
+                        {
+                            offset = row.min(last);
+                            follow = false;
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            if reading {
+                follow = code == KeyCode::End;
+            }
+            match code {
+                KeyCode::Char('v') if owner => {
+                    anchor = turns
+                        .iter()
+                        .rposition(|start| *start <= offset)
+                        .map(|i| (i, offset - turns[i]));
+                    if let Some(i) = focus
+                        && turns
+                            .get(i)
+                            .is_some_and(|start| *start >= offset && *start < offset + page)
+                    {
+                        anchor = Some((i, 0));
+                    }
+                    raw = !raw;
+                    reading = true;
+                }
+                KeyCode::F(9) | KeyCode::Char('L') if owner => {
+                    if let Some(i) = view["jobs"].as_array().and_then(|js| {
+                        js.iter()
+                            .position(|j| j["job"] == view["last_read"] && j["answer"].is_string())
+                    }) {
+                        reading = true;
+                        active = None;
+                        follow = false;
+                        focus = Some(i);
+                        offset = turns[i].min(last);
+                        notice = "Last read   ·   ] next answer   , catch up".into();
+                    } else {
+                        notice = "No reading position saved in this thread.".into();
+                    }
+                }
+                KeyCode::Char(ch @ ('[' | ']')) if owner && !turns.is_empty() => {
+                    reading = true;
+                    let n = if ch == ']' {
+                        focus.map_or(usize::from(turns.len() > 1), |i| (i + 1) % turns.len())
+                    } else {
+                        focus.map_or(0, |i| (i + turns.len() - 1) % turns.len())
+                    };
+                    focus = Some(n);
+                    offset = turns[n].min(last);
+                }
+                KeyCode::Esc if demo.is_some() => return Ok('q'),
+                KeyCode::Esc if reading => {
+                    typing = typing_default;
+                    reading = false;
+                    focus = None;
+                    offset = 0;
+                }
+                KeyCode::Char('q') | KeyCode::Esc if owner => {
+                    previous.clear();
+                    match room::leave(home, &view) {
+                        Ok(true) => {
+                            // Only advance through the last answer in the rendered snapshot.
+                            // The index view and interrupted reads leave the bookmark alone.
+                            if reading
+                                && offset == last
+                                && let Some(j) = view["jobs"].as_array().and_then(|js| {
+                                    js.iter().rev().find(|j| {
+                                        j["answer"].is_string() && j["omission"].is_null()
+                                    })
+                                })
+                            {
+                                let _ = call(
+                                    home,
+                                    Action::CatchUp {
+                                        id: field(&view["id"]).to_owned(),
+                                        through: Some(field(&j["job"]).to_owned()),
+                                    },
+                                );
+                            }
+                            return Ok('q');
+                        }
+                        Ok(false) => (),
+                        Err(e) => notice = format!("Error  {e:#}"),
+                    }
+                }
+                KeyCode::Char('q') | KeyCode::Esc => return Ok('q'),
+                KeyCode::Enter if selection.is_some() => {
+                    jump_unread = owner && !reading;
+                    reading = true;
+                }
+                KeyCode::Tab | KeyCode::BackTab if reading && !turns.is_empty() => {
+                    let len = turns.len();
+                    let n = if code == KeyCode::Tab {
+                        focus.map_or(0, |i| (i + 1) % len)
+                    } else {
+                        focus.map_or(len - 1, |i| (i + len - 1) % len)
+                    };
+                    focus = Some(n);
+                    offset = turns[n].min(last);
+                }
+                KeyCode::Up if reading => offset = offset.saturating_sub(1),
+                KeyCode::Down if reading => offset += 1,
+                KeyCode::PageUp if reading => offset = offset.saturating_sub(page),
+                KeyCode::PageDown if reading => offset += page,
+                KeyCode::Home if reading => offset = 0,
+                KeyCode::End if reading => offset = last,
+                KeyCode::Up | KeyCode::Down if !items.is_empty() => {
+                    let i = if code == KeyCode::Up {
+                        index.saturating_sub(1)
+                    } else {
+                        (index + 1).min(items.len() - 1)
+                    };
+                    selection = Some(field(&items[i]["id"]).to_owned());
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn field(v: &Value) -> &str {
+    v.as_str().unwrap_or("")
+}
+
+fn wrap(s: &str, width: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthChar;
+    let mut rows = Vec::new();
+    for line in s.split('\n') {
+        let mut row = String::new();
+        let mut used = 0;
+        for c in line.chars().filter(|c| !c.is_control()) {
+            let n = c.width().unwrap_or(0);
+            if used + n > width && !row.is_empty() {
+                let split = row.rfind(' ').map_or(0, |i| i + 1);
+                if split > 0 && !row[..split].trim().is_empty() && c != ' ' {
+                    let rest = row.split_off(split);
+                    rows.push(row);
+                    row = rest;
+                    used = row.chars().filter_map(UnicodeWidthChar::width).sum();
+                }
+                if used + n > width {
+                    rows.push(std::mem::take(&mut row));
+                    used = 0;
+                }
+            }
+            if n <= width {
+                row.push(c);
+                used += n;
+            }
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+fn clip(s: &str, width: usize) -> String {
+    wrap(s.lines().next().unwrap_or(""), width)
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
+fn details(
+    v: &Value,
+    width: usize,
+    rows: &mut Vec<String>,
+    turns: &mut Vec<usize>,
+    headers: &mut Vec<usize>,
+    reading: bool,
+    raw: bool,
+) {
+    let mut text = String::new();
+    if reading && !matches!(field(&v["purpose"]), "chat" | "brainstorm") {
+        headers.push(rows.len());
+        rows.extend(wrap(field(&v["question"]), width));
+        rows.extend(wrap(
+            &format!(
+                "{}   ·   {} turns left{}",
+                reading::phase(v),
+                v["remaining"],
+                if v["purpose"] == "review" {
+                    format!("   ·   Commit {}", clip(field(&v["revision"]), 12))
+                } else {
+                    String::new()
+                }
+            ),
+            width,
+        ));
+    }
+    if v["implementation"].is_object() {
+        let a = &v["implementation"];
+        let status = if a["pause"] == true && a["state"] == "running" {
+            "pausing after this turn"
+        } else {
+            field(&a["state"])
+        };
+        let msg = format!(
+            "Implementation · {status} · {}   [8] Details and controls\n{}",
+            field(&a["next"]),
+            field(&a["message"])
+        );
+        rows.extend(wrap(&msg, width));
+    }
+    for p in v["points"].as_array().into_iter().flatten() {
+        rows.extend(wrap(
+            &format!(
+                "P{} · {} · {}",
+                p["number"],
+                field(&p["status"]),
+                clip(field(&p["excerpt"]), 64)
+            ),
+            width,
+        ));
+    }
+    let record = |rows: &mut Vec<String>, headers: &mut Vec<usize>| {
+        if let Some(decision) = v["decision"].as_str() {
+            rows.push(String::new());
+            headers.push(rows.len());
+            rows.push("Decision".into());
+            rows.extend(wrap(decision, width));
+            if let Some(evidence) = v["evidence"].as_str() {
+                rows.extend(wrap(&format!("Evidence · {evidence}"), width));
+            }
+            if let Some(objection) = v["record"]["objection"].as_str() {
+                rows.extend(wrap(&format!("Remaining objection · {objection}"), width));
+            }
+        }
+    };
+    if !reading {
+        record(rows, headers);
+    }
+    if let Some(origin) = v["setup"]["prior_context"].as_str() {
+        rows.extend(wrap(
+            &format!("Prior context · {origin}. Earlier copies remain."),
+            width,
+        ));
+    }
+    if let Some(pair) = v.get("same_model_pair") {
+        rows.extend(wrap(
+            if pair["separate_sessions"] == true {
+                "A and B used the same model in separate sessions."
+            } else {
+                "A and B used the same model. Separate sessions unverified."
+            },
+            width,
+        ));
+    }
+    for (index, job) in v["jobs"].as_array().into_iter().flatten().enumerate() {
+        rows.extend(wrap(&text, width));
+        text.clear();
+        let seat = field(&job["seat"]);
+        if let Some(sources) = job["setup"]["sources"].as_array() {
+            if !sources.is_empty() {
+                rows.extend(wrap(
+                    &format!(
+                        "Shared sources   ·   {}",
+                        sources
+                            .iter()
+                            .map(|s| field(&s["label"]))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    width,
+                ));
+            } else if index > 0
+                && v["jobs"].as_array().unwrap()[..index]
+                    .iter()
+                    .rev()
+                    .find_map(|j| j["setup"]["sources"].as_array())
+                    .is_some_and(|s| !s.is_empty())
+            {
+                rows.push(
+                    "Sources removed from future prompts. Already shared copies remain.".into(),
+                );
+            }
+        }
+        if job["discussion"]["first"] == true {
+            headers.push(rows.len());
+            rows.extend(wrap(
+                &format!(
+                    "You to {}   ·   {}",
+                    match v["participants"].as_array().map(Vec::len) {
+                        Some(1) => "A",
+                        Some(3..) => "all",
+                        _ => "both",
+                    },
+                    field(&job["discussion"]["summary"])
+                ),
+                width,
+            ));
+            // The first Git question is already the title of the thread.
+            if !reading
+                || index != 0
+                || job["question"] != v["question"]
+                || matches!(field(&v["purpose"]), "chat" | "brainstorm")
+            {
+                rows.extend(wrap(field(&job["question"]), width));
+            }
+            rows.push(String::new());
+        } else if (index >= v["participants"].as_array().map_or(2, Vec::len)
+            || job["room_reply"].is_boolean())
+            && job["discussion"].is_null()
+        {
+            headers.push(rows.len());
+            let scope = if job["point"]["material"] == "argument" {
+                "argument only · in room"
+            } else if job["point"]["material"] == "original" {
+                "original Git checkout · in room"
+            } else if job["room_reply"] == true {
+                "in room"
+            } else {
+                "outside room history"
+            };
+            let from = match job["asked_by"].as_str() {
+                Some(asker) => name(v, asker),
+                None => "You".into(),
+            };
+            rows.push(format!("{from} to {}   ·   {scope}", name(v, seat)));
+            rows.extend(wrap(&followup(v, job), width));
+            rows.push(String::new());
+        }
+        turns.push(rows.len());
+        let state = match field(&job["state"]) {
+            "reserved" if job["native"]["state"] == "started" => "Working",
+            "reserved" => "Waiting for delivery",
+            "done" if job["omission"] == "passed" => "Passed",
+            "done" if job["omission"] == "missing" => "Missing · incomplete review",
+            "done" if job["answer"].is_string() => "Answered",
+            "done" if v["phase"] == "stopped" => "Closed",
+            "done" => "Ready",
+            "ready"
+                if v["participants"].as_array().is_some_and(|p| {
+                    p.iter()
+                        .any(|p| p["seat"] == job["seat"] && p["session"] == true)
+                }) =>
+            {
+                "Waiting for its session"
+            }
+            "ready" => "Awaiting start",
+            "waiting" => "Waiting for first reply",
+            "uncertain" => "Check delivery",
+            other => other,
+        };
+        let label = field(&v["reviewers"][seat]);
+        let mut who = if label.eq_ignore_ascii_case(seat) {
+            String::new()
+        } else {
+            format!("{label}   ")
+        };
+        if let Some(role) = job["role"].as_str() {
+            who += &format!("{role}   ");
+        }
+        if let Some(run) = job.get("native") {
+            who += &format!(
+                "{} · {} · {}   ",
+                field(&run["provider"]),
+                field(&run["model"]),
+                field(&run["effort"])
+            );
+        }
+        // A named participant is shown by name; the seat letter stays the fallback.
+        let letter = if label.eq_ignore_ascii_case(seat) {
+            format!("{}   ", seat.to_uppercase())
+        } else {
+            String::new()
+        };
+        text.push_str(&format!("{letter}{who}{state}\n"));
+        if let Some(worker) = job["stop_worker"].as_str() {
+            text.push_str(match worker {
+                "finished" => "Local worker ended. Provider cancellation unconfirmed.\n",
+                "active" => "Stopping local worker. Provider cancellation unconfirmed.\n",
+                _ => "Local stop unconfirmed. Inspect delivery before continuing.\n",
+            });
+        }
+        if job["failure"] == "empty" {
+            text.push_str("Empty reply. No assessment received.\n");
+        } else if job["failure"] == "timeout" {
+            text.push_str("Time limit reached. No assessment received.\n");
+        } else if job["state"] == "uncertain"
+            && job["stop_worker"].is_null()
+            && job["login_required"] != true
+        {
+            text.push_str("No verified reply. Check the client before retrying.\n");
+        }
+        if job["login_required"] == true {
+            text.push_str(&format!(
+                "Sign-in failed. {} on the engine host. Check delivery before retrying.\n",
+                clients::login(field(&job["native"]["provider"]))
+            ));
+        }
+        if job["answer"].is_string() && job["native"]["usage_reported"] == false {
+            text.push_str("Usage unknown\n");
+        }
+        if v["mattermost"].is_string() && job["room_reply"] == true {
+            text.push_str(if v["participants"].as_array().is_some_and(|p| p.len()==2) {
+                "One speaker · both participants and the private Mattermost thread share this exchange\n"
+            } else {
+                "One speaker · shared with the group and the private Mattermost thread\n"
+            });
+        }
+        if let Some(status) = job["delivery_status"].as_str() {
+            text.push_str(match status {
+                "sent" => "Mattermost · sent to original thread\n",
+                "queued" => "Mattermost · queued for original thread\n",
+                "uncertain" => "Mattermost · missing receipt. Check thread before retrying.\n",
+                _ => "Mattermost · held. Check original post and audience.\n",
+            });
+        }
+        if job["native"]["state"] == "manual_recovery" {
+            text.push_str("Manually recovered answer\n");
+        }
+        if let Some(answer) = job["answer"].as_str() {
+            if raw {
+                text.push_str(answer)
+            } else {
+                text.push_str(&prose(answer));
+            }
+            text.push('\n');
+            for seat in job["unasked"].as_array().into_iter().flatten() {
+                text.push_str(&format!(
+                    "\nNo turn for the question to {}: the limit per message is reached. Your next message opens new turns.\n",
+                    name(v, field(seat))
+                ));
+            }
+        } else if v["phase"] == "stopped" {
+            text.push_str("Thread stopped. No further answers can be revealed.\n");
+        } else if job["omission"].is_string() {
+            text.push_str("No contribution from this turn.\n");
+        } else if job["state"] == "done" {
+            text.push_str("Answer hidden until reveal\n");
+        } else if job["state"] == "uncertain" {
+            text.push_str(&format!(
+                "Check delivery with gladsheim recover {}\n",
+                field(&job["job"])
+            ));
+        }
+    }
+    if reading && v["decision"].is_string() {
+        rows.extend(wrap(&text, width));
+        text.clear();
+        record(rows, headers);
+    }
+    for (title, value) in [
+        ("Owner", &v["record"]["owner"]),
+        ("Scope", &v["record"]["scope"]),
+        ("Follow-up", &v["record"]["follow_up"]),
+        ("Acceptance", &v["record"]["acceptance"]),
+    ] {
+        if let Some(body) = value.as_str() {
+            rows.extend(wrap(&text, width));
+            text.clear();
+            headers.push(rows.len());
+            rows.push(title.into());
+            text.push_str(&format!("{body}\n"));
+        }
+    }
+    rows.extend(wrap(&text, width));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn terminal_text_stays_inside_rows() {
+        assert_eq!(wrap("abc界d\n\x1b[2J", 4), ["abc", "界d", "[2J"]);
+        assert_eq!(clip("a界b", 3), "a界");
+        assert_eq!(wrap("last turn.", 9), ["last ", "turn."]);
+    }
+}

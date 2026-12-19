@@ -1,0 +1,220 @@
+//! Persist a send receipt with its jobs. A retry may inspect the existing
+//! room, but only the original caller gets launch instructions.
+use super::*;
+use rusqlite::OptionalExtension;
+use sha2::{Digest, Sha256};
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Submission {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mattermost: Option<String>,
+    pub token: String,
+    pub message: Action,
+    pub profiles: Vec<String>,
+    pub resume: Option<String>,
+}
+pub(super) struct Receipt(String, String, Option<String>, usize);
+impl Receipt {
+    pub(super) fn opening(mut self, db: &Connection, id: &str) -> Result<()> {
+        if let Some(scope) = self.2.take() {
+            dispatch::bind(db, id, &scope)?;
+        }
+        self.save(db, id)
+    }
+    pub(super) fn save(self, db: &Connection, id: &str) -> Result<()> {
+        db.execute(
+            "INSERT INTO sent_messages VALUES(?,?,?)",
+            params![self.0, self.1, id],
+        )?;
+        if let Some(scope) = self.2 {
+            dispatch::enqueue(db, id, &scope, self.3)?;
+        }
+        Ok(())
+    }
+}
+impl Submission {
+    pub fn fingerprint(&self) -> Result<String> {
+        if let Some(scope) = &self.mattermost {
+            return Ok(format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&(
+                    &self.message,
+                    &self.profiles,
+                    &self.resume,
+                    scope
+                ))?)
+            ));
+        }
+        Ok(format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&(
+                &self.message,
+                &self.profiles,
+                &self.resume
+            ))?)
+        ))
+    }
+    /// Inspect a lost opening acknowledgement without any path to a new launch.
+    pub fn confirmed_review(&self, conn: &mut Connection) -> Result<Value> {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+        let db = &tx;
+        let Action::New { revision, .. } = &self.message else {
+            anyhow::bail!("expected a Git review");
+        };
+        let scope = self.mattermost.as_deref().context("missing channel")?;
+        ensure!(
+            self.profiles.len() == 2 && self.resume.is_none(),
+            "expected a pair"
+        );
+        let (id, hash): (String, String) = db.query_row(
+            "SELECT review,digest FROM sent_messages WHERE token=?",
+            [&self.token],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        ensure!(
+            self.fingerprint()? == hash && dispatch::origin(db, &id)?.as_deref() == Some(scope),
+            "different opening"
+        );
+        enabled(db, &id)?;
+        let view = state(db, &id)?;
+        ensure!(
+            view["phase"] == "blind" && view["revision"] == *revision,
+            "review changed"
+        );
+        let jobs = view["jobs"].as_array().context("missing jobs")?;
+        ensure!(
+            jobs.len() == 2
+                && jobs.iter().all(|job| matches!(
+                    job["state"].as_str(),
+                    Some("reserved" | "done")
+                ) && matches!(
+                    job["native"]["state"].as_str(),
+                    Some("started" | "done")
+                )),
+            "both starts must be acknowledged"
+        );
+        let jobs: Vec<_> = jobs.iter().map(|j|json!({
+            "job":j["job"], "seat":j["seat"], "state":j["state"], "native":{"state":j["native"]["state"]}
+        })).collect();
+        tx.commit()?;
+        Ok(json!({"id":id,"phase":"blind","jobs":jobs}))
+    }
+    pub fn accept(self, db: &mut Connection) -> Result<(Value, bool)> {
+        self.accept_with_preflight(db, |_| Ok(()))
+    }
+
+    /// Check local launch prerequisites only for a new delivery. The caller
+    /// must authorize access before entry. A matching receipt starts nothing.
+    pub fn accept_with_preflight(
+        self,
+        db: &mut Connection,
+        ready: impl FnOnce(&[String]) -> Result<()>,
+    ) -> Result<(Value, bool)> {
+        use Action::*;
+        let count = match &self.message {
+            Chat { members, .. } if !members.is_empty() => members.len(),
+            Discuss { id, .. } => participants::count(db, id)?,
+            New { reviewer, .. } if !reviewer.is_empty() => reviewer.len(),
+            New { .. } | ProjectChat { .. } | Topic { .. } | Chat { .. } => 2,
+            Recheck(req) if req.approve.is_some() => 1,
+            Check { .. } | Challenge { .. } => 1,
+            _ => anyhow::bail!("expected a new room or message"),
+        };
+        ensure!(
+            self.resume.is_none()
+                || (matches!(
+                    self.message,
+                    Challenge {
+                        criterion: false,
+                        ..
+                    }
+                ) && self.profiles.len() == 1),
+            "only direct follow-ups may resume"
+        );
+        ensure!(
+            self.profiles.is_empty() || self.profiles.len() == count,
+            "expected {count} profiles"
+        );
+        ensure!(
+            !self.token.trim().is_empty() && self.token.len() <= 128,
+            "invalid send ID"
+        );
+        let digest = self.fingerprint()?;
+        let prior: Option<(String, Option<String>)> = db
+            .query_row(
+                "SELECT digest,review FROM sent_messages WHERE token=?",
+                [&self.token],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((hash, id)) = prior {
+            ensure!(
+                digest == hash,
+                "send ID already used for a different request"
+            );
+            let id = id.context("This room was deleted. Nothing was sent.")?;
+            return Ok((state(db, &id)?, false));
+        }
+        ensure!(
+            self.mattermost.is_none()
+                || matches!(
+                    self.message,
+                    Challenge { .. }
+                        | Discuss { .. }
+                        | Check { .. }
+                        | New { .. }
+                        | ProjectChat { .. }
+                        | Chat { .. }
+                        | Topic { .. }
+                ),
+            "unsupported channel message"
+        );
+        if let New {
+            budget,
+            seconds,
+            setup,
+            ..
+        }
+        | ProjectChat {
+            budget,
+            seconds,
+            setup,
+            ..
+        }
+        | Chat {
+            budget,
+            seconds,
+            setup,
+            ..
+        }
+        | Topic {
+            budget,
+            seconds,
+            setup,
+            ..
+        } = &self.message
+        {
+            defaults::validate_launch(
+                &self.profiles,
+                &budget.to_string(),
+                &seconds.div_euclid(3600).max(1).to_string(),
+                setup.as_deref().unwrap_or(&meeting::Setup::default()),
+            )?;
+        }
+        // A seat a running session holds starts no client: its stand-in profile needs none.
+        let held = match &self.message {
+            Discuss { id, .. } => participants::list(db, id)?,
+            _ => vec![],
+        };
+        let needed: Vec<String> = self
+            .profiles
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| held.get(*i).is_none_or(|p| p["session"] != true))
+            .map(|(_, profile)| profile.clone())
+            .collect();
+        ready(&needed)?;
+        let receipt = Receipt(self.token, digest, self.mattermost, count);
+        Ok((apply_inner(db, self.message, false, Some(receipt))?, true))
+    }
+}

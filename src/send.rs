@@ -1,0 +1,79 @@
+//! All clients submit one immutable message, with an optional native launch.
+use super::*;
+use gladsheim_core::send::Submission;
+
+pub fn submit(
+    home: &Path,
+    db: &mut rusqlite::Connection,
+    submission: Submission,
+    enabled: bool,
+) -> Result<Value> {
+    let profiles = submission.profiles.clone();
+    let resume = submission.resume.clone();
+    ensure!(enabled || profiles.is_empty(), "native execution disabled");
+    let (mut view, fresh) = submission.accept_with_preflight(db, |requested| {
+        clients::required_all(requested.iter().map(String::as_str))
+    })?;
+    if !fresh {
+        view["notice"] =
+            json!("Already received. Check the existing turns before starting anything.");
+    } else if !profiles.is_empty() {
+        let start = || -> Result<()> {
+            let jobs = view["jobs"].as_array().context("missing turns")?;
+            let last = jobs.last().context("missing turn")?;
+            let job = |v: &Value| v["job"].as_str().map(String::from).context("missing job");
+            // A seat held by a running session answers through `gladsheim turn`.
+            let seated = |j: &Value| {
+                view["participants"].as_array().is_some_and(|all| {
+                    all.iter()
+                        .any(|p| p["seat"] == j["seat"] && p["session"] == true)
+                })
+            };
+            match profiles.as_slice() {
+                [_] if seated(last) => (),
+                [only] => {
+                    native::launch(home, db, run_request(&job(last)?, only, resume)?)?;
+                }
+                batch if view["phase"] == "blind" => {
+                    for (j, p) in jobs.iter().zip(batch).filter(|(j, _)| !seated(j)) {
+                        native::launch(home, db, run_request(&job(j)?, p, None)?)?;
+                    }
+                }
+                _ => {
+                    let start = jobs
+                        .len()
+                        .checked_sub(profiles.len())
+                        .context("incomplete round")?;
+                    let round = &jobs[start..];
+                    if round.iter().all(|j| j["state"] == "ready") {
+                        // Together: every seat starts now, as in a blind round.
+                        for j in round.iter().filter(|j| !seated(j)) {
+                            let i = gladsheim_core::participants::SEATS
+                                .iter()
+                                .position(|s| j["seat"] == *s)
+                                .context("unknown participant")?;
+                            let profile = profiles.get(i).context("profile missing")?;
+                            native::launch(home, db, run_request(&job(j)?, profile, None)?)?;
+                        }
+                    } else {
+                        // ponytail: the chain stops at the first held seat; chaining across
+                        // a session's answer when ordered rounds with sessions get used.
+                        let free = round.iter().take_while(|j| !seated(j)).count();
+                        if free > 0 {
+                            native::chain(home, db, &round[..free], &profiles)?;
+                        }
+                        ensure!(
+                            free == round.len(),
+                            "In an ordered round, seats after a running session start by hand."
+                        );
+                    }
+                }
+            }
+            Ok(())
+        };
+        if let Err(e) = start() {
+            view["notice"] = json!(format!("Saved. Check turns before retrying. {e:#}"));
+        }
+    }
+    Ok(view)
+}

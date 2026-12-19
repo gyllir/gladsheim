@@ -1,0 +1,238 @@
+//! Build the exact public payload in the engine, from one database snapshot.
+//! Attaching a local conversation requires the same consent as the preview.
+use super::*;
+use sha2::{Digest, Sha256};
+fn field(v: &Value) -> &str {
+    v.as_str().unwrap_or("")
+}
+pub fn author(view: &Value, job: &Value) -> String {
+    if let Some(role) = job["role"].as_str() {
+        return format!("{} · {role}", field(&job["seat"]).to_uppercase());
+    }
+    display_name(view, field(&job["seat"]), field(&job["native"]["provider"]))
+}
+pub fn display_name(view: &Value, seat: &str, provider: &str) -> String {
+    let label = field(&view["reviewers"][seat]);
+    let letter = seat.to_uppercase();
+    let who = match provider {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        _ => "",
+    };
+    if label.is_empty() || label.eq_ignore_ascii_case(seat) {
+        if who.is_empty() {
+            letter
+        } else {
+            format!("{who} ({letter})")
+        }
+    } else {
+        label.into()
+    }
+}
+
+pub fn published(view: &Value) -> Result<Vec<(usize, String)>> {
+    ensure!(
+        matches!(field(&view["phase"]), "open" | "decided" | "superseded"),
+        "Choose a revealed or decided conversation"
+    );
+    let mut turns = Vec::new();
+    for (i, j) in view["jobs"]
+        .as_array()
+        .context("Missing history")?
+        .iter()
+        .enumerate()
+    {
+        let mention = j["room_reply"] == true;
+        if (i >= view["participants"].as_array().map_or(2, Vec::len)
+            || view["jobs"][0]["discussion"].is_object())
+            && !j["discussion"].is_object()
+            && !mention
+        {
+            continue;
+        }
+        let Some(answer) = j["answer"].as_str() else {
+            continue;
+        };
+        let mut text = String::new();
+        if mention {
+            text += &format!(
+                "You to {}\n{}\n\n",
+                field(&j["seat"]).to_uppercase(),
+                followup(view, j)
+            );
+        } else if i == 0 || j["discussion"]["first"] == true {
+            text += &format!("You\n{}\n\n", field(&j["question"]));
+        }
+        text += &format!("{}\n{answer}\n\n", author(view, j));
+        turns.push((i, text));
+    }
+    ensure!(!turns.is_empty(), "No published answers yet");
+    Ok(turns)
+}
+pub fn previous_native<'a>(jobs: &'a [Value], seat: &str) -> Option<&'a Value> {
+    jobs.iter()
+        .rev()
+        .find(|j| j["seat"] == seat && j["state"] == "done")
+        .filter(|j| j["native"]["state"] == "done")
+}
+
+pub fn profile_spec(native: &Value) -> String {
+    if !native.is_object() {
+        return String::new();
+    }
+    format!(
+        "{}:{}:{}",
+        field(&native["provider"]),
+        field(&native["model"]),
+        field(&native["effort"])
+    )
+}
+
+pub(crate) fn preview(
+    db: &Connection,
+    id: &str,
+    channel: &Value,
+    bind_digest: Option<&str>,
+) -> Result<Value> {
+    let current = state(db, id)?;
+    let view = &current;
+    let scope = channel["scope"].as_str().context("Missing channel scope")?;
+    ensure!(
+        scope.len() == 64 && scope.bytes().all(|c| c.is_ascii_hexdigit()),
+        "Invalid scope"
+    );
+    ensure!(
+        channel["destination"].is_string() && channel["channel"].is_string(),
+        "Missing destination"
+    );
+    ensure!(
+        channel["interactive"] == true,
+        "Open the room on the Mattermost bridge host using its engine home"
+    );
+    ensure!(
+        view["phase"] == "open" && view["paused"] == false && !view["mattermost"].is_string(),
+        "Choose a local, revealed, unpaused discussion"
+    );
+    let seats = &participants::SEATS;
+    let count = view["participants"]
+        .as_array()
+        .context("Missing participants")?
+        .len();
+    ensure!((1..=seats.len()).contains(&count), "Invalid group size");
+    ensure!(
+        view["deadline"].as_u64().unwrap_or_default()
+            > std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs()
+            && view["remaining"].as_u64().unwrap_or(0) > 0,
+        "Extend limits with l before sharing"
+    );
+    let jobs = view["jobs"].as_array().context("Missing jobs")?;
+    ensure!(
+        jobs.iter().all(|j| j["state"] == "done"),
+        "Wait until all replies are complete"
+    );
+    let mut pair = Vec::new();
+    for (i, seat) in seats[..count].iter().enumerate() {
+        // A running session holds its seat and answers without a model start:
+        // its entry stays empty and the bridge fills in the default profile.
+        let held = view["participants"][i]["session"] == true
+            && jobs
+                .iter()
+                .any(|j| j["seat"] == *seat && j["answer"].is_string());
+        match previous_native(jobs, seat) {
+            Some(job) => pair.push(profile_spec(&job["native"])),
+            None if held => pair.push(String::new()),
+            None => anyhow::bail!("All participants need a completed model reply"),
+        }
+    }
+    let project = if let Some(rev) = view["material"]["project_revision"].as_str() {
+        let pins = serde_json::from_value(channel["projects"].clone())
+            .context("Check the channel project list")?;
+        let name = match project::resolve(db, id, &pins)? {
+            project::Match::Found { name, revision } if revision == rev => name,
+            project::Match::Ambiguous => anyhow::bail!(
+                "Multiple pins match this checkout and commit. Keep one channel name."
+            ),
+            project::Match::UnknownSource => anyhow::bail!(
+                "Original checkout unknown. Start a new review from the pinned project."
+            ),
+            project::Match::MissingCheckout => {
+                anyhow::bail!("A pinned checkout is unavailable. Restore access and retry.")
+            }
+            project::Match::ChangedRevision => {
+                anyhow::bail!("The channel pin changed. Review the new commit before sharing.")
+            }
+            _ => anyhow::bail!(
+                "This exact checkout and commit need a channel pin. Check F8 in Git chat."
+            ),
+        };
+        Some(json!({"name":name,"revision":rev}))
+    } else {
+        None
+    };
+    let mut messages = Vec::new();
+    let mut text = String::new();
+    for (index, body) in published(view)? {
+        let message = format!(
+            "Antwort {}\n{}",
+            index + 1,
+            body.replace('@', "@\u{200b}").replace("![", "! [")
+        );
+        text.push_str(&message);
+        messages.push(json!({"job":jobs[index]["job"],"text":message}));
+    }
+    ensure!(
+        text.len() <= 128 * 1024,
+        "History exceeds 128 KiB. Branch with a selected paragraph first"
+    );
+    let topic: String = text
+        .lines()
+        .nth(2)
+        .unwrap_or("Discussion")
+        .chars()
+        .take(100)
+        .collect();
+    let roster = seats
+        .iter()
+        .zip(&pair)
+        .enumerate()
+        .map(|(i, (s, p))| match p.as_str() {
+            "" => format!(
+                "{} {} (session)",
+                s.to_uppercase(),
+                field(&view["participants"][i]["label"])
+            ),
+            p => format!("{} {p}", s.to_uppercase()),
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let mut header = format!(
+        "Gladsheim · {topic}\n{roster}\n{} turns left",
+        view["remaining"]
+    );
+    if let Some(p) = &project {
+        header += &format!(" · {} {}", field(&p["name"]), field(&p["revision"]));
+    }
+    let opening = &view["material"]["opening"];
+    if project.is_some() {
+        header += if opening == "ordered" {
+            " · Offene Runde"
+        } else {
+            " · Unabhängige Ersturteile, aufgedeckt"
+        };
+    }
+    let mut data = json!({"opening":opening,"room":view["id"],"scope":channel["scope"],"channel":channel["channel"],
+        "destination":channel["destination"],"project":project,"pair":pair,"header":header,
+        "messages":messages,"after":jobs.last().context("Missing turn")?["job"],"remaining":view["remaining"],
+        "deadline":view["deadline"],"setup":view["setup"]});
+    data["digest"] = json!(format!("{:x}", Sha256::digest(serde_json::to_vec(&data)?)));
+    if let Some(expected) = bind_digest {
+        ensure!(
+            data["digest"] == expected,
+            "Preview changed. Check the thread before retrying."
+        );
+        dispatch::bind(db, id, scope)?;
+    }
+    Ok(data)
+}

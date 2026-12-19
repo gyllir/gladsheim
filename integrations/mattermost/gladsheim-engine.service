@@ -1,0 +1,13 @@
+[Unit]
+Description=Gladsheim local engine for the private Mattermost pilot
+
+[Service]
+Type=simple
+UMask=0077
+WorkingDirectory=%h/.local/share/gladsheim-mattermost
+Environment=GLADSHEIM_HOME=%h/.local/share/gladsheim-mattermost/home
+Environment=GLADSHEIM_WORK=%h/.local/share/gladsheim-mattermost/work
+UnsetEnvironment=OPENAI_API_KEY CODEX_API_KEY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+ExecStart=%h/.local/lib/gladsheim-mattermost/gladsheim engine --enable-native
+Restart=on-failure
+RestartSec=10

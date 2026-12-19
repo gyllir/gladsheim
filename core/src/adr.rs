@@ -1,0 +1,290 @@
+//! A local draft. Never turn a reviewer's statement into a human decision.
+use super::*;
+
+/// The owner's evidence basis of a decision as one line, empty without one.
+fn basis(view: &Value) -> String {
+    let basis = &view["record"]["basis"];
+    if !basis.is_object() {
+        return String::new();
+    }
+    let sources: Vec<&str> = basis["sources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str())
+        .collect();
+    let points: String = basis["points"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| match p["material"].as_str().unwrap_or("original") {
+            // An argument check reads an excerpt, not the commit (R19).
+            "original" => format!(
+                "P{} checked at {} (original)\n",
+                p["point"],
+                p["revision"].as_str().unwrap_or("none (text review)")
+            ),
+            material => format!(
+                "P{} checked on the {material} only; no commit was checked (room commit {})\n",
+                p["point"],
+                p["revision"].as_str().unwrap_or("none")
+            ),
+        })
+        .collect();
+    format!(
+        "Evidence basis · {} · commit {} · by {} via {}\n{points}",
+        if sources.is_empty() {
+            "no source named".to_owned()
+        } else {
+            sources.join(", ")
+        },
+        basis["revision"].as_str().unwrap_or("none (text review)"),
+        basis["by"].as_str().unwrap_or("owner"),
+        basis["via"].as_str().unwrap_or("terminal"),
+    )
+}
+
+pub(super) fn draft(view: &Value, numbers: &[usize]) -> Result<String> {
+    ensure!(
+        matches!(view["phase"].as_str(), Some("open" | "decided")),
+        "reveal the review before drafting"
+    );
+    ensure!(
+        !numbers.is_empty() || (view["phase"] == "decided" && !view["points"].is_array()),
+        "select at least one point"
+    );
+    let mut selected = vec![];
+    let mut seen = std::collections::BTreeSet::new();
+    for &n in numbers {
+        ensure!(seen.insert(n), "duplicate point P{n}");
+        selected.push(points::find(view, n)?);
+    }
+    let mut out = format!(
+        "# Architecture decision record (draft)\n\nRoom {} · revision {}\n\n## Question\n\n{}\n",
+        view["id"].as_str().unwrap(),
+        view["revision"].as_str().unwrap(),
+        block(&view["question"])
+    );
+    for (heading, value, missing) in [
+        (
+            "Decision owner (declared)",
+            &view["record"]["owner"],
+            "Unassigned",
+        ),
+        ("Decision", &view["decision"], "Pending human decision"),
+        ("Rationale", &view["evidence"], "Pending"),
+        (
+            "Consequences and follow-up",
+            &view["record"]["follow_up"],
+            "To evaluate",
+        ),
+        (
+            "Dissent",
+            &view["record"]["objection"],
+            "See individual points. Overall dissent has not been recorded.",
+        ),
+    ] {
+        out += &format!("## {heading}\n\n");
+        if value.is_string() {
+            out += &block(value);
+        } else {
+            out += missing;
+            out += "\n";
+        }
+        if heading == "Rationale" {
+            out += &basis(view);
+        }
+        out += "\n";
+    }
+    out += "## Options to evaluate\n\n";
+    for p in &selected {
+        out += &format!(
+            "P{} · {}\n\n{}\n",
+            p["number"],
+            p["status"].as_str().unwrap(),
+            block(&p["excerpt"])
+        );
+    }
+    out += "## Open questions\n\n";
+    let mut pending = false;
+    for (key, title) in [
+        ("objection", "Remaining objection"),
+        ("follow_up", "Follow-up"),
+    ] {
+        if view["record"][key].is_string() {
+            out += &format!("{title}\n\n{}\n", block(&view["record"][key]));
+            pending = true;
+        }
+    }
+    for p in &selected {
+        if matches!(p["status"].as_str(), Some("open" | "deferred")) {
+            pending = true;
+            out += &format!(
+                "P{} · {}\n\n{}\n",
+                p["number"],
+                p["status"].as_str().unwrap(),
+                block(&p["question"])
+            );
+            if let Some(d) = p["decisions"].as_array().and_then(|ds| ds.last())
+                && d["objection"].is_string()
+            {
+                out += &format!("Remaining objection\n\n{}\n", block(&d["objection"]));
+            }
+        }
+    }
+    if !pending {
+        out += "No unresolved points in this selection.\n\n";
+    }
+    out += "## Evidence and objections\n\n";
+    for p in &selected {
+        out += &points::report(&json!({"points":[p]}), block, true);
+        // M13: the commit this point was last checked at, apart from the room's.
+        let checked = p["revision"]
+            .as_str()
+            .or(view["revision"].as_str())
+            .unwrap_or("none");
+        out += &if Some(checked) == view["revision"].as_str() {
+            format!("Evidence revision {checked} (room revision)\n\n")
+        } else {
+            format!(
+                "Evidence revision {checked} (rechecked; room revision {})\n\n",
+                view["revision"].as_str().unwrap_or("none")
+            )
+        };
+        // N25: a recheck on an argument alone did not look at a commit again.
+        if p["material"] == "argument" {
+            out += "Last check used an argument, not the commit\n\n";
+        }
+        out += &format!("Question\n\n{}\n", block(&p["question"]));
+        if let Some(j) = view["jobs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|j| j["job"] == p["check_job"])
+        {
+            out += "Reviewer response\n\n";
+            if j["answer"].is_string() && j["omission"].is_null() {
+                out += &block(&j["answer"]);
+            } else {
+                out += "No response recorded.\n";
+            }
+            out += "\n";
+        }
+    }
+    Ok(out)
+}
+
+/// Only the decision, the selected excerpts and the human findings.
+/// No provider sessions, workspace paths or private scratch notes.
+pub(super) fn reasons(view: &Value) -> Result<String> {
+    ensure!(
+        matches!(
+            view["phase"].as_str(),
+            Some("open" | "superseded" | "decided")
+        ),
+        "reveal the review first"
+    );
+    let mut out = String::new();
+    if let Some(rev) = view["material"]["project_revision"].as_str() {
+        out += &format!("Reviewed commit {rev}\n\n");
+    }
+    if view["decision"].is_string() {
+        out += &format!(
+            "Decision\n{}\nEvidence\n{}\n",
+            block(&view["decision"]),
+            block(&view["evidence"])
+        );
+        out += &basis(view);
+    } else {
+        out += "Pending human decision\n\n";
+    }
+    for (field, title) in [
+        ("objection", "Remaining objection"),
+        ("follow_up", "Follow-up"),
+        ("scope", "Scope"),
+        ("acceptance", "Acceptance criteria"),
+    ] {
+        if view["record"][field].is_string() {
+            out += &format!("{title}\n{}\n", block(&view["record"][field]));
+        }
+    }
+    for p in view["points"].as_array().into_iter().flatten() {
+        out += &format!(
+            "P{} · {} · {}\n",
+            p["number"],
+            p["status"].as_str().context("missing verdict")?,
+            p["author"]
+                .as_str()
+                .context("missing author")?
+                .to_uppercase()
+        );
+        if let Some(n) = p["paragraph"].as_u64() {
+            out += &format!("Paragraph {n}\n");
+        }
+        out += &block(&p["excerpt"]);
+        out += &block(&p["question"]);
+        for entry in p["past"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(std::iter::once(p))
+        {
+            if let Some(previous) = entry["revision"]
+                .as_str()
+                .filter(|_| entry["review"].is_string())
+            {
+                out += &format!("Earlier assessment at {previous}\n");
+            } else if entry["decisions"].is_array() && p["past"].is_array() {
+                out += "Current assessment\n";
+            }
+            if p["version"].as_u64().unwrap_or_default() > 1 {
+                let b = if entry["basis"].is_object() {
+                    &entry["basis"]
+                } else {
+                    entry
+                };
+                out += &format!(
+                    "v{} at {}\n{}",
+                    entry["version"],
+                    entry["revision"].as_str().unwrap_or_default(),
+                    block(&b["question"])
+                );
+                if b["criterion"].as_str().is_some_and(|s| !s.is_empty()) {
+                    out += &format!("Criterion\n{}", block(&b["criterion"]));
+                }
+            }
+            out += &inbox::describe(entry, block);
+            for d in entry["decisions"].as_array().into_iter().flatten() {
+                out += &format!(
+                    "{} · evidence\n{}",
+                    d["verdict"].as_str().context("missing verdict")?,
+                    block(&d["evidence"])
+                );
+                if d["objection"].is_string() {
+                    out += &format!("Objection\n{}", block(&d["objection"]));
+                }
+            }
+        }
+        out += "\n";
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod basis_tests {
+    use super::*;
+    #[test]
+    fn an_argument_check_names_no_checked_commit() {
+        // R19: a point checked on an argument excerpt is not "checked at" the room commit.
+        let view = json!({"record":{"basis":{"revision":"abc","points":[
+            {"point":1,"revision":"abc","material":"argument"},
+            {"point":2,"revision":"def","material":"original"}]}}});
+        let text = basis(&view);
+        assert!(!text.contains("P1 checked at"), "{text}");
+        assert!(
+            text.contains("P1 checked on the argument only; no commit was checked"),
+            "{text}"
+        );
+        assert!(text.contains("P2 checked at def (original)"), "{text}");
+    }
+}

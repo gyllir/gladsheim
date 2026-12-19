@@ -1,0 +1,327 @@
+"""Git sources in the channel. The engine decides and stores; this module only
+translates `!glad repo ...` and the check mark on a preview."""
+import json
+import os
+import signal
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from transport import Blocked
+
+USAGE = ("**Quellen verwalten**\n"
+         "`!glad repo add NAME URL [BRANCH]` Vorschau, dann ✅ zum Herunterladen\n"
+         "`!glad repo update NAME` neuesten Stand per Fast-Forward holen\n"
+         "`!glad repo pin NAME COMMIT` Commit festhalten · `!glad repo unpin NAME`\n"
+         "`!glad repo remove NAME` Vorschau, dann ✅ zum Entfernen\n"
+         "`!glad repos` zeigt alle Quellen")
+WINDOW = 600000
+LIMIT = 900  # seconds for one clone or fetch
+
+
+def setup(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS source_previews(post TEXT PRIMARY KEY, root TEXT NOT NULL,
+        args TEXT NOT NULL, created INTEGER NOT NULL, consumed INTEGER NOT NULL DEFAULT 0)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS source_jobs(key TEXT PRIMARY KEY, root TEXT NOT NULL,
+        args TEXT NOT NULL, pid INTEGER NOT NULL, started REAL NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+        ident TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'source')""")
+    # State from before ident/kind existed.
+    columns = {row[1] for row in db.execute("PRAGMA table_info(source_jobs)")}
+    for column, kind in (("ident", "TEXT NOT NULL DEFAULT ''"), ("kind", "TEXT NOT NULL DEFAULT 'source'")):
+        if column not in columns:
+            db.execute(f"ALTER TABLE source_jobs ADD COLUMN {column} {kind}")
+
+
+def jobs_dir(bridge):
+    path = bridge.state_file.parent / "bridge-jobs"
+    path.mkdir(mode=0o700, exist_ok=True)
+    return path
+
+
+def ident(pid):
+    """Start time of a process, so a reused PID is never mistaken for the job."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return ""
+
+
+def start(bridge, key, root, args, kind="source"):
+    """Clone, fetch and link checks run detached, so the channel keeps answering."""
+    out = jobs_dir(bridge) / key
+    env = dict(os.environ)
+    env.pop("CREDENTIALS_DIRECTORY", None)
+    with open(out.with_suffix(".json"), "w") as stdout, open(out.with_suffix(".err"), "w") as stderr:
+        process = subprocess.Popen([os.environ.get("GLADSHEIM_BIN", "gladsheim"), "--json", "source", *args],
+                                   stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, env=env,
+                                   start_new_session=True)
+    bridge.source_processes = getattr(bridge, "source_processes", {})
+    bridge.source_processes[key] = process
+    bridge.db.execute("INSERT INTO source_jobs VALUES(?,?,?,?,?,0,?,?)",
+                      (key, root, json.dumps(args), process.pid, time.time(), ident(process.pid), kind))
+
+
+def running(bridge, key, pid, started_ident):
+    process = getattr(bridge, "source_processes", {}).get(key)
+    if process:
+        return process.poll() is None
+    # Started before a bridge restart: only the same process counts.
+    return bool(started_ident) and ident(pid) == started_ident
+
+
+def stop(bridge, key, pid, started_ident):
+    if not running(bridge, key, pid, started_ident):
+        return
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except OSError:
+        return
+    process = getattr(bridge, "source_processes", {}).get(key)
+    if process:
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(pid, signal.SIGKILL)
+            process.wait(timeout=5)
+
+
+def result(bridge, key):
+    out = jobs_dir(bridge) / key
+    try:
+        data, error = json.loads(out.with_suffix(".json").read_text())["data"], None
+    except (OSError, ValueError, KeyError, TypeError):
+        data = None
+        err = out.with_suffix(".err")
+        error = err.read_text(errors="replace").strip().removeprefix("Error: ")[:500] if err.exists() else ""
+    for suffix in (".json", ".err"):
+        out.with_suffix(suffix).unlink(missing_ok=True)
+    return data, error or "Abgebrochen ohne Meldung, etwa durch einen Neustart. Erneut versuchen."
+
+
+def poll(bridge):
+    for key, root, args, pid, started, started_ident, kind in bridge.db.execute(
+            "SELECT key,root,args,pid,started,ident,kind FROM source_jobs WHERE NOT done").fetchall():
+        args = json.loads(args)
+        if running(bridge, key, pid, started_ident):
+            if time.time() - started <= LIMIT:
+                continue
+            stop(bridge, key, pid, started_ident)
+            bridge.db.execute("UPDATE source_jobs SET done=1 WHERE key=?", (key,))
+            data, error = result(bridge, key)
+            if data is None:
+                bridge.send(root, "source-timeout-" + key,
+                            f"Abgebrochen nach {LIMIT // 60} Minuten ohne Ergebnis. Nichts eingetragen. "
+                            "Erneut versuchen oder Verbindung des Hosts prüfen.")
+                continue
+        else:
+            bridge.db.execute("UPDATE source_jobs SET done=1 WHERE key=?", (key,))
+            data, error = result(bridge, key)
+        bridge.send(root, "source-done-" + key, report(bridge, args, data, error, root))
+
+
+def report(bridge, args, data, error, root=None):
+    if data is None:
+        return f"Nicht ausgeführt: {error}"
+    refresh(bridge)
+    bridge.write_catalog()
+    s = data["source"]
+    if args[0] == "add":
+        waiting = root and bridge.one("SELECT data FROM proposals WHERE root=?", root)
+        hint = ("\nMit `!glad refresh` in diesem Thread die Review-Vorschau für den Link öffnen."
+                if waiting and json.loads(waiting).get("unavailable") else "")
+        return "Heruntergeladen: " + line(s["name"], s, s) + hint
+    if args[0] == "update":
+        return ("Unverändert: " if data["result"] == "unchanged" else "Aktualisiert: ") + line(s["name"], s, s)
+    return f"Entfernt: **{s['name']}**" + (" · Kopie gelöscht" if data["deleted_copy"] else " · Checkout unverändert")
+
+
+def cancel(bridge, root):
+    """Abbrechen in a thread also ends its source offers, pending link checks and running
+    downloads. An update or removal already running finishes: stopping it halfway helps nobody."""
+    bridge.db.execute("UPDATE source_previews SET consumed=1 WHERE root=?", (root,))
+    bridge.source_checks = [c for c in getattr(bridge, "source_checks", []) if c[1] != root]
+    for key, pid, started_ident in bridge.db.execute(
+            "SELECT key,pid,ident FROM source_jobs WHERE root=? AND NOT done "
+            "AND json_extract(args,'$[0]')='add'", (root,)).fetchall():
+        stop(bridge, key, pid, started_ident)
+        bridge.db.execute("UPDATE source_jobs SET done=1 WHERE key=?", (key,))
+        result(bridge, key)
+
+
+def run(bridge, *args, timeout=40):
+    try:
+        return bridge.call("source", *args, timeout=timeout), None
+    except Exception as error:  # the engine names the cause, the channel shows it
+        detail = getattr(error, "detail", "") or "Engine nicht erreichbar oder Befehl abgelehnt."
+        return None, detail
+
+
+def refresh(bridge):
+    data, _ = run(bridge, "list")
+    if data is None:
+        return False
+    bridge.source_views = {s["name"]: s for s in data["sources"]}
+    merged = dict(bridge.room_projects)
+    for name, view in bridge.source_views.items():
+        spec = {"path": view["path"], "revision": view["revision"]}
+        if view.get("github"):
+            # An alias only: a shared link finds this source, never a public lookup.
+            spec["github_pinned"] = view["github"]
+        merged[name] = spec
+    changed = merged != bridge.projects
+    bridge.projects = merged
+    return changed
+
+
+def line(name, spec, view):
+    if not view:
+        return f"**{name}** · `{spec['revision'][:8]}` · Lesezugriff"
+    origin = view["remote"] or f"lokaler Checkout {view['path']}"
+    state = f"angeheftet `{view['pinned'][:8]}`" if view["pinned"] else f"folgt `{view['branch'] or 'HEAD'}`"
+    newer = f" · neuer verfügbar `{view['head'][:8]}`" if view["newer"] else ""
+    return f"**{name}** · `{view['revision'][:8]}` · {state}{newer} · {origin}"
+
+
+def inventory(bridge):
+    hint = "\nNeues Repo: `!glad repo add NAME URL [BRANCH]` · Hilfe: `!glad repo`"
+    if not bridge.projects:
+        return "**Freigegebene Repositories**\nIn diesem Kanal ist kein Projekt freigegeben." + hint
+    views = getattr(bridge, "source_views", {})
+    return "**Freigegebene Repositories**\n" + "\n".join(f"{i}. " + line(n, s, views.get(n))
+                                     for i, (n, s) in enumerate(bridge.projects.items(), 1)) + hint
+
+
+def command(bridge, root, text, say, reply):
+    words = text.split()
+    sub = words[0].lower() if words else "help"
+    rest = words[1:]
+    # Registering a host path stays with the operator on the host (CLI or terminal).
+    shapes = {"add": (2, 3), "update": (1, 1), "pin": (2, 2), "unpin": (1, 1), "remove": (1, 1)}
+    if sub not in shapes or not shapes[sub][0] <= len(rest) <= shapes[sub][1] or any(w.startswith("-") for w in rest):
+        say(USAGE)
+        return
+    args = [sub, *rest[:2]]
+    if sub == "add" and len(rest) == 3:
+        args += ["--branch", rest[2]]
+    if sub == "update":
+        busy = [r for (r,) in bridge.db.execute("SELECT args FROM source_jobs WHERE NOT done").fetchall()
+                if json.loads(r)[1:2] == [rest[0]]]
+        if busy:
+            say(f"Für **{rest[0]}** läuft schon ein Vorgang. Das Ergebnis abwarten.")
+            return
+        say(f"Hole den neuesten Stand von **{rest[0]}**. Das Ergebnis folgt hier.")
+        start(bridge, "update-" + root + "-" + str(int(time.time() * 1000)), root, args)
+        return
+    data, error = run(bridge, *args, timeout=60)
+    if error:
+        say(f"Nicht ausgeführt: {error}")
+        return
+    refresh(bridge)
+    bridge.write_catalog()
+    if sub == "add":
+        p = data["preview"]
+        post = reply("**Neue Quelle prüfen**\n"
+                     f"Name **{p['name']}** · {p['url']}\nBranch `{p['branch']}` · Commit `{p['revision']}`\n"
+                     f"Ziel `{p['path']}` · braucht vorher {p['reserve_mib']} MiB freien Platz\nMit ✅ auf dieser Nachricht herunterladen, innerhalb von zehn Minuten.")
+        remember(bridge, post, root, args + ["--approve", p["approval"]])
+    elif sub == "remove":
+        what = ("Die von Gladsheim angelegte Kopie wird gelöscht." if data["delete_copy"]
+                else "Nur der Eintrag wird entfernt. Der Checkout bleibt unverändert.")
+        post = reply(f"**Quelle entfernen**\n{line(data['source']['name'], data['source'], data['source'])}\n{what}\n"
+                     "Mit ✅ auf dieser Nachricht bestätigen, innerhalb von zehn Minuten. "
+                     "Bestehende Gespräche behalten ihre Kopien.")
+        remember(bridge, post, root, args + ["--approve", data["approval"]])
+    else:
+        result = {"unchanged": "Unverändert", "update": "Aktualisiert", "pin": "Angeheftet",
+                  "unpin": "Angeheftung gelöst", "add": "Eingetragen"}[data["result"]]
+        s = data["source"]
+        say(f"{result}: " + line(s["name"], s, s))
+
+
+def remember(bridge, post, root, args):
+    if post:
+        # A card is bound to its own preview. A used or expired card never comes back.
+        bridge.db.execute("INSERT OR IGNORE INTO source_previews VALUES(?,?,?,?,0)",
+                          (post, root, json.dumps(args), int(time.time() * 1000)))
+
+
+def reactions(bridge):
+    now = int(time.time() * 1000)
+    for post, root, args, created in bridge.db.execute(
+            "SELECT post,root,args,created FROM source_previews WHERE NOT consumed").fetchall():
+        if now > created + WINDOW:
+            bridge.db.execute("UPDATE source_previews SET consumed=1 WHERE post=?", (post,))
+            bridge.send(root, "source-expired-" + post, "Vorschau abgelaufen. Nichts geändert.")
+            continue
+        # R20: an unreadable reaction list skips this card for now; others and the
+        # rest of the tick go on, the card expires as usual.
+        try:
+            if bridge.channel.approval(post) is None:
+                continue
+        except Blocked:
+            continue
+        bridge.db.execute("UPDATE source_previews SET consumed=1 WHERE post=?", (post,))
+        # H10: only the card as posted counts; an edited or foreign card starts nothing.
+        try:
+            card = bridge.channel.get(post)
+        except Blocked:
+            card = {}
+        if card.get("user_id") != bridge.channel.bot or card.get("edit_at") or card.get("root_id") != root:
+            bridge.send(root, "source-edited-" + post,
+                        "Vorschau geändert oder nicht mehr verfügbar. Nichts geändert. Bitte neu anfordern.")
+            continue
+        args = json.loads(args)
+        bridge.send(root, "source-started-" + post,
+                    "Herunterladen läuft. Der Kanal bleibt bedienbar, das Ergebnis folgt hier."
+                    if args[0] == "add" else "Entfernen läuft.")
+        start(bridge, post, root, args)
+    poll(bridge)
+    checks(bridge)
+
+
+def offer(bridge, root, origin, text):
+    """Ask the engine which GitHub links in the post are new sources. Quick answers
+    come at once; slow network checks finish in the background and post here.
+    Nothing is downloaded before ✅ on a card. Returns True if already answered."""
+    taken = [arg for name in bridge.room_projects for arg in ("--taken", name)]
+    key = f"suggest-{origin}-{int(time.time() * 1000)}"
+    box = {}
+    thread = threading.Thread(target=lambda: box.update(r=run(bridge, "suggest", *taken, "--", text, timeout=200)),
+                              daemon=True)
+    thread.start()
+    bridge.source_checks = getattr(bridge, "source_checks", []) + [(key, root, thread, box)]
+    thread.join(timeout=3)
+    return checks(bridge, key)
+
+
+def checks(bridge, only=None):
+    answered = False
+    for item in list(getattr(bridge, "source_checks", [])):
+        key, root, thread, box = item
+        if thread.is_alive() or (only and key != only):
+            continue
+        bridge.source_checks.remove(item)
+        suggestions(bridge, root, key, *box.get("r", (None, "")))
+        answered = True
+    return answered
+
+
+def suggestions(bridge, root, key, data, error):
+    new = [s for s in data["suggestions"] if "source" not in s] if data else []
+    if not new:
+        from projects import unavailable
+        bridge.send(root, "source-offer-" + key, unavailable(bridge.projects, first=True))
+        return
+    for i, s in enumerate(new):
+        if "error" in s:
+            bridge.send(root, f"source-missing-{key}-{i}",
+                        f"**{s['slug']}**: {s['error']}\nDie Frage bleibt hier. Danach mit `!glad link` in diesem Thread erneut vorschlagen.")
+            continue
+        p = s["preview"]
+        post = bridge.send(root, f"source-offer-{key}-{i}",
+                           f"**{s['slug']}** ist noch keine Quelle. Als **{p['name']}** anlegen?\n"
+                           f"Branch `{p['branch']}` · Commit `{p['revision']}` · Ziel `{p['path']}` · braucht {p['reserve_mib']} MiB frei\n"
+                           "Mit ✅ auf dieser Nachricht herunterladen, innerhalb von zehn Minuten. "
+                           "Ohne ✅ geht die Diskussion ohne Checkout weiter, `!glad cancel` verwirft das Angebot.")
+        remember(bridge, post, root, ["add", p["name"], p["url"], "--branch", p["branch"], "--approve", p["approval"]])

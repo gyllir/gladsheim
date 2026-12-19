@@ -1,0 +1,38 @@
+name: Manual pilot verification
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  local:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # Windows would read the UTF-8 output of the program as cp1252.
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo build --locked
+      - run: cargo test --locked --workspace
+      # Also after failed Rust tests: whether the program runs is its own question.
+      - if: ${{ !cancelled() }}
+        run: python tests/pilot.py
+      # Windows has no PTY tests. Drive the real console once and keep the ZIP for a Windows 11 machine.
+      - if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: cargo build --locked --release
+      - if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: python scripts/check-windows-room.py target/release/gladsheim.exe
+      - if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: mkdir dist && python scripts/package.py target/release/gladsheim.exe windows-x86_64 dist
+        shell: bash
+      - if: ${{ !cancelled() && runner.os == 'Windows' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: gladsheim-windows-x86_64
+          path: dist/gladsheim-windows-x86_64.zip
+          retention-days: 3

@@ -1,0 +1,1869 @@
+#![forbid(unsafe_code)]
+use anyhow::{Context, Result, bail, ensure};
+use clap::{Parser, Subcommand};
+use gladsheim_core::{Action, apply, open};
+use interprocess::local_socket::{ListenerOptions, Name, Stream, prelude::*};
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    io::{self, BufRead, BufReader, IsTerminal, Read, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+mod channel;
+mod clients;
+mod implementation;
+mod import;
+mod knowledge;
+mod native;
+mod presets;
+mod rounds;
+mod send;
+mod settings;
+mod storage;
+mod ui;
+/// Release and source state of this build, see build.rs.
+const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), " ", env!("GLADSHEIM_BUILD"));
+/// The build of the engine that answered last; empty for one that does not say.
+static ENGINE_BUILD: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+#[derive(Parser)]
+#[command(
+    version = BUILD,
+    about = "Review and discuss with your local AI clients",
+    before_help = "First time? Run gladsheim room --enable-native, then press o for one question and F7 to check client logins. Use gladsheim room for manual operation."
+)]
+struct Args {
+    #[arg(long, global = true)]
+    json: bool,
+    /// Print just the review UUID (new, revise) or job UUID (prompt).
+    #[arg(long, global = true)]
+    id_only: bool,
+    /// Retry-safe message identifier. Reuse it only for identical input.
+    #[arg(long)]
+    send_id: Option<String>,
+    #[arg(long, hide = true, requires = "send_id")]
+    channel_origin: Option<String>,
+    #[arg(long, hide = true, requires = "channel_origin")]
+    confirm_review: bool,
+    /// Native profile, once per recipient, in seat order.
+    #[arg(long, requires = "send_id")]
+    profile: Vec<String>,
+    /// Ask one profile for suggested roles for a pair. Starts a separate one-turn chat.
+    #[arg(long, requires="send_id", conflicts_with_all=["group_version","forseti"])]
+    advice_goal: Option<String>,
+    /// Ask one participant to summarize the shared thread and propose a next step.
+    #[arg(long, requires = "send_id", conflicts_with = "group_version")]
+    forseti: bool,
+    /// Use a saved group snapshot in a new chat or independent Git review.
+    #[arg(long, requires = "send_id")]
+    group_version: Option<String>,
+    /// Built-in role per participant for a new chat, in seat order (for example from Forseti's advice).
+    #[arg(long, requires = "send_id", conflicts_with_all = ["group_version", "advice_goal"])]
+    role: Vec<String>,
+    /// Seat of the saved group whose model is replaced for this one start only (role stays).
+    #[arg(long, requires = "group_version")]
+    group_swap: Vec<String>,
+    /// NAME=SHA256 of a previewed guide: refuse to send if its rules changed since.
+    #[arg(long, requires = "send_id")]
+    guide: Option<String>,
+    #[command(subcommand)]
+    command: Cmd,
+}
+#[derive(Subcommand)]
+enum Cmd {
+    /// Compare a named peer's protocol and schema before changing either home.
+    Compatibility {
+        /// An SSH host to ask directly, or NAME=PROTOCOL/SCHEMA / NAME=legacy
+        /// for a device that cannot be reached.
+        #[arg(long)]
+        peer: Vec<String>,
+    },
+    /// Report local prerequisites without creating a home or contacting providers.
+    Doctor {
+        /// Check both owner logins and model lists. No inference.
+        #[arg(long)]
+        clients: bool,
+        /// Include private local paths. Omit when sharing diagnostics.
+        #[arg(long)]
+        paths: bool,
+    },
+    /// Save a full checkout, restore a fresh copy or retire verified work offline.
+    Rescue {
+        #[command(subcommand)]
+        operation: storage::rescue::Operation,
+    },
+    /// Inventory a room, job or assignment and preview local retention while stopped.
+    Retention(storage::retention::Request),
+    /// Move clean, closed checkouts into private quarantine after preview.
+    Retire {
+        #[arg(long, default_value_t = 90)]
+        days: u32,
+        #[arg(long)]
+        approve: Option<String>,
+    },
+    /// Back up a stopped home and its quiescent workspaces.
+    Backup { destination: PathBuf },
+    /// Verify and restore an offline backup into a new private home.
+    RestoreHome {
+        directory: PathBuf,
+        sha256: String,
+        destination: PathBuf,
+    },
+    /// Preview a single Claude, Codex or Atuin excerpt for a manual topic.
+    Import(import::Selection),
+    /// Exchange individually selected Markdown notes.
+    Knowledge {
+        #[command(subcommand)]
+        operation: knowledge::Operation,
+    },
+    /// Preview up to ten ordered rounds. Repeat with --approve HASH to run once.
+    Rounds(rounds::Plan),
+    /// Detect signed-in native clients and select profiles for this home.
+    Setup,
+    /// Edit profiles, effort, roles, templates and guides in VISUAL or EDITOR.
+    Configure {
+        #[arg(long)]
+        project: bool,
+        /// Archive the full project override and return to home defaults.
+        #[arg(long, requires = "project")]
+        reset: bool,
+        /// Adopt this private Mattermost room's existing pair and limits.
+        #[arg(long, conflicts_with = "project")]
+        import_room: Option<PathBuf>,
+    },
+    /// Does this sentence ask for implementation plus review? Local, no engine or model.
+    Intent { text: String },
+    /// Manage Git sources: add from a remote, update, pin, unpin, remove. No model starts.
+    Source {
+        #[command(subcommand)]
+        op: gladsheim_core::sources::Op,
+    },
+    /// Preview or acquire one immutable public GitHub snapshot. No model starts.
+    GithubSnapshot {
+        source: String,
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        reserve_mib: u64,
+        #[arg(long)]
+        approve: Option<String>,
+    },
+    /// Inspect a local commit without creating a checkout or starting a provider.
+    InspectSource {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value = "HEAD")]
+        revision: String,
+    },
+    /// Show configured profiles and limits for new conversations, without starting a model.
+    Defaults {
+        #[arg(long, conflicts_with = "repo")]
+        global: bool,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Drop this project's own profiles and limits for new conversations (kept as a backup).
+        #[arg(long, requires = "repo")]
+        reset: bool,
+        /// With --reset: only if the project file still has this digest (from the preview).
+        #[arg(long, requires = "reset")]
+        expect: Option<String>,
+        /// With --reset: only if the home config still has this digest, empty for none (R17).
+        #[arg(long, requires = "reset")]
+        expect_home: Option<String>,
+    },
+    /// Start a manual-only user engine in the background.
+    Up,
+    /// Run the engine in the foreground.
+    Engine {
+        /// Opt into trusted, owner-only native runs for this engine instance.
+        #[arg(long)]
+        enable_native: bool,
+    },
+    /// Print the bundled agent instructions.
+    Skill {
+        #[arg(long)]
+        operations: bool,
+    },
+    /// Preview local Atuin text. Only --approve SHA creates a manual review.
+    Excerpt {
+        session: String,
+        message: usize,
+        lines: String,
+        #[arg(long, default_value_t = 1)]
+        block: usize,
+        #[arg(long)]
+        approve: Option<String>,
+    },
+    /// Inspect evidence. Never resume or submit a turn.
+    Recover {
+        job: String,
+        #[arg(long,default_value="native",value_parser=["manual","native","native-atuin"])]
+        mode: String,
+    },
+    /// List model IDs from a local signed-in CLI without starting a turn.
+    Models {
+        #[arg(value_parser=["claude","codex"])]
+        provider: String,
+    },
+    /// Start both initial reviews or an ordered discussion with provider:model:effort profiles.
+    Pair {
+        id: String,
+        #[arg(long)]
+        a: String,
+        #[arg(long)]
+        b: String,
+    },
+    /// Take a seat as a running agent session: wait until SEAT may speak, then print its prompt.
+    Turn {
+        id: String,
+        seat: String,
+        /// Give up after this many seconds. The room is unchanged.
+        #[arg(long, default_value_t = 1800)]
+        seconds: u32,
+        /// Keep running and print one JSON line per new turn instead of the prompt.
+        #[arg(long)]
+        follow: bool,
+        /// Repeat the whole history, for a session that lost its context.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Reserve a ready turn and record its answer. Pass a dash to read from stdin.
+    Reply { job: String, text: String },
+    /// Wait for all answers without revealing them or starting jobs.
+    Wait {
+        id: String,
+        /// Poll for up to this many seconds. Zero checks once.
+        #[arg(long, default_value_t = 120)]
+        seconds: u32,
+    },
+    /// Save a closed job's quiescent worktree, including ignored files.
+    Snapshot { job: String, destination: PathBuf },
+    /// Compare a closed checkout with its snapshot without writing files.
+    VerifySnapshot {
+        job: String,
+        directory: PathBuf,
+        sha256: String,
+    },
+    /// Verify a snapshot against a retained SHA-256 receipt and restore into a fresh directory.
+    Restore {
+        directory: PathBuf,
+        sha256: String,
+        destination: PathBuf,
+    },
+    /// Preview the shareable conversation for the configured private channel.
+    ChatPreview {
+        id: String,
+        #[arg(long, hide = true)]
+        bind_digest: Option<String>,
+    },
+    /// Watch local reviews until q or Esc.
+    Attach,
+    /// Manage local reviews interactively as their owner.
+    Room {
+        /// Jump directly to a recovered review.
+        #[arg(long)]
+        review: Option<String>,
+        /// Enable local reviewers only when starting a new engine.
+        #[arg(long)]
+        enable_native: bool,
+        /// Share one previously excluded exchange by job ID when reopening the room.
+        #[arg(long)]
+        share_reply: Option<String>,
+    },
+    #[command(hide = true)]
+    DemoChoice {
+        #[arg(value_enum)]
+        step: ui::Step,
+    },
+    #[command(flatten)]
+    Action(Action),
+}
+fn home_path() -> Result<PathBuf> {
+    let p = env::var_os("GLADSHEIM_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            env::var_os(if cfg!(windows) {
+                "LOCALAPPDATA"
+            } else {
+                "HOME"
+            })
+            .map(|p| PathBuf::from(p).join(".gladsheim"))
+        })
+        .context("set GLADSHEIM_HOME")?;
+    ensure!(p.is_absolute(), "require absolute home path");
+    Ok(p)
+}
+fn home() -> Result<PathBuf> {
+    let p = home_path()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&p)?;
+        let meta = p.symlink_metadata()?;
+        ensure!(
+            meta.is_dir()
+                && meta.mode() & 0o077 == 0
+                && meta.uid() == rustix::process::geteuid().as_raw(),
+            "use a private directory owned by this user (0700)"
+        );
+    }
+    #[cfg(windows)]
+    fs::create_dir_all(&p)?;
+    Ok(p)
+}
+#[cfg(unix)]
+fn name(home: &Path) -> Result<Name<'static>> {
+    Ok(home
+        .join("engine.sock")
+        .to_fs_name::<interprocess::local_socket::GenericFilePath>()?)
+}
+#[cfg(windows)]
+fn name(home: &Path) -> Result<Name<'static>> {
+    pipe(uuid::Uuid::parse_str(&fs::read_to_string(
+        home.join("endpoint"),
+    )?)?)
+}
+#[cfg(windows)]
+fn pipe(id: uuid::Uuid) -> Result<Name<'static>> {
+    Ok(format!("gladsheim-{id}").to_ns_name::<interprocess::local_socket::GenericNamespaced>()?)
+}
+#[cfg(windows)]
+fn windows_listener(home: &Path) -> Result<interprocess::local_socket::Listener> {
+    use interprocess::os::windows::{
+        local_socket::ListenerOptionsExt, security_descriptor::SecurityDescriptor,
+    };
+    let id = uuid::Uuid::new_v4();
+    // Reject network logons and grant the local pipe owner access.
+    let acl = widestring::U16CString::from_str("D:P(D;;GA;;;NU)(A;;GA;;;OW)")?;
+    let listener = ListenerOptions::new()
+        .name(pipe(id)?)
+        .security_descriptor(SecurityDescriptor::deserialize(&acl)?)
+        .create_sync()?;
+    fs::write(home.join("endpoint"), id.to_string())?;
+    Ok(listener)
+}
+fn read(stream: &mut impl Read, limit: u64) -> Result<Value> {
+    let mut buffer = Vec::new();
+    BufReader::new(stream.take(limit)).read_until(b'\n', &mut buffer)?;
+    ensure!(
+        buffer.last() == Some(&b'\n'),
+        "missing or oversized message"
+    );
+    Ok(serde_json::from_slice(&buffer)?)
+}
+fn minimum_isolation() -> String {
+    env::var_os("GLADSHEIM_MIN_ISOLATION")
+        .map(|x| x.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "trusted".into())
+}
+fn check_isolation(cmd: &Action, client: &Value) -> Result<()> {
+    if matches!(
+        cmd,
+        Action::Work { .. }
+            | Action::Send(_)
+            | Action::ConfirmReview(_)
+            | Action::New { .. }
+            | Action::ProjectChat { .. }
+            | Action::Chat { .. }
+            | Action::Topic { .. }
+            | Action::Recheck(_)
+            | Action::Revise { .. }
+            | Action::ShareReply { .. }
+            | Action::Check { .. }
+            | Action::Challenge { .. }
+            | Action::Run { .. }
+            | Action::RunRound { .. }
+            | Action::Discuss { .. }
+            | Action::Start { .. }
+            | Action::Prompt { .. }
+            | Action::Brief { .. }
+            | Action::Extend { .. }
+            | Action::Resume { .. }
+    ) {
+        ensure!(
+            minimum_isolation() == "trusted" && client == "trusted",
+            "required isolation unavailable; this pilot supports only trusted local reviews"
+        );
+    }
+    Ok(())
+}
+fn call(home: &Path, cmd: Action) -> Result<Value> {
+    Ok(request(home, cmd)?.0)
+}
+// v1 clients promised to exclude addressed answers. Neither direction
+// of a rolling upgrade should silently change the scope of a send.
+const CURRENT_PROTOCOL: u8 = 16;
+/// The previewed guide a send is bound to.
+fn guide_of(cmd: &Action) -> Option<&str> {
+    match cmd {
+        Action::Discuss { guide, .. } => guide.as_deref(),
+        Action::Send(s) => guide_of(&s.message),
+        _ => None,
+    }
+}
+
+/// NAME=SHA256: the template's rules are still the previewed ones. Names may
+/// contain `=`, the digest never does (R22).
+fn check_guide(home: &Path, guide: &str) -> Result<()> {
+    let (name, sha) = guide
+        .rsplit_once('=')
+        .context("expected --guide NAME=SHA256")?;
+    let template = presets::Config::load(home)?.resolve(name)?;
+    ensure!(
+        rounds::digest(&json!(template))? == sha,
+        "template changed. Preview again"
+    );
+    Ok(())
+}
+
+fn request_version(cmd: &Action) -> u8 {
+    if matches!(
+        cmd,
+        Action::SourceList | Action::SourceRecord { .. } | Action::SourceForget { .. }
+    ) {
+        return 13;
+    }
+    // An older engine would ignore --check and consume the code.
+    if matches!(
+        cmd,
+        Action::Approval {
+            op: gladsheim_core::approvals::Op::Redeem { check: true, .. }
+        }
+    ) {
+        return 15;
+    }
+    // An older engine answers "update the engine" instead of an unknown variant.
+    if matches!(cmd, Action::Approval { .. } | Action::Correction { .. })
+        || matches!(cmd, Action::Decide { record, .. } if record.has_basis())
+    {
+        return 14;
+    }
+    if matches!(
+        cmd,
+        Action::ConfirmReview(_)
+            | Action::SharePreview { .. }
+            | Action::ResolveProject { .. }
+            | Action::BindChat { .. }
+    ) || matches!(cmd,Action::Send(s) if s.mattermost.is_some() && matches!(s.message,Action::New{..}|Action::ProjectChat{..}|Action::Chat{..}|Action::Topic{..}))
+    {
+        return 12;
+    }
+    if matches!(cmd, Action::ProjectChat { .. } | Action::ReadingCopy { .. })
+        || matches!(cmd,Action::Send(s) if matches!(s.message,Action::ProjectChat{..}))
+    {
+        return 11;
+    }
+    if matches!(cmd, Action::Work { .. }) {
+        return 10;
+    }
+    if matches!(cmd, Action::Resolve { guard: Some(_), .. }) {
+        return 8;
+    }
+    if matches!(cmd, Action::Recheck(_))
+        || matches!(cmd,Action::Send(s) if matches!(s.message,Action::Recheck(_)))
+    {
+        return 7;
+    }
+    if matches!(cmd, Action::Chat { advice: true, .. })
+        || matches!(cmd,Action::Send(s) if matches!(s.message,Action::Chat{advice:true,..}))
+    {
+        return 6;
+    }
+    // An older engine would accept the send without checking the guide (R18).
+    if guide_of(cmd).is_some() {
+        return 16;
+    }
+    if matches!(cmd, Action::Discuss { guard: Some(_), .. })
+        || matches!(cmd,Action::Send(s) if matches!(s.message,Action::Discuss{guard:Some(_),..}))
+    {
+        return 5;
+    }
+    if matches!(
+        cmd,
+        Action::Check {
+            material: Some(_),
+            ..
+        }
+    ) || matches!(cmd,Action::Send(s) if matches!(s.message,Action::Check {material: Some(_),..}))
+    {
+        return 4;
+    }
+
+    if matches!(cmd,Action::Chat{members,..} if !members.is_empty()) {
+        return 3;
+    }
+    if matches!(
+        cmd,
+        Action::Revise { point: Some(_), .. }
+            | Action::Challenge {
+                shared_context: true,
+                ..
+            }
+    ) {
+        2
+    } else {
+        1
+    }
+}
+fn request(home: &Path, cmd: Action) -> Result<(Value, bool, bool)> {
+    let mut conn =
+        Stream::connect(name(home)?).context("run gladsheim engine in another terminal")?;
+    #[cfg(unix)]
+    conn.set_recv_timeout(Some(Duration::from_secs(90)))?;
+    writeln!(
+        conn,
+        "{}",
+        json!({"v":request_version(&cmd),"cmd":cmd,"minimum":minimum_isolation(),"job_scope":env::var_os("GLADSHEIM_JOB").map(|s|s.to_string_lossy().into_owned())})
+    )?;
+    let mut reply = read(&mut conn, 100_000_000)?;
+    ensure!(reply["v"] == 1, "unsupported protocol");
+    if reply["workspace_problem"].is_object() {
+        return Err(serde_json::from_value::<gladsheim_core::capacity::Problem>(
+            reply["workspace_problem"].take(),
+        )?
+        .into());
+    }
+    if let Some(e) = reply["error"].as_str() {
+        if e.contains("unsupported protocol") && request_version(&cmd) == 11 {
+            bail!(
+                "Older engine. Finish active work, run gladsheim shutdown, then reopen with this build. No new request started."
+            );
+        }
+        if e.contains("unsupported protocol") && !e.contains("Basic reading") {
+            bail!(
+                "Older engine on {}. You can read existing reviews. Restart with the matching binary before starting work.",
+                gladsheim_core::capacity::hostname()
+            );
+        }
+        bail!("{e}")
+    }
+    if let Ok(mut build) = ENGINE_BUILD.lock() {
+        *build = reply["build"].as_str().unwrap_or("").into();
+    }
+    Ok((
+        reply["data"].take(),
+        reply["native_enabled"] == true,
+        reply["protocol"] == CURRENT_PROTOCOL,
+    ))
+}
+// A stalled local client must not hold the serial engine indefinitely.
+// Use an absolute deadline even if bytes keep arriving one at a time.
+struct Timed(Stream, std::time::Instant);
+impl Timed {
+    fn transfer(
+        &mut self,
+        mut op: impl FnMut(&mut Stream) -> io::Result<usize>,
+    ) -> io::Result<usize> {
+        while std::time::Instant::now() < self.1 {
+            match op(&mut self.0) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
+                #[cfg(windows)]
+                Err(e) if e.raw_os_error() == Some(232) => (), // ERROR_NO_DATA
+                #[cfg(windows)]
+                Ok(0) => (),
+                other => return other,
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Err(io::ErrorKind::TimedOut.into())
+    }
+}
+impl Read for Timed {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        if b.is_empty() {
+            return Ok(0);
+        }
+        self.transfer(|s| s.read(b))
+    }
+}
+impl Write for Timed {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        if b.is_empty() {
+            return Ok(0);
+        }
+        self.transfer(|s| s.write(b))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+fn engine(home: &Path, enable_native: bool) -> Result<()> {
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(home.join("engine.lock"))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => bail!("engine already running"),
+        Err(e) => return Err(e).context("cannot lock engine state"),
+    }
+    let mut db = open(&home.join("state.sqlite3"))?;
+    gladsheim_core::delivery::recover(&mut db)?;
+    implementation::start(home, &db, enable_native)?;
+    #[cfg(windows)]
+    let listener = windows_listener(home)?;
+    #[cfg(unix)]
+    let listener = ListenerOptions::new()
+        .name(name(home)?)
+        .try_overwrite(true)
+        .create_sync()?;
+    eprintln!("Gladsheim ready · native opt-in = {enable_native} · {BUILD}");
+    for incoming in listener.incoming() {
+        let mut conn = Timed(
+            incoming?,
+            std::time::Instant::now() + Duration::from_secs(3),
+        );
+        if conn.0.set_nonblocking(true).is_err() {
+            continue;
+        }
+        let mut stop = false;
+        let result = (|| -> Result<Value> {
+            let mut req = read(&mut conn, 1_000_000)?;
+            ensure!(
+                req["v"] == 1
+                    || req["v"] == 2
+                    || req["v"] == 3
+                    || req["v"] == 4
+                    || req["v"] == 5
+                    || req["v"] == 6
+                    || req["v"] == 7
+                    || req["v"] == 8
+                    || req["v"] == 10
+                    || req["v"] == 11
+                    || req["v"] == 12
+                    || req["v"] == 13
+                    || req["v"] == 14
+                    || req["v"] == 15
+                    || req["v"] == 16,
+                "unsupported protocol on {}. Basic reading remains available. Update both clients before implementation work",
+                gladsheim_core::capacity::hostname()
+            );
+            ensure!(
+                req["job_scope"].is_null() || req["job_scope"].is_string(),
+                "invalid job scope"
+            );
+            let cmd = serde_json::from_value(req["cmd"].take())?;
+            ensure!(
+                req["v"] == request_version(&cmd),
+                "Room visibility changed. Restart the client and engine before sending."
+            );
+            check_isolation(&cmd, &req["minimum"])?;
+            // Checked in the same request that accepts the send (R18).
+            if let Some(guide) = guide_of(&cmd) {
+                check_guide(home, guide)?;
+            }
+            gladsheim_core::check_actor(req["job_scope"].as_str(), &cmd)?;
+            if let Action::Exchange { job, cwd, request } = cmd {
+                ensure!(
+                    job.as_deref() == req["job_scope"].as_str(),
+                    "wrong job scope"
+                );
+                return knowledge::exchange::serve(home, &db, job.as_deref(), &cwd, &request);
+            }
+            if let Action::Work { id, command } = cmd {
+                let policy = if matches!(
+                    command,
+                    gladsheim_core::work::Command::Plan { .. }
+                        | gladsheim_core::work::Command::Approve { .. }
+                        | gladsheim_core::work::Command::Accept { .. }
+                ) {
+                    let base: String =
+                        db.query_row("SELECT revision FROM reviews WHERE id=?", [&id], |r| {
+                            r.get(0)
+                        })?;
+                    implementation::policy(home, &db, enable_native, &base)?
+                } else {
+                    None
+                };
+                let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let answer = gladsheim_core::work::apply(&tx, &id, command, policy)?;
+                tx.commit()?;
+                return Ok(answer);
+            }
+            if let Action::CheckClients { a, b } = &cmd {
+                ensure!(enable_native, "native execution disabled");
+                clients::required_all([a.as_str(), b.as_str()])?;
+                return Ok(json!({"available":true}));
+            }
+            if let Action::ConfirmReview(submission) = cmd {
+                return submission.confirmed_review(&mut db);
+            }
+            if let Action::Send(submission) = cmd {
+                return send::submit(home, &mut db, *submission, enable_native);
+            }
+            if matches!(cmd, Action::Shutdown) {
+                let active:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM deliveries WHERE state IN ('claimed','pending','started')) OR EXISTS(SELECT 1 FROM local_workers WHERE status='active') OR EXISTS(SELECT 1 FROM work_orders WHERE state='running')",[],|r|r.get(0))?;
+                ensure!(!active, "stop or reconcile outstanding native jobs first");
+                stop = true;
+            }
+            if matches!(cmd, Action::Run { .. } | Action::RunRound { .. }) {
+                ensure!(enable_native, "native execution disabled");
+                return native::launch(home, &mut db, cmd);
+            }
+            let answered = matches!(cmd, Action::Answer { .. });
+            let data = apply(&mut db, cmd)?;
+            if answered && enable_native {
+                native::start_asked(home, &mut db);
+            }
+            Ok(data)
+        })();
+        let reply = match result {
+            Ok(data) => {
+                json!({"v":1,"data":data,"native_enabled":enable_native, "protocol":CURRENT_PROTOCOL, "build":BUILD})
+            }
+            Err(e) => {
+                json!({"v":1,"error":e.to_string(),"workspace_problem":e.downcast_ref::<gladsheim_core::capacity::Problem>()})
+            }
+        };
+        conn.1 = std::time::Instant::now() + Duration::from_secs(5);
+        let _ = conn.write_all(format!("{reply}\n").as_bytes());
+        if stop {
+            break;
+        }
+    }
+    Ok(())
+}
+// Complete a frame even for a readiness probe. Windows byte pipes may
+// return zero for both an empty nonblocking read and a disconnected peer.
+fn probe(n: Name<'_>) -> bool {
+    Stream::connect(n)
+        .and_then(|mut stream| stream.write_all(b"{}\n"))
+        .is_ok()
+}
+fn up(home: &Path, enable_native: bool) -> Result<Value> {
+    ensure!(
+        env::var_os("GLADSHEIM_JOB").is_none(),
+        "requires owner context"
+    );
+    if let Ok(n) = name(home)
+        && probe(n)
+    {
+        return Ok(json!({"status":"already running"}));
+    }
+    #[cfg(unix)]
+    let mut child = {
+        use std::{
+            os::unix::process::CommandExt,
+            process::{Command, Stdio},
+        };
+        Command::new(env::current_exe()?)
+            .arg("engine")
+            .args(enable_native.then_some("--enable-native"))
+            .current_dir(home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()?
+    };
+    #[cfg(windows)]
+    let child = {
+        // Never keep a calling shell or test runner's output pipe open.
+        use winsafe::{CreateProcess, STARTUPINFO, co::CREATE};
+        let exe = env::current_exe()?;
+        let path = exe.to_str().context("non Unicode executable path")?;
+        CreateProcess(
+            Some(path),
+            Some(&format!(
+                "\"{path}\" engine{}",
+                if enable_native {
+                    " --enable-native"
+                } else {
+                    ""
+                }
+            )),
+            None,
+            None,
+            false,
+            CREATE::DETACHED_PROCESS | CREATE::NEW_PROCESS_GROUP,
+            &[],
+            Some(home.to_str().context("non Unicode state path")?),
+            &mut STARTUPINFO::default(),
+        )?
+    };
+    for _ in 0..100 {
+        #[cfg(unix)]
+        let (pid, running) = (child.id(), child.try_wait()?.is_none());
+        #[cfg(windows)]
+        let (pid, running) = (
+            child.dwProcessId,
+            child.hProcess.GetExitCodeProcess()? == 259,
+        );
+        ensure!(
+            running,
+            "engine startup failed; run gladsheim engine for diagnostics"
+        );
+        if let Ok(n) = name(home)
+            && probe(n)
+        {
+            return Ok(json!({"status":"ready","pid":pid}));
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    #[cfg(unix)]
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    #[cfg(windows)]
+    let _ = child.hProcess.TerminateProcess(1);
+    bail!("engine startup timed out")
+}
+
+fn clean(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .collect()
+}
+fn parse_receipt(directory: PathBuf, sha256: &str) -> Result<gladsheim_core::snapshot::Receipt> {
+    ensure!(
+        sha256.len() == 64 && sha256.bytes().all(|c| c.is_ascii_hexdigit()),
+        "expected SHA-256 receipt"
+    );
+    let mut manifest_sha256 = [0u8; 32];
+    for (i, b) in manifest_sha256.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&sha256[i * 2..i * 2 + 2], 16)?;
+    }
+    Ok(gladsheim_core::snapshot::Receipt {
+        directory,
+        manifest_sha256,
+    })
+}
+
+fn output_receipt(machine: bool, data: Value) -> Result<()> {
+    if machine {
+        println!("{}", json!({"v":1,"data":data}));
+    } else {
+        println!("{}", serde_json::to_string_pretty(&data)?);
+    }
+    Ok(())
+}
+
+use gladsheim_core::defaults::parse_profile;
+
+fn run_request(job: &str, spec: &str, continue_from: Option<String>) -> Result<Action> {
+    let (provider, model, effort) = parse_profile(spec)?;
+    Ok(Action::Run {
+        job: job.into(),
+        provider: provider.into(),
+        model: model.into(),
+        effort: effort.into(),
+        continue_from,
+    })
+}
+fn run_discussion(home: &Path, view: &Value, a: &str, b: &str) -> Result<Value> {
+    let jobs = view["jobs"].as_array().context("missing turns")?;
+    let [.., first, second] = jobs.as_slice() else {
+        bail!("missing round")
+    };
+    ensure!(
+        first["discussion"]["first"] == true
+            && first["state"] == "ready"
+            && second["state"] == "waiting",
+        "expected a pending discussion round"
+    );
+    call(
+        home,
+        Action::RunRound {
+            first: first["job"].as_str().context("missing first turn")?.into(),
+            second: second["job"]
+                .as_str()
+                .context("missing second turn")?
+                .into(),
+            a: a.into(),
+            b: b.into(),
+        },
+    )
+}
+
+fn run_pair(home: &Path, view: &Value, a: &str, b: &str) -> Result<Value> {
+    let id = view["id"].as_str().context("missing review")?;
+    let jobs = view["jobs"].as_array().context("missing jobs")?;
+    if view["phase"] == "open" {
+        return run_discussion(home, view, a, b);
+    }
+    ensure!(
+        view["phase"] == "blind"
+            && view["paused"] == false
+            && jobs.len() == 2
+            && jobs.iter().all(|j| j["state"] == "ready")
+            && view["remaining"].as_u64().unwrap_or(0) >= 2,
+        "pair requires two untouched seats in an active blind review"
+    );
+    let request = |seat: &str, spec: &str| -> Result<Action> {
+        let job = jobs
+            .iter()
+            .find(|j| j["seat"] == seat)
+            .and_then(|j| j["job"].as_str())
+            .context("missing seat")?;
+        run_request(job, spec, None)
+    };
+    let first = request("a", a)?;
+    let second = request("b", b)?;
+    call(
+        home,
+        Action::CheckClients {
+            a: a.to_string(),
+            b: b.to_string(),
+        },
+    )?;
+    let left = call(home, first)
+        .with_context(|| format!("check seat A with gladsheim show {id} before retrying"))?;
+    let right = call(home, second)
+        .with_context(|| format!("seat A submitted; check both seats with gladsheim show {id}"))?;
+    Ok(json!({"id":id,"a":left,"b":right}))
+}
+/// Ask a device over SSH for its own report. "legacy" when its client predates
+/// the inventory, "unreachable" when it does not answer.
+fn ask_peer(host: &str) -> Result<String> {
+    ensure!(
+        !host.is_empty()
+            && !host.starts_with('-')
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b)),
+        "invalid SSH host"
+    );
+    let Ok(mut child) = std::process::Command::new("ssh")
+        .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", host])
+        .arg("gladsheim --json compatibility")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return Ok("unreachable".into());
+    };
+    // One deadline for the whole call, reading included (M14, N26): the output is read
+    // alongside, bounded, so neither a full pipe nor a lingering descendant blocks.
+    // ponytail: env knob only so the pilot need not wait 30 s per probe.
+    let seconds = std::env::var("GLADSHEIM_PEER_SECONDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(30);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    let mut out = child.stdout.take().context("missing output")?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        // A report past the limit or a read error is never taken as complete (R23).
+        let mut buf = vec![];
+        let read = (&mut out).take((1 << 20) + 1).read_to_end(&mut buf);
+        let _ = tx.send((read.is_ok() && buf.len() <= 1 << 20).then_some(buf));
+    });
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok("unreachable".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    let Ok(stdout) = rx.recv_timeout(left) else {
+        return Ok("unreachable".into());
+    };
+    let Some(stdout) = stdout else {
+        return Ok("unreadable".into());
+    };
+    let report = serde_json::from_slice::<Value>(&stdout).ok();
+    match status.code() {
+        Some(255) => Ok("unreachable".into()),
+        // No gladsheim on that host's PATH: unknown, never assumed compatible.
+        Some(127) => Ok("missing".into()),
+        // Only a successful, ready peer counts; its own failure is reported (M14).
+        Some(0) => Ok(match report {
+            Some(v) if v["data"]["ready"] == true && v["data"]["git_ready"] == true => {
+                v["data"]["report"].as_str().unwrap_or("legacy").to_owned()
+            }
+            Some(v) if v["data"]["report"].is_string() => "not-ready".into(),
+            _ => "legacy".into(),
+        }),
+        _ => Ok(match report {
+            Some(v) if v["data"]["report"].is_string() => "not-ready".into(),
+            _ => "legacy".into(),
+        }),
+    }
+}
+
+fn main() -> Result<()> {
+    // The command match below is one large frame in a debug build, and the main
+    // thread of a Windows process has 1 MiB: every command overflowed there.
+    std::thread::Builder::new()
+        .stack_size(32 << 20)
+        .spawn(run)?
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// Text piped in on stdin. Windows shells and editors send CRLF; rooms store LF.
+fn piped(text: &mut String) -> Result<()> {
+    text.clear();
+    io::stdin().take(65537).read_to_string(text)?;
+    *text = text.replace("\r\n", "\n");
+    Ok(())
+}
+
+fn run() -> Result<()> {
+    let args = Args::parse();
+    if args.advice_goal.is_some() || args.forseti {
+        ensure!(
+            matches!(args.command, Cmd::Action(_))
+                && args.profile.len() == 1
+                && !args.confirm_review,
+            "Forseti requires one profile and a chat or shared challenge"
+        );
+    }
+    if args.confirm_review {
+        ensure!(
+            matches!(args.command, Cmd::Action(Action::New { .. }))
+                && args.send_id.is_some()
+                && args.channel_origin.is_some(),
+            "expected an existing private review request"
+        );
+    }
+    if let Cmd::Compatibility { peer } = &args.command {
+        let mut blocked = vec![];
+        let mut devices = vec![];
+        for item in peer {
+            let (label, version) = match item.split_once('=') {
+                Some((label, version)) => (label.to_owned(), version.to_owned()),
+                None => (item.clone(), ask_peer(item)?),
+            };
+            ensure!(
+                !label.trim().is_empty() && !label.chars().any(char::is_control),
+                "invalid device name"
+            );
+            if version != format!("{CURRENT_PROTOCOL}/12") {
+                blocked.push(label.clone());
+            }
+            devices.push(json!({"device":label,"report":version}));
+        }
+        let git_ok = std::process::Command::new("git")
+            .args(["--no-lazy-fetch", "--version"])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        let note = if !git_ok {
+            "Keep the old installation. Install Git with --no-lazy-fetch support and rerun compatibility."
+        } else if blocked.is_empty() {
+            "No mismatch among supplied reports. Back up the stopped home before upgrade."
+        } else {
+            "Keep the old installation for existing discussions. Update listed devices before sharing new work."
+        };
+        return print_value(
+            json!({"device":gladsheim_core::capacity::hostname(),"schema":12,"protocol":CURRENT_PROTOCOL,"report":format!("{CURRENT_PROTOCOL}/12"),"incompatible":blocked,"devices":devices,"git_ready":git_ok, "ready":blocked.is_empty() && git_ok,"guidance":note}),
+            args.json,
+        );
+    }
+    let id_field = if args.id_only {
+        ensure!(!args.json, "choose --id-only or --json");
+        Some(match &args.command {
+            Cmd::Action(
+                Action::New { .. }
+                | Action::ProjectChat { .. }
+                | Action::Chat { .. }
+                | Action::Topic { .. }
+                | Action::Revise { .. },
+            ) => "id",
+            Cmd::Action(Action::Prompt { .. }) => "job",
+            _ => bail!("--id-only requires new, revise or prompt"),
+        })
+    } else {
+        None
+    };
+    if let Cmd::Skill { operations } = args.command {
+        let s = if operations {
+            include_str!("../skills/gladsheim-ops/SKILL.md")
+        } else {
+            include_str!("../skills/gladsheim-review/SKILL.md")
+        };
+        if args.json {
+            println!("{}", json!({"v":1,"data":s}));
+        } else {
+            print!("{s}")
+        }
+        return Ok(());
+    }
+    if let Cmd::Models { provider } = &args.command {
+        ensure!(
+            env::var_os("GLADSHEIM_JOB").is_none(),
+            "requires owner context"
+        );
+        let models = native::models(provider)?;
+        if args.json {
+            println!("{}", json!({"v":1,"data":models}));
+        } else {
+            for model in models {
+                let name = model["model"].as_str().unwrap();
+                let efforts = model["efforts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>();
+                let choices = if efforts.is_empty() {
+                    "effort unconfirmed".into()
+                } else {
+                    efforts.join(", ")
+                };
+                println!("{provider}:{name}  ({choices})");
+            }
+        }
+        return Ok(());
+    }
+    if let Cmd::Doctor {
+        clients: check,
+        paths,
+    } = args.command
+    {
+        let home = home_path()?;
+        let mut report = settings::doctor(&home, paths)?;
+        if check {
+            clients::report(&home, &mut report)?;
+        }
+        if !args.json {
+            settings::show_doctor(&report);
+            return Ok(());
+        }
+        return print_value(report, true);
+    }
+    let home = home()?;
+    match args.command {
+        Cmd::Compatibility { .. } | Cmd::Doctor { .. } => unreachable!(),
+        Cmd::Rescue {
+            operation: storage::rescue::Operation::Browse { destination },
+        } => {
+            ensure!(
+                !args.json && io::stdin().is_terminal() && io::stdout().is_terminal(),
+                "browse requires a terminal"
+            );
+            storage::rescue::browse(&home, &destination)
+        }
+        Cmd::Rescue { operation } => {
+            print_value(storage::rescue::run(&home, operation)?, args.json)
+        }
+        Cmd::Retention(req) => {
+            let report = req.run(&home)?;
+            if !args.json && report["delete"].is_array() {
+                storage::retention::show_preview(&report);
+                return Ok(());
+            }
+            print_value(report, args.json)
+        }
+        Cmd::Retire { days, approve } => {
+            print_value(storage::retire(&home, days, approve)?, args.json)
+        }
+        Cmd::Backup { destination } => {
+            print_value(storage::backup(&home, &destination)?, args.json)
+        }
+        Cmd::RestoreHome {
+            directory,
+            sha256,
+            destination,
+        } => print_value(
+            storage::restore(&directory, &sha256, &destination)?,
+            args.json,
+        ),
+        Cmd::Import(selection) => print_value(selection.run(&home)?, args.json),
+        Cmd::Knowledge { operation } => print_value(knowledge::run(&home, operation)?, args.json),
+        Cmd::Rounds(plan) => print_value(plan.run(&home)?, args.json),
+        Cmd::Models { .. } => unreachable!(),
+        Cmd::ChatPreview { id, bind_digest } => {
+            print_value(channel::preview(&home, id, bind_digest)?, args.json)
+        }
+        Cmd::Intent { text } => print_value(
+            json!({"intent": gladsheim_core::work::intent(&text),
+                   "visibility": gladsheim_core::work::visibility_question(&text)}),
+            args.json,
+        ),
+        Cmd::Source { op } => {
+            let entries = serde_json::from_value(call(&home, Action::SourceList)?)?;
+            print_value(
+                gladsheim_core::sources::run(
+                    &presets::Config::sources_dir(&home)?,
+                    op,
+                    entries,
+                    |a| call(&home, a),
+                )?,
+                args.json,
+            )
+        }
+        Cmd::GithubSnapshot {
+            source,
+            repo,
+            revision,
+            reserve_mib,
+            approve,
+        } => {
+            ensure!(
+                env::var_os("GLADSHEIM_JOB").is_none(),
+                "requires owner context"
+            );
+            let spec = gladsheim_core::github::Source {
+                github_snapshot: source,
+                path: repo,
+                revision,
+                reserve_mib,
+            };
+            let plan = match approve {
+                Some(code) => spec.acquire(&code),
+                None => spec.preview(),
+            }
+            .inspect_err(|err| {
+                if args.json
+                    && let Some(problem) = err.downcast_ref::<gladsheim_core::capacity::Problem>()
+                {
+                    println!("{}", json!({"v":1,"workspace_problem":problem}));
+                }
+            })?;
+            let config = presets::Config::load_for(
+                &home,
+                Some(home.join(format!("project-{}.toml", plan.project_key))),
+            )?;
+            let mut data = json!(plan);
+            data["defaults"] = json!(config.choices());
+            print_value(data, args.json)
+        }
+        Cmd::InspectSource { repo, revision } => {
+            ensure!(
+                env::var_os("GLADSHEIM_JOB").is_none(),
+                "requires owner context"
+            );
+            let path = gladsheim_core::repository_root(&repo)?;
+            let revision = gladsheim_core::resolve_commit(&path, &revision)?;
+            print_value(json!({"revision":revision}), args.json)
+        }
+        Cmd::Defaults {
+            global,
+            repo,
+            reset,
+            expect,
+            expect_home,
+        } => {
+            ensure!(
+                env::var_os("GLADSHEIM_JOB").is_none(),
+                "requires owner context"
+            );
+            if reset {
+                let dir = repo.as_deref().context("name the project with --repo")?;
+                let project = settings::project_for(&home, dir)?;
+                // R17: the home settings that take over are the previewed, valid ones,
+                // checked before the move and again after it.
+                let home_ok = || -> Result<bool> {
+                    presets::Config::load_for(&home, None)?;
+                    Ok(expect_home.as_deref().is_none_or(|want| {
+                        settings::digest(&home.join("config.toml"))
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default()
+                            == want
+                    }))
+                };
+                ensure!(
+                    home_ok()?,
+                    "Home settings changed since the preview. Nothing reset"
+                );
+                let backup = settings::reset_at(&home, &project, expect.as_deref())?;
+                if !home_ok().unwrap_or(false) {
+                    if let Some(archive) = &backup {
+                        settings::put_back(archive, &project)?;
+                    }
+                    bail!("Home settings changed during the reset. Nothing reset");
+                }
+                let config = presets::Config::load_for(&home, None)?;
+                return print_value(
+                    json!({"reset": backup.is_some(), "backup": backup, "now": config.choices()}),
+                    args.json,
+                );
+            }
+            let path = match repo {
+                Some(dir) => Some(settings::project_for(&home, &dir)?),
+                None if global => None,
+                None => settings::project_path(&home).ok(),
+            };
+            // The digest of the file in effect binds a reset to what was shown (M10, N22):
+            // the project file, or the home config for --global and projects without one.
+            let source = match &path {
+                Some(p) if p.try_exists()? => p.clone(),
+                _ => home.join("config.toml"),
+            };
+            // Digest and shown values come from the same version of the file (R17).
+            let file = settings::digest(&source)?;
+            let config = presets::Config::load_for(&home, path)?;
+            ensure!(
+                settings::digest(&source)? == file,
+                "Settings changed while reading. Show them again"
+            );
+            let mut out = json!(config.choices());
+            out["file"] = json!(file);
+            out["roles"] = json!(config.roles.iter().map(|r| &r.name).collect::<Vec<_>>());
+            out["knowledge"] = json!(config.knowledge);
+            print_value(out, args.json)
+        }
+        Cmd::Configure {
+            project,
+            reset,
+            import_room,
+        } => {
+            ensure!(
+                env::var_os("GLADSHEIM_JOB").is_none() && !args.json,
+                "interactive owner command"
+            );
+            if reset {
+                return settings::reset(&home);
+            }
+            if let Some(path) = import_room {
+                return settings::adopt(&home, &path);
+            }
+            settings::edit(&home, project)
+        }
+        Cmd::Setup => {
+            ensure!(
+                env::var_os("GLADSHEIM_JOB").is_none() && !args.json,
+                "interactive owner command"
+            );
+            settings::setup(&home)
+        }
+        Cmd::Excerpt {
+            session,
+            message,
+            lines,
+            block,
+            approve,
+        } => {
+            use sha2::{Digest, Sha256};
+            ensure!(
+                env::var_os("GLADSHEIM_JOB").is_none(),
+                "requires owner context"
+            );
+            let (question, origin) = native::excerpt(&session, message, block, &lines)?;
+            let repo = gladsheim_core::repository_root(&env::current_dir()?)?;
+            let revision = gladsheim_core::resolve_commit(&repo, "HEAD")?;
+            let payload = json!([
+                session, message, block, lines, question, repo, revision, origin
+            ]);
+            let digest = format!("{:x}", Sha256::digest(payload.to_string()));
+            let v = if let Some(approval) = approve {
+                ensure!(digest == approval, "preview changed or approval failed");
+                call(
+                    &home,
+                    Action::New {
+                        question,
+                        repo,
+                        revision,
+                        root: env::var_os("GLADSHEIM_WORK")
+                            .map(PathBuf::from)
+                            .map(|p| p.canonicalize())
+                            .transpose()?,
+                        budget: 4,
+                        seconds: 3600,
+                        checkpoints: gladsheim_core::Mode::Off,
+                        reviewer: vec![],
+                        setup: Some(Box::new(gladsheim_core::meeting::Setup {
+                            prior_context: Some(origin),
+                            ..Default::default()
+                        })),
+                    },
+                )?
+            } else {
+                json!({"preview":question,"prior_context":origin,"recipients":["A","B"],"sha256":digest,"repo":repo,"revision":revision})
+            };
+            if args.json {
+                println!("{}", json!({"v":1,"data":v}))
+            } else {
+                println!("{}", serde_json::to_string_pretty(&v)?)
+            }
+            Ok(())
+        }
+        Cmd::Up => {
+            let v = up(&home, false)?;
+            if args.json {
+                println!("{}", json!({"v":1,"data":v}))
+            } else {
+                println!("{}", v)
+            }
+            Ok(())
+        }
+        Cmd::Skill { .. } => unreachable!(),
+        Cmd::Engine { enable_native } => {
+            ensure!(
+                env::var_os("GLADSHEIM_JOB").is_none(),
+                "requires owner context"
+            );
+            engine(&home, enable_native)
+        }
+        Cmd::Recover { job, mode } => {
+            let trace = call(&home, Action::Trace { job })?;
+            let result = native::evidence(trace, &mode);
+            if args.json {
+                println!("{}", json!({"v":1,"data":result}))
+            } else {
+                println!("{}", serde_json::to_string_pretty(&result)?)
+            }
+            Ok(())
+        }
+        Cmd::Turn {
+            id,
+            seat,
+            seconds,
+            follow,
+            all,
+        } => {
+            let start = std::time::Instant::now();
+            let limit = Duration::from_secs(seconds.into());
+            let mut seen = std::collections::HashSet::new();
+            let mut claimed = false;
+            let mut primed = false;
+            // ponytail: polls once a second; an engine subscription when rooms get busy.
+            loop {
+                let hear = Action::Hear {
+                    id: id.clone(),
+                    seat: seat.clone(),
+                };
+                let view = match call(&home, hear) {
+                    // A watcher outlives an engine restart.
+                    Err(e)
+                        if follow
+                            && claimed
+                            && e.to_string() == "run gladsheim engine in another terminal" =>
+                    {
+                        std::thread::sleep(Duration::from_secs(1));
+                        continue;
+                    }
+                    view => view?,
+                };
+                ensure!(
+                    matches!(view["phase"].as_str(), Some("blind" | "open")),
+                    "room closed"
+                );
+                ensure!(
+                    view["participants"]
+                        .as_array()
+                        .is_some_and(|p| p.iter().any(|p| p["seat"] == seat.as_str())),
+                    "unknown seat"
+                );
+                // Waiting here is taking the seat: no fresh client is started for it,
+                // and later turns list only what is new. --all starts over with everything.
+                if !std::mem::replace(&mut claimed, true)
+                    && (all
+                        || !view["participants"].as_array().is_some_and(|p| {
+                            p.iter()
+                                .any(|p| p["seat"] == seat.as_str() && p["session"] == true)
+                        }))
+                {
+                    call(
+                        &home,
+                        Action::Seat {
+                            id: id.clone(),
+                            seat: seat.clone(),
+                            release: false,
+                        },
+                    )?;
+                }
+                let ready = view["jobs"].as_array().and_then(|jobs| {
+                    jobs.iter().find(|j| {
+                        j["seat"] == seat.as_str()
+                            && j["state"] == "ready"
+                            && view["paused"] == false
+                    })
+                });
+                if let Some(job) = ready.and_then(|j| j["job"].as_str())
+                    && seen.insert(job.to_owned())
+                {
+                    if follow {
+                        println!(
+                            "{}",
+                            json!({"room":id,"job":job,"question":ready.map(|j| &j["question"])})
+                        );
+                        io::stdout().flush()?;
+                    } else {
+                        let turn = call(
+                            &home,
+                            Action::Prompt {
+                                id: id.clone(),
+                                seat: seat.clone(),
+                            },
+                        )?;
+                        if args.json {
+                            println!("{}", json!({"v":1,"data":turn}));
+                        } else {
+                            println!(
+                                "JOB {job}\n\n{}\n\nAnswer with: gladsheim reply {job} -   (text on stdin)\nThen wait for the next turn: gladsheim turn {id} {seat}\nLater turns list only what is new since your answer. Add --all to repeat the whole history.",
+                                turn["prompt"].as_str().unwrap_or_default()
+                            );
+                        }
+                        return Ok(());
+                    }
+                }
+                // A watcher also hears what others address to this seat without a turn.
+                if follow {
+                    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+                    let people: Vec<(String, String)> = view["participants"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|p| (text(&p["seat"]), text(&p["label"])))
+                        .collect();
+                    for j in view["jobs"].as_array().into_iter().flatten() {
+                        let (Some(answer), Some(from)) = (j["answer"].as_str(), j["seat"].as_str())
+                        else {
+                            continue;
+                        };
+                        let notes = gladsheim_core::mention::parse(answer, &people, from);
+                        for (n, (to, ask, body)) in notes.into_iter().enumerate() {
+                            // A question that became a turn arrives as that turn.
+                            let declined = j["unasked"]
+                                .as_array()
+                                .is_some_and(|u| u.iter().any(|s| s == seat.as_str()));
+                            if to == seat
+                                && (!ask || declined)
+                                && seen.insert(format!("{}:{n}", text(&j["job"])))
+                                && primed
+                            {
+                                let name = people.iter().find(|(s, _)| s == from);
+                                println!(
+                                    "{}",
+                                    json!({"room":id,"note":{"from":name.map(|(_, l)| l),"text":body,"limit_reached":ask}})
+                                );
+                                io::stdout().flush()?;
+                            }
+                        }
+                    }
+                    primed = true;
+                }
+                ensure!(
+                    follow || start.elapsed() < limit,
+                    "no turn within {seconds} seconds, room unchanged"
+                );
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+        Cmd::Reply { job, mut text } => {
+            if text == "-" {
+                piped(&mut text)?;
+            }
+            call(&home, Action::Start { job: job.clone() })
+                .context("no such turn in this Gladsheim home; check GLADSHEIM_HOME")?;
+            let result = call(&home, Action::Answer { job, text })?;
+            if args.json {
+                println!("{}", json!({"v":1,"data":result}))
+            } else {
+                println!("answer recorded")
+            }
+            Ok(())
+        }
+        Cmd::Wait { id, seconds } => {
+            let start = std::time::Instant::now();
+            let limit = Duration::from_secs(seconds.into());
+            loop {
+                let view = call(&home, Action::Show { id: id.clone() })?;
+                let jobs = view["jobs"].as_array().context("missing jobs")?;
+                ensure!(
+                    matches!(view["phase"].as_str(), Some("blind" | "open" | "decided")),
+                    "review closed"
+                );
+                ensure!(
+                    !jobs.iter().any(|j| j["state"] == "uncertain"),
+                    "uncertain delivery, inspect with gladsheim recover"
+                );
+                ensure!(view["paused"] == false, "review paused");
+                if !jobs.is_empty() && jobs.iter().all(|j| j["state"] == "done") {
+                    if args.json {
+                        println!(
+                            "{}",
+                            json!({"v":1,"data":{"id":id,"phase":view["phase"],"completed":jobs.len()}})
+                        );
+                    } else {
+                        println!(
+                            "{} answers complete ({})",
+                            jobs.len(),
+                            view["phase"].as_str().unwrap_or_default()
+                        );
+                    }
+                    return Ok(());
+                }
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_secs();
+                ensure!(
+                    now < view["deadline"].as_u64().context("missing deadline")?,
+                    "review expired"
+                );
+                let remaining = limit.saturating_sub(start.elapsed());
+                ensure!(!remaining.is_zero(), "wait timed out, review unchanged");
+                std::thread::sleep(remaining.min(Duration::from_millis(500)));
+            }
+        }
+        Cmd::Pair { id, a, b } => {
+            ensure!(
+                env::var_os("GLADSHEIM_JOB").is_none(),
+                "requires owner context"
+            );
+            let view = call(&home, Action::Show { id })?;
+            let result = run_pair(&home, &view, &a, &b)?;
+            if args.json {
+                println!("{}", json!({"v":1,"data":result}))
+            } else {
+                println!("{}", serde_json::to_string_pretty(&result)?)
+            }
+            Ok(())
+        }
+        Cmd::VerifySnapshot {
+            job,
+            directory,
+            sha256,
+        } => {
+            let receipt = parse_receipt(directory, &sha256)?;
+            let checkout = call(&home, Action::Checkout { job: job.clone() })?;
+            let src = Path::new(checkout["path"].as_str().context("missing checkout")?);
+            ensure!(
+                src.join(".git").symlink_metadata()?.file_type().is_dir(),
+                "missing Git metadata"
+            );
+            ensure!(
+                receipt.matches_source(src)?,
+                "checkout differs from snapshot"
+            );
+            output_receipt(args.json, json!({"job":job,"worktree_matches":true}))
+        }
+        Cmd::Snapshot { job, destination } => {
+            let checkout = call(&home, Action::Checkout { job: job.clone() })?;
+            let src = Path::new(checkout["path"].as_str().context("missing checkout")?);
+            ensure!(
+                src.join(".git").symlink_metadata()?.file_type().is_dir(),
+                "missing Git metadata"
+            );
+            let receipt = gladsheim_core::snapshot::save(src, &destination)?;
+            let digest = receipt
+                .manifest_sha256
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            let result = json!({"job":job,"directory":receipt.directory,"sha256":digest,"base_revision":checkout["revision"]});
+            output_receipt(args.json, result)
+        }
+        Cmd::Restore {
+            directory,
+            sha256,
+            destination,
+        } => {
+            ensure!(
+                env::var_os("GLADSHEIM_JOB").is_none(),
+                "requires owner context"
+            );
+            let receipt = parse_receipt(directory, &sha256)?;
+            let restored = receipt.restore(&destination)?;
+            output_receipt(args.json, json!({"directory":restored}))
+        }
+        Cmd::Room {
+            review,
+            enable_native,
+            share_reply,
+        } => {
+            ensure!(
+                env::var_os("GLADSHEIM_JOB").is_none(),
+                "requires owner context"
+            );
+            ensure!(
+                io::stdout().is_terminal() && io::stdin().is_terminal(),
+                "room requires a terminal"
+            );
+            up(&home, enable_native)?;
+            if enable_native {
+                ensure!(
+                    request(&home, Action::List)?.1,
+                    "A manual engine is already running. Finish its work before gladsheim shutdown, or choose another GLADSHEIM_HOME."
+                );
+            }
+            if let Some(job) = share_reply {
+                call(&home, Action::ShareReply { job })?;
+            }
+            ui::watch(&home, None, true, review).map(|_| ())
+        }
+        Cmd::Attach => ui::watch(&home, None, false, None).map(|_| ()),
+        Cmd::DemoChoice { step } => {
+            let key = ui::watch(&home, Some(step), false, None)?;
+            eprintln!("{key}");
+            Ok(())
+        }
+        Cmd::Action(mut cmd) => {
+            match &mut cmd {
+                Action::Brief { cwd, .. }
+                | Action::JobStatus { cwd, .. }
+                | Action::Propose { cwd, .. }
+                | Action::Note { cwd, .. } => *cwd = env::current_dir()?.canonicalize()?,
+                Action::Recheck(r) => {
+                    if let Some(repo) = &mut r.repo {
+                        *repo = std::path::absolute(&*repo)?;
+                    }
+                }
+                Action::New { repo, root, .. }
+                | Action::ProjectChat { repo, root, .. }
+                | Action::Revise { repo, root, .. } => {
+                    *repo = repo.canonicalize()?;
+                    if root.is_none() {
+                        *root = env::var_os("GLADSHEIM_WORK").map(PathBuf::from)
+                    }
+                    if let Some(r) = root {
+                        *r = std::path::absolute(&*r)?;
+                    }
+                }
+                Action::Chat {
+                    root,
+                    question: brief,
+                    ..
+                }
+                | Action::Topic { root, brief, .. } => {
+                    *root = root
+                        .take()
+                        .or_else(|| env::var_os("GLADSHEIM_WORK").map(PathBuf::from))
+                        .map(std::path::absolute)
+                        .transpose()?;
+                    if brief == "-" {
+                        piped(brief)?;
+                    }
+                }
+                Action::Answer { text, .. } if text == "-" => piped(text)?,
+                _ => {}
+            }
+            if !args.role.is_empty() {
+                let Action::Chat {
+                    setup,
+                    members,
+                    advice: false,
+                    brainstorm: false,
+                    ..
+                } = &mut cmd
+                else {
+                    bail!("roles apply to a new chat");
+                };
+                ensure!(
+                    setup.is_none() && members.is_empty() && args.role.len() == args.profile.len(),
+                    "name one built-in role per participant"
+                );
+                let known = presets::Config::parse("")?.roles;
+                let mut chosen = gladsheim_core::meeting::Setup::default();
+                for (name, slot) in args.role.iter().zip(chosen.roles_mut()) {
+                    *slot = Some(
+                        known
+                            .iter()
+                            .find(|r| r.name == *name)
+                            .cloned()
+                            .with_context(|| format!("unknown role {name}"))?,
+                    );
+                }
+                chosen.validate()?;
+                *setup = Some(Box::new(chosen));
+            }
+            if let Some(goal) = args.advice_goal {
+                let Action::Chat {
+                    question,
+                    members,
+                    brainstorm: false,
+                    setup: None,
+                    ..
+                } = &cmd
+                else {
+                    bail!("role advice requires a new chat");
+                };
+                ensure!(members.is_empty(), "role advice runs alone");
+                cmd = gladsheim_core::guide::advice_request(
+                    question,
+                    &goal,
+                    2,
+                    &presets::Config::parse("")?.roles,
+                    None,
+                )?;
+            }
+            if args.forseti {
+                let Action::Challenge {
+                    question,
+                    shared_context: true,
+                    criterion: false,
+                    after: Some(_),
+                    ..
+                } = &mut cmd
+                else {
+                    bail!("moderation requires a shared challenge bound to the latest reply");
+                };
+                let mut brief = gladsheim_core::guide::moderator_brief(None);
+                if !question.trim().is_empty() {
+                    brief.push_str(&format!(
+                        " Owner focus (quoted): {}",
+                        serde_json::to_string(question)?
+                    ));
+                }
+                *question = brief;
+            }
+            if let Some(version) = args.group_version {
+                let groups = call(&home, Action::Lineups)?;
+                cmd = cmd.with_lineup(&groups, &version, &args.profile, &args.group_swap)?;
+            }
+            if let Some(guide) = &args.guide {
+                // Checked here for a quick answer and again by the engine on acceptance (N23, R18).
+                check_guide(&home, guide)?;
+                match &mut cmd {
+                    Action::Discuss { guide: g, .. } => *g = Some(guide.clone()),
+                    _ => bail!("--guide only applies to discuss"),
+                }
+            }
+            if let Some(token) = args.send_id {
+                let submission = Box::new(gladsheim_core::send::Submission {
+                    mattermost: args.channel_origin,
+                    token,
+                    message: cmd,
+                    profiles: args.profile,
+                    resume: None,
+                });
+                cmd = if args.confirm_review {
+                    Action::ConfirmReview(submission)
+                } else {
+                    Action::Send(submission)
+                };
+            }
+            let data = call(&home, cmd).inspect_err(|err| {
+                if args.json
+                    && let Some(problem) = err.downcast_ref::<gladsheim_core::capacity::Problem>()
+                {
+                    println!("{}", json!({"v":1,"workspace_problem":problem}));
+                }
+            })?;
+            if let Some(key) = id_field {
+                println!(
+                    "{}",
+                    uuid::Uuid::parse_str(data[key].as_str().context("missing ID")?)?
+                );
+            } else if args.json {
+                println!("{}", json!({"v":1,"data":data}))
+            } else if let Some(s) = data.as_str() {
+                println!("{}", clean(s))
+            } else {
+                println!("{}", serde_json::to_string_pretty(&data)?)
+            }
+            Ok(())
+        }
+    }
+}
+
+fn print_value(data: Value, json: bool) -> Result<()> {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&if json {
+            json!({"v":1,"data":data})
+        } else {
+            data
+        })?
+    );
+    Ok(())
+}

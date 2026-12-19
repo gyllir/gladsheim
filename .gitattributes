@@ -1,0 +1,2 @@
+# The program embeds skill and preset files; a Windows checkout must not turn their line ends into CRLF.
+* text=auto eol=lf

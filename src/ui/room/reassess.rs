@@ -1,0 +1,124 @@
+use super::*;
+use gladsheim_core::{recheck::Request, send::Submission};
+
+pub(super) fn start(
+    home: &Path,
+    view: &Value,
+    p: &Value,
+    native: bool,
+) -> Result<Option<(String, String)>> {
+    let jobs = view["jobs"].as_array().context("missing jobs")?;
+    let prior = jobs
+        .iter()
+        .find(|j| j["job"] == p["check_job"])
+        .context("missing prior check")?;
+    let seat = field(&prior["seat"]);
+    let number = p["number"].as_u64().context("missing point")? as usize;
+    let id = field(&view["id"]).to_owned();
+    let mut fields = vec![
+        ("Question", field(&p["question"]).to_owned()),
+        ("Criterion", field(&p["criterion"]).to_owned()),
+        (
+            "Additional text shared in this room",
+            field(&p["supplement"]).to_owned(),
+        ),
+    ];
+    let git = view["purpose"] == "review";
+    if git {
+        fields.push(("Revision   ·   empty keeps current scope", String::new()));
+        fields.push((
+            "Repository for a changed revision",
+            env::current_dir()?.display().to_string(),
+        ));
+    }
+    if native {
+        let profile = previous_native(jobs, seat)
+            .map(|j| profile_spec(&j["native"]))
+            .unwrap_or_default();
+        fields.push((
+            "Profile for this check",
+            crate::presets::Config::load(home)?.profile(seat, profile),
+        ));
+    }
+    loop {
+        let Some(v) = form(
+            &format!("Update P{number}   ·   {}", name(view, seat)),
+            "Only this claim will reopen. Tab changes fields. Review the changes before sending.",
+            &fields,
+        )?
+        else {
+            return Ok(None);
+        };
+        for ((_, value), input) in fields.iter_mut().zip(&v) {
+            value.clone_from(input);
+        }
+        let git = git && !v[3].trim().is_empty();
+        let mut req = Request {
+            id: id.clone(),
+            number,
+            question: Some(v[0].clone()),
+            criterion: Some(v[1].clone()),
+            material: Some(v[2].clone()),
+            repo: if git {
+                Some(Path::new(&v[4]).canonicalize()?)
+            } else {
+                None
+            },
+            revision: git.then(|| v[3].clone()),
+            approve: None,
+        };
+        let preview = call(home, Action::Recheck(Box::new(req.clone())))?;
+        let Some(hash) = preview["approve"].as_str() else {
+            return Ok(Some((id, "No change to the claim. No turn spent.".into())));
+        };
+        let profiles = if native {
+            vec![v.last().unwrap().clone()]
+        } else {
+            vec![]
+        };
+        let profile = profiles.first().map_or("queue for CLI", String::as_str);
+        let mut body = format!(
+            "P{number}   {} → open   ·   {}   ·   {profile}\nOther points keep their verdicts. The room keeps its original revision.\nOne fresh check. The question and reply are visible in this room.\n\nClaim\n{}\n\n",
+            field(&p["status"]),
+            name(view, seat),
+            field(&p["excerpt"])
+        );
+        for key in ["question", "criterion", "material", "commit"] {
+            let before = &preview["previous"][key];
+            let after = &preview["proposed"][key];
+            if before != after {
+                body += &format!(
+                    "Changed {key}\nBefore   {}\nAfter    {}\n\n",
+                    field(before),
+                    field(after)
+                );
+            } else if after.is_string() && !field(after).is_empty() {
+                body += &format!("{key}   {}\n", field(after));
+            }
+        }
+        if preview["proposed"]["commit"].is_null() {
+            body += "No Git checkout included.\n";
+        }
+        if !setup::confirm_check(
+            format!(
+                "P{number} only   ·   1 turn   ·   {} remaining before this check",
+                preview["remaining"]
+            ),
+            body,
+        )? {
+            continue;
+        }
+        req.approve = Some(hash.into());
+        let reply = call(
+            home,
+            Action::Send(Box::new(Submission {
+                message: Action::Recheck(Box::new(req)),
+                profiles,
+                token: uuid::Uuid::new_v4().to_string(),
+                resume: None,
+                mattermost: None,
+            })),
+        )?;
+        return Ok(Some((id, field(&reply["notice"]).to_owned())));
+    }
+}

@@ -1,0 +1,42 @@
+# Copy to config.toml inside GLADSHEIM_HOME. Remove either profile to
+# use the last successful selection. Choose models your CLI can access.
+[profiles]
+a = "claude:default:medium"
+b = "codex:gpt-6.3-astra:medium"
+
+# Folder for repositories downloaded with `gladsheim source add`. Absolute and
+# outside GLADSHEIM_HOME. Without it: a folder HOME-sources next to the home.
+# sources = "/srv/gladsheim/sources"
+
+# Opening suggestions for the composer and shared Mattermost rooms.
+# Each participant needs a turn. Chat bridges require both seats.
+[limits]
+turns = 20
+hours = 24
+
+# Optional, applies only to new conversations of the named kind.
+[defaults]
+review = "Architecture"
+brainstorm = "Idea workshop"
+topic = "Customer feedback"
+# chat = "Challenge a proposal"
+
+[[roles]]
+name = "Support"
+brief = "Explain where a first-time user would get stuck. Give one realistic example."
+
+[[templates]]
+name = "Customer feedback"
+a = "Support"
+b = "Skeptic"
+guide = [
+  "What would the user actually see? What are we assuming?",
+  "What should I ask the first person trying this?"
+]
+
+# Optional branching, one route per question. Question 1 is the entry.
+# When the human sends question 1, continue to 2 only for deferred points.
+routes = [
+  { next = 0, if_deferred = 2 },
+  { next = 0 },
+]

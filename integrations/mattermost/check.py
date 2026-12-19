@@ -1,0 +1,1625 @@
+"""Use the real local engine and simulated providers. No network."""
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import os
+import re
+import shutil
+import subprocess as sp
+import time
+
+from bridge import Blocked, Bridge, PreparationFailed, engine, now
+import bridge as bridge_module
+from transport import Channel, identifier
+
+
+def approve(body):
+    return re.search(r"!glad start [a-f0-9]{10}", body)[0]
+
+
+class Wire:
+    bot="b"*26
+    owner = "o"*26
+    channel = "c"*26
+
+    def __init__(self):
+        self.posts = {}
+        self.out = []
+        self.positions = {}
+        self.updates = []
+        self.allowed = True
+        self.votes = {}
+        self.cards = {}
+
+    def post(self, text, root=""):
+        key = str(len(self.posts)+1).zfill(26)
+        self.posts[key] = dict(id=key, channel_id=self.channel, root_id=root, message=text,
+                               user_id=self.owner, create_at=now())
+        return key
+
+    def permalink(self,root):
+        return "https://chat.invalid/pilot/pl/"+identifier(root)
+
+    def published(self,root):
+        return {key for key,item in self.cards.items() if item["root_id"]==root and not item.get("delete_at")}
+
+    def approval(self, key):
+        return self.votes.get(key)
+
+    def get(self, key):
+        if key in self.cards:
+            return self.cards[key]
+        if key not in self.posts or self.posts[key].get("delete_at"):
+            raise Blocked("Post unavailable")
+        return self.posts[key]
+
+    def recover(self, root, key, text):
+        if key not in self.positions or self.out[self.positions[key]] != (root,text):
+            raise Blocked("Unknown receipt")
+        return key
+
+    def recent(self, since):
+        return list(self.posts.values())
+
+    def check(self):
+        if not self.allowed:
+            raise Blocked()
+
+    def start_thread(self, body, key):
+        self.check()
+        post=self.post(body)
+        self.posts[post].update(user_id=self.bot,props={"gladsheim_receipt":key})
+        return post
+
+    def reply(self, root, body, key):
+        self.check()
+        self.cards[key]=dict(id=key,root_id=root,user_id=self.bot,channel_id=self.channel,message=body,create_at=now())
+        self.positions[key] = len(self.out)
+        self.out.append((root, body))
+        return key
+
+
+    def progress(self, root, msg, receipt, body, active):
+        self.check()
+        assert receipt == "notice-"+msg
+        self.out[self.positions[receipt]] = (root, body)
+        self.updates.append((body, active))
+
+
+class Ledger:
+    """Stand-in for the engine's approval ledger in tests with a mocked engine.
+    The engine's own rules are tested in core/src/approvals.rs and by the subprocess tests."""
+    codes = {}  # survives a bridge restart, like the engine's database
+
+    def grant(self, scope, binding, ttl=600, replace=False):
+        if replace:
+            self.withdraw(scope)
+        code = "%010x" % (len(self.codes) + 0xa0000000)
+        self.codes[code] = [scope, binding, time.time()+ttl, "open"]
+        return code
+
+    def redeem(self, code, scope, binding):
+        entry = self.codes.get(code)
+        if not entry or entry[:2] != [scope, binding] or entry[3] != "open" or entry[2] < time.time():
+            raise Blocked("approval refused")
+        entry[3] = "used"
+
+    def check(self, code, scope, binding):
+        entry = self.codes.get(code)
+        if not entry or entry[:2] != [scope, binding] or entry[3] != "open" or entry[2] < time.time():
+            raise Blocked("approval refused")
+
+    def withdraw(self, scope):
+        for entry in self.codes.values():
+            if entry[0] == scope and entry[3] == "open":
+                entry[3] = "withdrawn"
+
+
+def setUpModule():
+    real = bridge_module.Approvals
+    module_patch = patch.object(bridge_module, "Approvals",
+                                lambda call: real(call) if call is engine else Ledger())
+    module_patch.start()
+    unittest.addModuleCleanup(module_patch.stop)
+
+
+class Test(unittest.TestCase):
+    def test_inbox_scope(self):
+        from bridge import signature
+        wire=Wire()
+        requests=[]
+        def local(*args):
+            self.assertEqual(len(args),2)
+            self.assertEqual(args[0],"waiting")
+            requests.append(args[1])
+            if args[1]=="9":  # returned to the operator: listed, marked, not counted as mine
+                return dict(items=[dict(number=4,version=1,status="open",ready=True,
+                                        question="needs a test system",**{"with":"operator"})])
+            return dict(items=[dict(number=1,version=2,status="deferred",ready=True,
+                                   question="private question",claim="private claim",reason="private reason")])
+        b=Bridge(wire,dict(desktop=False,profiles=["claude:fixture:low","codex:fixture:low"]),":memory:",local)
+        self.addCleanup(b.db.close)
+        roots=[]
+        for i in range(10):
+            root=wire.post("topic "+str(i))
+            roots.append(root)
+            b.db.execute("INSERT INTO rooms VALUES(?,?,?)",(root,str(i),signature(wire.get(root))))
+        alias=wire.post("follow-up")
+        b.db.execute("INSERT INTO links VALUES(?,?,?)",(alias,root,signature(wire.get(alias))))
+        wire.posts[roots[5]]["message"]="changed"
+        wire.posts[roots[6]]["delete_at"]=1
+        current=b.pending_threads(1)
+        self.assertEqual(requests,["9","8","7","4","3","2"])
+        # The occasion is shown (owner decision 18.12.), claim and reason stay in the thread.
+        self.assertIn("P1v2 vertagt · private question",current)
+        self.assertNotIn("private claim",current)
+        self.assertNotIn("private reason",current)
+        self.assertNotIn(alias,current)
+        self.assertIn("2 Threads nicht verifizierbar",current)
+        self.assertIn("!glad inbox 2",current)
+        self.assertEqual(current.count("P1v2 vertagt"),5)
+        self.assertIn("1 bei Betrieb oder Umsetzung",current)
+        self.assertIn("P4 [Betrieb] · needs a test system",current)
+        requests.clear()
+        self.assertIn(roots[0],b.pending_threads(2))
+        self.assertEqual(requests,["1","0"])
+        requests.clear()
+        wire.allowed=False
+        self.assertNotIn("https://",b.pending_threads(1))
+        self.assertFalse(requests)
+        channel=Channel.__new__(Channel)
+        channel.host="chat.invalid"
+        channel.port=8443
+        channel.team="t"*26
+        channel.api=lambda path: dict(id=channel.team,name="pilot")
+        self.assertEqual(channel.permalink(root),"https://chat.invalid:8443/pilot/pl/"+root)
+        channel.api=lambda path: dict(id=channel.team,name="../other")
+        with self.assertRaises(Blocked):
+            channel.permalink(root)
+
+    def test_context_is_local(self):
+        wire=Wire()
+        commit="a"*40
+        cfg={"desktop":False,"profiles":["claude:fixture:low","codex:fixture:low"], "conversation":True,
+             "projects":{"sample":{"path":str(Path.cwd()),"revision":commit}}}
+        calls=[]
+        def local(*args):
+            calls.append(args)
+            self.assertEqual(args, ("show","test-room"))
+            return dict(material=dict(purpose="chat",project_revision=None,shared_sources=1),
+                        setup=dict(a="Analyst",sources=[dict(text="private source")]),
+                        jobs=[dict(answer="private reply")], revision="hidden-brief-hash")
+
+        b=Bridge(wire,cfg,":memory:",local)
+        self.addCleanup(b.db.close)
+        time.sleep(.005)
+        wire.post("Könnt ihr eigentlich den Installationscode von Gjallarhorn sehen?")
+        b.tick()
+        self.assertIn("Kein Projekt",wire.out[-1][1])
+        self.assertIn("sample",wire.out[-1][1])
+        wire.post("!glad context sample")
+        b.tick()
+        self.assertIn(commit,wire.out[-1][1])
+        self.assertEqual(calls,[])
+        key=wire.post("!glad context")
+        b.tick()
+        from bridge import signature
+        b.db.execute("INSERT INTO rooms VALUES(?,?,?)",(key,"test-room",signature(wire.get(key))))
+        wire.post("!glad context",key)
+        b.tick()
+        self.assertEqual(calls,[("show","test-room")])
+        body=wire.out[-1][1]
+        for needle in ("Kein Projekt","Analyst","Quellen: 1","unbekannt","claude:fixture","codex:fixture"):
+            self.assertIn(needle,body)
+        self.assertNotIn("private",body)
+        self.assertNotIn("hidden-brief",body)
+        from projects import reply_action
+        # A local visibility question inside an ongoing discussion is passive.
+        thread=wire.post("Original chat")
+        b.db.execute("INSERT INTO rooms VALUES(?,?,?)",(thread,"other-room",signature(wire.get(thread))))
+        b.call=lambda *args: local("show","test-room")
+        inquiry=wire.post("!glad context",thread)
+        b.incoming(wire.get(inquiry))
+        self.assertIn("✅",wire.out[-1][1])
+        self.assertEqual(reply_action(b,thread,"Let's continue"),"next")
+
+    def test_repository_selection(self):
+        from bridge import signature
+        from projects import inventory_question
+        wire = Wire()
+        sha = "a"*40
+        spec = dict(path=str(Path.cwd()), revision=sha, github_pinned="org/private")
+        cfg = dict(desktop=False, conversation=True, projects={"demo":spec},
+                   profiles=["claude:fixture:low","codex:fixture:low"])
+        launches = []
+        def call(*args):
+            if args[0] == "inspect-source":
+                self.assertEqual(args[-1],sha)
+                return {"revision":sha}
+            if args[0] == "show":
+                self.assertEqual(args[1],"exhausted")
+                return dict(remaining=0, question="DO NOT COPY", material=dict(purpose="chat"))
+            self.assertIn("project-chat",args)
+            self.assertIn("round-robin",args)
+            launches.append(args)
+            return dict(id="review",phase="open",jobs=[
+                dict(seat=k,job=k,state="reserved") for k in "ab"])
+        def post(text, root=""):
+            key = wire.post(text,root)
+            b.incoming(wire.get(key))
+            return key
+        def approve_repo(key):
+            wire.votes["notice-"+key] = now()
+            import projects
+            from bridge import digest
+            projects.reactions(b,signature,digest)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp)/"bridge"
+            b = Bridge(wire,cfg,db,call)
+            time.sleep(.005)
+            old = wire.post("Old discussion")
+            b.db.execute("INSERT INTO rooms VALUES(?,?,?)",(old,"exhausted",signature(wire.get(old))))
+            for text in ("welche repos sind hier freigegeben", "!glad chat welche repos sind hier freigegeben",
+                         "Welche Repositories sind verfügbar?", "!glad context", "!glad link", "!glad repos"):
+                key = post(text)
+                body = wire.out[-1][1]
+                self.assertTrue(body.startswith("**Freigegebene Repositories**"))
+                for item in ("demo", "Lesezugriff","✅",sha):
+                    self.assertIn(item,body)
+                self.assertIn("kein",body.lower())
+                self.assertNotIn("DO NOT COPY",body)
+            self.assertFalse(inventory_question("Welche Repos sind hier freigegeben und weshalb?"))
+            post("Not approved",key)
+            self.assertIn("Zuerst",wire.out[-1][1])
+            approve_repo(key)
+            self.assertIn("ausgewählt",wire.out[-1][1])
+            self.assertFalse(launches)
+            b.db.close()
+            b = Bridge(wire,cfg,db,call)
+            self.addCleanup(b.db.close)
+            question = post("Check the installer",key)
+            self.assertEqual(len(launches),1)
+            self.assertEqual(launches[0][-1],"Check the installer")
+            self.assertIn(sha,launches[0])
+            self.assertNotIn("DO NOT COPY",str(launches))
+            self.assertEqual(b.one("SELECT room FROM active_threads WHERE root=?",key),"review")
+            b.incoming(wire.get(question))
+            approve_repo(key)
+            self.assertEqual(len(launches),1)
+
+    def test_expired_selection_keeps_new_question(self):
+        from bridge import signature
+        from projects import channel_selection
+        wire=Wire()
+        cfg=dict(desktop=False,conversation=True,profiles=["claude:fixture:low","codex:fixture:low"],
+                 projects={"demo":dict(path=str(Path.cwd()), revision="a"*40)})
+        launches=[]
+        def local(*args):
+            if args[0]=="inspect-source":
+                return dict(revision=args[-1])
+            if args[0]=="show":
+                self.assertEqual(args[1],"old")
+                return dict(material=dict(purpose="chat"))
+            launches.append(args)
+            return dict(id="r",phase="open",jobs=[dict(seat=k,job=k,state="reserved") for k in "ab"])
+        b=Bridge(wire,cfg,":memory:",local)
+        self.addCleanup(b.db.close)
+        old=wire.post("Prior text chat")
+        b.db.execute("INSERT INTO inbox VALUES(?)",(old,))
+        b.db.execute("INSERT INTO rooms VALUES(?,?,?)",(old,"old",signature(wire.get(old))))
+        selected=wire.post("!glad repos")
+        b.tick()
+        wire.votes["notice-"+selected]=now()
+        b.tick()
+        # The previous release promised thread-only selection.
+        b.db.execute("UPDATE proposals SET data=json_remove(data,'$.discussion','$.channel','$.topic')")
+        self.assertIsNone(channel_selection(b))
+        b.db.execute("UPDATE previews SET created=created-601000")
+        message=wire.post("!glad d20 What changed overnight?")
+        b.tick()
+        self.assertFalse(launches)
+        for word in ("abgelaufen","W20","What changed overnight?","demo","✅"):
+            self.assertIn(word,wire.out[-1][1])
+        for text,thread in [("!glad status",""),("!glad help",""),("!glad context",message),
+                            ("Noch ein Gedanke zum Build",""),("!glad a Check again",message)]:
+            wire.post(text,thread)
+            b.tick()
+            self.assertIn("wartet auf Freigabe",wire.out[-1][1])
+            self.assertFalse(launches)
+        wire.votes["notice-"+message]=now()
+        import projects
+        from bridge import digest
+        projects.reactions(b,signature,digest)
+        projects.reactions(b,signature,digest)
+        self.assertEqual(len(launches),1)
+        self.assertEqual(launches[0][-1],"What changed overnight?")
+        self.assertIn("project-chat",launches[0])
+        self.assertIn("d20",launches[0])
+        self.assertEqual(b.one("SELECT room FROM rooms WHERE root=?",message),"r")
+
+    def test_channel_checkout_scope(self):
+        from bridge import signature
+        from projects import channel_selection
+        wire = Wire()
+        cfg = dict(desktop=False, conversation=True, profiles=["claude:fixture:low","codex:fixture:low"],
+                   projects={"demo":dict(path=str(Path.cwd()), revision="a"*40)})
+        def local(*args):
+            if args[0]=="inspect-source":
+                return dict(revision=args[-1])
+            self.assertEqual(args[0],"show")
+            return dict(material=dict(purpose="chat"))
+        b = Bridge(wire,cfg,":memory:",local)
+        self.addCleanup(b.db.close)
+        def post(text,root=""):
+            key=wire.post(text,root)
+            b.incoming(wire.get(key))
+            return key
+        def topic(room):
+            key=wire.post("Original chat")
+            b.db.execute("INSERT INTO inbox VALUES(?)",(key,))
+            b.db.execute("INSERT INTO rooms VALUES(?,?,?)",(key,room,signature(wire.get(key))))
+            return key
+        def select(root=""):
+            key=post("!glad repos",root)
+            wire.votes["notice-"+key]=now()
+            b.tick()
+            return key
+        prior=topic("earlier")
+        selected=select(prior)
+        self.assertNotIn("im Kanal",wire.out[-1][1])
+        self.assertIsNone(channel_selection(b))
+        key=select()
+        self.assertIn("im Kanal",wire.out[-1][1])
+        self.assertEqual(channel_selection(b),key)
+        post("!glad context")
+        self.assertIn("ist ausgewählt",wire.out[-1][1])
+        post("!glad cancel")
+        self.assertIsNone(channel_selection(b))
+        key=select()
+        b.db.execute("UPDATE previews SET created=created-601000 WHERE root=?",(key,))
+        renewal=post("Has the code changed?")
+        self.assertIn("abgelaufen",wire.out[-1][1])
+        post("!glad status",prior)
+        self.assertIn("ausgewählt",wire.out[-1][1])
+        post("!glad cancel")
+        self.assertIn("verworfen",wire.out[-1][1])
+        wire.votes["notice-"+renewal]=now()
+        b.tick()
+        self.assertFalse(b.one("SELECT 1 FROM proposals WHERE root=?",renewal))
+        self.assertFalse(b.one("SELECT 1 FROM previews WHERE root=? AND NOT consumed",renewal))
+        key=select()
+        self.assertEqual(channel_selection(b),key)
+        topic("later")
+        self.assertIsNone(channel_selection(b))
+        self.assertEqual(b.one("SELECT room FROM active_threads WHERE root=?",prior),"earlier")
+
+    @unittest.skipUnless(os.name=="posix", "uses executable Git fixture")
+    def test_channel_project_conversation(self):
+        """Reproduce a selection followed by three channel posts, across restarts."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            repo=root/"sample"
+            repo.mkdir()
+            (repo/"sample.txt").write_text("only in the selected checkout")
+            def git(*args):
+                return sp.check_output(["git",*args],cwd=repo,text=True).strip()
+            git("init","-q")
+            git("add","sample.txt")
+            git("-c","user.name=Tester","-c","user.email=test@example.invalid",
+                "-c","commit.gpgSign=false","commit","-qm","Night change fixture")
+            sha=git("rev-parse","HEAD")
+            for name in ("claude","codex"):
+                script=root/name
+                shutil.copyfile(Path(__file__).resolve().parents[2]/"tests/fixtures/harness.py",script)
+                script.chmod(0o700)
+            wire=Wire()
+            cfg=dict(desktop=False,conversation=True,profiles=["claude:fixture:low","codex:fixture:low"],
+                     projects={"demo":dict(path=str(repo),revision=sha)})
+            env=dict(GLADSHEIM_HOME=str(root/"home"),GLADSHEIM_WORK=tmp,CALL_LOG=str(root/"calls"),
+                     PATH=tmp+os.pathsep+os.environ["PATH"])
+            with patch.dict(os.environ,env),sp.Popen([os.environ.get("GLADSHEIM_BIN","gladsheim"),"engine","--enable-native"],cwd=tmp) as proc:
+                try:
+                    for _ in range(100):
+                        try:
+                            engine("list")
+                            break
+                        except Blocked:
+                            time.sleep(.05)
+                    def send(text,thread=""):
+                        key=wire.post(text,thread)
+                        for _ in range(140):
+                            b.tick()
+                            if not b.one("select count(*) from pending"):
+                                return key
+                            time.sleep(.1)
+                        self.fail("Round stalled")
+                    b=Bridge(wire,cfg,root/"db")
+                    time.sleep(.01)
+                    prior=send("!glad chat old unrelated chat")
+                    prior_id=b.one("select room from rooms where root=?",prior)
+                    select=send("welche repos sind hier freigegeben")
+                    self.assertIn("im Kanal",wire.out[-1][1])
+                    wire.votes["notice-"+select]=now()
+                    b.tick()
+                    self.assertEqual(len(engine("list")),1)
+                    for text,thread in [("!glad status",""),("!glad help",""),("!glad status",select)]:
+                        send(text,thread)
+                        self.assertIn("ausgewählt",wire.out[-1][1])
+                        self.assertIn(sha[:12],wire.out[-1][1])
+                        self.assertNotIn("Text ohne Checkout",wire.out[-1][1])
+                    self.assertEqual(len(engine("show",prior_id)["jobs"]),2)
+                    b.db.close()
+                    for i,text in enumerate(("Wir sind auf dem Nightly Stand, wie gehe ich jetzt damit um?",
+                                             "!glad d20 Was haltet ihr vom nightly build?",
+                                             "Was wurde über Nacht implementiert?")):
+                        b=Bridge(wire,cfg,root/"db")
+                        msg=send(text)
+                        room=b.one("select room from active_threads where root=?",msg)
+                        self.assertEqual(room,b.one("select room from active_threads where root=?",select))
+                        self.assertNotEqual(room,prior_id)
+                        view=engine("show",room)
+                        self.assertEqual(view["material"]["project_revision"],sha)
+                        self.assertEqual(len(view["jobs"]),2*i+2)
+                        for job in view["jobs"][-2:]:
+                            self.assertEqual(job["state"],"done")
+                            self.assertIn("project fixture",job["answer"])
+                            self.assertEqual("D20" in job["discussion"]["summary"],i==1)
+                            self.assertTrue(any(r==msg and job["answer"] in body and sha[:8] in body
+                                                for r,body in wire.out))
+                        b.db.close()
+                    b=Bridge(wire,cfg,root/"db")
+                    for text,expected in [("!glad context","Git-Gespräch"),("!glad status",sha[:8]),
+                                          ("!glad help","!glad w20"),("!glad help all","!glad quote")]:
+                        send(text)
+                        body=wire.out[-1][1]
+                        self.assertIn(expected,body)
+                        self.assertNotIn("hält Entwürfe",body)
+                    send("!glad pause")
+                    send("!glad help")
+                    self.assertIn("!glad resume",wire.out[-1][1])
+                    send("!glad resume")
+                    send("!glad context",prior)
+                    self.assertIn("Kein Projekt ausgecheckt",wire.out[-1][1])
+                    send("Hey Codex, implementiere die Hilfe und Claude reviewt dann.")
+                    self.assertIn("Beschluss",wire.out[-1][1])
+                    self.assertEqual(len(engine("show",room)["jobs"]),6)
+                    send("!glad decide Add help | installer test | none | Help works | Installer only",msg)
+                    work=send("Hey Codex, implementiere die Hilfe und Claude reviewt dann.")
+                    self.assertIn("✅",wire.out[-1][1])
+                    self.assertIn("Installer only",wire.out[-1][1])
+                    self.assertEqual(b.one("SELECT root FROM work_cards"),work)
+                    send("!glad work stop")
+                    self.assertEqual(engine("work",room,"status")["state"],"draft")
+                    send("!glad drop",work)
+                    self.assertEqual(engine("work",room,"status")["state"],"cancelled")
+                    b.db.close()
+                    self.assertEqual(len(engine("show",prior_id)["jobs"]),2)
+                    self.assertEqual(len(engine("list")),2)
+                finally:
+                    proc.terminate()
+
+    def test_repository_offer_guards(self):
+        wire = Wire()
+        spec = dict(path=str(Path.cwd()),revision="a"*40)
+        projects = {}
+        cfg = dict(conversation=True,desktop=False,projects=projects,
+                   profiles=["claude:fixture:low","codex:fixture:low"])
+        def call(*args):
+            self.assertEqual(args[0],"inspect-source")
+            return {"revision":args[-1]}
+        b = Bridge(wire,cfg,":memory:",call)
+        self.addCleanup(b.db.close)
+        time.sleep(.005)
+        def post(text,root=""):
+            key = wire.post(text,root)
+            b.tick()
+            return key
+        post("welche repos sind hier freigegeben")
+        self.assertIn("kein Projekt freigegeben",wire.out[-1][1])
+        self.assertNotIn("✅",wire.out[-1][1])
+        projects.update(one=dict(spec),two=dict(spec))
+        key = post("!glad link")
+        self.assertIn("Nummer",wire.out[-1][1])
+        self.assertNotIn("✅",wire.out[-1][1])
+        picked = post("2",key)
+        self.assertIn("two für beide",wire.out[-1][1])
+        wire.votes["notice-"+picked] = now()
+        b.tick()
+        self.assertIn("ausgewählt",wire.out[-1][1])
+        vote = wire.votes.pop("notice-"+picked)
+        post("Not after withdrawal",key)
+        self.assertIn("zurückgezogen",wire.out[-1][1])
+        wire.votes["notice-"+picked] = vote
+        projects["two"]["revision"] = "b"*40
+        post("Don't send",key)
+        self.assertIn("geändert",wire.out[-1][1])
+        post("!glad cancel",key)
+        key = post("!glad context one")
+        wire.cards["notice-"+key]["message"] += " changed"
+        wire.votes["notice-"+key] = now()
+        b.tick()
+        self.assertIn("geändert",wire.out[-1][1])
+        key = post("!glad context two")
+        wire.votes["notice-"+key] = now()
+        b.tick()
+        with patch("projects.time.time",return_value=time.time()+601):
+            post("No late start",key)
+        self.assertIn("abgelaufen",wire.out[-1][1])
+
+    def test_channel_source_recovery(self):
+        from bridge import signature
+        from assignment import intent
+        wire = Wire()
+        cfg = {"desktop": False, "conversation": True,
+               "profiles": ["claude:fixture:low", "codex:fixture:low"]}
+        commit = "b" * 40
+        slug = "example/private"
+        url = "https://github.com/" + slug
+        calls = []
+        def inspect(*args):
+            calls.append(args[0])
+            self.assertEqual(args[0], "inspect-source")
+            return {"revision": args[-1]}
+
+        def send(text, root=""):
+            post = wire.post(text, root)
+            b.incoming(wire.get(post))
+            return post, wire.out[-1][1]
+
+        with tempfile.TemporaryDirectory() as tmp, patch("projects.public_head") as remote:
+            db = Path(tmp)/"bridge"
+            b = Bridge(wire, cfg, db, inspect)
+            self.addCleanup(b.db.close)
+            time.sleep(.005)
+            prior = wire.post("Earlier conversation")
+            b.db.execute("INSERT INTO rooms VALUES(?,?,?)",
+                         (prior, "exhausted", signature(wire.get(prior))))
+            _, help_text = send("Da wir jetzt auf dem Nightly Stand sind, erzählt mir mal wie ich jetzt damit umgehe")
+            self.assertIn("Kein Git-Projekt", help_text)
+            self.assertNotIn("!glad work", help_text)
+            root, notice = send("Gladsheim, stell den beiden " + url + " zur Verfügung")
+            self.assertIn("nicht freigegeben", notice)
+            self.assertIn("!glad refresh", notice)
+            self.assertNotIn(url, b.one("SELECT data FROM proposals WHERE root=?",root))
+            self.assertIn("Lesezugriff", send("und das heisst?")[1])
+            self.assertIn("Lesezugriff", send("Was bedeutet das?", root)[1])
+            self.assertIn("kein Projekt freigegeben", send("Codex implementiert, Claude prüft.", root)[1])
+            self.assertTrue(intent("Codex soll das umsetzen, Claude prüft danach."))
+            self.assertFalse(intent("Wie implementiert ihr den Review?"))
+            other, notice = send("!glad stell den beiden " + url + " zur Verfügung")
+            self.assertIn("nicht freigegeben", notice)
+            self.assertIn("verworfen", send("!glad cancel", other)[1])
+            self.assertEqual(calls, [])
+            b.db.close()
+
+            spec = {"github_pinned": slug, "path": tmp, "revision": commit}
+            cfg["projects"] = {"pilot": spec}
+            b = Bridge(wire, cfg, db, inspect)
+            self.addCleanup(b.db.close)
+            self.assertEqual(calls, [])
+            self.assertIn("Kein aktueller", send("!glad refresh", other)[1])
+            self.assertIn(commit, send("!glad link", other)[1])
+            self.assertIn("verworfen", send("!glad cancel", other)[1])
+            self.assertEqual(calls, ["inspect-source"])
+            calls.clear()
+            preview = send("!glad refresh", root)[1]
+            self.assertIn("Lokale Kopie", preview)
+            self.assertIn(commit, preview)
+            self.assertIn("stell den beiden", preview)
+            self.assertIn("für beide auswählen?", preview)
+            self.assertEqual(calls, ["inspect-source"])
+            self.assertIn("Kein aktueller", send(approve(preview), other)[1])
+            spec["revision"] = "d"*40
+            self.assertIn("geändert", send(approve(preview), root)[1])
+            self.assertEqual(calls, ["inspect-source"])
+            self.assertIn("d"*40, send("!glad refresh", root)[1])
+            remote.assert_not_called()
+            for projects in ({"x":spec, "y":dict(spec, github_pinned=slug.upper())},
+                             {"x":dict(spec, github=slug)}, {"x":dict(spec, github_pinned="bad")}):
+                with self.assertRaises(Blocked):
+                    Bridge(wire, dict(cfg, projects=projects), ":memory:", inspect)
+
+    def test_first_public_checkout(self):
+        for fault in ("withdraw","changed","changed-card","before","cancel","success"):
+            with self.subTest(fault=fault):
+                wire=Wire()
+                pin=dict(path=str(Path.cwd()/"first"),revision="a"*40,github_snapshot="org/demo",reserve_mib=128)
+                cfg=dict(projects={"demo":pin},profiles=["claude:fixture:low","codex:fixture:low"],
+                         desktop=False,conversation=True)
+                downloads,starts=[],[]
+                def call(*args):
+                    if args[0]=="github-snapshot":
+                        if "--approve" in args:
+                            downloads.append(args)
+                            self.assertEqual(args[-1],"receipt")
+                            if fault=="withdraw":
+                                wire.votes.clear()
+                            if fault=="changed":
+                                wire.posts[root]["edit_at"]=now()
+                            if fault=="changed-card":
+                                wire.cards[card]["message"]="changed"
+                        return dict(source=pin["github_snapshot"],host="test",reserve_mib=128,
+                                    revision=pin["revision"],approval="receipt",download=not downloads)
+                    starts.append(args)
+                    return dict(id="one",phase="blind",jobs=[
+                        dict(job="job"+seat,seat=seat,state="reserved") for seat in "ab"])
+                b=Bridge(wire,cfg,":memory:",call)
+                self.addCleanup(b.db.close)
+                root=wire.post("!glad link https://github.com/org/demo Installer?")
+                b.incoming(wire.get(root))
+                card="notice-"+root
+                self.assertIn("kein Downloadlimit",wire.get(card)["message"])
+                self.assertFalse(downloads or starts)
+                if fault=="cancel":
+                    b.incoming(wire.get(wire.post("!glad cancel",root)))
+                if fault=="before":
+                    wire.posts[root]["edit_at"]=now()
+                wire.votes[card]=now()
+                from bridge import signature,digest
+                import projects
+                projects.reactions(b,signature,digest)
+                projects.reactions(b,signature,digest)
+                self.assertEqual(len(downloads),int(fault not in ("cancel","before")))
+                self.assertEqual(len(starts),int(fault=="success"))
+                if starts:
+                    self.assertEqual(starts[0][-1],"Installer?")
+                    self.assertIn(pin["revision"],starts[0])
+
+    def test_project_consent(self):
+        wire=Wire()
+        a="a"*40
+        newer="b"*40
+        cfg={"desktop":False,"profiles":["claude:fixture:low","codex:fixture:low"], "conversation":True,
+             "projects":{key:{"path":str(Path.cwd()),"revision":a,"github":"org/"+key}
+                         for key in ["one","two"]}}
+        sent=[]
+        rooms={}
+        def call(*args):
+            if args[0]=="show":
+                return rooms[args[1]]
+            if args[0]=="inspect-source":
+                return {"revision":args[-1]}
+            sent.append(args)
+            key="r"+str(len(sent))
+            result=dict(id=key,phase="blind" if "new" in args else "open",
+                        question=args[-1],remaining=10,deadline=now()//1000+120,
+                        jobs=[dict(job=key+seat,seat=seat,state="done",answer="ok") for seat in "ab"])
+            rooms[key]=result
+            return result
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Path(tmp)/"bridge"
+            b=Bridge(wire,cfg,db,call)
+            root=wire.post("!glad chat Can the installer run?")
+            b.tick()
+            def reply(text):
+                wire.post(text,root)
+                b.tick()
+                return wire.out[-1][1]
+            with patch("projects.public_head",return_value=a) as remote:
+                self.assertIn("nicht freigegeben",reply("https://github.com/other/team"))
+                urls="https://github.com/org/one https://github.com/org/two"
+                self.assertIn("2 two",reply(urls))
+                self.assertFalse(remote.called)
+                self.assertIn("verworfen",reply("!glad cancel"))
+                self.assertIn("Kein aktueller",reply("!glad start"))
+                self.assertEqual(len(sent),1)
+                reply(urls)
+                remote.side_effect=Blocked()
+                self.assertIn("two nicht verfügbar",reply("!glad pick 2"))
+                remote.side_effect=None
+                preview=reply("!glad pick 2")
+                self.assertIn(a,preview)
+                self.assertIn("Can the installer run?",preview)
+                self.assertIn("claude:fixture:low",preview)
+                self.assertEqual(len(sent),1)
+                b.db.close()
+                b=Bridge(wire,cfg,db,call)
+                remote.return_value=newer
+                self.assertIn("passt nicht",reply("!glad start"))
+                self.assertEqual(len(sent),1)
+                reply(approve(preview))
+                self.assertEqual(remote.call_count,2)
+                self.assertEqual(sent[-1][-1],"Can the installer run?")
+                self.assertEqual(sent[-1][sent[-1].index("--revision")+1],a)
+                self.assertEqual(b.one("SELECT room FROM active_threads WHERE root=?",root),"r2")
+                reply("!glad start")
+                self.assertEqual(len(sent),2)
+                self.assertIn("Zurück",reply("!glad back"))
+                self.assertEqual(b.one("SELECT room FROM active_threads WHERE root=?",root),"r1")
+                card=reply("!glad source one Local question")
+                self.assertIn(a,card)
+                cfg["projects"]["one"]["revision"]=newer
+                self.assertIn("geändert",reply(approve(card)))
+                self.assertEqual(len(sent),2)
+                latest=reply("!glad pick 1")
+                self.assertIn(newer,latest)
+                self.assertIn("passt nicht",reply(approve(card)))
+                self.assertEqual(len(sent),2)
+                wire.votes[b.one("SELECT post FROM previews WHERE code=?",approve(latest).split()[-1])]=now()
+                b.tick()
+                b.tick()
+                self.assertEqual(sent[-1][-1],"Local question")
+                self.assertEqual(len(sent),3)
+                b.db.close()
+
+    def test_late_approval(self):
+        wire=Wire()
+        cfg=dict(desktop=False,profiles=["claude:fixture:low","codex:fixture:low"],
+                 projects={"one":dict(path=str(Path.cwd()),revision="a"*40)})
+        def inspect(*args):
+            self.assertEqual(args[0],"inspect-source")
+            return {"revision":args[-1]}
+        b=Bridge(wire,cfg,":memory:",inspect)
+        a=wire.post("!glad source one alpha")
+        other=wire.post("!glad source one beta")
+        b.tick()
+        alpha,beta=[approve(body) for _,body in wire.out]
+        wire.post(alpha,other)
+        b.tick()
+        self.assertIn("passt nicht",wire.out[-1][1])
+        wire.posts[a].update(message="!glad source one corrected",edit_at=now())
+        wire.post(alpha,a)
+        b.tick()
+        self.assertIn("bearbeitet",wire.out[-1][1])
+        wire.post("!glad refresh",a)
+        b.tick()
+        self.assertIn("Geändert · Frage",wire.out[-1][1])
+        self.assertIn("corrected",wire.out[-1][1])
+        key=approve(wire.out[-1][1])
+        post=b.one("SELECT post FROM previews WHERE code=?",key.split()[-1])
+        wire.cards[post]["message"]="changed"
+        wire.post(key,a)
+        b.tick()
+        self.assertIn("geändert",wire.out[-1][1])
+        b.db.execute("UPDATE previews SET created=created-601000 WHERE root=?",(other,))
+        wire.post(beta,other)
+        b.tick()
+        self.assertIn("abgelaufen",wire.out[-1][1])
+        self.assertEqual(b.one("SELECT count(*) FROM rooms"),0)
+        b.db.close()
+
+    def test_private_audience(self):
+        channel = object.__new__(Channel)
+        channel.owner, channel.bot = "o"*26, "b"*26
+        channel.team, channel.channel = "t"*26, "c"*26
+        channel.route = "/channels/"+channel.channel
+        members = [{"user_id": channel.owner}, {"user_id": channel.bot}]
+        room = dict(id=channel.channel, team_id=channel.team, type="P", delete_at=0)
+        data = {"/users/me": dict(id=channel.bot, delete_at=0), channel.route: room,
+                channel.route+"/members?per_page=200": members}
+        channel.api = data.__getitem__
+        channel.check()
+        root, receipt = "r"*26, "x"*26
+        post = dict(id=receipt, channel_id=channel.channel, root_id=root, user_id=channel.bot,
+                    props={"gladsheim_receipt":"key"}, message="answer", delete_at=0)
+        data["/posts/"+root+"/thread"] = dict(posts={receipt:post})
+        self.assertEqual(channel.recover(root,"key","answer"),receipt)
+        for k, bad in (("message","wrong"),("root_id","y"*26),("delete_at",1),
+                       ("user_id",channel.owner),("props",{})):
+            with patch.dict(post,{k:bad}):
+                self.assertRaises(Blocked,channel.recover,root,"key","answer")
+        room["type"] = "O"
+        self.assertRaises(Blocked, channel.check)
+        room["type"] = "P"
+        members.append({"user_id":"x"*26})
+        self.assertRaises(Blocked, channel.check)
+        # A reader the owner accepted may stay; the owner may not leave.
+        channel.readers = channel.members()
+        channel.check()
+        del members[0]
+        self.assertRaises(Blocked, channel.check)
+        self.assertRaises(Blocked, identifier, "garbage/path")
+
+    def test_readers(self):
+        # The owner accepts the members as they are; nobody else can.
+        wire = Wire()
+        b = Bridge(wire, {"profiles":["a","b"]}, ":memory:")
+        self.addCleanup(b.db.close)
+        reader = "x"*26
+        wire.members = lambda: {reader}
+        wire.api = lambda path: dict(username="ben")
+        wire.posts[wire.post("!glad readers")]["user_id"] = reader
+        b.tick()
+        self.assertEqual((set(wire.readers), wire.out), (set(), []))
+        wire.post("!glad readers")
+        b.tick()
+        self.assertEqual(wire.readers, {reader})
+        self.assertEqual(b.db.execute("SELECT id FROM readers").fetchall(), [(reader,)])
+        self.assertIn("Mitlesende im Kanal: 1 (@\u200bben)", wire.out[-1][1])
+
+    def test_lost_receipt(self):
+        wire = Wire()
+        b = Bridge(wire, {"profiles":["a","b"]}, ":memory:")
+        def interrupted(*args):
+            wire.out.append(args)
+            raise TimeoutError
+        wire.reply = interrupted
+        self.assertRaises(TimeoutError, b.send, "root", "test", "body")
+        self.assertRaises(Blocked, b.send, "root", "test", "body")
+        self.assertEqual(len(wire.out), 1)
+        b.db.close()
+
+    def test_live_round(self):
+        wire = Wire()
+        jobs = [dict(job="1", seat="b", state="reserved", native=dict(state="started")),
+                dict(job="2", seat="a", state="waiting")]
+        view = dict(id="room", jobs=jobs, phase="open", deadline=now()//1000+120)
+        cfg = {"desktop":False,"profiles": ["claude:test:low", "claude:test:low"]}
+        b = Bridge(wire, cfg, ":memory:", lambda *args: view)
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad chat order")
+        b.tick()
+        b.tick()
+        self.assertEqual(len(wire.updates), 1)
+        self.assertIn("wartet auf B", wire.out[0][1])
+        self.assertEqual(wire.updates[-1][1], {"b"})
+        jobs[0].update(state="done", answer="First reply")
+        jobs[1].update(state="reserved", native=dict(state="started"))
+        b.tick()
+        self.assertEqual(wire.updates[-1][1], {"a"})
+        self.assertIn("First reply", wire.out[-1][1])
+        b.tick()
+        jobs[1].update(state="done", answer="Second reply")
+        b.tick()
+        self.assertEqual(wire.updates[-1][1], set())
+        self.assertEqual(len(wire.out), 3)
+        self.assertEqual(wire.out[0][1].count("fertig"), 2)
+        self.assertIn("Second reply", wire.out[-1][1])
+        self.assertTrue(all(r == root for r, _ in wire.out))
+
+    def test_mobile_draft(self):
+        wire=Wire()
+        jobs=[dict(job="1",seat="a",state="reserved",native=dict(state="started"),
+                   discussion=dict(summary="D20   A 10 / B 9   ·   A then B")),
+              dict(job="2",seat="b",state="waiting")]
+        view=dict(id="room",jobs=jobs,phase="open",remaining=4,deadline=now()//1000+120)
+        cfg=dict(desktop=False,profiles=["claude:test:low","codex:fixture:low"])
+        calls=[]
+        drafts={}
+        def engine(*args):
+            if args[0]=="correction":
+                # Same rules as core/src/corrections.rs: bound to the last started answer.
+                op,room=args[1],args[2]
+                if op=="set":
+                    drafts[room]=dict(text=args[-1],origin=args[args.index("--origin")+1],job=jobs[-1]["job"])
+                elif op=="discard":
+                    drafts.pop(room,None)
+                elif room in drafts:
+                    if drafts[room]["job"]!=jobs[-1]["job"]:
+                        raise Blocked("earlier answer")
+                    return drafts[room]
+                return None
+            if args[0]!="show":
+                calls.append(args)
+            return view
+        b=Bridge(wire,cfg,":memory:",engine)
+        self.addCleanup(b.db.close)
+        root=wire.post("!glad chat order")
+        b.tick()
+        self.assertIn("W20   A 10 / B 9 · A → B",wire.out[0][1])
+        self.assertIn("!glad correct",wire.out[0][1])
+        draft=wire.post("!glad correct NEW DETAIL",root)
+        b.tick()
+        self.assertEqual(len(calls),1)
+        self.assertEqual(b.correction("room",root,view),"NEW DETAIL")
+        wire.post("!glad interrupt",root)
+        b.tick()
+        self.assertEqual(calls[-1],("interrupt","room","2"))
+        self.assertFalse(b.one("SELECT count(*) FROM pending"))
+        self.assertTrue(all("unvollständig" not in msg for _,msg in wire.out))
+        self.assertIn("unterbrochen",wire.out[0][1])
+        wire.posts[draft]["edit_at"]=now()
+        self.assertRaises(Blocked,b.correction,"room",root,view)
+        jobs[0].update(state="done",answer="one")
+        jobs[1].update(state="done",answer="two")
+        wire.post("!glad w20",root)
+        b.tick()
+        self.assertEqual(len(calls),2)
+        wire.post("!glad correct FINAL DETAIL",root)
+        wire.post("!glad w20",root)
+        b.tick()
+        self.assertEqual(len(calls),3)
+        self.assertIn("d20",calls[-1])
+        self.assertEqual(calls[-1][-1],"FINAL DETAIL")
+        self.assertIsNone(b.correction("room",root,view))
+
+    def test_publication_recovery(self):
+        wire=Wire()
+        b=Bridge(wire,dict(profiles=["a","b"]),":memory:")
+        self.addCleanup(b.db.close)
+        answer=("topic","room","job","receipt","answer")
+        view=dict(jobs=[dict(job="job")])
+        def lose(*args):
+            Wire.reply(wire,*args)
+            raise TimeoutError
+        wire.reply=lose
+        self.assertRaises(TimeoutError,b.publish_answer,*answer)
+        self.assertIn("unklar",b.publication_status("topic","room",view))
+        b.publish_answer(*answer)
+        self.assertEqual("",b.publication_status("topic","room",view))
+        wire.cards["receipt"]["delete_at"]=now()
+        self.assertIn("fehlt Antwort 1",b.publication_status("topic","room",view))
+        b.publish_answer(*answer)
+        self.assertEqual(len(wire.out),1)
+
+    def test_blind_progress(self):
+        wire = Wire()
+        jobs = [dict(job=s, seat=s, state="reserved", native=dict(state="started")) for s in "ab"]
+        view = dict(id="room", jobs=jobs, phase="blind", deadline=now()//1000+120)
+        b = Bridge(wire, {"desktop":False,"profiles":["a","b"]}, ":memory:", lambda *args: view)
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad review together")
+        b.tick()
+        self.assertEqual(wire.updates[-1][1], {"a", "b"})
+        jobs[1].update(state="done", answer="Hidden")
+        b.tick()
+        self.assertEqual(wire.updates[-1][1], {"a"})
+        self.assertEqual(len(wire.out), 1)
+        self.assertNotIn("Hidden", wire.out[0][1])
+        wire.post("!glad stop", root)
+        b.tick()
+        self.assertEqual(wire.updates[-1][1], set())
+        self.assertFalse(b.one("SELECT count(*) FROM pending"))
+
+    def test_conversation(self):
+        wire = Wire()
+        calls = []
+        views = {}
+
+        def call(*args):
+            if args[0] == "show":
+                return views[args[1]]
+            if args[0] in ("stop", "pause"):
+                views[args[1]]["paused"] = True
+                return
+            room = args[args.index("discuss")+1] if "discuss" in args else args[1]
+            calls.append((room, args[-1]))
+            view = views.setdefault(room, dict(id=room, phase="open", remaining=12,
+                                               jobs=[], deadline=now()//1000+120))
+            for seat in "ab":
+                view["jobs"].append(dict(job=str(len(view["jobs"])), seat=seat, state="reserved"))
+            return view
+
+        def finish(room):
+            for job in views[room]["jobs"]:
+                job.update(state="done", answer="reply")
+            b.tick()
+
+        cfg = {"desktop":False,"profiles":["a","b"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"state"
+            b = Bridge(wire, cfg, path, call)
+            first = wire.post("!glad chat original")
+            b.tick()
+            room = calls[0][0]
+            finish(room)
+            b.db.close()
+            wire.post("earlier text")
+            cfg["conversation"] = True
+            with patch("bridge.now", return_value=now()+1):
+                b = Bridge(wire, cfg, path, call)
+                b.tick()
+            self.assertEqual(len(calls), 1)
+            time.sleep(.005)
+            alias = wire.post("follow up")
+            b.tick()
+            self.assertEqual(calls[-1], (room, "follow up"))
+            wire.post("queued", first)
+            b.tick()
+            self.assertIn("Rückfrage", wire.out[-1][1])
+            b.db.close()
+            b = Bridge(wire, cfg, path, call)
+            finish(room)
+            self.assertEqual(calls[-1], (room, "queued"))
+            finish(room)
+            wire.post("!glad chat different")
+            b.tick()
+            other = calls[-1][0]
+            self.assertNotEqual(room, other)
+            finish(other)
+            wire.post("older topic", alias)
+            wire.post("current topic")
+            b.tick()
+            self.assertEqual(calls[-2:], [(room, "older topic"), (other, "current topic")])
+            edit = wire.post("change me", alias)
+            wire.post("cancel me")
+            b.tick()
+            wire.posts[edit]["edit_at"] = now()
+            wire.post("!glad stop")
+            b.tick()
+            finish(room)
+            self.assertEqual(len(calls), 6)
+            self.assertFalse(b.one("SELECT count(*) FROM followup"))
+            self.assertFalse(b.one("SELECT count(*) FROM pending"))
+            b.db.close()
+
+    def test_deleted_room(self):
+        # A reply in the thread of a deleted room neither revives it nor lands in another room.
+        wire = Wire()
+        calls = []
+        views = {}
+        gone = set()
+
+        def call(*args):
+            room = args[args.index("discuss")+1] if "discuss" in args else args[1]
+            if room in gone:
+                error = Blocked("Check local engine and turn state")
+                error.detail = "This room was deleted."
+                raise error
+            if args[0] == "show":
+                return views[room]
+            calls.append((room, args[-1]))
+            view = views.setdefault(room, dict(id=room, phase="open", remaining=12,
+                                               jobs=[], deadline=now()//1000+120))
+            for seat in "ab":
+                view["jobs"].append(dict(job=str(len(view["jobs"])), seat=seat, state="reserved"))
+            return view
+
+        def finish(room):
+            for job in views[room]["jobs"]:
+                job.update(state="done", answer="reply")
+            b.tick()
+
+        cfg = {"desktop":False,"profiles":["a","b"],"conversation":True}
+        with tempfile.TemporaryDirectory() as tmp:
+            b = Bridge(wire, cfg, Path(tmp)/"state", call)
+            first = wire.post("!glad chat original")
+            b.tick()
+            room = calls[0][0]
+            finish(room)
+            wire.post("!glad chat different")
+            b.tick()
+            other = calls[-1][0]
+            finish(other)
+            gone.add(room)
+            wire.post("late reply", first)
+            b.tick()
+            self.assertEqual(len(calls), 2)
+            self.assertIn("gelöscht", wire.out[-1][1])
+            wire.post("current topic")
+            b.tick()
+            self.assertEqual(calls[-1], (other, "current topic"))
+            wire.post("again late", first)
+            b.tick()
+            self.assertEqual(len(calls), 3)
+            b.db.close()
+
+    def test_conversation_intake(self):
+        wire = Wire()
+        cfg = {"profiles":["a","b"], "conversation":"false"}
+        self.assertRaises(Blocked, Bridge, wire, cfg, ":memory:")
+        cfg["conversation"] = True
+        b = Bridge(wire, cfg, ":memory:", lambda *args: self.fail("unexpected call"))
+        self.addCleanup(b.db.close)
+        b.since = 0
+        for changes in (dict(user_id="b"*26), dict(edit_at=now()), dict(file_ids=["x"]),
+                        dict(props={"from_webhook":True}), dict(delete_at=now()), dict(type="join")):
+            key = wire.post("ignored")
+            wire.posts[key].update(changes)
+        wire.post("!gladd typo")
+        wire.post("/other")
+        b.tick()
+        self.assertEqual(wire.out, [])
+
+    @unittest.skipUnless(os.name=="posix", "uses executable Git fixture")
+    def test_workspace_retry(self):
+        # A synthetic size larger than half the free space, without filling a disk.
+        import shlex
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, work = root/"repo", root/"work"
+            repo.mkdir()
+            work.mkdir()
+            (work/"existing").write_text("keep")
+            git = shutil.which("git")
+
+            def commit(content):
+                (repo/"sample").write_text(content)
+                sp.run([git,"add","sample"],cwd=repo,check=True)
+                sp.run([git,"-c","user.name=Tester","-c","user.email=test@example.invalid",
+                        "-c","commit.gpgSign=false","commit","-qm","fixture"],cwd=repo,check=True)
+                return sp.check_output([git,"rev-parse","HEAD"],cwd=repo,text=True).strip()
+
+            sp.run([git,"init","-q"],cwd=repo,check=True)
+            revision = commit("review this")
+            new = commit("later change")
+            for name in ("claude","codex"):
+                script = root/name
+                shutil.copyfile(Path(__file__).resolve().parents[2]/"tests/fixtures/harness.py", script)
+                script.chmod(0o700)
+            stub = root/"git"
+            stub.write_text("""#!/bin/sh
+dir=$(dirname "$0")
+mode=$(cat "$dir/mode")
+case " $* " in
+ *" count-objects "*)
+    if [ "$mode" = unknown ]; then exit 1; fi
+    if [ "$mode" = low ]; then
+        echo "size: $(cat "$dir/size")"
+        echo "size-pack: 0"
+        exit 0
+    fi;;
+ *" clone "*)
+    echo clone >> "$dir/clones"
+    if [ "$mode" = quota ] && [ "$(wc -l < "$dir/clones")" -eq 2 ]; then
+        echo 'private-origin: Disk quota exceeded' >&2
+        exit 1
+    fi;;
+esac
+exec """ + shlex.quote(git) + ' "$@"\n')
+            stub.chmod(0o700)
+            mode=root/"mode"
+            mode.write_text("low")
+            (root/"size").write_text(str(shutil.disk_usage(work).free//2048))
+            config = {"profiles":["claude:fixture:low","codex:fixture:low"],
+                      "projects":{"sample":{"path":str(repo),"revision":revision}}}
+            wire = Wire()
+            db=root/"state"
+            b=Bridge(wire,config,db)
+            with patch.dict(os.environ, GLADSHEIM_HOME=str(root/"home"),GLADSHEIM_WORK=str(work),
+                            CALL_LOG=str(root/"calls"),PATH=tmp+os.pathsep+os.environ["PATH"]):
+                with sp.Popen([os.environ.get("GLADSHEIM_BIN","gladsheim"),"engine","--enable-native"], cwd=tmp) as proc:
+                    try:
+                        for _ in range(100):
+                            try:
+                                engine("list")
+                                break
+                            except Blocked:
+                                time.sleep(.05)
+                        if os.getuid():
+                            work.chmod(0o500)
+                            try:
+                                self.assertFalse(engine("doctor")["work_directory"])
+                                with self.assertRaises(PreparationFailed) as err:
+                                    engine("new","test","--repo",str(repo))
+                                self.assertIn(str(work),err.exception.describe())
+                            finally:
+                                work.chmod(0o700)
+                        self.assertTrue(engine("doctor")["work_directory"])
+                        topic=wire.post("!glad project sample Review original")
+                        b.tick()
+                        self.assertIn("MiB frei",wire.out[-1][1])
+                        self.assertIn("2 Kopien",wire.out[-1][1])
+                        self.assertIn("!glad retry",wire.out[-1][1])
+                        self.assertIn(os.uname().nodename,wire.out[-1][1])
+                        self.assertFalse((root/"clones").exists())
+                        b.db.close()
+                        b=Bridge(wire,config,db)
+                        config["projects"]["sample"]["revision"]=new
+                        wire.post("!glad retry",topic)
+                        b.tick()
+                        self.assertIn("geändert",wire.out[-1][1])
+                        config["projects"]["sample"]["revision"]=revision
+                        mode.write_text("unknown")
+                        wire.post("!glad retry",topic)
+                        b.tick()
+                        self.assertIn("unbekannt",wire.out[-1][1])
+                        mode.write_text("quota")
+                        wire.post("!glad retry",topic)
+                        b.tick()
+                        self.assertIn("Kopie 2 von 2",wire.out[-1][1])
+                        self.assertNotIn("private-origin",wire.out[-1][1])
+                        self.assertEqual(list(work.iterdir()),[work/"existing"])
+                        self.assertEqual(engine("list"),[])
+                        self.assertFalse((root/"calls").exists())
+                        mode.write_text("ok")
+                        wire.post("!glad retry",topic)
+                        b.tick()
+                        for _ in range(140):
+                            b.tick()
+                            if not b.one("SELECT count(*) FROM pending"):
+                                break
+                            time.sleep(.1)
+                        self.assertIn("!glad reveal",wire.out[-1][1])
+                        view=engine("show",b.one("SELECT room FROM rooms WHERE root=?",topic))
+                        self.assertEqual(view["revision"],revision)
+                        self.assertEqual(view["question"],"Review original")
+                        self.assertEqual(len(view["jobs"]),2)
+                        self.assertEqual((work/"existing").read_text(),"keep")
+                        self.assertEqual(len(engine("list")),1)
+                        local_source=wire.post("!glad source sample Local review")
+                        b.tick()
+                        self.assertIn(revision,wire.out[-1][1])
+                        wire.post("!glad cancel",local_source)
+                        b.tick()
+                        self.assertIn("verworfen",wire.out[-1][1])
+                        preview=wire.post("!glad link https://github.com/example/private Local review")
+                        b.tick()
+                        # The missing source is named; the question stays in the thread.
+                        self.assertIn("example/private",wire.out[-1][1])
+                        self.assertIn("bleibt hier",wire.out[-1][1])
+                        b.db.close()
+                        config["projects"]["sample"]["github_pinned"]="example/private"
+                        b=Bridge(wire,config,db)
+                        before=(root/"calls").read_bytes()
+                        wire.post("!glad refresh",preview)
+                        with patch("projects.public_head",side_effect=AssertionError("private lookup")):
+                            b.tick()
+                        self.assertEqual(before,(root/"calls").read_bytes())
+                        self.assertEqual(len(list(work.iterdir())),3)
+                        self.assertIn(revision,wire.out[-1][1])
+                        self.assertEqual(len(engine("list")),1)
+                        wire.post(approve(wire.out[-1][1]),preview)
+                        b.tick()
+                        for _ in range(140):
+                            b.tick()
+                            if not b.one("SELECT count(*) FROM pending"):
+                                break
+                            time.sleep(.1)
+                        self.assertIn("!glad reveal",wire.out[-1][1])
+                        second=engine("show",b.one("SELECT room FROM rooms WHERE root=?",preview))
+                        self.assertEqual(second["revision"],revision)
+                        self.assertEqual(second["question"],"Local review")
+                        def reply(text):
+                            wire.post(text,preview)
+                            b.tick()
+                            return wire.out[-1][1]
+                        reply("!glad reveal")
+                        reply("!glad decide Add help | installer test | none | Help works | Installer only")
+                        b.conversation=True
+                        b.since=0
+                        order=reply("Hey Codex, implementiere die Hilfe und Claude reviewt dann.")
+                        self.assertIn("codex:fixture:low",order)
+                        self.assertIn("claude:fixture:low",order)
+                        self.assertIn("Add help",order)
+                        self.assertIn("Help works",order)
+                        self.assertIn("Installer only",order)
+                        self.assertIn("Nur Probelauf",order)
+                        self.assertIn("nur diesen Probelauf",order)
+                        self.assertIn("✅",order)
+                        body=reply("!glad adjust criteria help visible")
+                        self.assertIn("✅",body)
+                        card=b.one("SELECT card FROM work_cards")
+                        status=engine("work",second["id"],"set","fixes","0")
+                        wire.votes[card]=now()
+                        b.tick()
+                        self.assertIn("nicht bestätigt",wire.out[-1][1])
+                        self.assertEqual(engine("work",second["id"],"status")["state"],"draft")
+                        self.assertIn("fixes  0",reply("!glad work"))
+                        wire.votes[b.one("SELECT card FROM work_cards")]=now()
+                        b.tick()
+                        b.tick()
+                        self.assertEqual(engine("work",second["id"],"status")["state"],"rehearsed")
+                        self.assertIn("Probelauf abgeschlossen",wire.out[-1][1])
+                        result=reply("!glad work")
+                        self.assertIn("Keine Modellaufrufe",result)
+                        self.assertNotIn("!glad work pause",result)
+                        self.assertEqual(len(list(work.iterdir())),5)  # Existing file plus four workspaces.
+
+                    finally:
+                        b.db.close()
+                        proc.terminate()
+
+    def test_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("claude", "codex"):
+                script = root/name
+                shutil.copyfile(Path(__file__).resolve().parents[2]/"tests/fixtures/harness.py", script)
+                script.chmod(0o700)
+            with patch.dict(os.environ, GLADSHEIM_HOME=str(root/"home"), GLADSHEIM_WORK=tmp,
+                            CALL_LOG=str(root/"calls"), PATH=tmp+os.pathsep+os.environ["PATH"]):
+                with sp.Popen([os.environ.get("GLADSHEIM_BIN","gladsheim"),"engine","--enable-native"], cwd=tmp) as proc:
+                    try:
+                        for _ in range(100):
+                            try:
+                                engine("list")
+                                break
+                            except Blocked:
+                                time.sleep(.05)
+                        self.flow(root/"state")
+                    finally:
+                        proc.terminate()
+
+    def flow(self, db):
+        wire = Wire()
+        config = {"profiles":["claude:fixture:low","codex:fixture:low"]}
+        b = Bridge(wire, config, db)
+
+        def finish():
+            for _ in range(140):
+                b.tick()
+                if not b.one("SELECT count(*) FROM pending"):
+                    return
+                time.sleep(.1)
+            self.fail("Round stalled")
+
+        wire.post("@gladsheim hello")
+        foreign = wire.post("!glad chat do not run")
+        wire.posts[foreign]["user_id"] = "u"*26
+        review = wire.post("!glad review first")
+        chat = wire.post("!glad chat second")
+        finish()
+        self.assertEqual(len(engine("list")),2)
+        self.assertEqual({r["question"] for r in engine("list")}, {"first", "second"})
+        self.assertFalse(any("Claude fixture" in t or "Codex fixture" in t for r,t in wire.out if r == review))
+        self.assertTrue(any("!glad reveal" in t for r,t in wire.out if r == review))
+        self.assertTrue(any("Claude fixture" in t for r,t in wire.out if r == chat))
+        b.db.close()
+        b = Bridge(wire, config, db)
+        before = len(wire.out)
+        finish()
+        self.assertEqual(before,len(wire.out))
+        wire.post("!glad pause",review)
+        finish()
+        wire.post("!glad status",review)
+        finish()
+        self.assertIn("pausiert",wire.out[-1][1])
+        wire.post("!glad reveal",review)
+        finish()
+        self.assertIn("Pausiert",wire.out[-1][1])
+        wire.post("!glad resume",review)
+        finish()
+        wire.post("!glad reveal",chat)
+        finish()
+        self.assertFalse(any("Claude fixture" in t for _,t in wire.out[before:]))
+        self.assertEqual(engine("show", b.one("SELECT room FROM rooms WHERE root=?", review))["phase"], "blind")
+        wire.post("!glad reveal",review)
+        finish()
+        self.assertTrue(any("Claude fixture" in t for r,t in wire.out if r == review))
+        wire.post("!glad next test-round",review)
+        finish()
+        self.assertTrue(any("checked" in t for r,t in wire.out if r == review))
+        wire.post("!glad a mention-test-A",chat)
+        finish()
+        wire.post("!glad b mention-test-B",chat)
+        finish()
+        self.assertTrue(any("saw the bicycle" in t for r,t in wire.out if r == chat))
+        wire.post("!glad d20 Another",chat)
+        finish()
+        self.assertEqual(len(engine("list")),2)
+        wire.post("!glad stop",chat)
+        finish()
+        wire.allowed = False
+        wire.post("!glad chat forbidden")
+        b.tick()
+        wire.allowed = True
+        b.tick()
+        self.assertEqual(len(engine("list")),2)
+        wire.posts[review]["message"] = "!glad review changed"
+        wire.post("!glad next stale",review)
+        b.tick()
+        self.assertEqual(len(engine("show", b.one("SELECT room FROM rooms WHERE root=?", review))["jobs"]),4)
+        wire.post("!glad help")
+        b.tick()
+        self.assertIn("Gladsheim",wire.out[-1][1])
+        self.assertEqual(len(engine("list")),2)
+        b.db.close()
+
+
+    def test_repo_management(self):
+        """AP41: add a remote, update, pin, unpin and remove from the channel."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            work=root/"work"
+            work.mkdir()
+            bare=root/"origin.git"
+            def git(*args,cwd=work):
+                return sp.check_output(["git","-c","user.name=T","-c","user.email=t@example.invalid",
+                                        "-c","commit.gpgSign=false",*args],cwd=cwd,text=True).strip()
+            def commit(text):
+                (work/"f").write_text(text)
+                git("add","f")
+                git("commit","-qm",text)
+                git("push","-q",str(bare),"trunk")
+                return git("rev-parse","HEAD")
+            git("init","-q","--bare","-b","trunk",str(bare),cwd=root)
+            git("init","-q","-b","trunk")
+            first=commit("one")
+            wire=Wire()
+            cfg=dict(desktop=False,profiles=["claude:fixture:low","codex:fixture:low"])
+            env=dict(GLADSHEIM_HOME=str(root/"home"),GLADSHEIM_WORK=tmp)
+            with patch.dict(os.environ,env),sp.Popen([os.environ.get("GLADSHEIM_BIN","gladsheim"),"engine"],cwd=tmp) as proc:
+                try:
+                    for _ in range(100):
+                        try:
+                            engine("list")
+                            break
+                        except Blocked:
+                            time.sleep(.05)
+                    b=Bridge(wire,cfg,root/"db")
+                    # Approvals are decided by the engine: once, same scope and content.
+                    code=b.approvals.grant("mm:t","content")
+                    for scope,content in (("mm:other","content"),("mm:t","changed")):
+                        with self.assertRaises(Blocked):
+                            b.approvals.redeem(code,scope,content)
+                    b.approvals.redeem(code,"mm:t","content")
+                    with self.assertRaises(Blocked):
+                        b.approvals.redeem(code,"mm:t","content")
+                    late=b.approvals.grant("mm:t","x")
+                    b.approvals.withdraw("mm:t")
+                    with self.assertRaises(Blocked):
+                        b.approvals.redeem(late,"mm:t","x")
+                    def settle():
+                        for _ in range(200):
+                            b.tick()
+                            if not b.one("SELECT count(*) FROM source_jobs WHERE NOT done"):
+                                return wire.out[-1][1]
+                            time.sleep(.05)
+                        self.fail("source job stalled")
+                    def send(text):
+                        key=wire.post(text)
+                        b.tick()
+                        return key,settle()
+                    url="file://"+str(bare)
+                    msg,card=send("!glad repo add gl "+url)
+                    self.assertIn("Neue Quelle prüfen",card)
+                    self.assertIn(first,card)
+                    self.assertIn("`trunk`",card)
+                    self.assertFalse((root/"home-sources/gl").exists())
+                    self.assertNotIn("gl",b.projects)
+                    wire.votes["source-"+msg]=now()
+                    b.tick()
+                    self.assertIn("Herunterladen läuft",[o[1] for o in wire.out][-2]+wire.out[-1][1])
+                    self.assertIn("Heruntergeladen",settle())
+                    self.assertEqual(b.projects["gl"]["revision"],first)
+                    self.assertIn("folgt `trunk`",send("!glad repos")[1])
+                    second=commit("two")
+                    self.assertIn("Aktualisiert",send("!glad repo update gl")[1])
+                    self.assertEqual(b.projects["gl"]["revision"],second)
+                    self.assertIn("Unverändert",send("!glad repo update gl")[1])
+                    self.assertIn("Angeheftet",send("!glad repo pin gl "+first)[1])
+                    third=commit("three")
+                    send("!glad repo update gl")
+                    listing=send("!glad repos")[1]
+                    self.assertIn("angeheftet `"+first[:8],listing)
+                    self.assertIn("neuer verfügbar `"+third[:8],listing)
+                    self.assertEqual(b.projects["gl"]["revision"],first)
+                    send("!glad repo unpin gl")
+                    self.assertEqual(b.projects["gl"]["revision"],third)
+                    self.assertIn("Nicht ausgeführt: No access to",send("!glad repo add x "+url+"-missing")[1])
+                    self.assertIn("Quellen verwalten",send("!glad repo add --upload-pack=x y")[1])
+                    self.assertIn("Quellen verwalten",send("!glad repo local mine "+str(work))[1])
+                    msg,card=send("!glad repo add late "+url)
+                    b.db.execute("UPDATE source_previews SET created=0 WHERE post=?",("source-"+msg,))
+                    wire.votes["source-"+msg]=now()
+                    self.assertIn("abgelaufen",settle())
+                    self.assertNotIn("late",b.projects)
+                    # A hanging clone neither blocks the channel nor survives its limit.
+                    hang=sp.Popen(["sleep","60"],start_new_session=True)
+                    import sources as src
+                    b.db.execute("INSERT INTO source_jobs(key,root,args,pid,started,ident) VALUES('hang','',?,?,?,?)",
+                                 ('["add","x"]',hang.pid,time.time(),src.ident(hang.pid)))
+                    wire.post("!glad repos")
+                    b.tick()
+                    self.assertIn("Freigegebene Repositories",wire.out[-1][1])
+                    b.db.execute("UPDATE source_jobs SET started=0 WHERE key='hang'")
+                    b.tick()
+                    self.assertIn("Abgebrochen nach",wire.out[-1][1])
+                    hang.wait(timeout=5)
+                    msg,card=send("!glad repo remove gl")
+                    self.assertIn("Kopie wird gelöscht",card)
+                    self.assertTrue((root/"home-sources/gl").is_dir())
+                    wire.votes["source-"+msg]=now()
+                    self.assertIn("Kopie gelöscht",settle())
+                    self.assertFalse((root/"home-sources/gl").exists())
+                    self.assertNotIn("gl",b.projects)
+                finally:
+                    proc.terminate()
+
+
+    def test_link_becomes_source(self):
+        """AP04: an unknown GitHub link in the conversation is offered as a source."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            work=root/"work"
+            work.mkdir()
+            bare=root/"tool.git"
+            def git(*args,cwd=work):
+                return sp.check_output(["git","-c","user.name=T","-c","user.email=t@example.invalid",
+                                        "-c","commit.gpgSign=false",*args],cwd=cwd,text=True).strip()
+            git("init","-q","--bare","-b","main",str(bare),cwd=root)
+            git("init","-q","-b","main")
+            (work/"f").write_text("one")
+            git("add","f")
+            git("commit","-qm","one")
+            git("push","-q",str(bare),"main")
+            first=git("rev-parse","HEAD")
+            wire=Wire()
+            cfg=dict(desktop=False,conversation=True,profiles=["claude:fixture:low","codex:fixture:low"])
+            (root/"gh/org").mkdir(parents=True)
+            (root/"gh/org/tool.git").symlink_to(bare)
+            env=dict(GLADSHEIM_HOME=str(root/"home"),GLADSHEIM_WORK=tmp,GLADSHEIM_TEST_GITHUB=str(root/"gh"))
+            with patch.dict(os.environ,env),\
+                    sp.Popen([os.environ.get("GLADSHEIM_BIN","gladsheim"),"engine"],cwd=tmp) as proc:
+                try:
+                    for _ in range(100):
+                        try:
+                            engine("list")
+                            break
+                        except Blocked:
+                            time.sleep(.05)
+                    b=Bridge(wire,cfg,root/"db")
+                    b.since=0
+                    def settle():
+                        for _ in range(200):
+                            b.tick()
+                            if not b.one("SELECT count(*) FROM source_jobs WHERE NOT done"):
+                                return wire.out[-1][1]
+                            time.sleep(.05)
+                        self.fail("source job stalled")
+                    def cards():
+                        return {k:c["message"] for k,c in wire.cards.items() if "ist noch keine Quelle" in c["message"]}
+                    # Two links, one to a pull request: one card, one named missing source.
+                    msg=wire.post("Prüft bitte https://github.com/org/tool/pull/3 und https://github.com/org/missing")
+                    b.tick()
+                    settle()
+                    posts=[o[1] for o in wire.out]
+                    self.assertIn("org/missing",next(t for t in posts if "nicht publicly" in t or "not publicly" in t))
+                    (first_card,text),=cards().items()
+                    self.assertIn(first,text)
+                    self.assertFalse((root/"home-sources").exists() and any((root/"home-sources").iterdir()))
+                    # A commit lands before the check mark: nothing unseen is downloaded.
+                    (work/"f").write_text("two")
+                    git("commit","-qam","two")
+                    git("push","-q",str(bare),"main")
+                    second=git("rev-parse","HEAD")
+                    wire.votes[first_card]=now()
+                    self.assertIn("Remote changed",settle())
+                    self.assertNotIn("tool",b.projects)
+                    # Offer again in the thread without pasting the URL: a new card, the old stays used.
+                    wire.post("!glad link",msg)
+                    b.tick()
+                    settle()
+                    new={k:t for k,t in cards().items() if k!=first_card}
+                    (card,text),=new.items()
+                    self.assertIn(second,text)
+                    self.assertEqual(b.one("SELECT consumed FROM source_previews WHERE post=?",first_card),1)
+                    # N19: a card that can no longer be read starts nothing and is reported.
+                    gone=wire.cards.pop(card)
+                    wire.votes[card]=now()
+                    self.assertIn("nicht mehr verfügbar",settle())
+                    self.assertNotIn("tool",b.projects)
+                    wire.post("!glad link",msg)
+                    b.tick()
+                    settle()
+                    (card,text),={k:t for k,t in cards().items() if k not in (first_card,)}.items()
+                    # H10: an edited card starts nothing, even with a check mark.
+                    wire.cards[card]["edit_at"]=now()
+                    wire.votes[card]=now()
+                    self.assertIn("Vorschau geändert",settle())
+                    self.assertNotIn("tool",b.projects)
+                    wire.post("!glad link",msg)
+                    b.tick()
+                    settle()
+                    (card,text),={k:t for k,t in cards().items() if k not in (first_card,card)}.items()
+                    # R20: an unreadable reaction list neither stops the tick nor uses the card.
+                    from unittest.mock import patch as mock
+                    def broken(key):
+                        raise Blocked("reactions unavailable")
+                    with mock.object(wire,"approval",broken):
+                        b.tick()
+                    self.assertEqual(b.one("SELECT consumed FROM source_previews WHERE post=?",card),0)
+                    wire.votes[card]=now()
+                    done=settle()
+                    self.assertIn("Heruntergeladen",done)
+                    self.assertIn("!glad refresh",done)
+                    self.assertEqual(b.projects["tool"]["github_pinned"],"org/tool")
+                    self.assertEqual(b.projects["tool"]["revision"],second)
+                    # A commit after the download does not change the proposed review.
+                    (work/"f").write_text("three")
+                    git("commit","-qam","three")
+                    git("push","-q",str(bare),"main")
+                    wire.post("!glad refresh",msg)
+                    b.tick()
+                    self.assertIn(second[:12],wire.out[-1][1])
+                    # Cancel before the check mark: no clone.
+                    other=wire.post("Und https://github.com/org/third bitte")
+                    (root/"gh/org/third.git").symlink_to(bare)
+                    b.tick()
+                    settle()
+                    (third,_),=[(k,t) for k,t in cards().items() if "org/third" in t]
+                    wire.post("!glad cancel",other)
+                    b.tick()
+                    wire.votes[third]=now()
+                    settle()
+                    self.assertNotIn("third",b.projects)
+                    self.assertFalse((root/"home-sources/third").exists())
+                finally:
+                    proc.terminate()
+
+
+if __name__ == "__main__":
+    unittest.main()

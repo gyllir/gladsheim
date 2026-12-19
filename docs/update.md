@@ -1,0 +1,75 @@
+# Test an upgrade in a second home
+
+Keep the previous binary, home, workspaces and credentials available.
+Give each engine a separate home and work directory. Stop the chat bridge
+and let active providers finish before switching. Inventory every machine
+using the current client. An earlier client without this command is legacy.
+
+    gladsheim --json compatibility
+    gladsheim compatibility --peer gungnir --peer laptop=12/9 --peer desktop=legacy
+
+A bare host name is asked over SSH (BatchMode) for its own report. It shows
+`unreachable` without an answer, `missing` without `gladsheim` on that host's
+PATH and `legacy` for a client without this command. All three block.
+
+Protocol 12 and schema 9 identify the local checkout used to open a review.
+Update the engine, client and bridge together. An existing Git room without
+a recorded checkout remains readable. To share it as a new channel thread,
+open a fresh review from a pinned checkout. Old rooms already linked to a
+channel keep their link. An older client can still read basic conversations. A newer room displays
+`Engine mismatch` when attached to it. Finish any active work, close the
+room, run `gladsheim shutdown` for that home, back up, and reopen with the
+new build. To try the new version without changing the existing installation,
+use a separate private home and workspace.
+
+The report checks local Git support for `--no-lazy-fetch` and names
+incompatible devices. If the check fails, update Git on that machine first.
+For instance, Git 2.43.0 on Ubuntu 24.04 failed this check. Only named devices are compared.
+An old client may read basic discussions while the newer engine rejects
+its implementation commands. Keep using the previous installation for work
+until the named devices have matching clients. Never share SQLite over a
+network.
+
+## Verify the build before extraction
+
+For an internal build the operator pins an OpenSSH allowed-signers file
+outside the archive, with one entry such as
+`gladsheim-build ssh-ed25519 PUBLIC_KEY`. Obtain that file and the verifier
+independently. The signer attests to the archive and target label. This
+does not establish reproducibility or the identity of every contributor.
+If no trusted signer is available, treat the archive as unverified.
+
+    ssh-keygen -Y sign -f /private/build-key -n gladsheim-zip gladsheim-macos-arm64.zip
+    python3 /trusted/verify-update.py gladsheim-macos-arm64.zip /trusted/signers macos-arm64
+
+The first command runs only on the builder. Transfer the detached .sig next
+to the archive. Run the second on the recipient with the appropriate target.
+Verify the printed digest again if the archive has moved. Extract the verified
+file to a fresh directory, retain the previous installation and use chmod 700
+on the Unix binary if extraction dropped the mode. Keep executables and their bridges together.
+
+## Preserve an open discussion
+
+1. Save a status report for the open room. Check its ID, pinned revision,
+   replies, budget and preferences. Finish pending provider work. Shut down
+   the old engine. Use its binary for `gladsheim backup PRIVATE_PARENT`.
+   Keep the directory and digest separately. Preserve local rescue receipts,
+   work in progress, external chat state, policy files and secrets separately.
+2. Run the new binary with `restore-home DIRECTORY SHA256 NEW_PARENT`.
+   The original home stays on its original schema. Point GLADSHEIM_HOME at
+   the returned directory. Use a new private GLADSHEIM_WORK. Start the new
+   engine without native execution. Compare the room with the saved status.
+   Check the preferred profiles and inspect any external receipts before
+   resuming. Active rooms deliberately restart paused.
+3. For rollback, stop the new engine. Select the previous binary, home and
+   work directory. Verify the same room and settings before reattaching a
+   bridge. To test disaster recovery instead, restore the original backup
+   into a third private directory using the previous binary. Never open
+   upgraded data with the old executable. Changes made in the new home
+   remain there. Review and reconcile them before resuming the earlier copy.
+
+Run the rehearsal in scripts/check-update.py on each target with the prior
+executable, signed archive, pinned signers file and target label. Use a
+pre-v12 build that supports the work command. The probe checks the v12
+channel preview and distinguishes the earlier work protocol from v10. It uses
+a disposable discussion, exercises mixed clients and checks rollback.

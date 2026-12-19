@@ -1,0 +1,216 @@
+//! Participants address each other inside their answers. A paragraph that
+//! starts with `@Name` is a note for that participant: it stays in the
+//! history and takes no turn. `@Name?` asks for an answer and gives them a
+//! turn, until the room's limit of such turns per owner message is used up.
+//!
+//! ponytail: who asked and the limit live in the event log (`asked by a`,
+//! `exchanges 2`), so the prototype needs no schema change; own columns when
+//! this stays.
+use super::*;
+use rusqlite::OptionalExtension;
+
+pub const DEFAULT_LIMIT: i64 = 2;
+const ASKED: &str = "EXISTS(SELECT 1 FROM events e WHERE e.job=j.job AND e.kind LIKE 'asked by %')";
+
+/// (seat, wants an answer, text) for each paragraph addressed to another participant.
+/// An unknown or ambiguous name addresses nobody.
+pub fn parse(text: &str, people: &[(String, String)], author: &str) -> Vec<(String, bool, String)> {
+    let mut found = vec![];
+    for paragraph in text.replace("\r\n", "\n").split("\n\n") {
+        let Some(rest) = paragraph.trim().strip_prefix('@') else {
+            continue;
+        };
+        let Some((name, body)) = (match rest.strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"'),
+            None => rest.split_once(char::is_whitespace),
+        }) else {
+            continue;
+        };
+        let name = name.trim_end_matches([':', ',']);
+        let body = body.trim_start_matches([':', ',']);
+        let (name, body, ask) = match (name.strip_suffix('?'), body.strip_prefix('?')) {
+            (Some(name), _) => (name, body, true),
+            (None, Some(body)) => (name, body, true),
+            (None, None) => (name, body, false),
+        };
+        let (name, body) = (name.to_lowercase(), body.trim());
+        // A seat may be listed under several names; two seats under one name address nobody.
+        let mut seats: Vec<&String> = people
+            .iter()
+            .filter(|(seat, label)| *seat == name || label.to_lowercase() == name)
+            .map(|(seat, _)| seat)
+            .collect();
+        seats.sort();
+        seats.dedup();
+        if let [seat] = seats[..]
+            && seat != author
+            && !body.is_empty()
+        {
+            found.push((seat.clone(), ask, body.to_owned()));
+        }
+    }
+    found
+}
+
+/// (seat, label, client) of everyone in the room. A seat that a client has
+/// answered for also answers to that client's name: a new chat seats A and B,
+/// and people write @Codex.
+pub(super) fn people(db: &Connection, id: &str) -> Result<Vec<(String, String, Option<String>)>> {
+    let mut q = db.prepare(
+        "SELECT seat,label,(SELECT provider FROM native_runs n JOIN jobs j USING(job)
+            WHERE j.review=p.review AND j.seat=p.seat ORDER BY n.rowid DESC LIMIT 1)
+         FROM participants p WHERE review=? ORDER BY seat",
+    )?;
+    let rows = q.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn limit(db: &Connection, id: &str) -> Result<i64> {
+    let kind: Option<String> = db
+        .query_row(
+            "SELECT kind FROM events WHERE review=? AND kind LIKE 'exchanges %' ORDER BY seq DESC LIMIT 1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(kind
+        .and_then(|k| k["exchanges ".len()..].parse().ok())
+        .unwrap_or(DEFAULT_LIMIT))
+}
+
+/// Called with a finished answer: every `@Name?` in it becomes a turn for that
+/// participant, while the limit and the room's budget allow.
+pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Result<()> {
+    if !matches!(discussion::purpose(tx, id)?.as_str(), "chat" | "brainstorm") {
+        return Ok(());
+    }
+    let (open, author): (bool, String) = tx.query_row(
+        "SELECT phase='open' AND paused=0 AND deadline>unixepoch(),seat FROM jobs JOIN reviews ON review=id WHERE job=?",
+        [job],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if !open {
+        return Ok(());
+    }
+    let people: Vec<(String, String)> = people(tx, id)?
+        .into_iter()
+        .flat_map(|(seat, label, client)| [Some((seat.clone(), label)), client.map(|c| (seat, c))])
+        .flatten()
+        .collect();
+    let limit = limit(tx, id)?;
+    for (seat, ask, body) in parse(text, &people, &author) {
+        // Turns among participants since the owner's last message.
+        let used: i64 = tx.query_row(
+            &format!(
+                "SELECT count(*) FROM jobs j WHERE review=?1 AND {ASKED} AND j.rowid>coalesce(
+                 (SELECT max(j.rowid) FROM jobs j WHERE review=?1 AND NOT {ASKED}),0)"
+            ),
+            [id],
+            |r| r.get(0),
+        )?;
+        if !ask {
+            continue;
+        }
+        let new = fresh();
+        // Like a question the owner addresses to one seat, visible to the room.
+        if used >= limit
+            || tx.execute(
+                "INSERT INTO jobs(job,review,seat,path,question) SELECT ?,review,seat,path,? FROM jobs
+                 JOIN reviews ON review=id WHERE review=? AND seat=? AND remaining>0 ORDER BY jobs.rowid LIMIT 1",
+                params![new, body, id, seat],
+            )? == 0
+        {
+            // The room shows the owner that this question got no turn.
+            event(tx, id, &format!("unasked {seat}"), Some(job), "engine")?;
+            continue;
+        }
+        tx.execute("INSERT INTO direct_replies VALUES(?)", [&new])?;
+        tx.execute("INSERT INTO room_replies VALUES(?)", [&new])?;
+        event(tx, id, &format!("asked by {author}"), Some(&new), "engine")?;
+    }
+    Ok(())
+}
+
+/// The owner has the last word: a question among participants that nobody
+/// started gives way to the owner's next message.
+pub(super) fn give_way(tx: &Connection, id: &str) -> Result<()> {
+    let open = format!("review=?1 AND state='ready' AND {ASKED}");
+    tx.execute(
+        &format!("INSERT INTO omissions SELECT job,'passed' FROM jobs j WHERE {open}"),
+        [id],
+    )?;
+    tx.execute(
+        &format!("UPDATE jobs AS j SET state='done' WHERE {open}"),
+        [id],
+    )?;
+    Ok(())
+}
+
+/// The seat that asked for this turn, if a participant did.
+pub(super) fn asked_by(db: &Connection, job: &str) -> Result<Option<String>> {
+    Ok(db
+        .query_row(
+            "SELECT substr(kind,10) FROM events WHERE job=? AND kind LIKE 'asked by %'",
+            [job],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// (job, profile) of questions among participants that a fresh client should
+/// answer: the seat is not held by a session and has answered natively before.
+pub fn startable(db: &Connection) -> Result<Vec<(String, String)>> {
+    let mut q = db.prepare(&format!(
+        "SELECT j.job,(SELECT provider||':'||model||':'||effort FROM native_runs n JOIN jobs o USING(job)
+            WHERE o.review=j.review AND o.seat=j.seat ORDER BY n.rowid DESC LIMIT 1) AS profile
+         FROM jobs j JOIN participants p ON p.review=j.review AND p.seat=j.seat
+         JOIN reviews r ON r.id=j.review
+         WHERE j.state='ready' AND {ASKED} AND p.owner NOT LIKE 'session:%' AND r.paused=0
+         AND r.phase='open' AND profile IS NOT NULL
+         -- one client per seat: a later question starts when the running answer is in
+         AND NOT EXISTS(SELECT 1 FROM jobs o WHERE o.review=j.review AND o.seat=j.seat
+            AND o.state NOT IN ('ready','waiting','done'))
+         GROUP BY j.review,j.seat"
+    ))?;
+    let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn notes_and_questions() {
+        let people = [
+            ("a".to_owned(), "Claude".to_owned()),
+            ("b".to_owned(), "Codex".to_owned()),
+            ("c".to_owned(), "Architektur Backend".to_owned()),
+        ];
+        let text = "Intro with @Codex inside a sentence.\n\n@Codex the path is wrong.\r\n\r\n@claude? never myself\n\n\
+                    @\"Architektur Backend\"? Which port?\n\n@b?: and the timeout?\n\n@nobody? hello\n\n@Codex?";
+        assert_eq!(
+            parse(text, &people, "a"),
+            [
+                ("b".to_owned(), false, "the path is wrong.".to_owned()),
+                ("c".to_owned(), true, "Which port?".to_owned()),
+                ("b".to_owned(), true, "and the timeout?".to_owned()),
+            ]
+        );
+        // One seat under two names is one seat; one name for two seats is nobody.
+        let named = |seat: &str, name: &str| (seat.to_owned(), name.to_owned());
+        let two = [
+            named("a", "A"),
+            named("b", "B"),
+            named("b", "b"),
+            named("b", "codex"),
+        ];
+        assert_eq!(parse("@b? x\n\n@Codex y", &two, "a").len(), 2);
+        let same = [
+            named("a", "A"),
+            named("b", "B"),
+            named("a", "claude"),
+            named("b", "claude"),
+        ];
+        assert!(parse("@Claude? x", &same, "c").is_empty());
+    }
+}

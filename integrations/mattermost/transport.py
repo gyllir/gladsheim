@@ -1,0 +1,181 @@
+"""Small HTTPS transport for one private Mattermost channel."""
+import http.client
+import json
+from pathlib import Path
+import re
+import ssl
+import time
+from urllib.parse import urlsplit
+
+
+class Blocked(Exception):
+    """The configured audience or the identity cannot be verified."""
+
+
+def identifier(value):
+    if not isinstance(value, str) or not re.fullmatch("[a-z0-9]{26}", value):
+        raise Blocked("Invalid Mattermost id")
+    return value
+
+
+class Channel:
+    def __init__(self, config, credential):
+        url = urlsplit(config["url"])
+        if (url.scheme != "https" or not url.hostname or url.username is not None
+                or url.path not in ("", "/") or url.query or url.fragment):
+            raise Blocked("Expected an HTTPS origin")
+        self.host = url.hostname
+        self.port = url.port or 443
+        self.connection = http.client.HTTPSConnection(self.host, self.port, timeout=12,
+                                                      context=ssl.create_default_context())
+        self.token = Path(credential).read_text().strip()
+        self.team = identifier(config["team"])
+        self.channel = identifier(config["channel"])
+        self.owner = identifier(config["owner"])
+        self.bot = identifier(config["bot"])
+        if self.owner == self.bot or not self.token:
+            raise Blocked("Missing service identity")
+        self.desktop_origin = None
+        self.route = f"/channels/{self.channel}"
+
+    def api(self, path, body=None, *, method=None):
+        conn = self.connection
+        try:
+            headers = {"Authorization": "Bearer " + self.token, "Content-Type": "application/json"}
+            conn.request(method or ("GET" if body is None else "POST"), "/api/v4" + path,
+                         None if body is None else json.dumps(body).encode(), headers)
+            response = conn.getresponse()
+            if response.status not in (200, 201):
+                raise Blocked(f"Mattermost HTTP {response.status}")
+            raw = response.read(4*1024*1024 + 1)
+            if len(raw) > 4*1024*1024:
+                raise Blocked("Response too large")
+            return json.loads(raw)
+        except http.client.HTTPException as error:
+            conn.close()
+            raise Blocked("Mattermost response interrupted") from error
+        except Exception:
+            conn.close()
+            raise
+
+    # Further members the owner accepted with `!glad readers`. They read; only
+    # the owner's posts and reactions count. The bridge loads them from its database.
+    readers = frozenset()
+
+    def members(self):
+        # ponytail: one page; a channel with 200 or more members is refused.
+        found = self.api(self.route + "/members?per_page=200")
+        ids = {m["user_id"] for m in found}
+        if len(found) >= 200 or not {self.owner, self.bot} <= ids:
+            raise Blocked("Channel or audience changed")
+        return ids - {self.owner, self.bot}
+
+    def check(self):
+        account = self.api("/users/me")
+        room = self.api(self.route)
+        if (account.get("id") != self.bot or account.get("delete_at") != 0
+                or room.get("id") != self.channel or room.get("team_id") != self.team
+                or room.get("type") != "P" or room.get("delete_at") != 0
+                or self.members() != set(self.readers)):
+            raise Blocked("Channel or audience changed")
+        self.name = room.get("name") or self.channel
+
+    def permalink(self, root):
+        team = self.api("/teams/"+self.team)
+        name = team.get("name")
+        if (team.get("id") != self.team or not isinstance(name,str)
+                or not re.fullmatch(r"[a-z0-9_-]+",name)):
+            raise Blocked("Cannot verify team link")
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        origin = host if self.port == 443 else f"{host}:{self.port}"
+        return f"https://{origin}/{name}/pl/{identifier(root)}"
+
+    def get(self, post_id):
+        post = self.api("/posts/" + identifier(post_id))
+        if (post.get("id") != post_id or post.get("channel_id") != self.channel
+                or post.get("delete_at") != 0):
+            raise Blocked("Post unavailable")
+        return post
+
+    def recent(self, since):
+        # Overlap requests to include posts sharing a timestamp. Never advance
+        # past an ambiguous gap or silently follow a redirect with credentials.
+        response = self.api(f"{self.route}/posts?since={max(1,since-1000)}")
+        posts = list(response["posts"].values())
+        if len(posts) >= 100 or response.get("has_next"):
+            raise Blocked("Too many posts to recover in one poll")
+        return sorted(posts, key=lambda p: (p["create_at"], p["id"]))
+
+    def published(self,root):
+        self.check()
+        posts=self.api("/posts/"+identifier(root)+"/thread")["posts"]
+        return {key for key,post in posts.items() if post.get("root_id")==root
+                and post.get("channel_id")==self.channel and post.get("user_id")==self.bot
+                and not post.get("delete_at")}
+
+    def approval(self, post):
+        entries=self.api("/posts/"+identifier(post)+"/reactions") or []
+        return next((r["create_at"] for r in entries
+                     if r.get("user_id")==self.owner and r.get("post_id")==post
+                     and r.get("emoji_name")=="white_check_mark" and not r.get("delete_at")
+                     and isinstance(r.get("create_at"),int)),None)
+
+    def progress(self, root, msg, receipt, text, active):
+        self.check()
+        post = self.get(receipt)
+        if (post.get("user_id") != self.bot or post.get("root_id") != root
+                or post.get("props", {}).get("gladsheim_receipt") != "notice-"+msg):
+            raise Blocked("Wrong progress post")
+        if post["message"] != text:
+            self.api(f"/posts/{receipt}/patch", {"message": text}, method="PUT")
+        # Only reconcile the two service reactions on the original question.
+        route = "/posts/"+identifier(msg)+"/reactions"
+        current = {r["emoji_name"] for r in self.api(route) or [] if r["user_id"] == self.bot}
+        for seat, name in (("a", "eyes"), ("b", "brain")):
+            if seat in active and name not in current:
+                self.api("/reactions", dict(user_id=self.bot, post_id=msg, emoji_name=name))
+            elif seat not in active and name in current:
+                self.api(f"/users/{self.bot}{route}/{name}", method="DELETE")
+
+    def recover(self, root, key, text):
+        self.check()
+        posts = self.api("/posts/"+identifier(root)+"/thread")["posts"]
+        matches = [p for p in posts.values() if p.get("user_id") == self.bot
+                   and p.get("channel_id") == self.channel and p.get("root_id") == root
+                   and p.get("props", {}).get("gladsheim_receipt") == key
+                   and p.get("delete_at") == 0 and not p.get("edit_at")
+                   and p.get("message") == text]
+        if len(matches) != 1:
+            raise Blocked("Delivery uncertain")
+        return identifier(matches[0]["id"])
+
+    def start_thread(self, text, key):
+        self.check()
+        post = self.api("/posts",dict(channel_id=self.channel,message=text,props={"gladsheim_receipt":key}))
+        if (post.get("channel_id") != self.channel or post.get("user_id") != self.bot
+                or post.get("root_id") or post.get("message") != text
+                or post.get("props",{}).get("gladsheim_receipt") != key):
+            raise Blocked("Unexpected thread receipt")
+        return identifier(post["id"])
+
+    def reply(self, root, text, key):
+        self.check()
+        origin = self.get(root)
+        if origin.get("root_id") or (origin.get("user_id") != self.owner
+                and not (self.desktop_origin and self.desktop_origin(origin))):
+            raise Blocked("Wrong thread")
+        post = self.api("/posts", dict(channel_id=self.channel, root_id=root, message=text,
+                                       props={"gladsheim_receipt": key}))
+        if (post.get("channel_id"), post.get("root_id"), post.get("user_id")) != (
+                self.channel, root, self.bot):
+            raise Blocked("Unexpected receipt")
+        return identifier(post["id"])
+
+
+if __name__ == "__main__":
+    import sys
+    channel = Channel(json.loads(Path(sys.argv[1]).read_text()), sys.argv[2])
+    channel.readers = channel.members()
+    channel.check()
+    channel.recent(int(time.time()*1000))
+    print(f"Private channel, operator, service identity and read access verified. Further members: {len(channel.readers)}.")

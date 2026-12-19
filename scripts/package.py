@@ -1,0 +1,78 @@
+"""Bundle a locally built release binary and matching owner documentation."""
+import argparse
+import json
+from hashlib import sha256
+from pathlib import Path
+import re
+import stat
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+ROOT = Path(__file__).resolve().parents[1]
+ASSETS = ["README.md", "LICENSE", "AUTHORS", "ATTRIBUTION.md", "TRADEMARKS.md", "SECURITY.md",
+          "examples/config.toml", "examples/verification.toml", "docs/verification.md",
+          "skills/gladsheim-review/SKILL.md", "skills/gladsheim-ops/SKILL.md",
+          "skills/gladsheim-ops/agents/openai.yaml", "Cargo.lock",
+          "src/presets.toml", "docs/reader-trial.md", "docs/scope.md",
+          "docs/examples/quota-decision.md", "scripts/demo.py",
+          "scripts/check-windows-room.py", "scripts/reader-trial.py",
+          "scripts/check-update.py", "scripts/verify-update.py", "docs/update.md", "docs/surface-parity.md", "docs/data.md", "integrations/mattermost/check-recovery.py",
+          "integrations/mattermost/assignment.py", "integrations/mattermost/sources.py",
+          "integrations/mattermost/README.md", "integrations/mattermost/bridge.py",
+          "integrations/mattermost/addressing.py", "integrations/mattermost/projects.py", "integrations/mattermost/transport.py", "integrations/mattermost/gladsheim-engine.service",
+          "integrations/mattermost/gladsheim-mattermost.service"]
+
+
+
+
+def check_links(files):
+    for name, body in files.items():
+        if not name.endswith(".md"):
+            continue
+        for link in re.findall(r"\]\(([^)]*)\)", body.decode()):
+            if "://" in link:
+                continue
+            target = link.partition("#")[0]
+            if target:
+                ref = (ROOT / name).parent / target
+                if ref.resolve().relative_to(ROOT).as_posix() not in files:
+                    raise ValueError(f"{name} links to missing asset {target}")
+
+
+def package(binary, target, destination):
+    name = "gladsheim.exe" if target.startswith("windows") else "gladsheim"
+    data = binary.read_bytes()
+    if target.startswith("windows"):
+        assert_magic = data.startswith(b"MZ")
+    elif target.startswith("macos"):
+        assert_magic = data[:4] in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
+    else:
+        assert_magic = data.startswith(b"\x7fELF")
+    if not assert_magic:
+        raise ValueError("unexpected binary format for target")
+    files = {name: data, **{p: (ROOT/p).read_bytes() for p in ASSETS}}
+    check_links(files)
+    files["build.json"]=json.dumps({"target":target,"binary":sha256(data).hexdigest(),
+                                    "protocol":16,"schema":12},sort_keys=True).encode()
+    files["SHA256SUMS"] = "".join(
+        f"{sha256(b).hexdigest()}  {p}\n" for p, b in files.items()).encode()
+    output = destination/f"gladsheim-{target}.zip"
+    with ZipFile(output, "x", ZIP_DEFLATED) as z:
+        for path, content in files.items():
+            entry = ZipInfo(path)
+            entry.create_system = 3
+            entry.external_attr = (stat.S_IFREG | (0o755 if path == name else 0o644)) << 16
+            z.writestr(entry, content, compress_type=ZIP_DEFLATED)
+    with ZipFile(output) as z:
+        if z.namelist() != list(files) or any(z.read(p) != b for p, b in files.items()):
+            raise ValueError("package verification failed")
+    print(sha256(output.read_bytes()).hexdigest(), output.name)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("target", choices=["linux-x86_64-musl", "nixos-x86_64",
+                                           "macos-arm64", "windows-x86_64"])
+    parser.add_argument("destination", type=Path)
+    args = parser.parse_args()
+    package(args.binary, args.target, args.destination)

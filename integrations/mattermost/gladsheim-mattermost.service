@@ -1,0 +1,20 @@
+[Unit]
+Description=Gladsheim private Mattermost bridge
+Wants=gladsheim-engine.service
+After=gladsheim-engine.service
+
+[Service]
+Type=simple
+UMask=0077
+WorkingDirectory=%h/.local/share/gladsheim-mattermost
+Environment=GLADSHEIM_BIN=%h/.local/lib/gladsheim-mattermost/gladsheim
+Environment=GLADSHEIM_HOME=%h/.local/share/gladsheim-mattermost/home
+Environment=GLADSHEIM_WORK=%h/.local/share/gladsheim-mattermost/work
+LoadCredential=access:%h/.config/gladsheim-mattermost/access
+ExecStart=/usr/bin/env python3 %h/.local/lib/gladsheim-mattermost/bridge.py %h/.config/gladsheim-mattermost/room.json bridge.db %d/access
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

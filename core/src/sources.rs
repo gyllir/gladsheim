@@ -1,0 +1,2065 @@
+//! Git sources the owner manages for conversations: add from a remote,
+//! fast-forward, pin, unpin and remove. Git work runs in the owner's
+//! process. The engine only stores entries and their history.
+//! A local checkout registered by path is only read, never changed or deleted.
+use super::*;
+use sha2::{Digest, Sha256};
+use std::{fs, process::Command};
+
+const MARKER: &str = "gladsheim-source";
+/// Proof that a leftover temporary folder was made here.
+const STAMP: &str = ".gladsheim-temp";
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub name: String,
+    /// Remote URL for managed sources, None for a registered local checkout.
+    pub remote: Option<String>,
+    pub branch: Option<String>,
+    pub path: PathBuf,
+    /// Created by Gladsheim in the configured sources folder and removable by it.
+    pub managed: bool,
+    /// Latest known commit of the branch, or HEAD of a local checkout.
+    pub head: String,
+    pub pinned: Option<String>,
+    /// Owner's authority for local implementation work on this project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<Box<Work>>,
+}
+
+/// Who may write and review, and the project's own test command. Set only by the owner.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Work {
+    pub profiles: Vec<String>,
+    pub required_reviewer: Option<String>,
+    /// argv run in the private checkout after each change; empty = diff check only.
+    pub test: Vec<String>,
+    pub test_minutes: u32,
+    /// Owner allows the test to run without sandbox (host without bubblewrap).
+    #[serde(default)]
+    pub test_unsandboxed: bool,
+    /// Absolute paths the sandboxed test may read, e.g. a dependency cache.
+    #[serde(default)]
+    pub test_read: Vec<String>,
+}
+
+impl Work {
+    fn check(&self) -> Result<()> {
+        ensure!(
+            !self.profiles.is_empty() && self.profiles.len() <= 16,
+            "Name one to 16 permitted profiles"
+        );
+        for p in self.profiles.iter().chain(&self.required_reviewer) {
+            crate::defaults::parse_profile(p)?;
+        }
+        ensure!(
+            self.required_reviewer
+                .as_ref()
+                .is_none_or(|r| self.profiles.contains(r)),
+            "The required reviewer must be a permitted profile"
+        );
+        ensure!(
+            self.test.len() <= 32
+                && self
+                    .test
+                    .iter()
+                    .all(|a| !a.is_empty() && a.len() <= 1024 && !a.contains('\0'))
+                && (1..=120).contains(&self.test_minutes)
+                && self.test_read.len() <= 16
+                && self.test_read.iter().all(|p| {
+                    let p = std::path::Path::new(p);
+                    p.is_absolute()
+                        && p.components()
+                            .all(|c| !matches!(c, std::path::Component::ParentDir))
+                        && p != std::path::Path::new("/")
+                }),
+            "Give the test as up to 32 arguments and 1–120 minutes"
+        );
+        // Refuse home, engine, socket and secret paths when the owner allows the
+        // project, not only when the test runs.
+        for path in &self.test_read {
+            crate::workspace::readable(std::path::Path::new(path)).map_err(anyhow::Error::msg)?;
+        }
+        Ok(())
+    }
+    /// The authority as bound into an approved assignment.
+    pub fn policy(&self, source: &str) -> Value {
+        json!({"source":source,"profiles":self.profiles,"required_reviewer":self.required_reviewer,
+            "test":self.test,"test_minutes":self.test_minutes,"test_unsandboxed":self.test_unsandboxed,"test_read":self.test_read})
+    }
+}
+
+impl Entry {
+    pub fn revision(&self) -> &str {
+        self.pinned.as_deref().unwrap_or(&self.head)
+    }
+    pub fn view(&self) -> Value {
+        json!({"name":self.name,"remote":self.remote,"branch":self.branch,"path":self.path,
+            "managed":self.managed,"head":self.head,"pinned":self.pinned,"revision":self.revision(),
+            "newer":self.pinned.as_ref().is_some_and(|p| *p != self.head),
+            "work":self.work,"github":self.remote.as_deref().and_then(github_alias)})
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Add,
+    Update,
+    Pin,
+    Unpin,
+    Allow,
+    Revoke,
+}
+
+#[derive(clap::Subcommand, Serialize, Deserialize, Clone, Debug)]
+pub enum Op {
+    /// List sources with branch, effective commit and pin.
+    List,
+    /// Find GitHub repositories in a text that are not yet sources. Checks only
+    /// anonymous public access and previews each one; nothing is downloaded.
+    Suggest {
+        text: String,
+        /// Names used elsewhere (e.g. a channel's own projects).
+        #[arg(long = "taken")]
+        taken: Vec<String>,
+        #[arg(long, default_value_t = 1024)]
+        reserve_mib: u64,
+    },
+    /// Preview a remote source. Repeat with --approve CODE to download it.
+    Add {
+        name: String,
+        url: String,
+        /// Defaults to the remote's default branch.
+        #[arg(long)]
+        branch: Option<String>,
+        /// Free space required before the download starts.
+        #[arg(long, default_value_t = 1024)]
+        reserve_mib: u64,
+        #[arg(long)]
+        approve: Option<String>,
+    },
+    /// Register an existing local checkout. Gladsheim only reads it.
+    Local {
+        name: String,
+        path: PathBuf,
+    },
+    /// Fetch and fast-forward a downloaded source, or reread a local checkout.
+    Update {
+        name: String,
+    },
+    /// Keep conversations on one commit while the branch moves on.
+    Pin {
+        name: String,
+        revision: String,
+    },
+    Unpin {
+        name: String,
+    },
+    /// Permit local implementation work on this project: profiles and the test to run.
+    /// Example: allow NAME --profile codex:gpt-6.3-astra:high --profile claude:sonnet:high -- cargo test
+    Allow {
+        name: String,
+        #[arg(long = "profile", required = true)]
+        profiles: Vec<String>,
+        #[arg(long)]
+        reviewer: Option<String>,
+        #[arg(long, default_value_t = 15)]
+        test_minutes: u32,
+        /// Run the test with network and the owner's home (no bubblewrap). It runs model-written code.
+        #[arg(long)]
+        unsandboxed_test: bool,
+        /// Let the sandboxed test read this absolute path (repeatable), e.g. ~/.cargo/registry.
+        #[arg(long = "test-read")]
+        test_read: Vec<String>,
+        #[arg(last = true)]
+        test: Vec<String>,
+    },
+    /// Withdraw the implementation permission. Running work stops at its next step.
+    Revoke {
+        name: String,
+    },
+    /// Preview removal. Repeat with --approve CODE to remove it.
+    Remove {
+        name: String,
+        #[arg(long)]
+        approve: Option<String>,
+    },
+}
+
+/// Engine side: storage and history only.
+pub fn list(db: &Connection) -> Result<Vec<Entry>> {
+    let mut stmt = db.prepare("SELECT entry FROM sources ORDER BY name")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+}
+
+const CHANGED: &str = "Source changed meanwhile. Reload and try again";
+
+/// The engine is the trust boundary: it accepts only well-formed entries and
+/// only changes the stored entry the client read before.
+pub(crate) fn record(
+    db: &Connection,
+    entry: &Entry,
+    kind: Kind,
+    previous: Option<&Entry>,
+) -> Result<()> {
+    check(entry)?;
+    let text = serde_json::to_string(entry)?;
+    match previous {
+        None => {
+            ensure!(kind == Kind::Add, "Missing previous entry");
+            db.execute(
+                "INSERT INTO sources(name,entry) VALUES(?,?)",
+                params![entry.name, text],
+            )
+            .map_err(|_| anyhow::anyhow!("Source {} exists", entry.name))?;
+        }
+        Some(old) => {
+            ensure!(
+                kind != Kind::Add && old.name == entry.name,
+                "Invalid change"
+            );
+            let n = db.execute(
+                "UPDATE sources SET entry=? WHERE name=? AND entry=?",
+                params![text, entry.name, serde_json::to_string(old)?],
+            )?;
+            ensure!(n == 1, CHANGED);
+        }
+    }
+    db.execute(
+        "INSERT INTO source_events(name,kind,entry) VALUES(?,?,?)",
+        params![entry.name, serde_json::to_value(kind)?.as_str(), text],
+    )?;
+    Ok(())
+}
+
+fn check(e: &Entry) -> Result<()> {
+    valid_name(&e.name)?;
+    if let Some(w) = &e.work {
+        w.check()?;
+    }
+    let hex = |s: &str| matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit());
+    ensure!(
+        e.path.is_absolute() && hex(&e.head) && e.pinned.as_deref().is_none_or(hex),
+        "Invalid source entry"
+    );
+    if let Some(b) = &e.branch {
+        valid_branch(b)?;
+    }
+    if let Some(r) = &e.remote {
+        valid_url(r)?;
+    }
+    ensure!(
+        e.managed || e.remote.is_none(),
+        "A local checkout has no remote"
+    );
+    ensure!(
+        !e.managed
+            || e.remote.is_some()
+                && e.branch.is_some()
+                && e.path.is_absolute()
+                && e.path.file_name() == Some(std::ffi::OsStr::new(&e.name)),
+        "A downloaded source lives in a folder with its name"
+    );
+    Ok(())
+}
+
+pub(crate) fn forget(db: &Connection, previous: &Entry) -> Result<()> {
+    let name = &previous.name;
+    ensure!(
+        db.execute(
+            "DELETE FROM sources WHERE name=? AND entry=?",
+            params![name, serde_json::to_string(previous)?]
+        )? == 1,
+        CHANGED
+    );
+    db.execute(
+        "INSERT INTO source_events(name,kind) VALUES(?,'remove')",
+        [name],
+    )?;
+    Ok(())
+}
+
+/// Owner side: Git work, then one call to `store`, which reaches the engine.
+pub fn run(
+    dir: &Path,
+    op: Op,
+    entries: Vec<Entry>,
+    mut store: impl FnMut(Action) -> Result<Value>,
+) -> Result<Value> {
+    ensure!(
+        std::env::var_os("GLADSHEIM_JOB").is_none(),
+        "requires owner context"
+    );
+    let find = |name: &str| {
+        entries
+            .iter()
+            .find(|e| e.name.eq_ignore_ascii_case(name))
+            .cloned()
+            .with_context(|| format!("Unknown source {name}. See gladsheim source list"))
+    };
+    let save = |store: &mut dyn FnMut(Action) -> Result<Value>,
+                entry: Entry,
+                kind: Kind,
+                previous: Option<Entry>| {
+        store(Action::SourceRecord {
+            entry: entry.clone(),
+            kind,
+            previous,
+        })?;
+        Ok::<_, anyhow::Error>(json!({"result":kind,"source":entry.view()}))
+    };
+    match op {
+        Op::List => Ok(json!({"sources":entries.iter().map(Entry::view).collect::<Vec<_>>()})),
+        Op::Suggest {
+            text,
+            taken,
+            reserve_mib,
+        } => {
+            let known = |slug: &str| {
+                entries
+                    .iter()
+                    .find(|e| {
+                        e.remote.as_deref().is_some_and(|r| {
+                            github_slug(r).as_deref() == Some(slug) || r == github_url(slug)
+                        })
+                    })
+                    .map(|e| e.name.clone())
+            };
+            let mut used: Vec<String> = entries
+                .iter()
+                .map(|e| e.name.to_lowercase())
+                .chain(taken.iter().map(|t| t.to_lowercase()))
+                .collect();
+            let mut out = Vec::new();
+            for slug in github_links(&text).into_iter().take(3) {
+                if let Some(name) = known(&slug) {
+                    out.push(json!({"slug":slug,"source":name}));
+                    continue;
+                }
+                let url = github_url(&slug);
+                let base: String = slug
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("repo")
+                    .trim_start_matches(['.', '-'])
+                    .chars()
+                    .take(56)
+                    .collect();
+                let base = if base.is_empty() { "repo".into() } else { base };
+                let name = std::iter::once(base.clone())
+                    .chain((2..100).map(|k| format!("{base}-{k}")))
+                    .find(|n| {
+                        !used.contains(&n.to_lowercase()) && dir.join(n).symlink_metadata().is_err()
+                    })
+                    .context("No free name")?;
+                used.push(name.to_lowercase());
+                if !public(&url) {
+                    out.push(json!({"slug":slug,"name":name,"error":format!(
+                        "{slug} is not publicly reachable from this host. For a private repository add it with the host's Git login: !glad repo add {name} git@github.com:{slug}.git")}));
+                    continue;
+                }
+                match plan(dir, &name, &url, None, reserve_mib) {
+                    Ok(p) => out.push(json!({"slug":slug,"name":name,"preview":p})),
+                    Err(e) => out.push(json!({"slug":slug,"name":name,"error":format!("{e:#}")})),
+                }
+            }
+            Ok(json!({"suggestions":out}))
+        }
+        Op::Add {
+            name,
+            url,
+            branch,
+            reserve_mib,
+            approve,
+        } => {
+            ensure!(
+                find(&name).is_err(),
+                "Source {name} exists. Choose another name or remove it first"
+            );
+            let plan = plan(dir, &name, &url, branch, reserve_mib)?;
+            let Some(code) = approve else {
+                return Ok(json!({"preview":plan,"download":true,
+                    "next":format!("gladsheim source add {name} '{url}' --branch '{}' --approve {}", plan.branch, plan.approval)}));
+            };
+            let entry = download(&plan, &code)?;
+            // Never leave a marked copy without its entry.
+            let name = entry.name.clone();
+            save(&mut store, entry, Kind::Add, None).inspect_err(|_| {
+                // A lost answer may follow a stored entry (M16): keep the copy then.
+                let stored = store(Action::SourceList)
+                    .ok()
+                    .and_then(|v| serde_json::from_value::<Vec<Entry>>(v).ok())
+                    .is_none_or(|list| list.iter().any(|x| x.name == name));
+                if !stored {
+                    let _ = fs::remove_dir_all(&plan.path);
+                }
+            })
+        }
+        Op::Local { name, path } => {
+            ensure!(find(&name).is_err(), "Source {name} exists");
+            let path = workspace::repository_root(&path)?;
+            ensure!(path.is_absolute(), "Use an absolute path to the checkout");
+            let head = workspace::resolve_commit(&path, "HEAD")?;
+            let entry = Entry {
+                name,
+                remote: None,
+                branch: branch_of(&path),
+                path,
+                managed: false,
+                head,
+                pinned: None,
+                work: None,
+            };
+            save(&mut store, entry, Kind::Add, None)
+        }
+        Op::Update { name } => {
+            let old = find(&name)?;
+            let mut entry = old.clone();
+            let before = entry.head.clone();
+            entry.head = if entry.managed {
+                fast_forward(dir, &entry)?
+            } else {
+                workspace::resolve_commit(&entry.path, "HEAD")?
+            };
+            if entry.head == before {
+                return Ok(json!({"result":"unchanged","source":entry.view()}));
+            }
+            // A lost engine answer leaves the copy ahead of the entry; the next
+            // update records it (see current_or_fetched).
+            save(&mut store, entry, Kind::Update, Some(old))
+        }
+        Op::Pin { name, revision } => {
+            let old = find(&name)?;
+            let mut entry = old.clone();
+            let sha = workspace::resolve_commit(&entry.path, &revision)?;
+            if entry.managed {
+                ensure!(
+                    workspace::git(
+                        &entry.path,
+                        &["merge-base", "--is-ancestor", &sha, &entry.head]
+                    )
+                    .is_ok(),
+                    "Commit {sha} is not on branch {}",
+                    entry.branch.as_deref().unwrap_or("?")
+                );
+            }
+            entry.pinned = Some(sha);
+            save(&mut store, entry, Kind::Pin, Some(old))
+        }
+        Op::Unpin { name } => {
+            let old = find(&name)?;
+            let mut entry = old.clone();
+            ensure!(entry.pinned.is_some(), "Source {name} is not pinned");
+            entry.pinned = None;
+            save(&mut store, entry, Kind::Unpin, Some(old))
+        }
+        Op::Allow {
+            name,
+            profiles,
+            reviewer,
+            test_minutes,
+            unsandboxed_test,
+            test_read,
+            test,
+        } => {
+            let old = find(&name)?;
+            let mut entry = old.clone();
+            let work = Work {
+                profiles,
+                required_reviewer: reviewer,
+                test,
+                test_minutes,
+                test_unsandboxed: unsandboxed_test,
+                test_read,
+            };
+            work.check()?;
+            entry.work = Some(Box::new(work));
+            save(&mut store, entry, Kind::Allow, Some(old))
+        }
+        Op::Revoke { name } => {
+            let old = find(&name)?;
+            let mut entry = old.clone();
+            ensure!(entry.work.take().is_some(), "No work permission for {name}");
+            save(&mut store, entry, Kind::Revoke, Some(old))
+        }
+        Op::Remove { name, approve } => {
+            let entry = find(&name)?;
+            // A copy that is already gone, or one of another home after a
+            // restore, leaves only the entry to forget (N18).
+            let delete =
+                entry.managed && entry.path.symlink_metadata().is_ok() && ours(dir, &entry);
+            if delete {
+                owned(dir, &entry)?;
+            }
+            let code = digest(&json!(["remove", entry, delete]));
+            let Some(given) = approve else {
+                return Ok(
+                    json!({"source":entry.view(),"delete_copy":delete,"approval":code,
+                    "next":format!("gladsheim source remove {} --approve {code}", entry.name)}),
+                );
+            };
+            ensure!(given == code, "Source changed. Preview again");
+            // Move the copy aside first, so a failed engine call can put it
+            // back and a failed deletion never leaves a half-marked source.
+            let mut trash = None;
+            if delete {
+                owned(dir, &entry)?;
+                let parent = entry.path.parent().context("Missing parent")?;
+                let aside = tempfile::Builder::new()
+                    .prefix(".remove-")
+                    .tempdir_in(parent)?
+                    .keep();
+                fs::write(aside.join(STAMP), b"")?;
+                fs::rename(&entry.path, aside.join("copy"))?;
+                trash = Some(aside);
+            }
+            if let Err(e) = store(Action::SourceForget {
+                previous: entry.clone(),
+            }) {
+                // Only put the copy back if the entry still exists: the answer may be lost.
+                let kept = store(Action::SourceList)
+                    .ok()
+                    .and_then(|v| serde_json::from_value::<Vec<Entry>>(v).ok())
+                    .is_none_or(|list| list.iter().any(|x| x.name == entry.name));
+                if kept {
+                    if let Some(aside) = &trash {
+                        // A failed put-back is named, never silently left (N18).
+                        fs::rename(aside.join("copy"), &entry.path).with_context(|| {
+                            format!(
+                                "{e:#}. The copy is kept at {}; move it back to {}",
+                                aside.join("copy").display(),
+                                entry.path.display()
+                            )
+                        })?;
+                        let _ = fs::remove_file(aside.join(STAMP));
+                        let _ = fs::remove_dir(aside);
+                    }
+                    return Err(e);
+                }
+            }
+            if let Some(aside) = trash {
+                fs::remove_dir_all(aside)?;
+            }
+            Ok(json!({"result":"remove","source":entry.view(),"deleted_copy":delete}))
+        }
+    }
+}
+
+#[derive(Serialize, Debug)]
+pub struct Plan {
+    pub name: String,
+    pub url: String,
+    pub branch: String,
+    pub revision: String,
+    pub path: PathBuf,
+    pub reserve_mib: u64,
+    pub approval: String,
+}
+
+fn digest(value: &Value) -> String {
+    format!("{:x}", Sha256::digest(value.to_string()))[..12].to_owned()
+}
+
+fn valid_name(name: &str) -> Result<()> {
+    ensure!(
+        (1..=64).contains(&name.len())
+            && !name.starts_with(['.', '-'])
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)),
+        "Use 1 to 64 letters, digits, dot, dash or underscore for the name"
+    );
+    Ok(())
+}
+
+fn valid_branch(branch: &str) -> Result<()> {
+    ensure!(
+        !branch.is_empty()
+            && !branch.starts_with(['-', '/'])
+            && !branch.contains("..")
+            && branch
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-/+".contains(&c)),
+        "Use a plain branch name"
+    );
+    Ok(())
+}
+
+/// Plain characters only, so a URL is safe to show in a shell hint, and no
+/// password or token is stored with it.
+fn valid_url(url: &str) -> Result<()> {
+    ensure!(
+        url.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-._~:/@+%=,".contains(&c)),
+        "URL contains characters Gladsheim does not accept"
+    );
+    if let Some((_, rest)) = url.split_once("://") {
+        let authority = rest.split('/').next().unwrap_or_default();
+        ensure!(
+            authority
+                .rsplit_once('@')
+                .is_none_or(|(user, _)| !user.contains(':') && !url.starts_with("https://")),
+            "Remove the password or token from the URL. Git uses this computer's login"
+        );
+    }
+    let scp = url.split_once(':').is_some_and(|(host, _)| {
+        host.contains('@') && !host.contains('/') && !host.starts_with('-')
+    });
+    ensure!(
+        ["https://", "ssh://", "file://"]
+            .iter()
+            .any(|p| url.starts_with(p))
+            || scp,
+        "Use an https, ssh or git@host:owner/repo URL"
+    );
+    Ok(())
+}
+
+/// Git with the owner's credentials (SSH keys, credential helper),
+/// without prompts, hooks, submodules or LFS downloads.
+fn remote(dir: &Path, args: &[&str]) -> Result<String> {
+    let mut cmd = Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        let key = key.to_string_lossy().into_owned();
+        if key.starts_with("GIT_") && !key.starts_with("GIT_SSH") {
+            cmd.env_remove(key);
+        }
+    }
+    let out = cmd
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_LFS_SKIP_SMUDGE", "1")
+        .env("LC_ALL", "C")
+        .envs(batch_ssh().then_some((
+            "GIT_SSH_COMMAND",
+            "ssh -o BatchMode=yes -o ConnectTimeout=20",
+        )))
+        .args([
+            "-c",
+            "http.lowSpeedLimit=1024",
+            "-c",
+            "http.lowSpeedTime=30",
+            "-c",
+            "transfer.fsckObjects=true",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "protocol.allow=never",
+            "-c",
+            "protocol.https.allow=always",
+            "-c",
+            "protocol.ssh.allow=always",
+            "-c",
+            "protocol.file.allow=always",
+            "-c",
+            "submodule.recurse=false",
+            "-c",
+            "core.fsmonitor=false",
+        ])
+        .args(args)
+        .output()?;
+    ensure!(
+        out.status.success(),
+        "Git failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+/// Never prompt over SSH, but keep the owner's own SSH command if one is set.
+fn batch_ssh() -> bool {
+    std::env::var_os("GIT_SSH_COMMAND").is_none()
+        && std::env::var_os("GIT_SSH").is_none()
+        && Command::new("git")
+            .args(["config", "--get", "core.sshCommand"])
+            .output()
+            .map(|o| o.stdout.is_empty())
+            .unwrap_or(true)
+}
+
+/// owner/repo of a GitHub URL, lower case. Accepts links to issues, pulls or files.
+pub fn github_slug(url: &str) -> Option<String> {
+    let rest = [
+        "https://github.com/",
+        "http://github.com/",
+        "https://www.github.com/",
+        "ssh://git@github.com/",
+        "git@github.com:",
+    ]
+    .iter()
+    .find_map(|p| url.strip_prefix(p))?;
+    let mut parts = rest.split(['/', '?', '#']);
+    let owner = parts.next()?;
+    let repo = parts.next()?.trim_end_matches(".git");
+    let ok = |s: &str, max: usize| {
+        (1..=max).contains(&s.len())
+            && !s.starts_with(['.', '-'])
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    };
+    (ok(owner, 39) && ok(repo, 100) && !owner.contains(['.', '_']))
+        .then(|| format!("{owner}/{repo}").to_lowercase())
+}
+
+/// Distinct repositories linked in a text, in order of appearance.
+fn github_links(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for word in text.split(|c: char| c.is_whitespace() || "<>()[]\"'`,".contains(c)) {
+        let word = word.trim_end_matches(['.', '!', ':', ';']);
+        if let Some(slug) = github_slug(word)
+            && !found.contains(&slug)
+        {
+            found.push(slug);
+        }
+    }
+    found
+}
+
+/// Anonymous reachability without the host's credentials, config or SSH key.
+fn public(url: &str) -> bool {
+    let Ok(empty) = tempfile::tempdir() else {
+        return false;
+    };
+    let mut cmd = Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(key);
+        }
+    }
+    let file = if url.starts_with("file://") {
+        "always"
+    } else {
+        "never"
+    };
+    cmd.current_dir(empty.path())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_ASKPASS", "/bin/false")
+        .args([
+            "-c",
+            "credential.helper=",
+            "-c",
+            "http.followRedirects=false",
+            "-c",
+            "protocol.allow=never",
+            "-c",
+            "protocol.https.allow=always",
+            "-c",
+            &format!("protocol.file.allow={file}"),
+            "-c",
+            "http.lowSpeedLimit=1024",
+            "-c",
+            "http.lowSpeedTime=20",
+            "ls-remote",
+            "--exit-code",
+            "--",
+            url,
+            "HEAD",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd.status().is_ok_and(|s| s.success())
+}
+
+/// https URL of a GitHub repository. Tests redirect to local bare repositories.
+/// The GitHub repository a source was added from, also for test redirects.
+fn github_alias(remote: &str) -> Option<String> {
+    github_slug(remote).or_else(|| {
+        let dir = test_github()?;
+        let rest = remote.strip_prefix(&format!("file://{dir}/"))?;
+        github_slug(&format!("https://github.com/{rest}"))
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_GITHUB: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+fn github_url(slug: &str) -> String {
+    #[cfg(test)]
+    if let Some(dir) = TEST_GITHUB.with(|d| d.borrow().clone()) {
+        return format!("file://{}/{slug}.git", dir.display());
+    }
+    match test_github() {
+        Some(dir) => format!("file://{dir}/{slug}.git"),
+        None => format!("https://github.com/{slug}.git"),
+    }
+}
+
+/// Test redirect of GitHub to local repositories. Debug builds only: a release
+/// never sends links elsewhere because of a stray environment variable.
+fn test_github() -> Option<String> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    std::env::var("GLADSHEIM_TEST_GITHUB")
+        .ok()
+        .filter(|d| !d.is_empty())
+}
+
+fn branch_of(path: &Path) -> Option<String> {
+    workspace::git(path, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()
+}
+
+pub fn plan(
+    dir: &Path,
+    name: &str,
+    url: &str,
+    branch: Option<String>,
+    reserve_mib: u64,
+) -> Result<Plan> {
+    valid_name(name)?;
+    valid_url(url)?;
+    let empty = tempfile::tempdir()?;
+    let cwd = empty.path();
+    let access = |e: anyhow::Error| e.context(format!("No access to {url} from this host"));
+    let branch = match branch {
+        Some(b) => b,
+        None => remote(cwd, &["ls-remote", "--symref", "--", url, "HEAD"])
+            .map_err(access)?
+            .lines()
+            .find_map(|l| l.strip_prefix("ref: refs/heads/")?.strip_suffix("\tHEAD"))
+            .context("Remote has no default branch. Name one with --branch")?
+            .to_owned(),
+    };
+    valid_branch(&branch)?;
+    remote(cwd, &["check-ref-format", "--branch", &branch]).context("Invalid branch name")?;
+    let refname = format!("refs/heads/{branch}");
+    let listing = remote(cwd, &["ls-remote", "--", url, &refname]).map_err(access)?;
+    let revision = listing
+        .lines()
+        .find_map(|l| l.strip_suffix(&format!("\t{refname}")))
+        .with_context(|| format!("Branch {branch} not found on {url}"))?
+        .to_owned();
+    let path = dir.join(name);
+    ensure!(
+        path.symlink_metadata().is_err(),
+        "{} is in use. Choose another name",
+        path.display()
+    );
+    let approval = digest(&json!([name, url, branch, revision, path, reserve_mib]));
+    Ok(Plan {
+        name: name.into(),
+        url: url.into(),
+        branch,
+        revision,
+        path,
+        reserve_mib,
+        approval,
+    })
+}
+
+fn download(plan: &Plan, code: &str) -> Result<Entry> {
+    ensure!(plan.approval == code, "Remote changed. Preview again");
+    let parent = plan.path.parent().context("Missing parent")?;
+    let mut dir = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+    dir.recursive(true).create(parent)?;
+    // A linked sources folder would write somewhere else than configured (R14).
+    ensure!(
+        parent.symlink_metadata()?.is_dir(),
+        "{} is a link. Name the real sources folder in config.toml",
+        parent.display()
+    );
+    sweep(parent);
+    let needed = plan.reserve_mib.saturating_mul(1 << 20);
+    let available = capacity::probe(parent, 1)?;
+    if available < needed {
+        return Err(capacity::Problem {
+            host: capacity::hostname(),
+            directory: parent.display().to_string(),
+            kind: "space".into(),
+            copies: 1,
+            copy: None,
+            estimate: Some(needed),
+            available: Some(available),
+        }
+        .into());
+    }
+    let stage = tempfile::Builder::new()
+        .prefix(".fetch-")
+        .tempdir_in(parent)?;
+    fs::write(stage.path().join(STAMP), b"")?;
+    let dir = &stage.path().join("copy");
+    fs::create_dir(dir)?;
+    remote(
+        dir,
+        &[
+            "clone",
+            "--quiet",
+            "--no-checkout",
+            "--template=",
+            "--single-branch",
+            "--no-tags",
+            "--branch",
+            &plan.branch,
+            "--",
+            &plan.url,
+            ".",
+        ],
+    )?;
+    let head = workspace::resolve_commit(dir, "HEAD")?;
+    ensure!(
+        head == plan.revision,
+        "Remote changed during download. Preview again"
+    );
+    capacity::check(dir, &head, parent, 1)?;
+    workspace::git(dir, &["checkout", "--quiet", &plan.branch])?;
+    fs::write(dir.join(".git").join(MARKER), &plan.url)?;
+    github::publish(dir, &plan.path).context("Destination in use")?;
+    drop(stage);
+    Ok(Entry {
+        name: plan.name.clone(),
+        remote: Some(plan.url.clone()),
+        branch: Some(plan.branch.clone()),
+        path: plan.path.clone(),
+        managed: true,
+        head,
+        pinned: None,
+        work: None,
+    })
+}
+
+/// A managed copy of this instance: in the sources folder its home is configured
+/// with (H11), so a restored database elsewhere never manages this copy.
+fn ours(sources: &Path, entry: &Entry) -> bool {
+    // Literally this folder, with no link on the way to the copy (N18).
+    !entry.managed
+        || entry.path == sources.join(&entry.name)
+            && sources.symlink_metadata().is_ok_and(|m| m.is_dir())
+            && entry
+                .path
+                .symlink_metadata()
+                .is_ok_and(|m| !m.file_type().is_symlink())
+}
+
+/// A managed copy is only changed or deleted with its marker and no local edits.
+fn owned(sources: &Path, entry: &Entry) -> Result<()> {
+    let dir = &entry.path;
+    let shown = dir.display();
+    ensure!(
+        ours(sources, entry),
+        "{shown} is outside this home's sources folder {}. Left untouched; add the source again here",
+        sources.display()
+    );
+    ensure!(
+        fs::read_to_string(dir.join(".git").join(MARKER)).ok() == entry.remote,
+        "{shown} was not created by Gladsheim for this source. Left untouched"
+    );
+    let git = |args: &[&str]| workspace::git(dir, args);
+    let branch = entry.branch.as_deref().context("Missing branch")?;
+    ensure!(
+        git(&["symbolic-ref", "--quiet", "HEAD"])? == format!("refs/heads/{branch}")
+            && git(&["for-each-ref", "--format=%(refname)", "refs/heads"])?
+                == format!("refs/heads/{branch}")
+            && current_or_fetched(entry)?
+            && git(&["rev-parse", "--verify", "--quiet", "refs/stash"]).is_err(),
+        "{shown} has local commits, branches or a stash. Left untouched"
+    );
+    ensure!(
+        git(&[
+            "status",
+            "--porcelain",
+            "--ignored",
+            "--untracked-files=all"
+        ])?
+        .is_empty(),
+        "{shown} has local changes or ignored files. Left untouched"
+    );
+    // Hidden index states and further worktrees would lose work with the copy (H08).
+    ensure!(
+        git(&["ls-files", "-v"])?
+            .lines()
+            .all(|l| l.starts_with(|c: char| c.is_ascii_uppercase() && c != 'S')),
+        "{shown} has files marked skip-worktree or assume-unchanged. Left untouched"
+    );
+    ensure!(
+        git(&["worktree", "list", "--porcelain"])?
+            .lines()
+            .filter(|l| l.starts_with("worktree "))
+            .count()
+            == 1,
+        "{shown} has further worktrees. Remove them first. Left untouched"
+    );
+    // The configured origin is the approved one, before any contact (H09); no
+    // local URL rewrite or include changes the effective remote (N10).
+    ensure!(
+        git(&["config", "--get", "remote.origin.url"]).ok() == entry.remote
+            && git(&["config", "--local", "--name-only", "--list"])?
+                .lines()
+                .all(|k| !k.starts_with("url.") && !k.starts_with("include")),
+        "{shown} points to another remote. Left untouched"
+    );
+    // Every file on disk is a tracked file. Walked here, so local Git settings
+    // (core.ignoreCase, excludes, caches) cannot hide own files from the check (R06).
+    let tracked: std::collections::HashSet<String> = git(&["ls-files", "-z"])?
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(folder) = stack.pop() {
+        for item in fs::read_dir(&folder)? {
+            let item = item?;
+            let path = item.path();
+            if path == dir.join(".git") {
+                continue;
+            }
+            if item.file_type()?.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let rel = path.strip_prefix(dir)?.to_string_lossy().replace('\\', "/");
+            ensure!(
+                tracked.contains(&rel),
+                "{shown} has an own file {rel} that Git does not track. Left untouched"
+            );
+        }
+    }
+    // Git works on this very folder, not a tree elsewhere (N09).
+    // Both sides canonical: Git may print C:/x where Rust gives \\?\C:\x (R15).
+    let real = dir.canonicalize()?;
+    let canonical = |p: String| PathBuf::from(p).canonicalize().ok();
+    ensure!(
+        canonical(git(&["rev-parse", "--show-toplevel"])?) == Some(real.clone())
+            && canonical(git(&["rev-parse", "--absolute-git-dir"])?) == Some(real.join(".git")),
+        "{shown} uses a work tree or Git folder elsewhere. Left untouched"
+    );
+    Ok(())
+}
+
+/// HEAD is the recorded commit, or a fast-forward of it to the fetched branch
+/// whose result was not stored, e.g. after a crash. Update then records it.
+fn current_or_fetched(entry: &Entry) -> Result<bool> {
+    let dir = &entry.path;
+    let head = workspace::resolve_commit(dir, "HEAD")?;
+    if head == entry.head {
+        return Ok(true);
+    }
+    let branch = entry.branch.as_deref().unwrap_or_default();
+    let tracking = workspace::resolve_commit(dir, &format!("refs/remotes/origin/{branch}")).ok();
+    Ok(tracking.as_deref() == Some(head.as_str())
+        && workspace::git(dir, &["merge-base", "--is-ancestor", &entry.head, &head]).is_ok())
+}
+
+/// Leftovers of downloads or removals killed before they finished.
+fn sweep(parent: &Path) {
+    let Ok(dir) = fs::read_dir(parent) else {
+        return;
+    };
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86400);
+    for item in dir.flatten() {
+        let name = item.file_name();
+        let name = name.to_string_lossy();
+        // Only unregistered downloads this code made, with a plain stamp file (H08).
+        // A `.remove-` folder may still hold a registered copy: the owner decides (N18).
+        if name.starts_with(".fetch-")
+            && item
+                .path()
+                .join(STAMP)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file())
+            && item
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t < old)
+        {
+            let _ = fs::remove_dir_all(item.path());
+        }
+    }
+}
+
+fn fast_forward(sources: &Path, entry: &Entry) -> Result<String> {
+    owned(sources, entry)?;
+    let branch = entry.branch.as_deref().context("Missing branch")?;
+    let dir = &entry.path;
+    let url = entry.remote.as_deref().context("Missing remote")?;
+    // The fetch goes where the owner's own Git setup sends this URL, never to a
+    // target a rule inside the copy chose (R09). Same configuration as the fetch.
+    let empty = tempfile::tempdir()?;
+    ensure!(
+        remote(dir, &["ls-remote", "--get-url", "--", url])?
+            == remote(empty.path(), &["ls-remote", "--get-url", "--", url])?,
+        "{} redirects {url} with a local Git rule. Left untouched",
+        dir.display()
+    );
+    remote(
+        dir,
+        &[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--",
+            entry.remote.as_deref().context("Missing remote")?,
+            &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"),
+        ],
+    )
+    .with_context(|| {
+        format!(
+            "No access to {} from this host",
+            entry.remote.as_deref().unwrap_or("?")
+        )
+    })?;
+    let new = workspace::resolve_commit(dir, "FETCH_HEAD")?;
+    let current = workspace::resolve_commit(dir, "HEAD")?;
+    if new == current {
+        return Ok(new);
+    }
+    ensure!(
+        workspace::git(dir, &["merge-base", "--is-ancestor", &current, &new]).is_ok(),
+        "Remote branch {branch} was rewritten. No fast-forward possible. Remove and add the source again"
+    );
+    workspace::git(dir, &["merge", "--quiet", "--ff-only", &new])?;
+    Ok(new)
+}
+
+/// The one project permitted for work that contains this commit.
+pub fn work_policy(sources: &Path, db: &Connection, base: &str) -> Result<Option<Value>> {
+    let found: Vec<_> = list(db)?
+        .into_iter()
+        .filter(|e| {
+            e.work.is_some()
+                && ours(sources, e)
+                && (!e.managed
+                    || fs::read_to_string(e.path.join(".git").join(MARKER)).ok() == e.remote)
+                && crate::workspace::git(
+                    &e.path,
+                    &["cat-file", "-e", &format!("{base}^{{commit}}")],
+                )
+                .is_ok()
+        })
+        .collect();
+    ensure!(
+        found.len() <= 1,
+        "Several permitted projects contain {base}. Revoke work on all but one"
+    );
+    Ok(found
+        .first()
+        .and_then(|e| e.work.as_ref().map(|w| w.policy(&e.name))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sh(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out);
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+    fn commit(dir: &Path, text: &str) -> String {
+        fs::write(dir.join("f"), text).unwrap();
+        sh(dir, &["add", "f"]);
+        sh(dir, &["commit", "-qm", text]);
+        sh(dir, &["rev-parse", "HEAD"])
+    }
+    struct World {
+        _t: tempfile::TempDir,
+        home: PathBuf,
+        work: PathBuf,
+        url: String,
+        db: Connection,
+    }
+    fn world() -> World {
+        let t = tempfile::tempdir().unwrap();
+        let bare = t.path().join("origin.git");
+        let work = t.path().join("work");
+        let home = t.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        sh(
+            t.path(),
+            &[
+                "init",
+                "-q",
+                "--bare",
+                "-b",
+                "trunk",
+                bare.to_str().unwrap(),
+            ],
+        );
+        sh(&work, &["init", "-q", "-b", "trunk"]);
+        commit(&work, "one");
+        sh(&work, &["push", "-q", bare.to_str().unwrap(), "trunk"]);
+        let db = crate::open(&home.join("state.sqlite3")).unwrap();
+        World {
+            url: format!("file://{}", bare.display()),
+            _t: t,
+            home,
+            work,
+            db,
+        }
+    }
+    impl World {
+        fn run(&self, op: Op) -> Result<Value> {
+            run(
+                &self.home.join("sources"),
+                op,
+                list(&self.db)?,
+                |a| match a {
+                    Action::SourceRecord {
+                        entry,
+                        kind,
+                        previous,
+                    } => record(&self.db, &entry, kind, previous.as_ref()).map(|_| Value::Null),
+                    Action::SourceForget { previous } => {
+                        forget(&self.db, &previous).map(|_| Value::Null)
+                    }
+                    _ => unreachable!(),
+                },
+            )
+        }
+        fn push(&self, text: &str) -> String {
+            let c = commit(&self.work, text);
+            sh(
+                &self.work,
+                &[
+                    "push",
+                    "-q",
+                    "-f",
+                    self.url.trim_start_matches("file://"),
+                    "trunk",
+                ],
+            );
+            c
+        }
+        fn add(&self) -> Result<Value> {
+            let p = self.run(Op::Add {
+                name: "g".into(),
+                url: self.url.clone(),
+                branch: None,
+                reserve_mib: 1,
+                approve: None,
+            })?;
+            let code = p["preview"]["approval"].as_str().unwrap().to_owned();
+            self.run(Op::Add {
+                name: "g".into(),
+                url: self.url.clone(),
+                branch: None,
+                reserve_mib: 1,
+                approve: Some(code),
+            })
+        }
+        fn one(&self) -> Entry {
+            list(&self.db).unwrap().remove(0)
+        }
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn add_update_pin_unpin_remove() -> Result<()> {
+        let w = world();
+        let first = sh(&w.work, &["rev-parse", "HEAD"]);
+        let p = w.run(Op::Add {
+            name: "g".into(),
+            url: w.url.clone(),
+            branch: None,
+            reserve_mib: 1,
+            approve: None,
+        })?;
+        assert_eq!(p["preview"]["branch"], "trunk");
+        assert_eq!(p["preview"]["revision"], first.as_str());
+        assert!(list(&w.db)?.is_empty(), "preview must not record");
+        assert!(!w.home.join("sources/g").exists(), "preview must not clone");
+        assert!(
+            w.run(Op::Add {
+                name: "g".into(),
+                url: w.url.clone(),
+                branch: None,
+                reserve_mib: 1,
+                approve: Some("wrong".into())
+            })
+            .is_err()
+        );
+        w.add()?;
+        let e = w.one();
+        assert!(e.managed && e.head == first && e.path.join(".git").join(MARKER).is_file());
+        assert!(w.add().is_err(), "duplicate name");
+
+        assert_eq!(
+            w.run(Op::Update { name: "G".into() })?["result"],
+            "unchanged"
+        );
+        let second = w.push("two");
+        w.run(Op::Pin {
+            name: "g".into(),
+            revision: first.clone(),
+        })?;
+        w.run(Op::Update { name: "g".into() })?;
+        let e = w.one();
+        assert_eq!(
+            (e.head.as_str(), e.revision()),
+            (second.as_str(), first.as_str())
+        );
+        assert_eq!(e.view()["newer"], true);
+        w.run(Op::Unpin { name: "g".into() })?;
+        assert_eq!(w.one().revision(), second);
+
+        // Rewritten remote branch: no fast-forward, entry unchanged.
+        sh(&w.work, &["reset", "-q", "--hard", &first]);
+        w.push("other");
+        assert!(
+            w.run(Op::Update { name: "g".into() })
+                .unwrap_err()
+                .to_string()
+                .contains("rewritten")
+        );
+        assert_eq!(w.one().head, second);
+
+        // Local edits block update and removal.
+        fs::write(w.one().path.join("f"), "edit")?;
+        assert!(w.run(Op::Update { name: "g".into() }).is_err());
+        assert!(
+            w.run(Op::Remove {
+                name: "g".into(),
+                approve: None
+            })
+            .is_err()
+        );
+        sh(&w.one().path, &["checkout", "-q", "--", "f"]);
+
+        let r = w.run(Op::Remove {
+            name: "g".into(),
+            approve: None,
+        })?;
+        assert_eq!(r["delete_copy"], true);
+        let code = r["approval"].as_str().unwrap().to_owned();
+        w.run(Op::Remove {
+            name: "g".into(),
+            approve: Some(code),
+        })?;
+        assert!(list(&w.db)?.is_empty() && !w.home.join("sources/g").exists());
+        let kinds: Vec<String> =
+            w.db.prepare("SELECT kind FROM source_events ORDER BY seq")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+        assert_eq!(kinds, ["add", "pin", "update", "unpin", "remove"]);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn remote_change_between_preview_and_approval_stops() -> Result<()> {
+        let w = world();
+        let p = w.run(Op::Add {
+            name: "g".into(),
+            url: w.url.clone(),
+            branch: None,
+            reserve_mib: 1,
+            approve: None,
+        })?;
+        let code = p["preview"]["approval"].as_str().unwrap().to_owned();
+        w.push("two");
+        let err = w
+            .run(Op::Add {
+                name: "g".into(),
+                url: w.url.clone(),
+                branch: None,
+                reserve_mib: 1,
+                approve: Some(code),
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("Remote changed"));
+        assert!(list(&w.db)?.is_empty() && !w.home.join("sources/g").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn local_checkout_is_only_read() -> Result<()> {
+        let w = world();
+        w.run(Op::Local {
+            name: "mine".into(),
+            path: w.work.clone(),
+        })?;
+        let e = w.one();
+        assert!(!e.managed && e.remote.is_none());
+        let next = commit(&w.work, "local");
+        fs::write(w.work.join("scratch"), "x")?;
+        assert_eq!(
+            w.run(Op::Update {
+                name: "mine".into()
+            })?["source"]["head"],
+            next.as_str()
+        );
+        let r = w.run(Op::Remove {
+            name: "mine".into(),
+            approve: None,
+        })?;
+        assert_eq!(r["delete_copy"], false);
+        let code = r["approval"].as_str().unwrap().to_owned();
+        w.run(Op::Remove {
+            name: "mine".into(),
+            approve: Some(code),
+        })?;
+        assert!(w.work.join("scratch").is_file() && w.work.join(".git").is_dir());
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn missing_access_and_bad_input_are_named() {
+        let w = world();
+        let gone = format!("{}-missing", w.url);
+        let err = w
+            .run(Op::Add {
+                name: "g".into(),
+                url: gone.clone(),
+                branch: None,
+                reserve_mib: 1,
+                approve: None,
+            })
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("No access to"), "{err:#}");
+        for (name, url) in [
+            ("../x", w.url.as_str()),
+            ("g", "--upload-pack=evil"),
+            ("g", "ext::sh -c x"),
+        ] {
+            assert!(
+                w.run(Op::Add {
+                    name: name.into(),
+                    url: url.into(),
+                    branch: None,
+                    reserve_mib: 1,
+                    approve: None
+                })
+                .is_err()
+            );
+        }
+        assert!(
+            w.run(Op::Add {
+                name: "g".into(),
+                url: w.url.clone(),
+                branch: Some("-x".into()),
+                reserve_mib: 1,
+                approve: None
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn agent_scope_cannot_record() {
+        let e = Entry {
+            name: "g".into(),
+            remote: None,
+            branch: None,
+            path: "/x".into(),
+            managed: false,
+            head: "a".repeat(40),
+            pinned: None,
+            work: None,
+        };
+        assert!(
+            crate::check_actor(
+                Some("job"),
+                &Action::SourceRecord {
+                    entry: e,
+                    kind: Kind::Add,
+                    previous: None
+                }
+            )
+            .is_err()
+        );
+    }
+
+    fn added() -> World {
+        let w = world();
+        w.add().unwrap();
+        w
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn local_commits_branches_stash_and_ignored_files_block_changes() -> Result<()> {
+        for case in [
+            "commit",
+            "branch",
+            "stash",
+            "ignored",
+            "detached",
+            "worktree",
+            "skip",
+            "origin",
+            "elsewhere",
+            "rewrite",
+            "case",
+        ] {
+            let w = added();
+            let dir = w.one().path;
+            match case {
+                "commit" => {
+                    commit(&dir, "local");
+                }
+                "branch" => {
+                    sh(&dir, &["branch", "side"]);
+                }
+                "stash" => {
+                    fs::write(dir.join("f"), "x")?;
+                    sh(&dir, &["stash", "-q"]);
+                }
+                "ignored" => {
+                    fs::create_dir_all(dir.join(".git/info"))?;
+                    fs::write(dir.join(".git/info/exclude"), ".env\n")?;
+                    fs::write(dir.join(".env"), "secret")?;
+                }
+                // H08: a further worktree or a hidden index change; H09: another origin.
+                "worktree" => {
+                    let other = w.home.join("elsewhere");
+                    sh(
+                        &dir,
+                        &["worktree", "add", "-q", "--detach", other.to_str().unwrap()],
+                    );
+                }
+                "skip" => {
+                    sh(&dir, &["update-index", "--skip-worktree", "f"]);
+                    fs::write(dir.join("f"), "my edit")?;
+                }
+                "origin" => {
+                    sh(
+                        &dir,
+                        &["remote", "set-url", "origin", "file:///elsewhere.git"],
+                    );
+                }
+                // N09: an own edit hidden behind a clean work tree elsewhere.
+                "elsewhere" => {
+                    fs::write(dir.join("f"), "my edit")?;
+                    let clean = w.home.join("clean");
+                    fs::create_dir(&clean)?;
+                    let tree = format!("--work-tree={}", clean.display());
+                    sh(&dir, &[&tree, "checkout", "-f", "--", "."]);
+                    sh(&dir, &["config", "core.worktree", clean.to_str().unwrap()]);
+                }
+                // N10: a local rewrite of the approved URL.
+                "rewrite" => {
+                    sh(
+                        &dir,
+                        &["config", "url.file:///elsewhere.git.insteadOf", &w.url],
+                    );
+                }
+                // R06: a case rule hides an own file from git status.
+                "case" => {
+                    sh(&dir, &["config", "core.ignoreCase", "true"]);
+                    fs::write(dir.join("F"), "my own file")?;
+                }
+                _ => {
+                    sh(&dir, &["checkout", "-q", "--detach"]);
+                }
+            }
+            w.push("two");
+            assert!(w.run(Op::Update { name: "g".into() }).is_err(), "{case}");
+            assert!(
+                w.run(Op::Remove {
+                    name: "g".into(),
+                    approve: None
+                })
+                .is_err(),
+                "{case}"
+            );
+            assert!(dir.is_dir(), "{case}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn worktree_rule_cannot_redirect_the_fetch() -> Result<()> {
+        // R09: a per-worktree insteadOf, invisible to `config --local`, sends the
+        // fetch to another remote that holds a descendant.
+        let w = added();
+        let dir = w.one().path;
+        let other = w.home.join("other.git");
+        sh(
+            &w.home.join("sources"),
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                w.url.trim_start_matches("file://"),
+                other.to_str().unwrap(),
+            ],
+        );
+        let c = commit(&w.work, "only elsewhere");
+        sh(&w.work, &["push", "-q", other.to_str().unwrap(), "trunk"]);
+        sh(&dir, &["config", "extensions.worktreeConfig", "true"]);
+        let rule = format!("url.file://{}.insteadOf", other.display());
+        sh(&dir, &["config", "--worktree", &rule, &w.url]);
+        assert!(w.run(Op::Update { name: "g".into() }).is_err());
+        assert_ne!(sh(&dir, &["rev-parse", "HEAD"]), c);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_linked_sources_folder_gets_no_download() -> Result<()> {
+        // R14: home B's sources folder links to home A's; nothing is written there.
+        let w = world();
+        let a = w.home.join("other-home-sources");
+        fs::create_dir(&a)?;
+        std::os::unix::fs::symlink(&a, w.home.join("sources"))?;
+        assert!(w.add().is_err());
+        assert_eq!(fs::read_dir(&a)?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn lost_answer_after_add_keeps_the_registered_copy() -> Result<()> {
+        // M16: the engine stored the entry but the answer was lost.
+        let w = world();
+        let preview = w.run(Op::Add {
+            name: "g".into(),
+            url: w.url.clone(),
+            branch: None,
+            reserve_mib: 1,
+            approve: None,
+        })?;
+        let code = preview["preview"]["approval"].as_str().unwrap().to_owned();
+        let op = Op::Add {
+            name: "g".into(),
+            url: w.url.clone(),
+            branch: None,
+            reserve_mib: 1,
+            approve: Some(code),
+        };
+        let result = run(&w.home.join("sources"), op, list(&w.db)?, |a| match a {
+            Action::SourceRecord {
+                entry,
+                kind,
+                previous,
+            } => {
+                record(&w.db, &entry, kind, previous.as_ref())?;
+                anyhow::bail!("connection lost")
+            }
+            Action::SourceList => Ok(serde_json::to_value(list(&w.db)?)?),
+            _ => unreachable!(),
+        });
+        assert!(result.is_err());
+        assert!(w.one().path.is_dir(), "registered copy must stay");
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn another_home_and_unstamped_leftovers_are_left_alone() -> Result<()> {
+        // H11: a restored database in another home never manages this copy.
+        let w = added();
+        let dir = w.one().path;
+        let other = tempfile::tempdir()?;
+        let remove = |approve| {
+            run(
+                other.path(),
+                Op::Remove {
+                    name: "g".into(),
+                    approve,
+                },
+                list(&w.db)?,
+                |_| Ok(Value::Null),
+            )
+        };
+        // N18: the restored home may forget the entry, the copy stays.
+        assert_eq!(remove(None)?["delete_copy"], false);
+        assert!(work_policy(other.path(), &w.db, &w.one().head)?.is_none());
+        assert!(dir.is_dir());
+        // N18: a home whose sources folder links to this one is another home.
+        let linked = tempfile::tempdir()?;
+        std::os::unix::fs::symlink(dir.parent().unwrap(), linked.path().join("sources"))?;
+        let mut moved = w.one();
+        moved.path = linked.path().join("sources").join("g");
+        assert!(!ours(&linked.path().join("sources"), &moved));
+        // H08: an old leftover without the stamp is not swept.
+        let parent = dir.parent().unwrap();
+        let foreign = parent.join(".fetch-foreign");
+        fs::create_dir(&foreign)?;
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86400);
+        fs::File::open(&foreign)?.set_modified(old)?;
+        sweep(parent);
+        assert!(foreign.is_dir());
+        fs::write(foreign.join(STAMP), b"")?;
+        fs::File::open(&foreign)?.set_modified(old)?;
+        sweep(parent);
+        assert!(!foreign.exists());
+        // N18: a stamp that is a link, or a removal that may hold a registered copy, stays.
+        for (name, link) in [(".fetch-linked", true), (".remove-kept", false)] {
+            let left = parent.join(name);
+            fs::create_dir(&left)?;
+            if link {
+                std::os::unix::fs::symlink(dir.join("f"), left.join(STAMP))?;
+            } else {
+                fs::write(left.join(STAMP), b"")?;
+            }
+            fs::File::open(&left)?.set_modified(old)?;
+            sweep(parent);
+            assert!(left.is_dir(), "{name}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn foreign_marker_and_vanished_copy() -> Result<()> {
+        let w = added();
+        let dir = w.one().path;
+        fs::write(dir.join(".git").join(MARKER), "https://other.invalid/x")?;
+        assert!(
+            w.run(Op::Remove {
+                name: "g".into(),
+                approve: None
+            })
+            .is_err()
+        );
+        fs::remove_dir_all(&dir)?;
+        let r = w.run(Op::Remove {
+            name: "g".into(),
+            approve: None,
+        })?;
+        assert_eq!(r["delete_copy"], false);
+        let code = r["approval"].as_str().unwrap().to_owned();
+        w.run(Op::Remove {
+            name: "g".into(),
+            approve: Some(code),
+        })?;
+        assert!(list(&w.db)?.is_empty());
+        w.add()?;
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn stale_entry_is_rejected_by_the_engine() -> Result<()> {
+        let w = added();
+        let stale = list(&w.db)?;
+        let first = w.one().head;
+        w.run(Op::Pin {
+            name: "g".into(),
+            revision: first,
+        })?;
+        w.push("two");
+        let err = run(
+            &w.home.join("sources"),
+            Op::Update { name: "g".into() },
+            stale,
+            |a| match a {
+                Action::SourceRecord {
+                    entry,
+                    kind,
+                    previous,
+                } => record(&w.db, &entry, kind, previous.as_ref()).map(|_| Value::Null),
+                _ => unreachable!(),
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("changed meanwhile"), "{err:#}");
+        assert!(w.one().pinned.is_some(), "pin survives");
+        Ok(())
+    }
+
+    #[test]
+    fn engine_rejects_malformed_entries() {
+        let w = world();
+        let good = Entry {
+            name: "g".into(),
+            remote: Some("https://example.invalid/x.git".into()),
+            branch: Some("main".into()),
+            path: w.home.join("sources/g"),
+            managed: true,
+            head: "a".repeat(40),
+            pinned: None,
+            work: None,
+        };
+        assert!(record(&w.db, &good, Kind::Add, None).is_ok());
+        for bad in [
+            Entry {
+                name: "h".into(),
+                path: w.work.clone(),
+                ..good.clone()
+            },
+            Entry {
+                name: "h".into(),
+                path: w.home.join("sources/h"),
+                branch: Some("a:b".into()),
+                ..good.clone()
+            },
+            Entry {
+                name: "h".into(),
+                path: w.home.join("sources/h"),
+                head: "zz".into(),
+                ..good.clone()
+            },
+            Entry {
+                name: "h".into(),
+                path: w.home.join("sources/h"),
+                remote: Some("https://u:t@h/x".into()),
+                ..good.clone()
+            },
+        ] {
+            assert!(record(&w.db, &bad, Kind::Add, None).is_err(), "{bad:?}");
+        }
+        assert!(record(&w.db, &good, Kind::Update, None).is_err());
+    }
+
+    #[test]
+    fn urls_with_tokens_or_shell_characters_are_refused() {
+        for url in [
+            "https://user:token@github.com/o/r.git",
+            "https://ghp_token@github.com/o/r.git",
+            "https://github.com/o/r$(id)",
+            "https://github.com/o/r`id`",
+            "ssh://git@host/o/'r",
+        ] {
+            assert!(valid_url(url).is_err(), "{url}");
+        }
+        for url in [
+            "https://github.com/o/r.git",
+            "git@github.com:o/r.git",
+            "ssh://git@host:22/o/r",
+        ] {
+            assert!(valid_url(url).is_ok(), "{url}");
+        }
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn pin_outside_the_branch_and_missing_space() -> Result<()> {
+        let w = added();
+        let dir = w.one().path;
+        sh(
+            &dir,
+            &["fetch", "-q", w.url.trim_start_matches("file://"), "trunk"],
+        );
+        let first = w.one().head;
+        sh(&w.work, &["checkout", "-q", "-b", "side"]);
+        let side = commit(&w.work, "side");
+        sh(
+            &w.work,
+            &["push", "-q", w.url.trim_start_matches("file://"), "side"],
+        );
+        sh(
+            &dir,
+            &["fetch", "-q", w.url.trim_start_matches("file://"), "side"],
+        );
+        assert!(
+            w.run(Op::Pin {
+                name: "g".into(),
+                revision: side
+            })
+            .is_err()
+        );
+        assert!(
+            w.run(Op::Pin {
+                name: "g".into(),
+                revision: first
+            })
+            .is_ok()
+        );
+        let p = w.run(Op::Add {
+            name: "big".into(),
+            url: w.url.clone(),
+            branch: None,
+            reserve_mib: u64::MAX >> 21,
+            approve: None,
+        })?;
+        let code = p["preview"]["approval"].as_str().unwrap().to_owned();
+        let err = w
+            .run(Op::Add {
+                name: "big".into(),
+                url: w.url.clone(),
+                branch: None,
+                reserve_mib: u64::MAX >> 21,
+                approve: Some(code),
+            })
+            .unwrap_err();
+        assert!(err.is::<capacity::Problem>(), "{err:#}");
+        assert!(!w.home.join("sources/big").exists());
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn links_become_suggestions() -> Result<()> {
+        assert_eq!(
+            github_slug("https://github.com/Org/Tool/pull/5").as_deref(),
+            Some("org/tool")
+        );
+        assert_eq!(
+            github_slug("git@github.com:org/tool.git").as_deref(),
+            Some("org/tool")
+        );
+        assert_eq!(github_slug("https://gitlab.com/org/tool"), None);
+        assert_eq!(
+            github_links(
+                "see <https://github.com/org/tool/blob/main/x.rs>, https://github.com/org/tool and https://github.com/o/r."
+            ),
+            ["org/tool", "o/r"]
+        );
+        let w = world();
+        let gh = w._t.path().join("gh/org");
+        fs::create_dir_all(&gh)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(w.url.trim_start_matches("file://"), gh.join("tool.git"))?;
+        TEST_GITHUB.with(|d| *d.borrow_mut() = Some(w._t.path().join("gh")));
+        let text = "Prüft https://github.com/org/tool/pull/3 und https://github.com/org/missing";
+        let suggest = |entries| {
+            run(
+                &w.home.join("sources"),
+                Op::Suggest {
+                    text: text.into(),
+                    taken: vec!["tool".into()],
+                    reserve_mib: 1,
+                },
+                entries,
+                |_| anyhow::bail!("suggest stores nothing"),
+            )
+        };
+        let r = suggest(list(&w.db)?)?;
+        let s = r["suggestions"].as_array().unwrap();
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[0]["name"], "tool-2", "taken names are avoided");
+        assert!(s[0]["preview"]["approval"].is_string());
+        assert!(
+            s[1]["error"]
+                .as_str()
+                .unwrap()
+                .contains("not publicly reachable")
+        );
+        // The previewed code downloads exactly the previewed commit.
+        let p = &s[0]["preview"];
+        let added = w.run(Op::Add {
+            name: "tool-2".into(),
+            url: p["url"].as_str().unwrap().into(),
+            branch: Some(p["branch"].as_str().unwrap().into()),
+            reserve_mib: 1,
+            approve: Some(p["approval"].as_str().unwrap().into()),
+        })?;
+        assert_eq!(added["result"], "add");
+        // Known repositories are named, not offered again.
+        let again = suggest(list(&w.db)?)?;
+        assert_eq!(again["suggestions"][0]["source"], "tool-2");
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn lost_answer_after_forget_deletes_the_copy() -> Result<()> {
+        let w = added();
+        let path = w.one().path;
+        let code = w.run(Op::Remove {
+            name: "g".into(),
+            approve: None,
+        })?["approval"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let db = &w.db;
+        let r = run(
+            &w.home.join("sources"),
+            Op::Remove {
+                name: "g".into(),
+                approve: Some(code),
+            },
+            list(db)?,
+            |a| match a {
+                Action::SourceForget { previous } => {
+                    forget(db, &previous)?;
+                    anyhow::bail!("answer lost")
+                }
+                Action::SourceList => Ok(json!(list(db)?)),
+                _ => anyhow::bail!("unexpected"),
+            },
+        )?;
+        assert_eq!(r["deleted_copy"], true);
+        assert!(!path.exists() && list(db)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn update_lost_after_merge_recovers() -> Result<()> {
+        let w = added();
+        let second = w.push("two");
+        let crash = run(
+            &w.home.join("sources"),
+            Op::Update { name: "g".into() },
+            list(&w.db)?,
+            |_| anyhow::bail!("engine gone"),
+        );
+        assert!(crash.is_err());
+        assert_ne!(w.one().head, second);
+        // Simulate a kill between merge and store: the copy moved on, the entry did not.
+        workspace::git(
+            &w.one().path,
+            &["merge", "--quiet", "--ff-only", "origin/trunk"],
+        )?;
+        assert_eq!(w.run(Op::Update { name: "g".into() })?["result"], "update");
+        assert_eq!(w.one().head, second);
+        let r = w.run(Op::Remove {
+            name: "g".into(),
+            approve: None,
+        })?;
+        let code = r["approval"].as_str().unwrap().to_owned();
+        let failed = run(
+            &w.home.join("sources"),
+            Op::Remove {
+                name: "g".into(),
+                approve: Some(code),
+            },
+            list(&w.db)?,
+            |_| anyhow::bail!("engine gone"),
+        );
+        assert!(
+            failed.is_err() && w.one().path.join(".git").is_dir(),
+            "copy restored"
+        );
+        Ok(())
+    }
+}

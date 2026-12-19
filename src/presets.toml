@@ -1,0 +1,48 @@
+[[roles]]
+name = "Architect"
+brief = "Describe the simplest viable design. Make dependencies and trade-offs explicit."
+
+[[roles]]
+name = "Operations"
+brief = "Test the proposal against deployment, recovery and on-call constraints. Give a concrete failure scenario."
+
+[[roles]]
+name = "Explorer"
+brief = "Offer an unexpected, concrete option. Build on a useful idea rather than listing variations."
+
+[[roles]]
+name = "Practitioner"
+brief = "Ground the idea in a real user's day. Suggest something small enough to try immediately."
+
+[[roles]]
+name = "Skeptic"
+brief = "Test the strongest claim. Identify weak evidence and say what would change your mind."
+
+[[templates]]
+name = "Architecture"
+a = "Architect"
+b = "Operations"
+guide = [
+  "Which assumption about operating this design is most likely to fail?",
+  "What small test would change your recommendation? Give a pass condition.",
+  "What can I decide now? Name any remaining disagreement and who should check it."
+]
+
+[[templates]]
+name = "Idea workshop"
+a = "Explorer"
+b = "Practitioner"
+guide = [
+  "Build on the most surprising idea so far. What could someone try today?",
+  "What would tell us this idea is worth keeping? Where do you still disagree?"
+]
+
+[[templates]]
+name = "Challenge a proposal"
+a = "Practitioner"
+b = "Skeptic"
+guide = [
+  "Which claim matters most here, and what evidence would change your mind?",
+  "What is the smallest way to settle that point?",
+  "What is ready for my decision and what remains unresolved?"
+]

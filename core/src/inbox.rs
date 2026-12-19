@@ -1,0 +1,228 @@
+//! Open human decisions. Reminders belong to one assessment, never to its successors.
+use super::*;
+use sha2::{Digest, Sha256};
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Cause {
+    Environment,
+    Criterion,
+    Scope,
+    Defect,
+}
+
+impl Cause {
+    pub fn route(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Environment => (
+                "Operator",
+                "Restore the missing environment. Leave the verdict open.",
+            ),
+            Self::Criterion => (
+                "Requester",
+                "Clarify what would count as success before evaluating.",
+            ),
+            Self::Scope => (
+                "Requester",
+                "Open a separate request. Keep the agreed scope intact.",
+            ),
+            Self::Defect => (
+                "Implementer",
+                "Review the discrepancy against the cited evidence.",
+            ),
+        }
+    }
+}
+
+pub(super) fn reasons(db: &Connection, id: &str, n: u64, version: u64) -> Result<Vec<Value>> {
+    let mut items = Vec::new();
+    let mut q=db.prepare("SELECT kind,reason FROM point_requests WHERE review=? AND num=? AND version=? ORDER BY rowid")?;
+    let mut rows = q.query(params![id, n, version])?;
+    while let Some(row) = rows.next()? {
+        let kind: Cause = serde_json::from_value(json!(row.get::<_, String>(0)?))?;
+        let (to, next) = kind.route();
+        items.push(json!({"kind":kind,"to":to,"next":next,"reason":row.get::<_,String>(1)?}));
+    }
+    Ok(items)
+}
+pub(super) fn describe(entry: &Value, block: fn(&Value) -> String) -> String {
+    let mut text = String::new();
+    for r in entry["requests"].as_array().into_iter().flatten() {
+        text += &format!(
+            "Return to {} · {}\n{}\n{}",
+            r["to"].as_str().unwrap_or_default(),
+            r["kind"].as_str().unwrap_or_default(),
+            r["next"].as_str().unwrap_or_default(),
+            block(&r["reason"])
+        );
+    }
+    text
+}
+
+pub fn guard(view: &Value, p: &Value) -> Result<String> {
+    let answer = view["jobs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|j| j["job"] == p["check_job"]);
+    let body = serde_json::to_vec(&json!([
+        view["id"],
+        p,
+        answer.map(|j| (&j["state"], &j["answer"]))
+    ]))?;
+    Ok(format!("{:x}", Sha256::digest(body)))
+}
+
+pub(super) fn current(db: &Connection, id: &str, n: usize, expected: &str) -> Result<()> {
+    let view = state(db, id)?;
+    ensure!(
+        guard(&view, points::find(&view, n)?)? == expected,
+        "Evidence changed. Open the point again."
+    );
+    Ok(())
+}
+
+pub(super) fn flag(
+    db: &Connection,
+    id: &str,
+    n: usize,
+    kind: Cause,
+    reason: &str,
+    expected: Option<&str>,
+) -> Result<Value> {
+    valid(reason)?;
+    ensure!(reason.len() <= 4096, "keep the reason within 4096 bytes");
+    let view = state(db, id)?;
+    let p = points::find(&view, n)?;
+    ensure!(
+        view["phase"] == "open" && matches!(p["status"].as_str(), Some("open" | "deferred")),
+        "choose an unresolved point"
+    );
+    if let Some(key) = expected {
+        ensure!(
+            guard(&view, p)? == key,
+            "Evidence changed. Open the point again."
+        )
+    }
+    let v = p["version"].as_u64().context("missing version")?;
+    let reason = reason.trim();
+    let new = db.execute(
+        "INSERT OR IGNORE INTO point_requests VALUES(?,?,?,?,?)",
+        params![id, n, v, json!(kind).as_str(), reason],
+    )? == 1;
+    if new {
+        event(db, id, "point_return", p["check_job"].as_str(), "owner")?;
+    }
+    let (to, next) = kind.route();
+    Ok(
+        json!({"id":id,"number":n,"version":v,"kind":kind,"to":to,"next":next,"reason":reason,"duplicate":!new}),
+    )
+}
+
+fn short(s: &Value) -> String {
+    let t = s.as_str().unwrap_or_default();
+    let mut line = t.chars().take(240).collect::<String>();
+    if line.len() < t.len() {
+        line.push('…')
+    }
+    line
+}
+
+/// Summarise the latest assessment without copying prior prompts, attachments
+/// or evidence into a list of pending decisions.
+fn changes(point: &Value) -> Vec<&'static str> {
+    let Some(previous) = point["past"].as_array().and_then(|past| past.last()) else {
+        return Vec::new();
+    };
+    let current = recheck::basis(point);
+    ["question", "criterion", "material", "commit"]
+        .into_iter()
+        .filter(|&key| previous["basis"][key] != current[key])
+        .collect()
+}
+
+pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<Value> {
+    // Bound the projection even on owners' homes with a long running history.
+    let mut rooms=db.prepare("SELECT r.rowid,id FROM reviews r WHERE phase='open'
+        AND (?1 IS NULL OR id=?1) AND r.rowid>?2 AND
+        (EXISTS(SELECT 1 FROM points WHERE review=id) OR EXISTS(SELECT 1 FROM carried_points WHERE review=id))
+        ORDER BY r.rowid LIMIT 26")?;
+    let mut rows = rooms.query(params![id, after])?;
+    let mut items = Vec::new();
+    let mut last = 0;
+    for _ in 0..25 {
+        let Some(row) = rows.next()? else { break };
+        last = row.get(0)?;
+        let room: String = row.get(1)?;
+        let view = state(db, &room)?;
+        let jobs = view["jobs"].as_array().context("missing replies")?;
+        let ready = view["paused"] == false && jobs.iter().all(|j| j["state"] == "done");
+        for p in view["points"].as_array().into_iter().flatten() {
+            if !matches!(p["status"].as_str(), Some("open" | "deferred")) {
+                continue;
+            }
+            let mut routes = Vec::new();
+            for r in p["requests"].as_array().into_iter().flatten() {
+                if !routes.contains(&r["kind"]) {
+                    routes.push(r["kind"].clone());
+                }
+            }
+            // Who acts next: the owner unless every return goes to the operator or implementer.
+            let with = p["requests"]
+                .as_array()
+                .filter(|r| !r.is_empty())
+                .map(|r| {
+                    let to: Vec<&str> = r.iter().filter_map(|x| x["to"].as_str()).collect();
+                    if to.contains(&"Requester") {
+                        "me"
+                    } else if to.contains(&"Operator") {
+                        "operator"
+                    } else {
+                        "implementer"
+                    }
+                })
+                .unwrap_or("me");
+            let reason = p["decisions"]
+                .as_array()
+                .and_then(|d| d.last())
+                .map(|d| short(&d["evidence"]));
+            items.push(
+                json!({"id":room,"room":short(&view["question"]),"number":p["number"],
+                "status":p["status"],"version":p["version"],"question":short(&p["question"]),
+                "claim":short(&p["excerpt"]),"routes":routes,"reason":reason,"ready":ready,
+                "changes":changes(p),"guard":guard(&view,p)?,"with":with}),
+            );
+        }
+    }
+    let next = rows.next()?.is_some().then_some(last);
+    Ok(json!({"items":items,"next":next}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_latest_assessment_changes_are_listed() -> Result<()> {
+        let v = json!({"id":"one","jobs":[]});
+        let mut p = json!({"version":1,"number":2,"material":"original","input_revision":"one",
+                           "question":"supported?","criterion":"Linux","supplement":"private text"});
+        assert!(changes(&p).is_empty());
+        let before = guard(&v, &p)?;
+        let basis = recheck::basis(&p);
+        p["past"] = json!([{"basis":basis}]);
+        p["version"] = json!(2);
+        p["criterion"] = json!("Windows");
+        assert_ne!(guard(&v, &p)?, before);
+        assert_eq!(changes(&p), ["criterion"]);
+        let previous = recheck::basis(&p);
+        p["past"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"basis":previous}));
+        p["question"] = json!("still supported?");
+        p["supplement"] = json!("sensitive evidence");
+        p["input_revision"] = json!("two");
+        assert_eq!(changes(&p), ["question", "material", "commit"]);
+        Ok(())
+    }
+}

@@ -1,0 +1,1017 @@
+//! All edits stay in the composer until the owner sends the message.
+use super::*;
+use crate::presets::Config;
+use gladsheim_core::meeting::{Role, Setup, Source};
+use gladsheim_core::participants::SEATS;
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Check {
+    pub target: usize,
+    pub original: bool,
+    pub names: Vec<String>,
+    pub profiles: Vec<String>,
+}
+
+pub(super) struct Editor<'a> {
+    pub home: &'a Path,
+    pub config: &'a mut Config,
+    pub target: Option<repositories::Target>,
+    pub plan: Setup,
+    pub count: usize,
+    pub flexible_group: bool,
+    pub jobs: &'a [Value],
+    pub editable: bool,
+    pub recipient: Option<&'a str>,
+    pub quote: Option<&'a str>,
+    pub check: Option<Check>,
+    pub native: bool,
+    pub purpose: &'a str,
+    pub git_chat: bool,
+    pub keep_draft: bool,
+    pub revision: Option<&'a str>,
+}
+
+fn print(screen: Screen) -> Result<()> {
+    let mut out = io::stdout().lock();
+    out.write_all(screen.finish().as_bytes())?;
+    out.flush()?;
+    Ok(())
+}
+fn key() -> Result<Option<KeyCode>> {
+    Ok(match event::read()? {
+        Event::Key(k) if k.kind == KeyEventKind::Press => Some(k.code),
+        _ => None,
+    })
+}
+fn panel(title: &str) -> Result<(Screen, usize, usize, usize)> {
+    let (w, h) = terminal::size()?;
+    let width = usize::from(w.saturating_sub(8)).clamp(1, 98);
+    let x = usize::from(w).saturating_sub(width + 4) / 2;
+    let height = usize::from(h);
+    let mut screen = Screen::new(w, h, env::var_os("NO_COLOR").is_none(), false);
+    screen.panel(x, 0, width + 4, height, title);
+    Ok((screen, x + 2, width, height))
+}
+pub(super) fn pick_guide(config: &Config) -> Result<Option<Setup>> {
+    let guides: Vec<_> = config
+        .templates
+        .iter()
+        .filter(|t| !t.guide.is_empty())
+        .collect();
+    let choices = guides
+        .iter()
+        .map(|t| (t.name.clone(), t.guide.join("  ·  ")))
+        .collect();
+    choose(
+        "Moderator   ·   choose questions, keep current roles",
+        choices,
+    )?
+    .map(|i| config.resolve(&guides[i].name))
+    .transpose()
+}
+
+pub(super) fn choose(title: &str, items: Vec<(String, String)>) -> Result<Option<usize>> {
+    choose_at(title, items, 0)
+}
+pub(super) fn choose_at(
+    title: &str,
+    items: Vec<(String, String)>,
+    start_at: usize,
+) -> Result<Option<usize>> {
+    ensure!(!items.is_empty(), "Nothing to choose");
+    let mut cursor = start_at.min(items.len() - 1);
+    loop {
+        let (mut screen, x, w, h) = panel(title)?;
+        let size = h.saturating_sub(10).max(1).min(items.len());
+        let start = cursor / size * size;
+        for (i, (name, _)) in items.iter().enumerate().skip(start).take(size) {
+            screen.put(
+                x,
+                2 + i - start,
+                w,
+                name,
+                if i == cursor { ACTIVE } else { "" },
+            );
+        }
+        for (i, line) in wrap(&items[cursor].1, w).iter().take(4).enumerate() {
+            screen.put(x, 3 + size + i, w, line, GOLD);
+        }
+        screen.put(
+            x,
+            h.saturating_sub(2),
+            w,
+            "Up/Down choose    Enter use    Esc back",
+            ACCENT,
+        );
+        print(screen)?;
+        match key()? {
+            Some(KeyCode::Up | KeyCode::BackTab) => {
+                cursor = (cursor + items.len() - 1) % items.len()
+            }
+            Some(KeyCode::Down | KeyCode::Tab) => cursor = (cursor + 1) % items.len(),
+            Some(KeyCode::Esc) => return Ok(None),
+            Some(KeyCode::Enter) => return Ok(Some(cursor)),
+            _ => (),
+        }
+    }
+}
+
+/// One line of text, for a URL, name, path or commit.
+pub(super) fn ask(title: &str, hint: &str) -> Result<Option<String>> {
+    let mut text = String::new();
+    loop {
+        let (mut screen, x, w, h) = panel(title)?;
+        screen.put(x, 2, w, &format!("{text}_"), BLUE);
+        for (i, line) in wrap(hint, w).iter().take(4).enumerate() {
+            screen.put(x, 4 + i, w, line, GOLD);
+        }
+        screen.put(
+            x,
+            h.saturating_sub(2),
+            w,
+            "Type    Enter use    Esc back",
+            ACCENT,
+        );
+        print(screen)?;
+        match key()? {
+            Some(KeyCode::Esc) => return Ok(None),
+            Some(KeyCode::Enter) if !text.trim().is_empty() => return Ok(Some(text.trim().into())),
+            Some(KeyCode::Backspace) => {
+                text.pop();
+            }
+            Some(KeyCode::Char(c)) if text.len() < 2048 && !c.is_control() => text.push(c),
+            _ => (),
+        }
+    }
+}
+
+/// Shown while Git works. Returns at once.
+pub(super) fn waiting(title: &str, text: &str) -> Result<()> {
+    let (mut screen, x, w, _) = panel(title)?;
+    screen.put(x, 2, w, text, BLUE);
+    screen.put(x, 4, w, "Waiting for Git. No model has started.", ACCENT);
+    print(screen)
+}
+
+pub(super) fn preview(source: &Source, existing: bool) -> Result<bool> {
+    scroll(
+        "Source preview",
+        source,
+        if existing { View::Remove } else { View::Attach },
+    )
+}
+
+pub(super) fn read(title: &str, label: &str, text: &str) -> Result<()> {
+    scroll(
+        title,
+        &Source {
+            label: label.into(),
+            text: text.into(),
+        },
+        View::Read,
+    )?;
+    Ok(())
+}
+
+pub(super) fn mark_read(label: &str, text: &str) -> Result<bool> {
+    scroll(
+        "Catch up",
+        &Source {
+            label: label.into(),
+            text: text.into(),
+        },
+        View::Bookmark,
+    )
+}
+
+pub(super) fn suggest(label: String, text: String) -> Result<bool> {
+    scroll(
+        "Forseti   ·   proposed roles",
+        &Source { label, text },
+        View::Suggestion,
+    )
+}
+pub(super) fn activity(profile: &str) -> Result<()> {
+    let (mut screen, x, w, _) = panel("Forseti   ·   choosing roles")?;
+    screen.put(x, 2, w, profile, BLUE);
+    screen.put(x, 4, w, "One personal turn. Your draft stays here.", GOLD);
+    screen.put(
+        x,
+        6,
+        w,
+        "Esc back to draft. The reply will remain in its own thread.",
+        ACCENT,
+    );
+    print(screen)
+}
+
+pub(super) fn confirm_check(label: String, text: String) -> Result<bool> {
+    scroll(
+        "Recheck only this claim",
+        &Source { label, text },
+        View::ConfirmCheck,
+    )
+}
+pub(super) fn passage(audience: &str, source: &Source) -> Result<bool> {
+    let info = Source {
+        label: "Previously discussed. Check recipients and the exact passage.".into(),
+        text: format!(
+            "{audience}\nOnly this excerpt and label are attached. No file path or session ID.\n\n{}\n{}",
+            source.label, source.text
+        ),
+    };
+    scroll("Private passage", &info, View::Passage)
+}
+pub(super) fn point_history(inbox: bool, label: &str, text: &str) -> Result<bool> {
+    scroll(
+        "Point history",
+        &Source {
+            label: label.into(),
+            text: text.into(),
+        },
+        if inbox { View::Decision } else { View::Read },
+    )
+}
+pub(super) fn work_result(label: &str, text: &str) -> Result<bool> {
+    scroll(
+        "Implementation",
+        &Source {
+            label: label.into(),
+            text: text.into(),
+        },
+        View::Decision,
+    )
+}
+pub(super) fn work(text: String, live: bool) -> Result<bool> {
+    scroll(
+        "Implementation and review",
+        &Source {
+            label: if live {
+                "Assignment preview · live"
+            } else {
+                "Assignment preview · rehearsal only"
+            }
+            .into(),
+            text,
+        },
+        if live { View::Work } else { View::Rehearsal },
+    )
+}
+pub(super) fn share_channel(target: &str, text: &str) -> Result<bool> {
+    scroll(
+        "Share with Mattermost",
+        &Source {
+            label: target.to_owned(),
+            text: text.to_owned(),
+        },
+        View::Channel,
+    )
+}
+pub(super) fn fetching(plan: &gladsheim_core::github::Preview) -> Result<()> {
+    let (mut screen, x, w, _) = panel("GitHub   ·   downloading one commit")?;
+    screen.put(x, 2, w, &plan.source, BLUE);
+    screen.put(x, 4, w, &plan.revision, GOLD);
+    screen.put(x, 6, w, "Waiting for Git. No model has started.", ACCENT);
+    print(screen)
+}
+
+pub(super) fn download(plan: &gladsheim_core::github::Preview) -> Result<bool> {
+    scroll(
+        "Download one public commit?",
+        &Source {
+            label: format!("github.com/{}", plan.source),
+            text: format!(
+                "{}\n\nSave on {} at {}\n\nSize unknown. {} MiB reserved for the space check only. No download limit. The checkout stays on this computer. No earlier history or model calls.",
+                plan.revision,
+                plan.host,
+                plan.path.display(),
+                plan.reserve_mib
+            ),
+        },
+        View::Download,
+    )
+}
+enum View {
+    Download,
+    Channel,
+    Work,
+    Rehearsal,
+    Decision,
+    Passage,
+    ConfirmCheck,
+    Read,
+    Suggestion,
+    Attach,
+    Remove,
+    Bookmark,
+}
+fn scroll(title: &str, source: &Source, mode: View) -> Result<bool> {
+    let mut top = 0usize;
+    loop {
+        let (mut screen, x, w, h) = panel(title)?;
+        screen.put(x, 1, w, &source.label, GOLD);
+        let size = h.saturating_sub(7).max(1);
+        let rows = wrap(&source.text.replace('\r', "␍").replace('\t', "    "), w);
+        let end = rows.len().saturating_sub(size);
+        top = top.min(end);
+        for (i, row) in rows.iter().skip(top).take(size).enumerate() {
+            screen.put(x, 3 + i, w, row, "");
+        }
+        screen.put(
+            x,
+            h.saturating_sub(3),
+            w,
+            &format!(
+                "{} bytes   ·   Rows {}–{} of {}   ·   PgUp/PgDn scroll",
+                source.text.len(),
+                top + 1,
+                (top + size).min(rows.len()),
+                rows.len()
+            ),
+            MUTED,
+        );
+        screen.put(
+            x,
+            h.saturating_sub(2),
+            w,
+            match mode {
+                View::Download => "Enter download   Esc cancel",
+                View::Channel => "Enter publish and continue in this channel   Esc cancel",
+                View::Rehearsal => "Enter rehearse only   Esc edit or exit",
+                View::Work => "Enter approve listed handovers   Esc edit or exit",
+                View::ConfirmCheck => "Enter approve one turn   Esc back to edit",
+                View::Passage => "Enter attach to draft   Esc adjust lines or omit text",
+                View::Decision => "Enter options   Esc back to list",
+                View::Read => "Enter / Esc back",
+                View::Suggestion => "Enter apply roles to draft   Esc keep existing roles",
+                View::Remove => {
+                    "Delete removes future attachment only. Shared copies remain. Esc back"
+                }
+                View::Attach => "Enter attach to room for all participants   Esc discard",
+                View::Bookmark => "Enter mark these replies read   Esc leave unread",
+            },
+            ACCENT,
+        );
+        print(screen)?;
+        match key()? {
+            Some(KeyCode::Enter) => {
+                return Ok(matches!(
+                    mode,
+                    View::Decision
+                        | View::Download
+                        | View::Channel
+                        | View::Work
+                        | View::Rehearsal
+                        | View::Attach
+                        | View::Bookmark
+                        | View::Suggestion
+                        | View::ConfirmCheck
+                        | View::Passage
+                ));
+            }
+            Some(KeyCode::Delete) if matches!(mode, View::Remove) => return Ok(true),
+            Some(KeyCode::Esc) => return Ok(false),
+            Some(KeyCode::Up) => top = top.saturating_sub(1),
+            Some(KeyCode::Down) => top += 1,
+            Some(KeyCode::PageUp) => top = top.saturating_sub(size),
+            Some(KeyCode::PageDown) => top += size,
+            Some(KeyCode::Home) => top = 0,
+            Some(KeyCode::End) => top = end,
+            _ => (),
+        }
+    }
+}
+fn name(r: &Option<Role>) -> &str {
+    r.as_ref().map_or("Open", |r| &r.name)
+}
+pub(super) fn summary(plan: &Setup, count: usize) -> String {
+    let mut s = plan
+        .roles()
+        .into_iter()
+        .zip(SEATS)
+        .take(count)
+        .map(|(r, key)| {
+            format!(
+                "{} {}",
+                key.to_uppercase(),
+                browse::short(name(r), if count > 3 { 7 } else { 18 })
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("   ");
+    if plan.history_start > 0 {
+        s += &format!("   History from {}", plan.history_start + 1);
+    }
+    if !plan.guide.is_empty() {
+        s += &format!("   Guide {}/{}", plan.step, plan.guide.len());
+    }
+    if !plan.sources.is_empty() {
+        s += &format!("   Shared {}", plan.sources.len());
+    }
+    s
+}
+impl Editor<'_> {
+    /// A new chat can omit unused trailing seats. Never shift someone else's
+    /// role forward or resize a preset, a branch or an existing conversation.
+    pub(super) fn audience_size(&self, values: &[String]) -> usize {
+        if !self.flexible_group {
+            return self.count;
+        }
+        let roles = self.plan.roles();
+        (3..=self.count)
+            .rev()
+            .find(|&n| roles[n - 1].is_some() || !values[n].trim().is_empty())
+            .unwrap_or(2)
+    }
+
+    pub fn edit(&mut self, values: &[String]) -> Result<()> {
+        let original = self.plan.clone();
+        let mut notice = String::new();
+        loop {
+            let (mut screen, x, w, h) = panel("Room setup   ·   applies from this message")?;
+            screen.put(
+                x,
+                2,
+                w,
+                if self.count == 1 {
+                    "[t] Template   [m] Moderator"
+                } else {
+                    "[t] Template   [s] Swap A/B   [m] Moderator"
+                },
+                ACCENT,
+            );
+            for (i, (seat, role)) in SEATS
+                .into_iter()
+                .zip(self.plan.roles())
+                .take(self.count)
+                .enumerate()
+            {
+                if self.count > 3 {
+                    let col = w / 2;
+                    let label = format!("[{}] {}", seat.to_uppercase(), name(role));
+                    screen.put(
+                        x + (i / 4) * col,
+                        4 + i % 4,
+                        col,
+                        &browse::short(&label, col.saturating_sub(1)),
+                        if i < 4 { BLUE } else { ACCENT },
+                    );
+                    if i == 0 {
+                        screen.put(
+                            x,
+                            8,
+                            w,
+                            "Shift + letter changes a role. Lowercase keys add sources.",
+                            MUTED,
+                        );
+                    }
+                    continue;
+                }
+                let y = 4 + i * if self.count >= 3 { 2 } else { 3 };
+                screen.put(
+                    x,
+                    y,
+                    w,
+                    &format!("[{}] {}", seat, name(role)),
+                    if i == 0 { BLUE } else { ACCENT },
+                );
+                let brief = role.as_ref().map_or(
+                    "Choose a reusable role, or leave this participant unrestricted.",
+                    |r| &r.brief,
+                );
+                screen.put(
+                    x + 4,
+                    y + 1,
+                    w.saturating_sub(4),
+                    &browse::short(brief, w.saturating_sub(4)),
+                    MUTED,
+                );
+            }
+            let guide = self
+                .plan
+                .guide
+                .get(self.plan.step)
+                .map(String::as_str)
+                .unwrap_or(if self.plan.guide.is_empty() {
+                    "Free discussion. Choose a guide with m."
+                } else {
+                    "Guide complete. You decide what to do next."
+                });
+            screen.put(
+                x,
+                10,
+                w,
+                &browse::short(&format!("Next   {guide}"), w),
+                GOLD,
+            );
+            screen.put(
+                x,
+                12,
+                w,
+                "Shared sources   ·   included in future prompts for this room",
+                GOLD,
+            );
+            screen.put(
+                x,
+                13,
+                w,
+                "[i] Private session   [f] File / vault note  [g] Git file  [r] Thread  [e] Excerpt  [d] Decision",
+                ACCENT,
+            );
+            let cols = if h < 27 { 2 } else { 1 };
+            for (i, source) in self.plan.sources.iter().enumerate() {
+                let col = w / cols;
+                screen.put(
+                    x + i % cols * col,
+                    15 + i / cols,
+                    col,
+                    &format!(
+                        "[{}] {}",
+                        i + 1,
+                        browse::short(&source.label, col.saturating_sub(5))
+                    ),
+                    "",
+                );
+            }
+            if !notice.is_empty() {
+                screen.put(x, h.saturating_sub(3), w, &notice, GOLD);
+            }
+            screen.put(
+                x,
+                h.saturating_sub(2),
+                w,
+                "Enter back to message   1–8 inspect/remove    Esc undo changes",
+                ACCENT,
+            );
+            print(screen)?;
+            let Some(k) = key()? else { continue };
+            match k {
+                KeyCode::Enter | KeyCode::F(4) => return Ok(()),
+                KeyCode::Esc => {
+                    self.plan = original;
+                    return Ok(());
+                }
+                KeyCode::Char(c) => {
+                    notice = match self.select(c, values) {
+                        Ok(()) => String::new(),
+                        Err(e) if matches!(c, 'f' | 'g' | 'd' | 'e' | 'r') => {
+                            format!("Skipped. Enter to continue. {e:#}")
+                        }
+                        Err(e) => format!("{e:#}"),
+                    }
+                }
+                _ => (),
+            }
+        }
+    }
+    fn select(&mut self, c: char, values: &[String]) -> Result<()> {
+        let s = &mut self.plan;
+        match c {
+            's' | 'b' if self.count == 1 => return Ok(()),
+            'c' if self.count < 3 => return Ok(()),
+            't' | 'm' => {
+                let guide = c == 'm';
+                let mut items = vec![(
+                    "Free discussion".into(),
+                    if guide {
+                        "Turn off suggested prompts and keep all roles."
+                    } else {
+                        "Clear all roles and guide. Keep sources and models."
+                    }
+                    .into(),
+                )];
+                for t in &self.config.templates {
+                    let info = if guide {
+                        t.guide.join("  ·  ")
+                    } else {
+                        let roles = SEATS
+                            .into_iter()
+                            .zip(t.names())
+                            .take(self.count)
+                            .map(|(seat, n)| {
+                                format!("{} {}", seat.to_uppercase(), n.unwrap_or("Open"))
+                            })
+                            .collect::<Vec<_>>()
+                            .join("   ");
+                        format!("{roles}    ·    {} moderator questions", t.guide.len())
+                    };
+                    items.push((t.name.clone(), info));
+                }
+                if let Some(i) = choose(
+                    if guide {
+                        "Moderator   ·   choose questions, keep roles"
+                    } else {
+                        "Choose a template"
+                    },
+                    items,
+                )? {
+                    let t = if i == 0 {
+                        Setup::default()
+                    } else {
+                        self.config.resolve(&self.config.templates[i - 1].name)?
+                    };
+                    if !guide {
+                        for (slot, role) in
+                            s.roles_mut().into_iter().zip(t.roles()).take(self.count)
+                        {
+                            slot.clone_from(role);
+                        }
+                    }
+                    s.guide = t.guide;
+                    s.routes = t.routes;
+                    s.step = 0;
+                    s.previous_step = None;
+                }
+            }
+            's' => std::mem::swap(&mut s.a, &mut s.b),
+            'a'..='c' | 'A'..='H' => {
+                let index = (c.to_ascii_lowercase() as u8 - b'a') as usize;
+                if index >= self.count {
+                    return Ok(());
+                }
+                let mut items = vec![("Open".into(), "No assigned role".into())];
+                items.extend(
+                    self.config
+                        .roles
+                        .iter()
+                        .map(|r| (r.name.clone(), r.brief.clone())),
+                );
+                if let Some(i) = choose("Assign a role", items)? {
+                    let role = i.checked_sub(1).map(|i| self.config.roles[i].clone());
+                    *s.roles_mut()[index] = role;
+                }
+            }
+            'i' => {
+                let mut audience = String::from("Recipients after sending");
+                for (i, key) in SEATS.iter().take(self.count).enumerate() {
+                    let profile = if self.native {
+                        values
+                            .get(i + 1)
+                            .filter(|s| !s.is_empty())
+                            .map_or("profile not selected", String::as_str)
+                    } else {
+                        "manual handoff"
+                    };
+                    audience += &format!(
+                        "\n{}   {}   {}",
+                        key.to_uppercase(),
+                        name(s.roles()[i]),
+                        profile
+                    );
+                }
+                audience.push('\n');
+                if let Some(source) = sources::session(&audience)? {
+                    ensure!(!s.sources.contains(&source), "Already attached");
+                    let mut candidate = s.clone();
+                    candidate.sources.push(source);
+                    candidate.validate()?;
+                    *s = candidate;
+                }
+            }
+            'd' | 'r' | 'e' | 'g' | 'f' => {
+                let Some(source) = (if c == 'd' {
+                    sources::decision(self.home)?
+                } else if c == 'e' {
+                    sources::selected_reply(self.home)?
+                } else if c == 'r' {
+                    sources::thread(self.home)?
+                } else {
+                    sources::file(self.home, c == 'g')?
+                }) else {
+                    return Ok(());
+                };
+                ensure!(!s.sources.contains(&source), "Already attached");
+                let mut candidate = s.clone();
+                candidate.sources.push(source.clone());
+                candidate.validate()?;
+                if preview(&source, false)? {
+                    *s = candidate;
+                }
+            }
+            '1'..='8' => {
+                let i = c as usize - '1' as usize;
+                if let Some(source) = s.sources.get(i)
+                    && preview(source, true)?
+                {
+                    s.sources.remove(i);
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+}
+impl Editor<'_> {
+    /// Display only the already shared turns. A partial selection is a
+    /// context window, not a way of retracting previous disclosures.
+    pub(super) fn context(&mut self, values: &[String]) -> Result<()> {
+        if let Some(c) = &self.check {
+            let role = self.plan.roles()[c.target]
+                .as_ref()
+                .map(|r| r.brief.as_str())
+                .unwrap_or("Open");
+            let scope = if c.original {
+                format!(
+                    "Original Git checkout at {}",
+                    self.revision.unwrap_or_default()
+                )
+            } else {
+                "Argument only · excerpt in BRIEF.md".into()
+            };
+            let profile = if self.native {
+                values[1].as_str()
+            } else {
+                "manual"
+            };
+            let text = format!(
+                "{} · {profile}\n{role}\n{scope}\nFresh session. No history or other attachments. Reply visible in this room.\n\nQuestion\n{}\n\nSelected quote\n{}",
+                c.names[c.target],
+                values[0],
+                self.quote.unwrap_or_default()
+            );
+            return read("Check preview", "Check preview", &text);
+        }
+        let audience = self.audience_size(values);
+        let eligible: Vec<_> = self
+            .jobs
+            .iter()
+            .enumerate()
+            .filter(|(i, j)| {
+                j["answer"].is_string()
+                    && (j["discussion"].is_object()
+                        || j["room_reply"] == true
+                        || (*i < audience && self.jobs[0]["discussion"].is_null()))
+            })
+            .collect();
+        let original = self.plan.clone();
+        let mut from = self.plan.history_start;
+        let mut top = 0usize;
+        loop {
+            let (mut screen, x, w, h) = panel("Context   ·   what leaves this room")?;
+            let mut rows = Vec::new();
+            for (i, key) in gladsheim_core::participants::SEATS
+                .iter()
+                .take(audience)
+                .enumerate()
+            {
+                if self.recipient.is_some_and(|r| r != *key) {
+                    continue;
+                }
+                let profile = if self.native {
+                    values[if self.recipient.is_some() { 1 } else { i + 1 }].as_str()
+                } else {
+                    "manual handoff"
+                };
+                let role = self.plan.roles()[i];
+                rows.push(format!(
+                    "{}   {}   ·   {}",
+                    key.to_uppercase(),
+                    profile,
+                    role.as_ref()
+                        .map_or("No assigned role", |r| r.name.as_str())
+                ));
+                if let Some(role) = role {
+                    rows.extend(wrap(&role.brief, w));
+                }
+            }
+            let mut selected = String::new();
+            if self.purpose == "review" && self.revision.is_none() {
+                // In a Git opening the final four fields are repo, ref, turns, hours.
+                let repo = Path::new(&values[values.len() - 4]);
+                selected = gladsheim_core::resolve_commit(repo, &values[values.len() - 3])
+                    .unwrap_or_else(|_| "unresolved · check repository and revision".into());
+            }
+            let material = gladsheim_core::material::Material::new(
+                self.purpose,
+                self.revision.unwrap_or(&selected),
+                self.plan.sources.len(),
+                gladsheim_core::material::Opening::planned(
+                    self.git_chat || matches!(self.purpose, "chat" | "brainstorm"),
+                ),
+            );
+            rows.push(format!(
+                "Message   {} bytes   ·   {}",
+                values[0].len(),
+                if self.git_chat {
+                    "Git chat"
+                } else {
+                    self.purpose
+                }
+            ));
+            for line in material.summary().lines() {
+                rows.extend(wrap(line, w));
+            }
+            if self.purpose == "review" && self.revision.is_none() {
+                rows.extend(wrap("Committed files only. Local changes are excluded. A branch can move before sending.",w));
+            }
+            if !self.git_chat
+                && self.revision.is_none()
+                && matches!(self.purpose, "review" | "topic")
+            {
+                rows.extend(wrap("Everyone receives the same sources. Gladsheim hides drafts until reveal. Other tools and shared accounts may expose them.",w));
+            }
+            if self.editable {
+                rows.push("F4  Choose sources to share with these participants".into());
+            }
+            if self.purpose != "review" {
+                rows.extend(wrap(
+                    "For a full checkout, use G for Git chat or n for independent reviews.",
+                    w,
+                ));
+            }
+            if let Some(q) = self.quote {
+                rows.push(format!("Selected quote   {} bytes", q.len()));
+                rows.extend(wrap(q, w));
+            }
+            if let Some(origin) = &self.plan.prior_context {
+                rows.extend(wrap(
+                    &format!("Prior context · {origin}. Earlier copies remain."),
+                    w,
+                ));
+            }
+            for (i, s) in self.plan.sources.iter().enumerate() {
+                rows.extend(wrap(
+                    &format!("[{}] {}   ·   {} bytes", i + 1, s.label, s.text.len()),
+                    w,
+                ));
+                if s.label.starts_with("Prior context · ") {
+                    rows.extend(wrap(&s.text, w));
+                }
+            }
+            if values.iter().any(|v| v == "resume") {
+                rows.push("Resume includes previous provider session state.".into());
+            }
+            let mut bytes = 0;
+            let mut included = 0;
+            let mut history = vec![];
+            for &(i, j) in &eligible {
+                if i < from {
+                    continue;
+                }
+                let ask = field(&j["question"]);
+                let answer = field(&j["answer"]);
+                bytes += ask.len() + answer.len();
+                included += 1;
+                history.push(format!(
+                    "Turn {}   ·   {}",
+                    i + 1,
+                    field(&j["seat"]).to_uppercase()
+                ));
+                // Keep the complete quote visible even when the original turn
+                // is outside this history window. Only remove the wire framing.
+                if let Some(point) = j.get("point") {
+                    history.extend(wrap(field(&point["question"]), w));
+                    history.push(format!(
+                        "P{} · quoted from {}",
+                        point["number"],
+                        field(&point["author"]).to_uppercase()
+                    ));
+                    history.extend(wrap(field(&point["excerpt"]), w));
+                } else {
+                    history.extend(wrap(ask, w));
+                }
+                history.extend(wrap(answer, w));
+            }
+            rows.push(format!(
+                "History   {included}/{} answers   ·   {bytes} bytes of questions and answers",
+                eligible.len()
+            ));
+            if self.recipient.is_none() && audience > 1 {
+                rows.push(
+                    if !self.git_chat
+                        && self.jobs.is_empty()
+                        && matches!(self.purpose, "topic" | "review")
+                    {
+                        "Independent first answers stay hidden until reveal."
+                    } else {
+                        "Later speakers also see earlier replies in this round."
+                    }
+                    .into(),
+                );
+            }
+            rows.extend(history);
+            let page = h.saturating_sub(6).max(1);
+            let last = rows.len().saturating_sub(page);
+            top = top.min(last);
+            for (i, row) in rows.iter().skip(top).take(page).enumerate() {
+                screen.put(x, 2 + i, w, row, if i == 0 { GOLD } else { "" });
+            }
+            let editable = self.editable && !self.jobs.is_empty();
+            if self.editable {
+                let hint = if editable {
+                    "Left/Right history  Enter keep edits  Esc undo edits"
+                } else {
+                    "F4 change sources  Enter keep edits  Esc undo edits"
+                };
+                screen.put(x, h.saturating_sub(3), w, hint, GOLD);
+            }
+            screen.put(
+                x,
+                h.saturating_sub(2),
+                w,
+                if self.plan.sources.is_empty() {
+                    "Up/Down or PgUp/PgDn read   Esc back without changes"
+                } else {
+                    "1-8 read snapshot  PgUp/PgDn scroll  Esc back"
+                },
+                ACCENT,
+            );
+            print(screen)?;
+            match key()? {
+                Some(KeyCode::Esc) => {
+                    self.plan = original;
+                    return Ok(());
+                }
+                Some(KeyCode::Enter) => {
+                    if editable {
+                        self.plan.history_start = from;
+                    }
+                    return Ok(());
+                }
+                Some(KeyCode::Char(n @ '1'..='8')) => {
+                    if let Some(source) = self.plan.sources.get(n as usize - '1' as usize) {
+                        scroll("Shared snapshot   ·   read only", source, View::Read)?;
+                    }
+                }
+                Some(KeyCode::F(4)) if self.editable => {
+                    self.edit(values)?;
+                    top = 0;
+                }
+                Some(KeyCode::Right) if editable => {
+                    if let Some((i, _)) = eligible.iter().find(|(i, _)| *i >= from) {
+                        from = i + 1;
+                    }
+                    top = 0;
+                }
+                Some(KeyCode::Left) if editable => {
+                    from = eligible
+                        .iter()
+                        .rev()
+                        .find(|(i, _)| *i < from)
+                        .map_or(0, |(i, _)| *i);
+                    top = 0;
+                }
+                Some(KeyCode::Down) => top += 1,
+                Some(KeyCode::Up) => top = top.saturating_sub(1),
+                Some(KeyCode::PageDown) => top += page,
+                Some(KeyCode::PageUp) => top = top.saturating_sub(page),
+                _ => {}
+            }
+        }
+    }
+}
+
+pub(super) fn choose_points(view: &Value) -> Result<Option<Vec<usize>>> {
+    let points = view["points"].as_array().context("missing points")?;
+    ensure!(!points.is_empty(), "no points");
+    let mut cursor = 0;
+    let mut selected = vec![true; points.len()];
+    loop {
+        let (mut screen, x, w, h) = panel("Draft ADR   ·   choose points")?;
+        let size = h.saturating_sub(8).max(1);
+        let start = cursor / size * size;
+        for (i, p) in points.iter().enumerate().skip(start).take(size) {
+            screen.put(
+                x,
+                2 + i - start,
+                w,
+                &format!(
+                    "[{}] P{} · {} · {}",
+                    if selected[i] { 'x' } else { ' ' },
+                    p["number"],
+                    field(&p["status"]),
+                    field(&p["excerpt"])
+                ),
+                if i == cursor { ACTIVE } else { "" },
+            );
+        }
+        let count = selected.iter().filter(|s| **s).count();
+        screen.put(x,h.saturating_sub(5),w,&format!("{count}/{} selected. Includes room question, recorded decision and selected evidence.",points.len()),GOLD);
+        screen.put(
+            x,
+            h.saturating_sub(3),
+            w,
+            "Up/Down move   Space toggle   a all/none   Enter choose file   Esc cancel",
+            ACCENT,
+        );
+        print(screen)?;
+        match key()? {
+            Some(KeyCode::Up) => cursor = (cursor + points.len() - 1) % points.len(),
+            Some(KeyCode::Down) => cursor = (cursor + 1) % points.len(),
+            Some(KeyCode::Char(' ')) => selected[cursor] = !selected[cursor],
+            Some(KeyCode::Char('a')) => selected.fill(count == 0),
+            Some(KeyCode::Esc) => return Ok(None),
+            Some(KeyCode::Enter) if count > 0 => {
+                return Ok(Some(
+                    points
+                        .iter()
+                        .zip(selected)
+                        .filter(|(_, s)| *s)
+                        .map(|(p, _)| p["number"].as_u64().unwrap() as usize)
+                        .collect(),
+                ));
+            }
+            _ => (),
+        }
+    }
+}
