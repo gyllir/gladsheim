@@ -1425,6 +1425,36 @@ class Pilot(unittest.TestCase):
         step(b"Esc, then l adds turns")
         self.assertEqual(len(self.ok("show",i)["jobs"]),2)
 
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_order_switch(self):
+        # The owner's switch orders every shared question that names no order, until
+        # changed. One D20 round is an exception and leaves the switch alone.
+        i=self.ok("chat","hello","--order","together")["id"]
+        def answer():
+            for _ in range(2):
+                for j in self.ok("show",i)["jobs"]:
+                    if j["state"]=="ready":
+                        self.ok("reply",self.ok("turn",i,j["seat"],"--seconds","5")["job"],"x")
+        answer()
+        self.assertNotIn("order",self.ok("show",i))
+        self.ok("order",i,"round-robin")
+        self.ok("discuss",i,"one")
+        answer()
+        self.ok("discuss",i,"two","--order","d20")
+        answer()
+        view=self.ok("show",i)
+        self.assertEqual(view["order"],"round-robin")
+        self.assertEqual([j["discussion"]["summary"].split()[0] for j in view["jobs"][2::2]],["Round","D20"])
+        self.reject("order",i,"sideways")
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        ui,step,master=self.open_room()
+        # Who starts next follows the die of round two.
+        step((b"Esc commands",b"ORDER",b"Round robin, "),b"\x1b")
+        time.sleep(.4)
+        os.write(master,b"O")
+        step(b"D20 each round")
+        self.assertEqual(self.ok("show",i)["order"],"d20")
+
     def test_asked_seat_is_started(self):
         # A participant asks a seat that fresh clients answer: the engine starts one.
         calls=self.launch_fixture_pair()

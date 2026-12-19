@@ -92,6 +92,55 @@ fn sequence(order: Order, last: Option<&str>, count: usize) -> Result<(Vec<&'sta
     Ok((seats, format!("{record}   ·   {names}")))
 }
 
+fn last_first(db: &Connection, id: &str) -> Result<Option<String>> {
+    Ok(db.query_row("SELECT seat FROM jobs JOIN round_turns USING(job) WHERE review=? AND position=0 ORDER BY jobs.rowid DESC LIMIT 1",[id],|r|r.get(0)).optional()?)
+}
+
+fn name(order: Order) -> String {
+    use clap::ValueEnum;
+    order.to_possible_value().unwrap().get_name().to_owned()
+}
+
+/// The order a room uses for shared questions that name none; the owner's switch.
+// ponytail: the latest `order` event is the setting. Give it a column once a room
+// has a second standing setting.
+pub(super) fn standing(db: &Connection, id: &str) -> Result<Option<Order>> {
+    use clap::ValueEnum;
+    let kind: Option<String> = db
+        .query_row(
+            "SELECT kind FROM events WHERE review=? AND kind LIKE 'order %' ORDER BY seq DESC LIMIT 1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(kind.and_then(|k| Order::from_str(&k[6..], true).ok()))
+}
+
+pub(super) fn switch(db: &Connection, id: &str, order: Order) -> Result<()> {
+    ensure!(
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM reviews WHERE id=? AND phase IN ('blind','open'))",
+            [id],
+            |r| r.get::<_, bool>(0)
+        )?,
+        "review closed"
+    );
+    event(db, id, &format!("order {}", name(order)), None, "owner")
+}
+
+/// What the switch shows: the stored order, and who starts if the next round rotates.
+pub(super) fn switch_view(db: &Connection, id: &str, view: &mut Value) -> Result<()> {
+    if let Some(order) = standing(db, id)? {
+        view["order"] = json!(name(order));
+    }
+    let count = participants::count(db, id)?;
+    if count >= 2 {
+        view["first"] =
+            json!(sequence(Order::RoundRobin, last_first(db, id)?.as_deref(), count)?.0[0]);
+    }
+    Ok(())
+}
+
 pub(super) fn queue(
     tx: &Connection,
     id: &str,
@@ -106,7 +155,7 @@ pub(super) fn queue(
         r.get(0)
     })?;
     ensure!(remaining >= count, "a shared round needs {count} turns");
-    let last:Option<String>=tx.query_row("SELECT seat FROM jobs JOIN round_turns USING(job) WHERE review=? AND position=0 ORDER BY jobs.rowid DESC LIMIT 1",[id],|r|r.get(0)).optional()?;
+    let last = last_first(tx, id)?;
     let (seats, label) = sequence(order, last.as_deref(), count)?;
     let first = fresh();
     for (pos, seat) in seats.into_iter().enumerate() {

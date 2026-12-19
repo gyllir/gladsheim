@@ -671,7 +671,7 @@ fn held_seat_needs_no_client_and_shows_who_listens() -> Result<()> {
             guide: None,
             id: id.clone(),
             question: "next".into(),
-            order: Order::Together,
+            order: Some(Order::Together),
             after: None,
         },
         profiles: vec!["claude:fixture:low".into(), "codex:fixture:low".into()],

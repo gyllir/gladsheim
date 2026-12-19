@@ -98,6 +98,18 @@ def signature(p):
                                      "edit_at", "create_at", "file_ids", "type")])
 
 
+ORDERS = {"gleichzeitig":"together","zusammen":"together","together":"together",
+          "reihum":"round-robin","rr":"round-robin","round-robin":"round-robin",
+          "w20":"d20","d20":"d20"}
+
+def standing(view, label=True):
+    """The order a group question gets when it names none: the room's switch, else the old default."""
+    order = view.get("order") or ("together" if view.get("purpose") in ("chat", "brainstorm") else "round-robin")
+    if not label:
+        return order
+    return {"together":"Gleichzeitig", "d20":"W20 je Runde"}.get(
+        order, "Reihum, " + str(view.get("first") or "a").upper() + " beginnt")
+
 class Approvals:
     """One-time approvals live in the engine: it decides deadline, single use and content."""
 
@@ -882,7 +894,7 @@ class Bridge:
             say(f"**Gladsheim** · {self.describe(choice)}\n"
                 f"{hint}Als neue Nachricht: `!glad chat Frage` oder `!glad review Vorschlag`. `!glad solo Frage`, `!glad brainstorm Thema`, `!glad groups`. "
                 "Bei solo erhält nur A deinen Text. !glad repos für freigegebene Projekte, !glad context für Quellen und !glad defaults für Profile.\n"
-                "Im Thread: `!glad reveal`, `!glad next Frage`, `!glad d20 Frage`, "
+                "Im Thread: `!glad reveal`, `!glad next Frage`, `!glad d20 Frage`, `!glad order reihum` (oder gleichzeitig, w20) für die Reihenfolge aller weiteren Fragen, "
                 "`!glad a Frage`, `!glad b Frage`, `!glad status`, `!glad pause`, `!glad resume`, `!glad stop`. "
                 "Gespeicherte Gruppen mit `!glad groups`. Absatz prüfen mit `!glad quote Rolle 2.1`. "
                 "Mitlesende nach einer Mitgliederänderung mit !glad readers bestätigen. Alle Threads mit !glad inbox, hier !glad waiting. Mit !glad defer P1 | Grund vertagen. !glad decide Beschluss | Beleg schließt das Thema. !glad why zeigt den Verlauf. !glad guide Vorlage zeigt den nächsten Vorlagenschritt mit Anlass und Folgen. "
@@ -896,7 +908,7 @@ class Bridge:
         # The newest *topic* stays current. Replies in older threads never
         # change that choice. Each channel follow-up gets its own reply thread.
         if (self.conversation and msg == root and not deferred
-                and op in ("next", "d20", "mention", *addressing.SEATS, "link", "source", "context", "status", "pause", "resume", "stop", "reveal",
+                and op in ("next", "d20", "mention", *addressing.SEATS, "link", "source", "context", "status", "order", "pause", "resume", "stop", "reveal",
                            "waiting", "why", "work", "fix", "correct", "guide", "recheck")):
             topic = projects.current_topic(self)
             if topic:
@@ -1084,7 +1096,23 @@ class Bridge:
                 revision = (view.get("material") or {}).get("project_revision")
                 if revision:
                     details += "\n" + (choice.get("checkout") or "Git · " + revision[:12])
+                if view["phase"] == "open" and view.get("first"):
+                    details += "\nReihenfolge · " + standing(view)
                 say(checkpoint+"\n"+self.describe(choice)+details+"\n"+build())
+                return
+            if op == "order":
+                wanted = ORDERS.get(question.lower())
+                if question and (not wanted or view["phase"] not in ("open", "blind")):
+                    say("Nutze `!glad order gleichzeitig`, `!glad order reihum` oder `!glad order w20` in einem offenen Raum.")
+                    return
+                if wanted:
+                    try:
+                        view = self.call("order", room, wanted)
+                    except Blocked:
+                        say("Reihenfolge nicht geändert. Bitte lokal prüfen.")
+                        return
+                say("Reihenfolge · " + standing(view) + ". Gilt für jede Frage an die Gruppe, bis du sie änderst. "
+                    "`!glad w20 Frage` würfelt einmalig.")
                 return
             if op in ("pause", "resume") and not question:
                 if view["phase"] not in ("open", "blind"):
@@ -1197,8 +1225,7 @@ class Bridge:
                 action = ["challenge", room, seat, "--shared-context", "--after", view["jobs"][-1]["job"]]
             elif op in ("next", "d20"):
                 # A conversation: both answer at once. Reviews keep their order.
-                order = ("d20" if op == "d20" else
-                         "together" if view.get("purpose") in ("chat", "brainstorm") else "round-robin")
+                order = "d20" if op == "d20" else standing(view, label=False)
                 action = ["discuss", room, "--after", view["jobs"][-1]["job"], "--order", order]
                 if guard:
                     # The engine checks room, points and budget against the guide preview,

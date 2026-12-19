@@ -100,6 +100,28 @@ pub(super) fn phase(view: &Value) -> &str {
     }
 }
 
+/// The order a shared question gets when it names none: the room's switch, else
+/// what this kind of room has always used.
+pub(super) fn order(view: &Value) -> &str {
+    match view["order"].as_str() {
+        Some(order) => order,
+        None if matches!(field(&view["purpose"]), "chat" | "brainstorm") => "together",
+        None => "round-robin",
+    }
+}
+
+pub(super) fn order_label(view: &Value) -> String {
+    match order(view) {
+        "together" => "Together".into(),
+        "d20" => "D20 each round".into(),
+        // The status column is 24 wide.
+        _ => format!(
+            "Round robin, {} first",
+            field(&view["first"]).to_uppercase()
+        ),
+    }
+}
+
 pub(super) fn seconds_left(view: &Value) -> u64 {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -185,7 +207,17 @@ pub(super) fn guidance(view: &Value, native: bool) -> (&'static str, &'static st
         {
             (
                 "Continue the conversation",
-                "Type and press Enter. Everyone answers at the same time. @name asks one participant; @ in the command keys lists them. Esc reaches the command keys, m returns to writing. F2 opens the full form.",
+                match order(view) {
+                    "together" => {
+                        "Type and press Enter. Everyone answers at the same time. @name asks one participant; @ in the command keys lists them. Esc reaches the command keys, m returns to writing. F2 opens the full form."
+                    }
+                    "d20" => {
+                        "Type and press Enter. A D20 roll picks who answers first; the next one sees that reply. @name asks one participant. Esc reaches the command keys, O changes the order, m returns to writing."
+                    }
+                    _ => {
+                        "Type and press Enter. Answers come in turn; the next one sees the reply before. @name asks one participant. Esc reaches the command keys, O changes the order, m returns to writing."
+                    }
+                },
             )
         }
         'a' if native && view["remaining"].as_u64().unwrap_or(0) >= 2 => (

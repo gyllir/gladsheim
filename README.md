@@ -121,6 +121,7 @@ Use the CLI or terminal room locally. The only chat integration is the
 | Talk through code together | **Shift+G** in the project | Use `!glad repos`, approve the project card and ask your question |
 | Get independent opinions on a commit | **n**, then **r** to reveal | `!glad source NAME Question`, approve, then `!glad reveal` in its thread |
 | Follow up with everyone | Type in a conversation; in a review **m** rotates, **w** rolls a D20 | Reply in the thread, or use `!glad d20 Question` there |
+| Set the order for every later shared question | **O** cycles together, round robin and D20; the status column shows it | `!glad order reihum`, `gleichzeitig` or `w20` in the thread |
 | Check what is shared | **F6** in the draft | `!glad context` in the thread |
 
 See [how to switch clients and where they differ](docs/surface-parity.md).
@@ -781,6 +782,12 @@ and eventually reach model context limits.
 - In a review **m** alternates the starting seat. **w** rolls a D20 for each participant.
   The higher roll goes first and ties reroll. For a new chat or brainstorm,
   choose `d20` in the order field to roll for the opening message.
+- **O** is the room's order switch: together, round robin or D20. It applies to
+  every shared question that names no order, in the terminal and in the
+  Mattermost thread, until you change it. The status column shows the setting
+  and, for round robin, who starts next. **w** still rolls for one question
+  and leaves the switch alone. `gladsheim order ROOM round-robin` sets it
+  from the command line.
 - Press **@** and complete the address with a seat, name or role.
   Try `@B What would change your mind?` or `@"Jean Luc" Check the evidence.`
   Use `@all` for a shared round. Ambiguous names require a unique address.
@@ -1187,7 +1194,8 @@ gladsheim wait "$REVIEW"
 gladsheim show "$REVIEW"
 ```
 
-Omit `--order d20` for round robin. Each round starts with the opposite
+Omit `--order` to use the room's switch (`gladsheim order "$REVIEW" d20`),
+or round robin when none is set. Each round starts with the opposite
 seat from the preceding shared round unless dice override the order.
 These turns run sequentially. In manual mode use `prompt`, `start` and
 `answer` in the displayed order. The second job stays locked until the

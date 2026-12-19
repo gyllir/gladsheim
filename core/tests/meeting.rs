@@ -66,7 +66,7 @@ fn shared_sources_and_individual_mandates_are_frozen_at_send() -> Result<()> {
         guide: None,
         id: id.clone(),
         question: "now?".into(),
-        order: Order::RoundRobin,
+        order: Some(Order::RoundRobin),
         after,
         setup: Some(Box::new(setup)),
     };

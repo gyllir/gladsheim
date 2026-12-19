@@ -195,9 +195,21 @@ impl Screen {
         if matches!(field(&view["phase"]), "open" | "blind") {
             self.put(2, y + 8, 24, &reading::time_left(view), GOLD);
         }
-        if height > y + 11 && view["purpose"] == "review" {
-            self.put(2, y + 9, 24, "REVISION", MUTED);
-            self.put(2, y + 10, 24, &clip(field(&view["revision"]), 12), "");
+        // The switch for shared questions, where it can apply.
+        let order = 2 * usize::from(view["phase"] == "open" && view["first"].is_string());
+        if order > 0 {
+            self.put(2, y + 9, 24, "ORDER       [O] Change", MUTED);
+            self.put(2, y + 10, 24, &reading::order_label(view), "");
+        }
+        if height > y + 11 + order && view["purpose"] == "review" {
+            self.put(2, y + 9 + order, 24, "REVISION", MUTED);
+            self.put(
+                2,
+                y + 10 + order,
+                24,
+                &clip(field(&view["revision"]), 12),
+                "",
+            );
         }
         let x = self.left + full + 1;
         if x >= self.columns {

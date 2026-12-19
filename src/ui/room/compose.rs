@@ -863,12 +863,15 @@ pub(super) fn write(
                 question,
                 after,
                 order: if key == 'w' {
-                    Order::D20
+                    Some(Order::D20)
+                } else if view["order"].is_string() {
+                    // The room's switch decides in the engine.
+                    None
                 } else if matches!(field(&view["purpose"]), "chat" | "brainstorm") {
                     // A conversation: both answer at once. Reviews keep their order.
-                    Order::Together
+                    Some(Order::Together)
                 } else {
-                    Order::RoundRobin
+                    Some(Order::RoundRobin)
                 },
             }
         };

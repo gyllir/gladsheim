@@ -434,6 +434,13 @@ pub enum Action {
         id: String,
         after: String,
     },
+    /// Set the order for shared questions that name none, until changed.
+    #[command(name = "order")]
+    SetOrder {
+        id: String,
+        #[arg(value_enum)]
+        order: Order,
+    },
     Pause {
         id: String,
     },
@@ -470,8 +477,10 @@ pub enum Action {
         guide: Option<String>,
         id: String,
         question: String,
-        #[arg(long, value_enum, default_value = "round-robin")]
-        order: Order,
+        /// Defaults to the room's switch (`order`), else round-robin.
+        #[arg(long, value_enum)]
+        #[serde(default)]
+        order: Option<Order>,
         /// Bind an interactive send to the conversation shown while composing.
         #[arg(long)]
         #[serde(default)]
@@ -819,6 +828,7 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
     view["participants"] = json!(people);
     view["purpose"] = json!(discussion::purpose(db, id)?);
     view["exchanges"] = json!(mention::limit(db, id)?);
+    discussion::switch_view(db, id, &mut view)?;
     discussion::annotate(db, id, &mut jobs)?;
     let settings = meeting::annotate(db, id, &mut jobs)?;
     if !settings.is_null() {
@@ -1837,6 +1847,10 @@ fn apply_room(
             event(&tx, &id, "seat", None, "owner")?;
             state(&tx, &id)?
         }
+        SetOrder { id, order } => {
+            discussion::switch(&tx, &id, order)?;
+            state(&tx, &id)?
+        }
         Extend { id, turns, hours } => {
             ensure!(
                 (0..=100).contains(&turns)
@@ -1985,7 +1999,11 @@ fn apply_room(
                         );
                     }
                     meeting::save(&tx, id, setup.as_deref())?;
-                    discussion::queue(&tx, id, question, *order, None)?;
+                    let order = match order {
+                        Some(order) => *order,
+                        None => discussion::standing(&tx, id)?.unwrap_or(Order::RoundRobin),
+                    };
+                    discussion::queue(&tx, id, question, order, None)?;
                     "discuss"
                 }
                 Check {

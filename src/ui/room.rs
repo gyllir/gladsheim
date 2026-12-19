@@ -245,6 +245,9 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
         if phase == "open" && matches!(field(&view["purpose"]), "chat" | "brainstorm") {
             keys.push(('N', "Names"));
         }
+        if phase == "open" && view["first"].is_string() {
+            keys.push(('O', "Order"));
+        }
         keys.push((';', "Highlights"));
         if view["previous"]["id"].is_string() {
             keys.push(('=', "Compare revisions"));
@@ -878,6 +881,27 @@ pub(super) fn perform(
                 }
             }
             return Ok(Some((id, "Names saved".into())));
+        }
+        'O' => {
+            let order = match reading::order(view) {
+                "together" => gladsheim_core::Order::RoundRobin,
+                "round-robin" => gladsheim_core::Order::D20,
+                _ => gladsheim_core::Order::Together,
+            };
+            let view = call(
+                home,
+                Action::SetOrder {
+                    id: id.clone(),
+                    order,
+                },
+            )?;
+            return Ok(Some((
+                id,
+                format!(
+                    "Order: {}. Applies to every shared question until you change it.",
+                    reading::order_label(&view)
+                ),
+            )));
         }
         'p' => Action::Pause { id },
         'u' => Action::Resume { id },

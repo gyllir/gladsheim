@@ -21,6 +21,7 @@ its old menus.
 | Discuss a commit | **G**, select the checkout, **F6** to preview | Approve the project card and ask a question. Use `!glad context` to verify the commit. |
 | Get independent reviews | **n**, then **r** | `!glad source NAME Question`, approve, then `!glad reveal` in the thread |
 | Continue together | Type in a chat. In a review **m** rotates, **w** rolls a D20 | Reply in conversation mode or use `!glad next Question` or `!glad d20 Question` |
+| Set the standing order | **O** cycles together, round robin, D20 | `!glad order reihum`, `gleichzeitig` or `w20` |
 | Ask a specific participant | **@** in a group | `@C Question` or `!glad c Question`. The answer stays shared. |
 | Inspect another answer | **c** to cross-check | `!glad quote C 2.1`, then `!glad ask Question` |
 | Share a local conversation with Mattermost | **Shift+M**, inspect audience and text, Enter to publish | Wait for the linked status and reply in the new thread. The same room keeps its remaining turns. |

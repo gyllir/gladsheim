@@ -199,7 +199,7 @@ impl Plan {
                         id: self.id.clone(),
                         question: q.clone(),
                         after: Some(after),
-                        order: self.order,
+                        order: Some(self.order),
                         setup: None,
                         guide: match (&self.template, &template) {
                             (Some(name), Some(t)) => Some(format!("{name}={}", digest(&json!(t))?)),
