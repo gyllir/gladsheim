@@ -445,7 +445,7 @@ pub(super) fn edit_fields(
             continue;
         }
         if submit {
-            if sending && values[0].trim().is_empty() {
+            if sending && values[0].trim().is_empty() && !fields[0].0.contains("optional") {
                 warning = Some("Enter a message first.");
                 continue;
             }

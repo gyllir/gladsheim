@@ -927,15 +927,27 @@ exercise paragraph selection, reusing a question, changing recipients,
 private contributions, and single and group addressing. The latter two
 run the bridge against a simulated chat transport and scripted clients.
 
-### Role advice before opening a room
+### Forseti: opening plan and moderation turn
 
-A NixOS terminal trial sent one synthetic question about queue design
-and recovery to Claude Sonnet (low). Forseti proposed Architect and
-Operations. Enter applied both to the retained draft. Leaving the draft
-created no further requests. In `test_forseti_advice` scripted clients
-also exercise changing models, rejecting advice, overriding one role,
-keeping an attachment out of the advice request and requesting a
-tentative decision after reveal. The room remains open for its owner.
+An earlier NixOS terminal trial sent one synthetic question about queue
+design to Claude Sonnet (low) and applied the proposed roles to the
+draft. That trial predates the current plan form. Everything below runs
+with scripted clients, temporary homes and no real model.
+
+| Behaviour | Test |
+| --- | --- |
+| Reply forms, references, standstill, unusable replies | unit tests in `core/src/forseti.rs` |
+| Five voices, private note and hidden exchange stay out, session seat refused, `@Name?` gives no turn | `core/tests/forseti.rs` |
+| **F5** in a topic draft: one clarifying question answered alone, plan declined, plan applied, one role overridden, attachment kept out of the request | `test_forseti_advice` (PTY) |
+| **F5** in a chat draft: declining keeps message, order and roles; accepting sets the proposed order in the First speaker field and the guiding question in the message | `test_forseti_chat_draft` (PTY) |
+| **!**: the form takes a focus only, the sent brief is the engine's whatever is typed | `test_forseti` (PTY) |
+| **!** on a seat held by a running session is refused with a way on | `test_forseti_refuses_session_seat` (PTY) |
+| **;** reads a summary through the engine, `gladsheim forseti` prints plan and summary | `test_forseti_advice`, `test_channel_forseti` |
+| `!glad advice`, `clarify`, `adopt` with order and guiding question, `!glad forseti` with usable and unusable summary, nothing sent or decided | `test_channel_forseti` (simulated chat transport) |
+| A moderation turn never resumes a session or attaches the notebook | scripted client in `tests/fixtures/harness.py`, notebook and resume tests |
+
+Not observed: a real model following the reply form, and the refusal
+text for a session seat inside a Mattermost thread.
 
 ### Bringing a passage into a conversation
 

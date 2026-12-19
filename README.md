@@ -438,19 +438,36 @@ available in search. Its model does not replace your usual reviewer
 defaults. Only sending the main draft starts the discussion. Skip F5 to
 work without a moderator.
 
-The same steps from the shell:
+The same steps from the shell. Each line is one explicit call:
 
 ```sh
+# 1. Ask for a plan. One model turn in its own thread. Note its id from the output.
 gladsheim --send-id plan-1 --profile claude:sonnet:high --advice-goal "minimize data loss" \
   chat --budget 1 "Compare two queues"
+
+# 2. Read the reply: a plan, one clarifying question, or "not usable".
+gladsheim forseti THREAD
+
+# 3. Only after a clarifying question: answer it once, then read the new thread.
+gladsheim --send-id plan-2 --profile claude:sonnet:high --advice-goal "minimize data loss" \
+  --clarified "Homelab or work?" "Homelab" chat --budget 1 "Compare two queues"
+
+# 4. Start the conversation yourself with the plan's order, roles and message.
+gladsheim --send-id start-1 --profile claude:sonnet:high --profile codex:YOUR_MODEL:high \
+  --role Operations --role Skeptic chat --order together "Compare two queues
+
+Which queue survives a restart?"
+
+# 5. Later: one moderation turn by seat B after the latest reply, then its summary.
+gladsheim --send-id sum-1 --profile codex:YOUR_MODEL:high --forseti \
+  challenge ROOM b --shared-context --after JOB "focus on failover"
 gladsheim forseti ROOM
 ```
 
-`--advice-seats 5` plans for five participants. `--clarified QUESTION ANSWER`
-answers the clarifying question in a second request. `gladsheim forseti ROOM`
-prints what the reply offers, here the plan and its first message. In a
-conversation it prints the latest moderation summary, or the one named
-with `--job`.
+`--advice-seats 5` plans for five participants. Step 2 prints the plan
+with its `order`, `seats` and first `message`, ready for step 4. In step 5
+the text after `JOB` is an optional focus, and `gladsheim forseti ROOM --job JOB`
+reads an earlier summary.
 
 In the private Mattermost channel, send `!glad advice B Compare two queues`.
 Profile B plans in a separate thread and `!glad adopt` starts that plan.
@@ -859,7 +876,10 @@ new starts. An incomplete delivery or another incoming turn stops the plan.
 At most ten questions can be authorized. The owner still makes the decision.
 
 Press **!** to ask an existing participant to moderate one turn as Forseti.
-Choose the speaker and edit the brief. The shared reply costs one turn.
+Choose the speaker and optionally type a focus. The brief itself is fixed
+and comes from the engine, so no edit can drop its protections. A seat
+held by a running session is refused with a hint to choose another one,
+because that session keeps its private context. The shared reply costs one turn.
 The moderator states where the discussion stands, who visibly agrees, who
 contradicts whom and which evidence is missing. It ends with one next
 question or a tentative decision with its uncertainties. The moderator

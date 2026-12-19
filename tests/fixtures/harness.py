@@ -71,7 +71,8 @@ def review(provider, prompt):
             return "CLARIFY: Homelab or work?"
         count=int(re.search(r'"count":(\d+)',prompt)[1])
         seats=["ROLE: Operations | Tests recovery."]+["ROLE: Skeptic | Doubts the claim."]*(count-1)
-        return "\n".join(["Two risks stand out.","PROCEDURE: together | Independent first voices.",
+        order="round-robin | Each builds on the other." if "rotate-case" in prompt else "together | Independent first voices."
+        return "\n".join(["Two risks stand out.","PROCEDURE: "+order,
                           *seats,"QUESTION: Which queue survives a restart?"])
     if "summary-case" in prompt and "Act as Forseti for this turn" in prompt:
         assert "--resume" not in sys.argv

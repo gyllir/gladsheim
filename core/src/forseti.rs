@@ -294,13 +294,16 @@ pub fn moderation(view: &Value, seat: &str, focus: Option<&str>) -> Result<Actio
         "finish the round first"
     );
     ensure!(view["remaining"].as_i64() > Some(0), "no turns left");
+    let member = view["participants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["seat"] == seat)
+        .context("choose an occupied seat")?;
     ensure!(
-        view["participants"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|p| p["seat"] == seat && p["session"] != true),
-        "choose an occupied seat that no running session holds"
+        member["session"] != true,
+        "Seat {} is held by a running session. Choose another seat for Forseti.",
+        seat.to_uppercase()
     );
     ensure!(!speakers(jobs).is_empty(), "nothing published yet");
     let mut brief = guide::moderator_brief(None);
