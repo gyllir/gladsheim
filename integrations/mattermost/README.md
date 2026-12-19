@@ -153,6 +153,13 @@ After you accepted work in the terminal, its thread takes two more messages:
 | `!glad work adopt` | Previews a new branch for the accepted commit in your registered checkout. ✅ on that card creates it. No file, other branch or remote changes. With several fitting checkouts name one: `!glad work adopt SOURCE [BRANCH]`. |
 | `!glad work handover` | Shows the push and pull request commands for you to run. The bridge runs none of them. |
 
+Previews and commands appear complete and unchanged in a code block. A
+preview too long for one post gets no card: the thread names the host
+command that shows and approves it, for example
+`gladsheim adopt branch ROOM --source app --branch topic`. A mistyped
+`!glad work adopt` or one sent before acceptance is answered with the right
+form and never starts an assignment.
+
 Managed clones live in the `sources` directory configured in the engine
 home's `config.toml`. Use an absolute path outside the home. The default
 for a standalone Unix installation is `~/.gladsheim-sources`. The user

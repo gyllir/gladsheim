@@ -51,6 +51,59 @@ def seats(b, room, order):
             if current.get(key) == profile}
 
 
+GIT=("adopt","handover")
+WAY=("Im Thread der abgenommenen Arbeit: `!glad work adopt [QUELLE [BRANCH]]` legt nach ✅ einen Branch an, "
+     "`!glad work handover` zeigt danach die Push-Befehle.")
+
+
+def git_word(question):
+    """`adopt`, `handover` or a near miss of them as the command word. Such a message
+    is never an assignment text: a typo must not start models."""
+    import difflib
+    words=question.split()
+    first=words[0].lower() if words else ""
+    if first in GIT:
+        return first
+    # ponytail: one wrong letter or two swapped ones, and only in a short command-like message.
+    near=[g for g in GIT if sorted(first)==sorted(g) or (abs(len(first)-len(g))<=1
+          and difflib.SequenceMatcher(None,first,g).ratio()>=.8)]
+    return "?" if near and len(words)<=3 else ""
+
+
+def verbatim(text):
+    """Engine wording unchanged where a code block can hold it."""
+    return "\n```\n"+text+"\n```\n" if "```" not in text else " "+safe(text)+"\n"
+
+
+def handoff(b, room, root, post, question, say):
+    """Checks that need no Git: wording, place and phase. Every refusal names the way."""
+    words=question.split()
+    word=git_word(question)
+    none=" Kein Auftrag gestartet, nichts geändert.\n"
+    if word=="?":
+        say("Unbekannter Befehl."+none+WAY+" Für einen Auftrag den Text mit einem anderen Wort beginnen.")
+        return
+    if any(w.startswith("-") for w in words) or len(words)>(3 if word=="adopt" else 1):
+        host=(f"`gladsheim adopt branch {room} --onto BRANCH`" if word=="adopt"
+              else f"`gladsheim adopt handover {room} --remote NAME`") if room else "`gladsheim adopt --help`"
+        say("Optionen und weitere Wörter werden hier nicht angenommen."+none+WAY
+            +" Für einen Auftrag den Text mit einem anderen Wort beginnen."
+            +"\nAnderer Zielbranch oder Remote auf dem Host: "+host)
+        return
+    if not room or not post.get("root_id"):
+        say("Das geht nur im Thread der abgenommenen Arbeit."+none+WAY)
+        return
+    order=b.call("work",room,"status")
+    ticket=(order.get("plan") or {}).get("ticket")
+    if not ticket or b.one("SELECT ticket FROM work_threads WHERE room=? AND root=?",room,root)!=ticket:
+        say("In diesem Thread gibt es keine abgenommene Arbeit."+none+WAY)
+        return
+    if order["state"]!="accepted":
+        say(f"Erst nach der Abnahme möglich. Stand: {order['state']}."+none+next_step(order))
+        return
+    adoption(b,room,root,post,[word,*words[1:]],ticket,say)
+
+
 def adoption(b, room, root, post, words, ticket, say):
     """Accepted work as a branch in the owner's checkout, and the push plan after it.
     The core offers checkout and branch name, previews and checks the approval."""
@@ -58,33 +111,35 @@ def adoption(b, room, root, post, words, ticket, say):
     try:
         if words[0]=="handover":
             plan=b.call("adopt","handover",room,"--ticket",ticket)["handover"]
-            say("**Übergabe · Befehle zum Selbstausführen**\n"+safe(plan["summary"])[:3300]+"\nNichts wurde gesendet.")
+            body,refusal=sources.shown("**Übergabe · Befehle zum Selbstausführen**",plan["summary"],
+                "Nichts wurde gesendet.",f"gladsheim adopt handover {room}",approval=False)
+            say(body or refusal)
             return
         args=["adopt","branch",room,"--ticket",ticket]
         for flag,word in zip(("--source","--branch"),words[1:]):
             args+=[flag,word]
         p=b.call(*args)["preview"]
     except Blocked as error:
-        say("Nicht ausgeführt: "+safe(getattr(error,"detail","") or "Engine nicht erreichbar.")
-            +"\nForm: `!glad work adopt [QUELLE [BRANCH]]`, danach `!glad work handover`.")
+        say("Nicht ausgeführt:"+verbatim(getattr(error,"detail","") or "Engine nicht erreichbar.")+WAY)
         return
-    card=b.send(root,"adopt-"+post["id"],"**Abgenommenen Commit übernehmen**\n"+safe(p["summary"])[:3000]
-        +"\n✅ auf genau diese Nachricht legt den Branch an. Gültig für 10 Minuten. Kein Push, kein Merge.")
+    body,refusal=sources.shown("**Abgenommenen Commit übernehmen**",p["summary"],
+        "✅ auf genau diese Nachricht legt den Branch an. Gültig für 10 Minuten. Kein Push, kein Merge.",
+        f"gladsheim adopt branch {room} --source {p['source']} --branch {p['branch']}")
+    if refusal:
+        say(refusal)
+        return
+    card=b.send(root,"adopt-"+post["id"],body)
     # ponytail: no --onto here, another target branch is chosen in the terminal.
     sources.remember(b,card,root,["adopt","branch",room,"--ticket",ticket,"--source",p["source"],
         "--branch",p["branch"],"--approve",p["approval"]],scope="mm:git:"+root)
 
 
 def request(b, room, root, post, op, question, signature, say):
-    words=question.split()
-    # Only after acceptance, in the thread of that work. Anything else stays an assignment text.
-    if (room and post.get("root_id") and op=="work" and words[:1] in (["adopt"],["handover"])
-            and len(words)<=(3 if words[0]=="adopt" else 1) and not any(w.startswith("-") for w in words)):
-        order=b.call("work",room,"status")
-        if (order["state"]=="accepted"
-                and b.one("SELECT ticket FROM work_threads WHERE room=? AND root=?",room,root)==order["plan"]["ticket"]):
-            adoption(b,room,root,post,words,order["plan"]["ticket"],say)
-            return
+    # An explicit `!glad work adopt|handover`, also mistyped or in the wrong phase,
+    # is answered here and never becomes an assignment.
+    if op=="work" and str(post.get("message","")).lstrip().startswith("!glad") and git_word(question):
+        handoff(b,room,root,post,question,say)
+        return
     proposing = op in ("work","fix") and bool(question) and question not in ("pause","resume","stop")
     # A proposal can open a dedicated thread from the current channel topic.
     # Editing, approval and lifecycle controls stay in that exact thread.

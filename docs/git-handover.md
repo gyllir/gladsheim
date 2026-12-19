@@ -47,6 +47,14 @@ Rules for every surface:
   wording the owner approves. A surface derives no rules of its own from the
   other fields, shortens nothing and adds no assessment. The structured fields
   exist for layout, such as a table of files.
+- **Nothing approvable is shortened.** The terminal UI scrolls the whole
+  text. Mattermost posts it complete in a code block, so mentions and
+  Markdown in it stay as written and trigger nothing. A text that does not
+  fit one post (3400 characters with its frame) or contains a code fence
+  gets no card and no stored approval: the thread says so and names the
+  command that shows all of it on the host, such as
+  `gladsheim adopt branch ROOM --source app --branch topic`. The same holds
+  for the handover commands and the steps after an adoption.
 - **The code is no secret.** It is a deterministic digest of the previewed
   content: it proves that the content is unchanged, never who approves.
   Anyone who sees the preview can compute or copy it. The surface binds the
@@ -207,6 +215,12 @@ They run none of them, in no mode, and offer no button that does.
   protocol built before this change refuses the request as unknown. Restart
   the engine after the update; raise the number with the next protocol
   change.
+- In a thread, `!glad work adopt` and `!glad work handover` are always these
+  commands and never an assignment text. That also holds with an option, a
+  surplus word, one mistyped letter in a short message, another thread or
+  work that is not accepted yet: the answer names the right form and starts
+  nothing. An assignment that begins with one of the two words needs
+  another first word.
 - Mattermost offers no `onto`. Choose another target branch in the terminal
   or on the command line.
 - The terminal UI and Mattermost prepare the handover for the remote
@@ -215,6 +229,8 @@ They run none of them, in no mode, and offer no button that does.
   `sources::tests::failed_or_interrupted_switch_*` and `adopt::tests` for the
   core; `test_switch_branch_in_manage_repositories` and
   `test_adopt_accepted_work_from_the_work_view` in `tests/pilot.py` for CLI
-  and terminal UI; `test_repo_management` and
-  `test_accepted_work_becomes_a_branch` in
-  `integrations/mattermost/check.py` for the simulated channel.
+  and terminal UI; `test_repo_management`,
+  `test_accepted_work_becomes_a_branch` (wording, overlong previews,
+  mistyped commands) and `test_thread_card_creates_the_branch` (real engine
+  up to the local branch) in `integrations/mattermost/check.py` for the
+  simulated channel.

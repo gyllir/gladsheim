@@ -8,7 +8,6 @@ import threading
 import time
 from pathlib import Path
 
-from addressing import safe
 from transport import Blocked
 
 USAGE = ("**Quellen verwalten**\n"
@@ -21,6 +20,22 @@ USAGE = ("**Quellen verwalten**\n"
 STARTED = {"switch": "Branchwechsel läuft.", "adopt": "Übernahme läuft."}
 WINDOW = 600000
 LIMIT = 900  # seconds for one clone or fetch
+
+
+CARD = 3400  # characters of one post; a longer preview is read and approved on the host
+
+
+def shown(head, text, foot, host, approval=True):
+    """Core text for a post, complete and unchanged: a code block renders neither
+    mentions nor Markdown. Returns (body, None), or (None, refusal) when the text
+    does not fit or would leave the block. Never shortened: what cannot be read
+    in full is not approvable here."""
+    body = f"{head}\n```\n{text}\n```\n{foot}"
+    if "```" in text or len(body) > CARD:
+        return None, (f"{head}\nDer Text lässt sich hier nicht vollständig und unverändert zeigen "
+                      f"({len(text)} Zeichen). " + ("Hier ist deshalb nichts freigebbar. " if approval else "")
+                      + "Auf dem Host lesen" + (" und dort freigeben" if approval else "") + f":\n`{host}`")
+    return body, None
 
 
 def setup(db):
@@ -130,8 +145,10 @@ def report(bridge, args, data, error, root=None):
         return f"Nicht ausgeführt: {error}"
     if args[0] == "adopt":
         # The core's own sentence and steps, unchanged.
-        return safe("Übernommen. " + data["message"] + "".join("\n" + step for step in data["steps"])
-                    + "\nPush-Befehle zum Selbstausführen zeigt `!glad work handover`.")[:3500]
+        body, refusal = shown("**Übernommen**", "\n".join([data["message"], *data["steps"]]),
+                              "Push-Befehle zum Selbstausführen zeigt `!glad work handover`.",
+                              "gladsheim work " + args[2] + " status", approval=False)
+        return body or refusal + "\nDer Branch ist angelegt. `!glad work handover` zeigt die Push-Befehle."
     refresh(bridge)
     bridge.write_catalog()
     s = data["source"]
@@ -240,9 +257,13 @@ def command(bridge, root, text, say, reply):
         remember(bridge, post, root, args + ["--approve", p["approval"]])
     elif sub == "switch":
         p = data["preview"]
-        post = reply("**Branch wechseln**\n" + safe(p["summary"])[:3000]
-                     + "\nMit ✅ auf dieser Nachricht wechseln, innerhalb von zehn Minuten.")
-        remember(bridge, post, root, args + ["--approve", p["approval"]], scope="mm:git:" + root)
+        body, refusal = shown("**Branch wechseln**", p["summary"],
+                              "Mit ✅ auf dieser Nachricht wechseln, innerhalb von zehn Minuten.",
+                              "gladsheim source switch " + " ".join(rest))
+        if refusal:
+            say(refusal)
+            return
+        remember(bridge, reply(body), root, args + ["--approve", p["approval"]], scope="mm:git:" + root)
     elif sub == "remove":
         what = ("Die von Gladsheim angelegte Kopie wird gelöscht." if data["delete_copy"]
                 else "Nur der Eintrag wird entfernt. Der Checkout bleibt unverändert.")
