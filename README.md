@@ -14,6 +14,9 @@ you decided, why and what remains open.
 
 ![Terminal room with one question, two differing answers from Claude and Codex and a follow-up being typed](docs/screenshots/conversation.png)
 
+*Manual room with scripted replies. The two seats answered in turn, so the
+second reply can refer to the first.*
+
 [Try it offline](#try-it-offline) · [Get a pilot build running](#start-from-a-pilot-zip) ·
 [Use Mattermost](integrations/mattermost/README.md#configure-on-a-linux-host-with-user-systemd) ·
 [Follow the data](docs/data.md#what-leaves-the-machine) · [Understand the limits](docs/scope.md)
