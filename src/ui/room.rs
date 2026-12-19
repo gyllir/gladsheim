@@ -264,8 +264,35 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
     keys.push(('t', "Topic review"));
     keys.push(('g', "Chat"));
     keys.push(('i', "Brainstorm"));
-    keys.extend([('o', "Ask one"), ('z', "Groups")]);
+    keys.extend([('o', "Ask one"), ('z', "Groups"), ('R', "Repositories")]);
     keys
+}
+
+/// Keys and labels only: no draft, note or answer text ever shows in the list.
+pub(super) fn palette(
+    actions: &[(char, &str)],
+    shortcuts: &std::collections::BTreeMap<String, char>,
+) -> Result<Option<char>> {
+    let rows: Vec<String> = actions
+        .iter()
+        .map(|(key, label)| {
+            let mut keys = if key.is_ascii_uppercase() {
+                format!("Shift+{key}")
+            } else {
+                key.to_string()
+            };
+            for (name, _) in shortcuts.iter().filter(|(_, k)| *k == key) {
+                keys += &format!(" / {name}");
+            }
+            format!("{keys:<14}{label}")
+        })
+        .collect();
+    // Views, menus and forms only: nothing here acts on the thread by itself.
+    let opens: Vec<bool> = actions
+        .iter()
+        .map(|(key, _)| super::SIDE.contains(*key))
+        .collect();
+    Ok(setup::filter("All actions here", &rows, &opens)?.map(|i| actions[i].0))
 }
 
 mod editor;
@@ -290,6 +317,10 @@ pub(super) fn perform(
         '+' => return compose::supplement(home, view, drafts),
         '7' => {
             moderation::waiting(home)?;
+            return Ok(None);
+        }
+        'R' => {
+            repositories::manage(home)?;
             return Ok(None);
         }
         '6' => {

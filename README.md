@@ -142,9 +142,11 @@ using the returned `approval` to save the checkout without starting models.
 The reserve is a free-space check. The download has no size limit.
 You can then open Gladsheim in that directory.
 
-To add, update, pin, unpin or remove a repository, open **n** or **Shift+G**
-and choose **Manage repositories** in the picker. If the draft opens first,
-press **F8** in the question or repository field. The [repository guide](docs/surface-parity.md#updating-code-and-integrating-work)
+To add, update, pin, unpin or remove a repository, press **Shift+R** with
+the command keys, also in an empty room, or choose **Repositories** after
+**Ctrl+P**. No thread or draft is needed. The picker behind **n** or
+**Shift+G** offers the same under **Manage repositories**, as does **F8** in
+the question or repository field of a draft. The [repository guide](docs/surface-parity.md#updating-code-and-integrating-work)
 explains which copies Gladsheim can change and how to do this from chat.
 
 Starting outside a checkout? **G** and **n** offer the bridge's pinned
@@ -689,6 +691,20 @@ lists the participants and puts the chosen name into the field. The history stay
 **PgDn** scroll it, and at the end it follows new answers.
 
 **Esc** switches to the command keys and **m** returns to the input field.
+
+Inside a thread the action bar shows only what moves that thread on, with
+the order switch **Shift+O** first where the thread has one. Every other
+key keeps working. **Ctrl+P** lists all actions allowed here by name,
+also while you type: type to filter, mark a row with **Up** or **Down**,
+then **Enter** runs it. A single match that only opens a view or menu, such
+as *Repositories*, is marked at once; reveal, pause, order and the like never
+are. Enter without a marked row does nothing, and **Esc**
+returns to your text as it was. With the mouse, click the title of *Your
+actions*, click a row to mark it and click it again to run it. Use that
+click if your terminal keeps Ctrl+P for itself. Choosing *Ask both* from the
+list opens the form with your text and sends nothing. In the room, Ctrl or
+Alt with a letter is never a command key, so Ctrl+P cannot pause.
+
 **F2** opens the full form with the typed text, for profiles, roles and
 [F6](#limit-what-you-share). On Windows 11, and with
 `GLADSHEIM_UNFRAMED_INPUT=1`, **Enter** opens that form and **F2** sends,
@@ -782,7 +798,8 @@ and eventually reach model context limits.
 - In a review **m** alternates the starting seat. **w** rolls a D20 for each participant.
   The higher roll goes first and ties reroll. For a new chat or brainstorm,
   choose `d20` in the order field to roll for the opening message.
-- **O** is the room's order switch: together, round robin or D20. It applies to
+- **O** (Shift+O) is the room's order switch: together, round robin or D20. It
+  leads the action bar and the Ctrl+P list and names the current order. It applies to
   every shared question that names no order, in the terminal and in the
   Mattermost thread, until you change it. The status column shows the setting
   and, for round robin, who starts next. **w** still rolls for one question

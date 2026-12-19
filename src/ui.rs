@@ -15,6 +15,47 @@ use gladsheim_core::{first_unread, followup};
 use layout::{ACCENT, ACTIVE, BLUE, GOLD, Screen};
 use reading::{name, prose};
 
+/// Stands for Ctrl+P, from the keyboard or from a click on the bar title.
+const PALETTE: char = '\u{10}';
+/// Side views, and whatever starts or manages something else. Inside a thread
+/// the bar leaves these to their keys and to Ctrl+P.
+const SIDE: &str = ",2N;=756.nGtgiozR";
+
+fn palette_key(k: &event::KeyEvent) -> bool {
+    k.modifiers.contains(event::KeyModifiers::CONTROL)
+        && !k.modifiers.contains(event::KeyModifiers::ALT)
+        && matches!(k.code, KeyCode::Char('p' | 'P' | PALETTE))
+}
+
+/// A Ctrl or Alt chord is never a command key: Ctrl+P must not pause.
+/// AltGr arrives on Windows as Ctrl+Alt with a symbol and keeps working.
+fn chord(k: &event::KeyEvent) -> bool {
+    let both = event::KeyModifiers::CONTROL | event::KeyModifiers::ALT;
+    let held = k.modifiers & both;
+    matches!(k.code, KeyCode::Char(c) if !held.is_empty() && (held != both || c.is_ascii_alphabetic()))
+}
+
+#[test]
+fn chords_are_not_commands() {
+    use event::{KeyEvent, KeyModifiers as M};
+    let key = |c, m| KeyEvent::new(KeyCode::Char(c), m);
+    assert!(palette_key(&key('p', M::CONTROL)));
+    assert!(!palette_key(&key('p', M::NONE)));
+    assert!(!palette_key(&key('p', M::CONTROL | M::ALT)));
+    for (c, m) in [
+        ('p', M::CONTROL),
+        ('d', M::CONTROL),
+        ('r', M::ALT),
+        ('p', M::CONTROL | M::ALT),
+    ] {
+        assert!(chord(&key(c, m)), "{c}");
+    }
+    for (c, m) in [('p', M::NONE), ('O', M::SHIFT), ('@', M::CONTROL | M::ALT)] {
+        assert!(!chord(&key(c, m)), "{c}");
+    }
+    assert!(!chord(&KeyEvent::new(KeyCode::Enter, M::CONTROL)));
+}
+
 struct Guard {
     owns_screen: bool,
 }
@@ -271,6 +312,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                     "[G] Git chat      Discuss a commit together (Shift+G).",
                     "[n] Git review    Compare independent reviews of a commit.",
                     "[z] Groups        Reuse a group or choose 1 to 8 seats.",
+                    "[R] Repositories  Add, update, pin or remove a Git repository (Shift+R).",
                     "",
                     "Git chat and Git review share committed files only.",
                 ]
@@ -407,9 +449,9 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 "Enter confirm   Click or press a shortcut   q quit"
             }
         } else if entry && typing && room::unframed() {
-            "Enter review, then F2 sends   @name asks one   PgUp/Dn scroll   Esc commands"
+            "Enter review, then F2 sends   @name asks one   PgUp/Dn scroll   Ctrl+P actions   Esc commands"
         } else if entry && typing {
-            "Enter send   @name asks one   PgUp/Dn scroll   F2 full form   Esc commands"
+            "Enter send   @name asks one   PgUp/Dn scroll   F2 full form   Ctrl+P actions   Esc commands"
         } else if reading {
             "Tab/Shift-Tab turns   PgUp/PgDn   Home/End   Esc back   q detach   / search"
         } else {
@@ -587,11 +629,31 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
         } else {
             Vec::new()
         };
+        // Order leads the bar and the palette. `commands` keeps its own order and
+        // stays the one list of what is allowed here.
+        let order = format!("Order: {}", reading::order_label(&view));
+        let mut listed: Vec<(char, &str)> = commands.clone();
+        listed.sort_by_key(|(key, _)| *key != 'O');
+        // The index keeps the short label: its status column names the order.
+        let mut bar = listed.clone();
+        if let Some(first) = listed.first_mut().filter(|(key, _)| *key == 'O') {
+            first.1 = &order;
+        }
+        // Inside a thread the bar keeps to what moves that thread on. A closed
+        // thread has nothing of the kind and offers how to start the next one.
+        let inside: Vec<(char, &str)> = listed
+            .iter()
+            .copied()
+            .filter(|(key, _)| !SIDE.contains(*key))
+            .collect();
+        if reading && !inside.is_empty() {
+            bar = inside;
+        }
         if current != selection {
             current = selection.clone();
             active = None;
         }
-        if !commands.iter().any(|(c, _)| Some(*c) == active) {
+        if !bar.iter().any(|(c, _)| Some(*c) == active) {
             active = None;
         }
         let mut hits = Vec::new();
@@ -605,7 +667,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             } else {
                 &notice
             };
-            hits = screen.actions(&commands, message, help, active);
+            hits = screen.actions(&bar, message, help, active);
             Vec::new()
         } else {
             screen.footer(demo, help, action)
@@ -621,7 +683,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             let read = event::read()?;
             let mut quick = false;
             // F2 opens the full form with the typed text, from either mode.
-            let form = entry
+            let mut form = entry
                 && matches!(&read, Event::Key(k) if k.kind == event::KeyEventKind::Press && k.code == KeyCode::F(2))
                 && commands.iter().any(|(c, _)| *c == 'm');
             if form {
@@ -645,7 +707,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                             input.push(c);
                             continue;
                         }
-                        KeyCode::Char(_) => continue,
+                        KeyCode::Char(_) if !palette_key(k) => continue,
                         KeyCode::Backspace => {
                             input.pop();
                             continue;
@@ -681,6 +743,10 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             }
             let code = match read {
                 _ if quick || form => KeyCode::Char('m'),
+                Event::Key(k) if k.kind == event::KeyEventKind::Press && palette_key(&k) => {
+                    KeyCode::Char(PALETTE)
+                }
+                Event::Key(k) if k.kind == event::KeyEventKind::Press && chord(&k) => continue,
                 Event::Key(k) if k.kind == event::KeyEventKind::Press => k.code,
                 Event::Mouse(m)
                     if m.kind == MouseEventKind::Down(MouseButton::Left)
@@ -762,7 +828,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             };
             if owner && matches!(code, KeyCode::Char('?') | KeyCode::F(1)) {
                 let mut text = String::from(
-                    "Navigation\n/   Find threads, F5 includes published text\n[ ]   Jump between answers\nShift+L   Last read answer\nv   Original text\nTab / Shift-Tab   Select actions\nEsc   Back     q   Leave\n\nAvailable here\n",
+                    "Navigation\n/   Find threads, F5 includes published text\n[ ]   Jump between answers\nShift+L   Last read answer\nv   Original text\nTab / Shift-Tab   Select actions\nCtrl+P   All actions by name: type to filter, Up/Down mark, Enter run\n         Taken by your terminal? Click the title of Your actions.\nEsc   Back     q   Leave\n\nAvailable here\n",
                 );
                 for (key, label) in &commands {
                     let aliases = shortcuts
@@ -810,14 +876,14 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             let code = if owner {
                 match (code, active) {
                     (KeyCode::Tab | KeyCode::BackTab, _) => {
-                        let len = commands.len();
-                        let prev = commands.iter().position(|(c, _)| Some(*c) == active);
+                        let len = bar.len();
+                        let prev = bar.iter().position(|(c, _)| Some(*c) == active);
                         let next = if code == KeyCode::Tab {
                             prev.map_or(0, |i| (i + 1) % len)
                         } else {
                             prev.map_or(len - 1, |i| (i + len - 1) % len)
                         };
-                        active = Some(commands[next].0);
+                        active = Some(bar[next].0);
                         continue;
                     }
                     (KeyCode::Enter, Some(c)) => KeyCode::Char(c),
@@ -834,6 +900,24 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                         active = None;
                         code
                     }
+                }
+            } else {
+                code
+            };
+            // Every action allowed here, by name. A choice takes the path of its key.
+            let code = if owner && code == KeyCode::Char(PALETTE) {
+                previous.clear();
+                match room::palette(&listed, &shortcuts)? {
+                    // As F2: the form opens with the typed text. Nothing is sent from here.
+                    Some('m') if entry => {
+                        form = true;
+                        if let Some(text) = inputs.get(&room_id).filter(|t| !t.is_empty()) {
+                            drafts.quick = Some((text.clone(), false));
+                        }
+                        KeyCode::Char('m')
+                    }
+                    Some(key) => KeyCode::Char(key),
+                    None => continue,
                 }
             } else {
                 code

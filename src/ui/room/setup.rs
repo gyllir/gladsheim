@@ -116,6 +116,111 @@ pub(super) fn choose_at(
     }
 }
 
+/// Type to narrow the list. Enter runs only a marked row. Up, Down or a click
+/// mark one; a filter marks its single match only where `opens` says that it
+/// leads to a view or menu. Stray typing can never reveal, pause or reorder.
+pub(super) fn filter(title: &str, items: &[String], opens: &[bool]) -> Result<Option<usize>> {
+    let mut text = String::new();
+    let mut cursor = None::<usize>;
+    loop {
+        let needle = text.to_lowercase();
+        let found: Vec<usize> = (0..items.len())
+            .filter(|&i| items[i].to_lowercase().contains(&needle))
+            .collect();
+        let n = found.len();
+        let (mut screen, x, w, h) = panel(title)?;
+        let size = h.saturating_sub(8).max(1);
+        let start = cursor.map_or(0, |c| c / size * size);
+        let only = cursor.is_none() && n == 1 && !text.is_empty() && opens[found[0]];
+        let marked = if only { Some(0) } else { cursor };
+        screen.put(x, 2, w, &format!("› {text}_"), BLUE);
+        for (row, &i) in found.iter().enumerate().skip(start).take(size) {
+            // The marker shows without colour too.
+            let (mark, style) = if marked == Some(row) {
+                (">", ACTIVE)
+            } else {
+                (" ", "")
+            };
+            screen.put(
+                x,
+                4 + row - start,
+                w,
+                &format!("{mark} {}", items[i]),
+                style,
+            );
+        }
+        if n == 0 {
+            screen.put(x, 4, w, "No action here matches.", GOLD);
+        } else if n > start + size {
+            screen.put(x, h.saturating_sub(3), w, "More below", GOLD);
+        } else if only {
+            screen.put(
+                x,
+                h.saturating_sub(3),
+                w,
+                "Only match: Enter opens it",
+                GOLD,
+            );
+        }
+        screen.put(
+            x,
+            h.saturating_sub(2),
+            w,
+            "Type to filter    Up/Down mark    Enter run marked    Esc back",
+            ACCENT,
+        );
+        print(screen)?;
+        match event::read()? {
+            Event::Key(k) if k.kind == KeyEventKind::Press => match k.code {
+                KeyCode::Esc => return Ok(None),
+                KeyCode::Enter => {
+                    if let Some(c) = marked {
+                        return Ok(Some(found[c]));
+                    }
+                }
+                KeyCode::Down | KeyCode::Tab if n > 0 => {
+                    cursor = Some(cursor.map_or(0, |c| (c + 1) % n))
+                }
+                KeyCode::Up | KeyCode::BackTab if n > 0 => {
+                    cursor = Some(cursor.map_or(n - 1, |c| (c + n - 1) % n))
+                }
+                KeyCode::Backspace => {
+                    text.pop();
+                    cursor = None;
+                }
+                KeyCode::Char(c)
+                    if k.modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    // Ctrl+P closes what it opened.
+                    if c == 'p' {
+                        return Ok(None);
+                    }
+                }
+                KeyCode::Char(c) if text.chars().count() < 40 && !c.is_control() => {
+                    text.push(c);
+                    cursor = None;
+                }
+                _ => (),
+            },
+            // The first click marks a row, a second click on it runs it.
+            Event::Mouse(m)
+                if m.kind == MouseEventKind::Down(MouseButton::Left)
+                    && (x..x + w).contains(&usize::from(m.column)) =>
+            {
+                let row = usize::from(m.row).wrapping_sub(4);
+                if row < size && start + row < n {
+                    if cursor == Some(start + row) {
+                        return Ok(Some(found[start + row]));
+                    }
+                    cursor = Some(start + row);
+                }
+            }
+            _ => (),
+        }
+    }
+}
+
 /// One line of text, for a URL, name, path or commit.
 pub(super) fn ask(title: &str, hint: &str) -> Result<Option<String>> {
     let mut text = String::new();

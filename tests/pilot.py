@@ -748,6 +748,110 @@ class Pilot(unittest.TestCase):
         ui.kill()
         self.assertFalse((self.home.with_name(self.home.name+"-sources")/"big").exists())
 
+    def answered_chat(self):
+        i=self.ok("chat","hello","--order","together")["id"]
+        for j in self.ok("show",i)["jobs"]:
+            self.ok("reply",self.ok("turn",i,j["seat"],"--seconds","5")["job"],"x")
+        return i
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_palette_keeps_draft(self):
+        # Ctrl+P while typing: the draft and the focus stay, nothing is sent,
+        # and Enter runs only a row that Up or Down has marked.
+        i=self.answered_chat()
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        ui,step,master=self.open_room()
+        page=step((b"Esc commands",b"Ctrl+P all"),b"my draft")
+        # Inside a thread the bar keeps to that thread, Order first.
+        bar=page[page.rindex(b"Your actions"):]
+        self.assertLess(bar.index(b"[O] Order: Together"),bar.index(b"[@] Ask..."))
+        for elsewhere in (b"[g] Chat",b"[n] Git review",b"[R] Repositories",b"[6] Notebook"):
+            self.assertNotIn(elsewhere,bar)
+        page=step(b"my draft",b"\x10")
+        page=step(b"All actions here",b"pause\r")
+        rows=page[page.rindex(b"All actions here"):]
+        self.assertNotIn(b"my draft",rows)
+        self.assertLess(rows.index(b"Order: Together"),rows.index(b"Ask..."))
+        for known in (b"Shift+R       Repositories",b"Shift+G       Git chat",b"Notebook",b"Pause"):
+            self.assertIn(known,rows)
+        # An unmarked match is not run, an empty filter neither.
+        self.assertNotIn(b"Only match",rows)
+        step(b"pause_",b"\x7f"*5+b"\r")
+        step(b"Notebook",b"\x1b")
+        step((b"my draft",b"Esc commands"),b"\x10")
+        view=self.ok("show",i)
+        self.assertEqual((view["paused"],len(view["jobs"])),(False,2))
+        step(b"All actions here",b"order")
+        self.assertNotIn(b"Only match",step(b"order_",b"\r"))
+        self.assertNotIn("order",self.ok("show",i))
+        os.write(master,b"\x1b[B")
+        step(b"> Shift+O       Order: Together",b"\r")
+        step((b"Applies to every shared question",b"my draft",b"Esc commands"),b"!")
+        self.assertEqual(self.ok("show",i)["order"],"round-robin")
+        # Ask both from the list opens the form with the typed text. Esc keeps it.
+        step(b"my draft!",b"\x10")
+        step(b"All actions here",b"ask both")
+        step(b"both_",b"\x1b[B\r")
+        step((b"Esc keep",b"my draft!"),b"\x1b")
+        step(b"Esc commands",b"\x1b")
+        # A side view left to the list still answers to its own key.
+        step(b"m or Enter to write",b"5")
+        step(b"Checkpoint",b"\x1b")
+        self.assertEqual(len(self.ok("show",i)["jobs"]),2)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_chords_are_not_commands(self):
+        # Ctrl+P used to pause and Ctrl+R to reveal: a chord is never a command key.
+        i=self.ok("new","Check zero")["id"]
+        for job in self.ok("show",i)["jobs"]:
+            self.ok("start",job["job"])
+            self.ok("answer",job["job"],"Private finding")
+        def state():
+            view=self.ok("show",i)
+            return view["phase"],view["paused"]
+        ui,step,master=self.open_room()
+        page=step((b"[r] Reveal both",b"[p] Pause"),b"\x10")
+        step(b"All actions here",b"\x1b")
+        os.write(master,b"\x12\x04\x1bp\x1br")
+        step(b"[p] Pause",b"?")
+        step(b"Ctrl+P   All actions by name",b"\x1b")
+        self.assertEqual(state(),("blind",False))
+        # A click on the bar title opens the list. There the first click marks a
+        # row and only a second one on it runs it.
+        def click(data,token):
+            # Every piece of a frame starts at its own row and column.
+            row,col,text=[m for m in re.findall(rb"\x1b\[(\d+);(\d+)H(?:\x1b\[[0-9;]*m)?([^\x1b]*)",data)
+                          if token in m[2]][-1]
+            col=int(col)+len(text.split(token)[0].decode())
+            os.write(master,b"\x1b[<0;%d;%dM"%(col,int(row)))
+        click(step(b"Ctrl+P all"),b"Ctrl+P all")
+        page=step(b"All actions here")
+        click(page,b"Pause")
+        step(b"> p             Pause")
+        self.assertEqual(state(),("blind",False))
+        click(page,b"Pause")
+        step(b"[u] Resume",b"q")
+        self.assertEqual(state(),("blind",True))
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_repositories_without_draft(self):
+        # Shift+R in the empty room, or the list: no thread, draft or F8 needed.
+        ui,step,master=self.open_room()
+        step((b"Choose how to start",b"[R] Repositories"),b"R")
+        step((b"manage",b"Add from a Git URL"),b"\x1b")
+        step(b"Choose how to start",b"\x10")
+        step(b"All actions here",b"repos")
+        # The single match is a menu: marked as such, Enter opens it.
+        step((b"> Shift+R       Repositories",b"Only match: Enter opens it"),b"\r")
+        step(b"Add a local checkout",b"\x1b[B\r")
+        step(b"path",str(self.repo).encode()+b"\r")
+        step(b"name",b"proj\r")
+        step(self.sha.encode()[:12],b"\x1b")
+        step(b"Choose how to start",b"q")
+        self.assertEqual(wait_terminal(ui,master),0)
+        self.assertIn("proj",json.dumps(self.ok("source","list")))
+        self.assertEqual(self.ok("list"),[])
+
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_open_git_chat(self):
         calls=self.launch_fixture_pair()
@@ -1590,7 +1694,7 @@ class Pilot(unittest.TestCase):
             time.sleep(.05)
         self.assertEqual([(j["question"],j["state"]) for j in jobs[-2:]],[("typed here","ready")]*2)
         # Typing goes on while answers are pending; Esc reaches the command keys, m returns.
-        step(b"Waiting for",b"next\r")
+        step(b"Awaiting start",b"next\r")
         step(b"Your text stays here",b"\x1b")
         step(b"m or Enter to write",b"m")
         page=step(b"Esc commands")

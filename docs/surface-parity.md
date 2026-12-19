@@ -16,12 +16,12 @@ its old menus.
 | Summarize disagreement | **!** and choose a speaker | `!glad forseti B` in the open thread. Optionally add a focus after the seat. |
 | Reuse people and roles | **z** → saved name | `!glad groups`, then `!glad group Name &#124; Question` starts a fresh text chat. For Git use `!glad group-review Project Name &#124; Question` |
 | Download a configured public snapshot | **F8**, select the GitHub entry and check the commit before downloading | Paste the approved URL and question. Approval downloads the pinned commit before starting. |
-| Manage repositories | **n** or **Shift+G** → **F8** in the draft → **Manage repositories** | `!glad repos` to list, `!glad repo` commands to change the list |
+| Manage repositories | **Shift+R**, also in an empty room, or **Ctrl+P** → **Repositories**. In a draft: **F8** → **Manage repositories** | `!glad repos` to list, `!glad repo` commands to change the list |
 | Pick a known project | Outside Git, **G** or **n** opens the list. Inside Git, press **F8** in the message or repository field. | `!glad repos` and choose the project. Local history stays on the machine. |
 | Discuss a commit | **G**, select the checkout, **F6** to preview | Approve the project card and ask a question. Use `!glad context` to verify the commit. |
 | Get independent reviews | **n**, then **r** | `!glad source NAME Question`, approve, then `!glad reveal` in the thread |
 | Continue together | Type in a chat. In a review **m** rotates, **w** rolls a D20 | Reply in conversation mode or use `!glad next Question` or `!glad d20 Question` |
-| Set the standing order | **O** cycles together, round robin, D20 | `!glad order round-robin`, `together` or `d20` |
+| Set the standing order | **Shift+O** cycles together, round robin, D20. First in the action bar and in the **Ctrl+P** list | `!glad order round-robin`, `together` or `d20` |
 | Ask a specific participant | **@** in a group | `@C Question` or `!glad c Question`. The answer stays shared. |
 | Inspect another answer | **c** to cross-check | `!glad quote C 2.1`, then `!glad ask Question` |
 | Share a local conversation with Mattermost | **Shift+M**, inspect audience and text, Enter to publish | Wait for the linked status and reply in the new thread. The same room keeps its remaining turns. |
@@ -58,6 +58,8 @@ its old menus.
 ## Updating code and integrating work
 
 Use the repository picker, the CLI or [the private channel](../integrations/mattermost/README.md#manage-repositories-from-the-channel).
+In the terminal press **Shift+R** with the command keys, or **Ctrl+P** and
+choose **Repositories**. Neither needs a thread or a draft.
 If the picker opens automatically, choose **Manage repositories** directly.
 If you are looking at a draft, press **F8** in its question field.
 Use the same home in all clients. The bridge can take up to 30 seconds to
@@ -111,6 +113,10 @@ acceptance applies only to the commit it names.
   `test_repo_picker`, sharing and restart in `test_terminal_to_channel`,
   and saved groups, mentions, quotes and speaking order in
   `test_channel_rosters` and `test_mobile_group`.
+- The Ctrl+P list, kept drafts and ignored chords are in
+  `test_palette_keeps_draft` and `test_chords_are_not_commands`, repository
+  management without a draft in `test_repositories_without_draft`. These
+  drive a Linux PTY. The Windows console is not covered by them.
 - `integrations/mattermost/check.py` exercises the adapter with a simulated
   channel. These tests run locally with fixture clients. They do not prove
   that an installed bridge has the right channel, project pins or credentials.

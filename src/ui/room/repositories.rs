@@ -234,7 +234,7 @@ fn detail(e: &Entry) -> String {
 }
 
 /// Same operations and checks as `!glad repo` and `gladsheim source`.
-fn manage(home: &Path) -> Result<()> {
+pub(super) fn manage(home: &Path) -> Result<()> {
     let entries = crate::channel::sources(home);
     let mut items: Vec<_> = entries.iter().map(|e| (label(e), detail(e))).collect();
     items.push((
