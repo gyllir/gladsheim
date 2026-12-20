@@ -135,7 +135,8 @@ CREATE TABLE IF NOT EXISTS provider_limits(
     review TEXT NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
     job TEXT NOT NULL,
     provider TEXT NOT NULL CHECK(provider IN ('claude','codex')),
-    window TEXT NOT NULL CHECK(window IN ('five_hour','seven_day','credits','usage')),
+    window TEXT NOT NULL CHECK(window IN ('five_hour','seven_day','seven_day_opus','seven_day_sonnet',
+        'seven_day_overage_included','other_primary','other_secondary','credits','usage')),
     status TEXT NOT NULL CHECK(status IN ('warning','exhausted','rejected')),
     resets_at INTEGER,
     PRIMARY KEY(job,window)

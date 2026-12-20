@@ -691,14 +691,18 @@ class Bridge:
 
     def update(self, msg, root, stamp, body, active):
         receipt = self.one("SELECT receipt FROM outbox WHERE id=?", "notice-"+msg)
-        if not receipt or self.last.get(msg) == body:
-            return  # Reveal publishes answers without starting another round.
+        if not receipt:
+            return False
+        if self.last.get(msg) == body:
+            return True
         try:
             self.checked(root, msg, stamp)
             self.channel.progress(root, msg, receipt, body, active)
             self.last[msg] = body
+            return True
         except (Blocked, OSError, ValueError):
             print("Progress unavailable. Check channel and service permissions.", file=sys.stderr)
+            return False
 
     def incoming(self, p, *, deferred=False):
         text = p.get("message", "").strip()
@@ -1109,12 +1113,14 @@ class Bridge:
                 details = ""
                 if fresh.pending(view):
                     details += "\nStart der Einzelanfrage unklar. Erst prüfen, dann mit `!glad unrequest` zurückziehen. Kein automatischer Neustart."
+                shown = False
                 if busy:
                     ids, stage = self.db.execute("SELECT jobs,stage FROM pending WHERE id=?", (busy,)).fetchone()
                     jobs = view["jobs"][-len(json.loads(ids)):]
                     if [j["job"] for j in jobs] == json.loads(ids):
                         details = "\n" + self.activity(self.seated(choice, view), jobs, stage, view.get("paused"))[0]
-                if not busy and view.get("current_limits"):
+                        shown = True
+                if not shown and view.get("current_limits"):
                     details += "\n" + addressing.limit_text(view["current_limits"])
                 checkpoint = self.checkpoint(self.call("progress",room))
                 details+=self.publication_status(root,room,view)
@@ -1506,13 +1512,15 @@ class Bridge:
         failed |= view.get("deadline", 0) <= int(time.time()) and any(
             j["state"] != "done" for j in jobs)
         finished = all(j["state"] == "done" for j in jobs)
-        self.update(msg, root, stamp, *self.activity(
+        visible = self.update(msg, root, stamp, *self.activity(
             choice, jobs, stage, view.get("paused"), "abgebrochen" if failed else None))
         ready = [j for j in jobs if j["state"] == "done"]
         if not failed and not finished and (stage == "blind" or not ready):
             return
         if failed or stage == "blind":
             self.checked(root, msg, stamp)
+        limits = [dict(n, seat=addressing.name(job))
+                  for job in jobs for n in job.get("limits", [])]
         if failed:
             if fresh.pending(view):
                 note = "Zustellung unklar. Bitte lokal prüfen. Mit `!glad unrequest` zurückziehen. Kein automatischer Neustart."
@@ -1520,13 +1528,12 @@ class Bridge:
                 note = "Einzelanfrage zurückgezogen. Kein automatischer Neustart."
             else:
                 note = "Runde unvollständig. Bitte lokal prüfen. Kein automatischer Neustart."
-            limits = [dict(n, seat=addressing.name(job))
-                      for job in jobs for n in job.get("limits", [])]
             if limits:
                 note = addressing.limit_text(limits) + "\n" + note
             self.send(root, "failed-"+msg, note)
         elif stage == "blind":
-            self.send(root, "ready-"+msg, "Bewertung abgeschlossen. Mit `!glad reveal` gemeinsam aufdecken."
+            fallback = addressing.limit_text(limits) + "\n" if limits and not visible else ""
+            self.send(root, "ready-"+msg, fallback + "Bewertung abgeschlossen. Mit `!glad reveal` gemeinsam aufdecken."
                       + (" Mit !glad back zurück zur Diskussion." if self.one("SELECT room FROM review_threads WHERE root=?",root) else ""))
         else:
             if view["phase"] != "open" or not all(j.get("answer") for j in ready):
@@ -1545,8 +1552,11 @@ class Bridge:
                         continue
                     self.checked(root, msg, stamp)
                     checkout = " · " + choice["checkout"] if choice.get("checkout") else ""
+                    fallback = ""
+                    if not visible and not i and j.get("limits"):
+                        fallback = addressing.limit_text(j["limits"]) + "\n"
                     self.publish_answer(root,room,j["job"],key,
-                              f"**{seat}**{role} · `{label}`{checkout} · Antwort {index}\n\n"+body[i:i+3500])
+                              f"**{seat}**{role} · `{label}`{checkout} · Antwort {index}\n\n"+fallback+body[i:i+3500])
         if failed or finished:
             self.last.pop(msg, None)
             self.db.execute("DELETE FROM pending WHERE id=?", (msg,))

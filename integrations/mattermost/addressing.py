@@ -37,6 +37,9 @@ def limit_text(notices):
         elif "seat" in notice:
             who = f"{notice['seat'].upper()} · {who}"
         window = {"five_hour": "5-Stunden-Limit", "seven_day": "Wochenlimit",
+                  "seven_day_overage_included": "Wochenlimit inkl. Zusatznutzung",
+                  "seven_day_opus": "Opus-Wochenlimit", "seven_day_sonnet": "Sonnet-Wochenlimit",
+                  "other_primary": "Erstes Limit", "other_secondary": "Zweites Limit",
                   "credits": "Guthaben"}.get(notice["window"], "Nutzungslimit")
         state = {"warning": "Vorwarnung", "exhausted": "ausgeschöpft",
                  "rejected": "Anfrage abgelehnt"}[notice["status"]]

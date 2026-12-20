@@ -266,8 +266,13 @@ if Path(sys.argv[0]).name == "claude":
             del info["resetsAt"]
         if "claude-window-block" in prompt:
             info["status"] = "rejected"
+        extra = "claude-window-overage" in prompt
+        if extra:
+            info.update(status="rejected", isUsingOverage=True, overageStatus="allowed",
+                        unifiedWindows=dict(seven_day_overage_included=dict(
+                            status="allowed_warning", resetsAt=1798246800)))
         send(type="rate_limit_event", session_id=sid, rate_limit_info=info)
-        if info["status"] == "rejected":
+        if info["status"] == "rejected" and not extra:
             send(type="assistant", error="rate_limit", session_id=sid,
                  api_error_params=dict(rate_limit_info=info), message="private-provider-text")
             sys.exit(1)

@@ -23,6 +23,11 @@ pub fn lines(items: &Value) -> String {
         let window = match n["window"].as_str() {
             Some("five_hour") => "5-hour limit",
             Some("seven_day") => "weekly limit",
+            Some("seven_day_overage_included") => "weekly limit incl. extra usage",
+            Some("seven_day_opus") => "Opus weekly limit",
+            Some("seven_day_sonnet") => "Sonnet weekly limit",
+            Some("other_primary") => "primary limit",
+            Some("other_secondary") => "secondary limit",
             Some("credits") => "credits",
             _ => "usage limit",
         };

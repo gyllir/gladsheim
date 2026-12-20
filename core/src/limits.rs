@@ -18,15 +18,16 @@ fn reset(v: &Value) -> Option<i64> {
 fn claude_window(kind: &str) -> &'static str {
     match kind {
         "five_hour" => "five_hour",
-        "seven_day" | "seven_day_overage_included" | "seven_day_opus" | "seven_day_sonnet" => {
-            "seven_day"
-        }
+        "seven_day" => "seven_day",
+        "seven_day_overage_included" => "seven_day_overage_included",
+        "seven_day_opus" => "seven_day_opus",
+        "seven_day_sonnet" => "seven_day_sonnet",
         "overage" | "credits" => "credits",
         _ => "usage",
     }
 }
 
-fn claude_notices(info: &Value) -> Vec<Notice> {
+fn claude_notices(info: &Value, refused: bool) -> Vec<Notice> {
     let mut list = Vec::new();
     let primary = info["rateLimitType"].as_str().unwrap_or_default();
     let windows = &info["unifiedWindows"];
@@ -34,22 +35,20 @@ fn claude_notices(info: &Value) -> Vec<Notice> {
         (primary, info),
         ("five_hour", &windows["five_hour"]),
         ("seven_day", &windows["seven_day"]),
+        ("seven_day_sonnet", &windows["seven_day_sonnet"]),
+        ("seven_day_opus", &windows["seven_day_opus"]),
         (
             "seven_day_overage_included",
             &windows["seven_day_overage_included"],
         ),
     ] {
+        // An exhausted window may still allow the turn with extra usage.
+        // Only a terminal rate_limit error confirms refusal of this request.
         let status = match data["status"].as_str() {
             Some("allowed_warning") => "warning",
-            Some("rejected") => "rejected",
+            Some("rejected") if refused && name == primary => "rejected",
+            Some("rejected") => "exhausted",
             _ => continue,
-        };
-        // A base window at capacity can still allow a paid turn. The primary
-        // signal describes admission. Never infer it from overageStatus.
-        let status = if status == "rejected" && info["status"] != "rejected" {
-            "exhausted"
-        } else {
-            status
         };
         let window = claude_window(name);
         let reset = reset(data).or_else(|| reset(&windows[name]));
@@ -64,7 +63,17 @@ fn claude_notices(info: &Value) -> Vec<Notice> {
 
 fn codex_notices(snapshot: &Value) -> Vec<Notice> {
     let mut list = Vec::new();
-    for data in [&snapshot["primary"], &snapshot["secondary"]] {
+    if snapshot["limitId"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty() && s != "codex")
+    {
+        return list;
+    }
+    for (field, other) in [
+        ("primary", "other_primary"),
+        ("secondary", "other_secondary"),
+    ] {
+        let data = &snapshot[field];
         let status = match data["usedPercent"].as_i64() {
             Some(100..) => "exhausted",
             Some(90..=99) => "warning",
@@ -73,7 +82,7 @@ fn codex_notices(snapshot: &Value) -> Vec<Notice> {
         let window = match data["windowDurationMins"].as_i64() {
             Some(300) => "five_hour",
             Some(10080) => "seven_day",
-            _ => "usage",
+            _ => other,
         };
         list.push(Notice {
             window,
@@ -153,14 +162,8 @@ fn save(
             [job],
             |row| row.get(0),
         )?;
-        if !known
-            && tx.execute(
-                "UPDATE provider_limits SET status='rejected'
-            WHERE job=?1 AND status='exhausted'
-              AND (SELECT count(*) FROM provider_limits WHERE job=?1 AND status='exhausted')=1",
-                [job],
-            )? == 0
-        {
+        // A full window alone does not establish which limit blocked this request.
+        if !known {
             put(Notice {
                 window: "usage",
                 status: "rejected",
@@ -184,7 +187,7 @@ pub fn claude(db: &Connection, job: &str, session: &str, event: &Value) -> Resul
         }
         _ => return Ok(()),
     };
-    save(db, job, "claude", claude_notices(info), refused)
+    save(db, job, "claude", claude_notices(info, refused), refused)
 }
 
 /// Account events are emitted on the dedicated app-server process for
@@ -246,11 +249,16 @@ pub(super) fn annotate(db: &Connection, room: &str, jobs: &mut [Value]) -> Resul
 /// Keep historical warnings on their own turns. Waiting and channel status
 /// concern the latest round, plus any unresolved delivery.
 pub(super) fn current(jobs: &[Value], seats: usize) -> Vec<Value> {
+    // The opening answers form one group, including simultaneous turns.
     let first = if jobs.len() <= seats {
         0
     } else {
         jobs.iter()
-            .rposition(|j| j["discussion"].is_null() || j["discussion"]["first"] == true)
+            .rposition(|j| {
+                j["asked_by"].is_null()
+                    && (j["discussion"].is_null() || j["discussion"]["first"] == true)
+            })
+            .filter(|&i| i >= seats)
             .unwrap_or(0)
     };
     let mut out = vec![];
@@ -311,12 +319,12 @@ mod tests {
         claude(&db, "a", "owner", &event(data.clone()))?;
         assert_eq!(shown(&db)[0]["limits"][0]["status"], "warning");
         data["status"] = json!("rejected");
-        claude(&db, "a", "owner", &event(data))?;
+        claude(&db, "a", "owner", &event(data.clone()))?;
         claude(
             &db,
             "a",
             "owner",
-            &json!({"type":"assistant","error":"rate_limit","session_id":"owner"}),
+            &json!({"type":"assistant","error":"rate_limit","session_id":"owner","api_error_params":{"rate_limit_info":data}}),
         )?;
         let jobs = shown(&db);
         assert!(jobs[1].get("limits").is_none());
@@ -346,7 +354,7 @@ mod tests {
         let jobs = shown(&db);
         assert_eq!(jobs[1]["limits"][0]["status"], "warning");
         assert_eq!(jobs[1]["limits"][1]["resets_at"], 1798246800_i64);
-        assert_eq!(jobs[1]["limits"][1]["status"], "rejected");
+        assert_eq!(jobs[1]["limits"][1]["status"], "exhausted");
         let error = json!({"type":"assistant","session_id":"owner","error":"rate_limit",
             "api_error_params":{"rate_limit_info":{"status":"rejected","rateLimitType":"private-provider-name","resetsAt":1798246800000_i64}}});
         claude(&db, "a", "owner", &error)?;
@@ -375,7 +383,9 @@ mod tests {
         assert_eq!(shown(&db)[1]["limits"][0]["status"], "exhausted");
         codex(&db, "b", "o", "t", &failed)?;
         let jobs = shown(&db);
-        assert_eq!(jobs[1]["limits"][0]["status"], "rejected");
+        assert_eq!(jobs[1]["limits"][0]["status"], "exhausted");
+        assert_eq!(jobs[1]["limits"][1]["status"], "rejected");
+        assert!(jobs[1]["limits"][1]["resets_at"].is_null());
         assert_eq!(jobs[1]["limits"][0]["window"], "seven_day");
         assert!(!json!(jobs).to_string().contains("private"));
         Ok(())
@@ -393,8 +403,13 @@ mod tests {
         err["params"]["willRetry"] = json!(false);
         codex(&db, "a", "o", "t", &err)?;
         let jobs = shown(&db);
-        assert!(jobs[0]["limits"][0]["resets_at"].is_null());
-        assert_eq!(jobs[0]["limits"][0]["status"], "rejected");
+        let items = jobs[0]["limits"].as_array().unwrap();
+        let rejection = items
+            .iter()
+            .find(|item| item["status"] == "rejected")
+            .unwrap();
+        assert!(rejection["resets_at"].is_null());
+        assert_eq!(rejection["window"], "usage");
         err["params"]["error"]["codexErrorInfo"] = json!("rateLimitExceeded");
         codex(&db, "b", "o", "t", &err)?;
         assert!(shown(&db)[1].get("limits").is_none());
@@ -411,10 +426,53 @@ mod tests {
         claude(&db, "a", "owner", &event(data))?;
         let jobs = shown(&db);
         assert_eq!(jobs[0]["limits"].as_array().unwrap().len(), 1);
-        assert_eq!(jobs[0]["limits"][0]["window"], "seven_day");
+        assert_eq!(jobs[0]["limits"][0]["window"], "seven_day_overage_included");
         assert_eq!(jobs[0]["limits"][0]["status"], "warning");
         assert_eq!(jobs[0]["limits"][0]["resets_at"], 1798246800_i64);
         Ok(())
+    }
+    #[test]
+    fn windows_do_not_borrow_resets_or_cross_usage_pools() -> Result<()> {
+        let db = db();
+        claude(
+            &db,
+            "a",
+            "owner",
+            &event(
+                json!({"rateLimitType":"seven_day_opus","resetsAt":1797772200,"status":"rejected","isUsingOverage":true}),
+            ),
+        )?;
+        claude(
+            &db,
+            "a",
+            "owner",
+            &json!({"type":"assistant","error":"rate_limit","session_id":"owner",
+            "api_error_params":{"rate_limit_info":{"rateLimitType":"seven_day","status":"rejected"}}}),
+        )?;
+        let mut snapshot = json!({"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"other",
+            "primary":{"usedPercent":97,"windowDurationMins":299},"secondary":{"usedPercent":92,"windowDurationMins":10079}}}});
+        codex(&db, "b", "s", "t", &snapshot)?;
+        let jobs = shown(&db);
+        assert!(jobs[1].get("limits").is_none());
+        assert_eq!(jobs[0]["limits"][0]["status"], "rejected");
+        assert!(jobs[0]["limits"][0]["resets_at"].is_null());
+        assert_eq!(jobs[0]["limits"][1]["status"], "exhausted");
+        snapshot["params"]["rateLimits"]["limitId"] = json!("codex");
+        codex(&db, "b", "s", "t", &snapshot)?;
+        assert_eq!(shown(&db)[1]["limits"].as_array().unwrap().len(), 2);
+        Ok(())
+    }
+    #[test]
+    fn mentions_remain_part_of_the_current_round() {
+        let mut jobs = vec![
+            json!({"job":"a","limits":[{"window":"five_hour"}]}),
+            json!({"job":"b"}),
+            json!({"job":"c","asked_by":"b","limits":[{"window":"seven_day"}]}),
+            json!({"job":"d","asked_by":"a"}),
+        ];
+        assert_eq!(current(&jobs, 2).len(), 2);
+        jobs.push(json!({"job":"e"}));
+        assert!(current(&jobs, 2).is_empty());
     }
     #[test]
     fn assignment_limits_stay_with_their_ticket() -> Result<()> {

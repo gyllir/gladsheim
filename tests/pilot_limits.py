@@ -68,7 +68,9 @@ class Limits(pilot.Pilot):
         self.assertEqual((a["state"], b["state"]), ("done", "uncertain"))
         self.assertEqual(a["limits"][0]["status"], "warning")
         self.assertEqual(b["limits"][0]["window"], "seven_day")
-        self.assertEqual(b["limits"][0]["status"], "rejected")
+        self.assertEqual(b["limits"][0]["status"], "exhausted")
+        self.assertEqual(b["limits"][1]["status"], "rejected")
+        self.assertIsNone(b["limits"][1]["resets_at"])
         self.assertEqual(len(self.calls.read_text().splitlines()), 2)
 
     def test_provider_failure_on_review_step(self):
@@ -151,6 +153,29 @@ class Limits(pilot.Pilot):
             self.assertIn("Wochenlimit", post("!glad status", root)[1])
             self.assertNotIn("private-", str(wire.out))
             self.assertEqual(len(self.calls.read_text().splitlines()), 3)
+            with patch.object(wire, "progress", side_effect=OSError):
+                _, fallback = post("!glad chat clean-review-case claude-window-overage")
+            self.assertIn("5-Stunden-Limit · ausgeschöpft", fallback)
+            self.assertIn("Wochenlimit inkl. Zusatznutzung · Vorwarnung", fallback)
+            self.assertNotIn("abgelehnt", fallback)
+            self.assertIn("No findings.", fallback)
+
+    def test_overage_keeps_success_and_separate_weekly_warning(self):
+        job = self.single("claude-window-overage")["jobs"][0]
+        self.assertEqual(job["answer"], "No findings.")
+        self.assertEqual([(n["window"], n["status"], n["resets_at"]) for n in job["limits"]],
+                         [("five_hour", "exhausted", 1797772200),
+                          ("seven_day_overage_included", "warning", 1798246800)])
+        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+
+    def test_exhausted_writer_and_warned_reviewer_can_finish(self):
+        args = self.implementation("codex-window-full claude-window-warn")
+        self.ok(*args, "approve", self.stamp)
+        result = self.wait_work("complete")
+        self.assertEqual(result["started"], 2)
+        order = self.ok(*args, "status")
+        self.assertEqual(sorted((n["provider"], n["status"]) for n in order["limits"]),
+                         [("claude", "warning"), ("codex", "exhausted")])
 
     def test_at_capacity_can_finish(self):
         job = self.single("codex-window-full", "codex")["jobs"][0]
