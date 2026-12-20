@@ -17,6 +17,7 @@ import assignment
 import projects
 import sources
 import steps
+import successor
 from transport import Blocked, Channel, identifier
 
 
@@ -215,6 +216,7 @@ class Bridge:
             CREATE TABLE IF NOT EXISTS followup(room TEXT PRIMARY KEY,id TEXT UNIQUE,stamp TEXT,after_job TEXT);
         """)
         sources.setup(self.db)
+        successor.setup(self.db)
         # Intake can change without losing the pinned channel, profiles or rooms.
         scope = digest({k: v for k, v in config.items() if k not in ("handover","conversation", "projects", "shared_defaults", "desktop")})
         self.db.execute("INSERT INTO cursor SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM cursor)",
@@ -555,6 +557,8 @@ class Bridge:
                 steps.append("Beschlossen. Im Thread mit `!glad work Codex implementiert, Claude prüft` einen Entwurf öffnen.")
             elif phase:
                 steps.append("Mit `!glad status` den Stand prüfen.")
+            if phase == "decided":
+                steps.append("Nach dem Beschluss: " + successor.USAGE)
         steps.append("Neues Textgespräch im Kanal mit `!glad chat Frage`. Auch `!glad solo Frage`, `!glad brainstorm Thema` und `!glad groups`.")
         if self.projects:
             steps.append("Über Code sprechen mit `!glad repos`, ✅ und deiner Frage. "
@@ -898,7 +902,7 @@ class Bridge:
                 "Im Thread: `!glad reveal`, `!glad next Frage`, `!glad d20 Frage`, `!glad order reihum` (oder gleichzeitig, w20; englisch together, round-robin, d20) für die Reihenfolge aller weiteren Fragen, "
                 "`!glad a Frage`, `!glad b Frage`, `!glad status`, `!glad pause`, `!glad resume`, `!glad stop`. "
                 "Gespeicherte Gruppen mit `!glad groups`. Absatz prüfen mit `!glad quote Rolle 2.1`. "
-                "Mitlesende nach einer Mitgliederänderung mit !glad readers bestätigen. Alle Threads mit !glad inbox, hier !glad waiting. Mit !glad defer P1 | Grund vertagen. !glad decide Beschluss | Beleg schließt das Thema. !glad why zeigt den Verlauf. !glad guide Vorlage zeigt den nächsten Vorlagenschritt mit Anlass und Folgen. "
+                "Mitlesende nach einer Mitgliederänderung mit !glad readers bestätigen. Alle Threads mit !glad inbox, hier !glad waiting. Mit !glad defer P1 | Grund vertagen. !glad decide Beschluss | Beleg schließt das Thema. !glad why zeigt den Verlauf. Nach einem Beschluss: " + successor.USAGE + " !glad guide Vorlage zeigt den nächsten Vorlagenschritt mit Anlass und Folgen. "
                 "!glad recheck P2 kriterium Windows prüft nur diese Aussage erneut, ebenso mit frage oder material. "
                 f"{work_help}"
                 "Forseti als neue Nachricht mit !glad advice B Gedanke oder !glad advice B Ziel | Frage um einen Plan bitten (Ablauf, Rollen, Leitfrage), statt B auch ein Modell wie claude:sonnet:high. Nur Forseti sieht den Auftrag. "
@@ -1047,6 +1051,9 @@ class Bridge:
                 return
             if op in ("decide","why","confirm","reject","defer"):
                 self.finding(op,question,view,root,msg,signature(p),busy,say)
+                return
+            if op in ("weiter","continue"):
+                successor.command(self,p,root,msg,room,view,choice,question,say,signature)
                 return
             if op=="correct":
                 if view["phase"] not in ("open","blind") or not question or len(question.encode())>8192:

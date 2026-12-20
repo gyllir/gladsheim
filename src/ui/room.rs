@@ -7,6 +7,7 @@ mod assignment;
 mod compose;
 mod decide;
 mod editor_input;
+mod follow_up;
 pub(crate) mod mattermost;
 mod moderation;
 mod notebook;
@@ -231,6 +232,14 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
     if phase == "decided" || (matches!(phase, "open" | "superseded") && view["points"].is_array()) {
         keys.push(('1', "Evidence history"));
     }
+    if phase == "decided" {
+        keys.push(('C', "Continue from decision"));
+    }
+    if phase == "decided"
+        || field(&view["setup"]["prior_context"]).starts_with("Successor of decision ")
+    {
+        keys.push(('K', "Linked rooms"));
+    }
     if phase == "decided" || (phase == "open" && view["points"].is_array()) {
         // Keep the draft next to the points it records, even with many actions.
         let draft = ('y', "Draft ADR");
@@ -311,6 +320,8 @@ pub(super) fn perform(
     let empty = String::new;
     let action = match key {
         'M' => return mattermost::share(home, view),
+        'C' => return follow_up::open(home, view, native_enabled),
+        'K' => return follow_up::linked(home, view),
         '8' => {
             let message = assignment::open(home, &id, view)?;
             return Ok(Some((id, message)));

@@ -1157,6 +1157,50 @@ labels in brackets. People and models can still quote sensitive text or
 abbreviate identifiers. Read the file before sharing it. **e** keeps the
 detailed record for the owner, including private follow-ups.
 
+### Continue from a decision
+
+Something changed after you decided? Open a follow-up room from the decided
+one. You type only the new question. The decision travels as quoted evidence,
+and you do not copy it, its objection or its source by hand.
+
+| Step | Terminal | Private Mattermost channel |
+|---|---|---|
+| Find it | In a decided thread the bar and **Ctrl+P** show **Continue from decision** (**Shift+C**) | `!glad help` in the decided thread shows `!glad weiter` |
+| Ask | Type what changed | `!glad weiter Question` in the decided thread |
+| Choose | Switch off what should stay behind. Decision, reason, objection, follow-up and the commit reference start switched on if recorded. Points and shared sources are optional | The decision with its recorded evidence, objection and follow-up |
+| Check | The preview shows every carried text in full, the recipients with their models and the answer limit | The same preview as a post |
+| Start | **Enter** opens the room and starts its first round. There is no second confirmation | `!glad weiter ja` opens a new thread and starts the first round |
+| Cancel | **Esc** at any step | `!glad weiter nein` |
+| Navigate | **Shift+K** (Linked rooms) jumps to the decision or to a follow-up | The new thread links to the decided one and back. `!glad weiter` alone lists both directions |
+
+On the command line `gladsheim continue ROOM "Question" --recorded` prints the
+preview and a code. Repeat the command with `--approve CODE` to open the room,
+or with `--cancel`. `gladsheim linked ROOM` lists the decision a room continues
+from and its follow-ups.
+
+What to expect:
+
+* The decided room is never changed. You can open several follow-ups from it.
+* Roles, running sessions, notebook rights, private notes, assignments and the
+  checkout stay behind. The commit travels only as a reference.
+* A preview is free and starts nothing. It is valid for ten minutes and for
+  exactly the content you saw. A newer preview replaces an older one.
+* Opening twice with the same approval returns the same room and starts
+  nothing again.
+* A follow-up opened in the terminal stays local, also for a decision from the
+  channel. Share it with **Shift+M** as usual.
+* In the channel only a decision recorded there with `!glad decide` can be
+  continued. Points, shared sources and commit references are never shown
+  there. For a decision recorded in the terminal the channel answers that you
+  continue at the desk, and shows nothing of it.
+* The preview must fit one post. If it does not, the channel says so and you
+  continue in the terminal.
+
+Messages you may see: "Continue from a decided room" (decide first),
+"Approval expired", "Approval was withdrawn" or "Content changed since the
+preview" (open the preview again), and "This decision records no …" (that
+part was never recorded, switch it off).
+
 ### Return to a conversation
 
 After reconnecting, the thread preview shows the first new reply, pending
