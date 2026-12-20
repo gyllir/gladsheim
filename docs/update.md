@@ -12,17 +12,27 @@ A bare host name is asked over SSH (BatchMode) for its own report. It shows
 `unreachable` without an answer, `missing` without `gladsheim` on that host's
 PATH and `legacy` for a client without this command. All three block.
 
-Schema 14 adds provider notices to individual turns and work steps.
-Upgrade the engine, client and bridge together to see them. Protocol 17
-is unchanged. Existing turns gain no retrospective usage information.
+## Check the versions before switching
 
-Protocol 17 and schema 13 support one-off reviews, decision steps and
-linked follow-up rooms. Upgrade the bridge with the engine, including
-`fresh.py`, `steps.py` and `successor.py`. Back up the engine home and
-bridge database before starting either process.
+Expect **protocol 17 and schema 14** (`17/14`) from this build. The report
+describes the binary. Use `gladsheim --json doctor` to inspect the selected
+home's database header. A new home may have no database yet.
 
-Protocol 12 and schema 9 introduced the local checkout identity for reviews.
-Update the engine, client and bridge together. An existing Git room without
+Keep the previous programs and matching backups of both the engine home
+and the bridge database. Update engine, clients and the complete bridge
+together, including `fresh.py`, `steps.py` and `successor.py`. Follow the
+[host rollout instructions](../integrations/mattermost/README.md#roll-out-a-new-build-on-the-host)
+for an existing systemd installation.
+
+The engine migrates supported older databases on first open. There is no
+need to install each intermediate build. Schema 13 introduced one-off
+reviews, decision steps and linked follow-up rooms. Schema 14 adds
+[provider notices](../README.md#provider-limits) to turns and work steps.
+Old turns have no retrospective usage information. A protocol match alone
+cannot distinguish 17/13 from 17/14.
+
+Protocol 12 and schema 9 introduced local checkout identity for reviews.
+An existing Git room without
 a recorded checkout remains readable. To share it as a new channel thread,
 open a fresh review from a pinned checkout. Old rooms already linked to a
 channel keep their link. An older client can still read basic conversations. A newer room displays

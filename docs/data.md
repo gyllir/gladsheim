@@ -18,7 +18,7 @@ flowchart LR
     bridge <--> engine
     engine <--> state[(state.sqlite3)]
     engine --> copies[Private working copies]
-    engine <-->|Prompt and answer| cli[Fresh native clients]
+    engine <-->|Prompts, replies and limit notices| cli[Fresh native clients]
     copies --> cli
   end
   cli <-->|Client requests and replies| providers[Model providers]
@@ -48,6 +48,29 @@ settings, account terms and permission to disclose the material before
 sending it. Use [the context preview](../README.md#limit-what-you-share)
 to inspect the planned inputs.
 
+### Before inviting a fresh client
+
+A [one-off check](../README.md#ask-for-one-independent-turn) can send a claim to
+a different provider. The reviewer gets the selected quote, your question
+and any assigned role. It receives no room history. In a Git review,
+requesting the original code gives the client a checkout at the reviewed
+commit, including Git history. Read the preview before granting that access.
+
+An independent moderator sees the published discussion and the brief.
+Decision steps can also include shared source excerpts. A fresh client
+takes no permanent seat, but its contribution stays in the room. In a
+linked thread, check the channel audience before requesting a reply.
+
+### Who can see a provider limit
+
+The engine stores [limit notices](../README.md#provider-limits) in
+`provider_limits` in `state.sqlite3`. Each row identifies the room, job or
+work step, provider, usage window, status and optional reset time. These
+rows contain no account identifier, diagnostic text or remaining balance.
+The terminal and CLI can display the notice. In a private Mattermost
+thread, readers may also see it in progress messages or work status.
+Removing local evidence cannot remove those posts or the provider's logs.
+
 ## What survives a decision
 
 ```mermaid
@@ -61,7 +84,11 @@ flowchart TD
   writer -->|Local commit| test[Project test]
   test -->|Result and exact revision| check[Separate reviewer copy]
   check --> result[Owner checks the result]
-  result -->|Outside Gladsheim| integration[Project integration]
+  result -->|Owner accepts exact revision| accepted[Accepted commit]
+  accepted -->|Separate adoption approval| branch[New branch in registered local checkout]
+  branch -->|Owner initiates integration| integration[Push or merge outside Gladsheim]
+  record -->|Approve selected context| next[Linked follow-up room]
+  next -->|New question and copied evidence| recipients[New participants]
 ```
 
 A Git question starts at a resolved commit. Uncommitted edits stay in the
@@ -77,6 +104,22 @@ defaults to rehearsal. Actual changes require explicit host permissions
 and approval of the plan. Inspect the test result and reviewed revision
 before integrating. If a merge changes the result, test and review the new
 revision. A decision record alone cannot prove that anything was deployed.
+
+**Follow-up rooms.** [Continuing a decision](../README.md#continue-from-a-decision)
+copies the decision and the selected supporting material into a separate
+room. A commit reference carries no files. The engine links the rooms
+through `successors` and the send receipt. It records labels and hashes
+of the carried items. Use `gladsheim linked ROOM` to find related rooms and
+inspect each when tracing copies. Expiring the original cannot clear text copied to another
+room. A terminal follow-up stays local until shared. In Mattermost the
+preview itself is already visible to the channel, even if you cancel.
+
+**Git branches.** [Adopting accepted work](git-handover.md) adds a branch
+in a registered local checkout and records the adoption in the engine.
+The working files and current branch stay in place. The owner chooses
+whether to push or merge. Check the local branch, any remote copies and
+pull requests separately when retiring a room. Clearing the private
+writer clone does not delete the adopted branch.
 
 Use [backup and restore](../README.md#back-up-and-restore-locally) for the
 engine. Preserve the matching bridge state separately. The inventory below
@@ -181,7 +224,7 @@ managed service account if the organization must control the settings.
 |---|---|
 | Conversation | Opening and follow-up text, answers, participant labels, title, role instructions, local notes and the original work request |
 | Decision | Decision text, ownership and acceptance details, point verdicts, objections, accepted revision marker and structured implementation instructions |
-| Evidence | Supporting text, excerpts, attached sources, check history, recorded usage and session references, note grants and proposed changes, assignment findings and registered Git copies including implementation commits |
+| Evidence | Supporting text, excerpts, attached sources, check history, provider limit notices, recorded usage and session references, note grants and proposed changes, assignment findings and registered Git copies including implementation commits |
 
 Retention class follows the stored field. A quote in a retained decision,
 a task derived from a message or the text in a retained Git snapshot can

@@ -23,11 +23,12 @@ its old menus.
 | Pick a known project | Outside Git, **G** or **n** opens the list. Inside Git, press **F8** in the message or repository field. | `!glad repos` and choose the project. Local history stays on the machine. |
 | Discuss a commit | **G**, select the checkout, **F6** to preview | Approve the project card and ask a question. Use `!glad context` to verify the commit. |
 | Get independent reviews | **n**, then **r** | `!glad source NAME Question`, approve, then `!glad reveal` in the thread |
-| Continue together | Type in a chat. In a review **m** rotates, **w** rolls a D20 | Reply in conversation mode or use `!glad next Question` or `!glad d20 Question` |
+| Continue together | Use **m** for the room order or **w** for one D20 round | Reply in conversation mode or use `!glad next Question` or `!glad d20 Question` |
 | Set the standing order | **Shift+O** cycles together, round robin, D20. First in the action bar and in the **Ctrl+P** list | `!glad order round-robin`, `together` or `d20` |
 | Ask a specific participant | **@** in a group | `@C Question` or `!glad c Question`. The answer stays shared. |
 | Inspect another answer | **c** to cross-check | `!glad quote C 2.1`, then `!glad ask Question` |
 | Share a local conversation with Mattermost | **Shift+M**, inspect audience and text, Enter to publish | Wait for the linked status and reply in the new thread. The same room keeps its remaining turns. |
+| Check [provider limits](../README.md#provider-limits) | Look below the participant or open **8** for the assignment | `!glad status` for the current round or `!glad work` for the assignment |
 | Find pending decisions | **7** opens Waiting for me across local rooms | `!glad inbox` lists linked threads in this private channel. Open one and use `!glad waiting` and `!glad why`. |
 | Return to the keyboard | **/** to find the room. Open it and look for the shared message field. | A shared reply returns to its original thread. |
 | Assign implementation and review | **8** in a revealed Git review | `!glad work Codex implement, Claude review` in that review. Check the preview and execution mode before authorizing. |
@@ -37,11 +38,11 @@ its old menus.
 
 - **Who speaks first?** A new terminal chat defaults to `together`. You
   can change the opening order in the draft. The CLI's `chat` and a
-  standard `!glad chat` start with round robin. Ordinary chat and
-  brainstorm follow-ups in the terminal and channel go to everyone at
-  once. For a second speaker who can see the first reply, use a D20
-  round. For two independent assessments with an explicit reveal,
-  choose a review.
+  standard `!glad chat` start with round robin. For later questions,
+  chats and brainstorms default to simultaneous replies and reviews to
+  round robin. **Shift+O** and `!glad order` change the same setting.
+  In round robin and D20 rounds each later speaker sees earlier replies.
+  For two independent assessments with an explicit reveal, choose a review.
 - **Who can act?** The owner sets up client accounts, profiles, reusable
   groups and project permissions on the host. A saved group can be used
   in the channel. Invited readers can see all channel history. They cannot
