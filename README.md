@@ -1,6 +1,6 @@
 # Gladsheim
 
-**Ask your agents in one room. Keep the evidence behind your decision.**
+**Ask your agents in one room. Keep the record behind your decision.**
 
 You have spent an hour working through a problem with Claude. Now you want
 Codex to challenge one assumption. Instead of copying a transcript between
