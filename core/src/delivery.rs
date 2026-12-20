@@ -19,7 +19,9 @@ fn record_problem(db: &Connection, job: &str, kind: &str) -> Result<()> {
     if job.starts_with("impl-") {
         return Ok(());
     }
-    let tx = db.unchecked_transaction()?;
+    // Take the write lock first. A read that upgrades while another worker
+    // writes fails at once, and the category would be lost.
+    let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
     let id: String = tx.query_row("SELECT review FROM jobs WHERE job=?", [job], |r| r.get(0))?;
     event(&tx, &id, kind, Some(job), "adapter")?;
     tx.commit()?;
