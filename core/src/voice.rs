@@ -175,16 +175,22 @@ pub(super) fn standing(db: &Connection, job: &str) -> Result<String> {
 
 /// The whole request of a moderating voice: the published history and the brief.
 pub(super) fn moderation_prompt(db: &Connection, job: &str, sha: &str) -> Result<Option<String>> {
-    if !of(db, job)?.is_some_and(|v| matches!(v.kind.as_str(), "moderation" | "step")) {
+    let Some(voice) = of(db, job)?.filter(|v| matches!(v.kind.as_str(), "moderation" | "step"))
+    else {
         return Ok(None);
-    }
+    };
     let (id, brief): (String, String) =
         db.query_row("SELECT review,question FROM jobs WHERE job=?", [job], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })?;
     let history = serde_json::to_string(&discussion::shared_rows(db, &id, job, None)?)?;
+    let sources = if voice.kind == "step" {
+        meeting::step_sources(db, &id, job)?
+    } else {
+        String::new()
+    };
     Ok(Some(format!(
-        "{} {MODERATOR}\n{history}\n\n{brief}",
+        "{} {MODERATOR}\n{history}\n\n{sources}{brief}",
         request_marker(job, sha)
     )))
 }

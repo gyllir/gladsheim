@@ -147,7 +147,17 @@ fn held_room(home: &std::path::Path, db: &mut Connection, count: usize) -> Resul
         Chat {
             advice: false,
             members: names[..count].iter().map(|n| n.to_string()).collect(),
-            setup: None,
+            setup: Some(Box::new(Setup {
+                sources: vec![Source {
+                    label: "restart-log".into(),
+                    text: "SHARED_RESTART_EVIDENCE".into(),
+                }],
+                a: Some(Role {
+                    name: "Operator".into(),
+                    brief: "PRIVATE_SEAT_ROLE".into(),
+                }),
+                ..Default::default()
+            })),
             question: "Which queue?".into(),
             brainstorm: false,
             order: Order::Together,
@@ -883,6 +893,10 @@ fn decision_steps_leave_every_session_in_place() -> Result<()> {
             },
             ..moderation(&id, None)
         };
+        let initial = preview(&mut db, first.clone())?;
+        let initial = initial["prompt"].as_str().unwrap();
+        assert_eq!(initial.matches("SHARED_RESTART_EVIDENCE").count(), 1);
+        assert!(initial.contains("quoted evidence") && !initial.contains("PRIVATE_SEAT_ROLE"));
         let (asked, _) = confirmed(&mut db, "begin", first)?;
         let job = key(last(&asked));
         start(&mut db, &job, CLAUDE)?;
@@ -898,6 +912,8 @@ fn decision_steps_leave_every_session_in_place() -> Result<()> {
         let prompt = proof["prompt"].as_str().unwrap();
         assert!(prompt.contains(r#""answer":"Retry""#));
         assert!(PRIVATE.iter().all(|secret| !prompt.contains(secret)));
+        assert_eq!(prompt.matches("SHARED_RESTART_EVIDENCE").count(), 1);
+        assert!(!prompt.contains("PRIVATE_SEAT_ROLE"));
         let (next, _) = confirmed(&mut db, "reply", *req)?;
         let job = key(last(&next));
         start(&mut db, &job, CLAUDE)?;
