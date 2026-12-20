@@ -30,7 +30,7 @@ fn answer(db: &mut rusqlite::Connection, job: &str, text: &str) -> Result<()> {
 
 fn step(view: &Value, reply: &str) -> Action {
     match choices::reply(view, reply).unwrap() {
-        Move::Step(action) => action,
+        Move::Step(action) => *action,
         Move::Stop(summary) => panic!("{summary}"),
     }
 }
@@ -112,6 +112,8 @@ fn a_discussion_is_narrowed_step_by_step_and_the_owner_decides() -> Result<()> {
     assert!(!brief(&request).contains("SOURCE_TEXT"));
     let view = apply(&mut db, request)?;
     assert_eq!(view["jobs"].as_array().unwrap().len(), 5);
+    // The view names the turn a step, so no surface reads it as a moderation summary.
+    assert_eq!(view["jobs"][4]["forseti"], "step");
     assert_eq!(choices::read(&view, None)?["kind"], "unusable");
     let prompt = apply(
         &mut db,
@@ -203,11 +205,12 @@ fn a_discussion_is_narrowed_step_by_step_and_the_owner_decides() -> Result<()> {
 fn a_bare_question_opens_one_bounded_thread() -> Result<()> {
     let home = tempfile::tempdir()?;
     let mut db = open(&home.path().join("test.db"))?;
-    let request = choices::open("Queue or no queue?", 2, Some(home.path().to_owned()))?;
+    let request = choices::open("Queue or no queue?", 3, Some(home.path().to_owned()))?;
     let view = apply(&mut db, request)?;
     let id = view["id"].as_str().unwrap().to_owned();
     assert_eq!(view["jobs"].as_array().unwrap().len(), 1);
-    assert_eq!(view["remaining"], 2);
+    assert_eq!(view["jobs"][0]["forseti"], "step");
+    assert_eq!(view["remaining"], 3);
     // No room, no grounds: the recommendation is marked as the moderator's own.
     let bare: Vec<&str> = DECISION
         .lines()
@@ -220,9 +223,24 @@ fn a_bare_question_opens_one_bounded_thread() -> Result<()> {
     assert_eq!(shown["grounded"], false);
     assert_eq!(shown["ask"], "Queue or no queue?");
 
-    // The answer continues in the same thread with the last turn.
+    // The answer continues in the same thread. The moderator is the only
+    // seat: citing its own earlier step as a ground is refused.
     let view = apply(&mut db, step(&view, "ok"))?;
     assert_eq!(view["jobs"].as_array().unwrap().len(), 2);
+    let own = "DECISION: Who runs the test?\nCRITERION: Availability.\n\
+        OPTION: Me | Now.\nOPTION: Later | Next week.\n\
+        RECOMMEND: Me | Fastest.\nBASIS: A | My first step recommended the test.";
+    answer(&mut db, &last_job(&view), own)?;
+    let view = apply(&mut db, Show { id: id.clone() })?;
+    let shown = choices::read(&view, None)?;
+    assert_eq!(shown["kind"], "unusable");
+    assert_eq!(shown["reply"], own);
+    assert_eq!(shown["answers"][0], "stop");
+    assert!(choices::reply(&view, "1").is_err());
+
+    // Asking again keeps what the owner had answered and takes the last turn.
+    let view = apply(&mut db, choices::begin(&view, "a", None)?)?;
+    assert_eq!(view["jobs"].as_array().unwrap().len(), 3);
     let done = "RETURN: Run the restart test, then decide.";
     answer(&mut db, &last_job(&view), done)?;
     let view = apply(&mut db, Show { id })?;
