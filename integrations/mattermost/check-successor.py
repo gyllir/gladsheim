@@ -1,0 +1,179 @@
+"""Continue from a decision over the simulated wire: the real local engine,
+the offline stand-in clients and a temporary home. No network."""
+from pathlib import Path
+import importlib
+import os
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+check = importlib.import_module("check")
+from bridge import Blocked, Bridge, engine
+
+PAIR = ["claude:fixture:low", "codex:fixture:low"]
+ROOT = Path(__file__).resolve().parents[2]
+os.environ.setdefault("GLADSHEIM_BIN", str(Path(os.getenv("CARGO_TARGET_DIR", ROOT/"target")).resolve()/"debug"/"gladsheim"))
+
+
+class Test(unittest.TestCase):
+    def test_continue_from_a_decision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("claude", "codex"):
+                script = root/name
+                shutil.copyfile(Path(__file__).resolve().parents[2]/"tests/fixtures/harness.py", script)
+                script.chmod(0o700)
+            with patch.dict(os.environ, GLADSHEIM_HOME=str(root/"home"), GLADSHEIM_WORK=tmp,
+                            CALL_LOG=str(root/"calls"), PATH=tmp+os.pathsep+os.environ["PATH"]):
+                with sp.Popen([os.environ.get("GLADSHEIM_BIN", "gladsheim"), "engine", "--enable-native"], cwd=tmp) as proc:
+                    try:
+                        for _ in range(100):
+                            try:
+                                engine("list")
+                                break
+                            except Blocked:
+                                time.sleep(.05)
+                        self.flow(root/"state")
+                    finally:
+                        proc.terminate()
+
+    def flow(self, db):
+        wire = check.Wire()
+        config = {"profiles": PAIR}
+        b = Bridge(wire, config, db)
+
+        def finish():
+            for _ in range(140):
+                b.tick()
+                if not b.one("SELECT count(*) FROM pending"):
+                    return
+                time.sleep(.1)
+            self.fail("Round stalled")
+
+        def said(thread):
+            return [text for target, text in wire.out if target == thread]
+
+        def send(text, thread):
+            wire.post(text, thread)
+            b.tick()
+            return said(thread)[-1]
+
+        first = wire.post("!glad chat Which queue?")
+        finish()
+        room = b.one("SELECT room FROM rooms WHERE root=?", first)
+        self.assertIn("nach einem Beschluss", send("!glad weiter Too early?", first))
+        send("!glad decide Keep one queue | Restart test passed | Mirroring unmeasured", first)
+        before = engine("show", room)
+        self.assertEqual(before["phase"], "decided")
+        self.assertIn("!glad weiter Frage", send("!glad help", first))
+        self.assertIn("Keine verknüpften Gespräche", send("!glad weiter", first))
+
+        # Preview: the decision is prefilled, recipients and limit are named, nothing starts.
+        shown = send("!glad weiter Still one queue with mirroring?", first)
+        for expected in ("Vorschau", "noch nichts gestartet", "Still one queue with mirroring?",
+                         "Beschluss: Keep one queue", "Beleg: Restart test passed",
+                         "Offener Einwand: Mirroring unmeasured", "claude:fixture:low", "codex:fixture:low",
+                         "Antworten", "`!glad weiter ja`", "`!glad weiter nein`"):
+            self.assertIn(expected, shown)
+        code = b.one("SELECT code FROM continuations WHERE root=?", first)
+        self.assertTrue(code)
+        self.assertEqual(len(engine("list")), 1)
+
+        # Cancel is effective: the withdrawn approval opens nothing later.
+        self.assertIn("Abgebrochen", send("!glad weiter nein", first))
+        self.assertIn("Keine offene Vorschau", send("!glad weiter ja", first))
+        with self.assertRaises(Blocked):
+            engine("continue", room, "Still one queue with mirroring?", "--recorded", "--approve", code)
+        self.assertEqual(len(engine("list")), 1)
+
+        # Preview again, restart the bridge, then confirm.
+        send("!glad weiter Still one queue with mirroring?", first)
+        saved = b.db.execute("SELECT * FROM continuations WHERE root=?", (first,)).fetchone()
+        code = saved[3]
+        b.db.close()
+        b = Bridge(wire, config, db)
+        linked = send("!glad weiter ja", first)
+        rooms = engine("list")
+        self.assertEqual(len(rooms), 2)
+        new = next(r["id"] for r in rooms if r["id"] != room)
+        child = b.one("SELECT root FROM rooms WHERE room=?", new)
+        header = wire.posts[child]
+        self.assertEqual(header["user_id"], wire.bot)
+        self.assertFalse(header["root_id"])
+        self.assertIn(wire.permalink(first), header["message"])
+        self.assertIn("Still one queue with mirroring?", header["message"])
+        self.assertIn("Folgegespräch eröffnet: " + wire.permalink(child), linked)
+        self.assertIn("bleibt unverändert", linked)
+        finish()
+        self.assertTrue(any("Claude fixture" in text for text in said(child)))
+        self.assertTrue(any("Codex fixture" in text for text in said(child)))
+        self.assertEqual(engine("show", room), before)
+        view = engine("show", new)
+        self.assertEqual(view["question"], "Still one queue with mirroring?")
+        self.assertEqual(view.get("mattermost"), before.get("mattermost"), "same private channel as the decision")
+
+        # The approval code never appears in the channel.
+        for text in [text for _, text in wire.out] + [p["message"] for p in wire.posts.values()]:
+            self.assertNotIn(code, text)
+
+        # The same post delivered again, and a retry after a lost acknowledgement.
+        answers = len(wire.out)
+        confirmation = max(k for k, p in wire.posts.items() if p["message"] == "!glad weiter ja")
+        b.incoming(wire.posts[confirmation])
+        self.assertEqual(len(wire.out), answers)
+        b.db.execute("INSERT INTO continuations VALUES(?,?,?,?,?)", saved)
+        runs = len(Path(os.environ["CALL_LOG"]).read_text().splitlines())
+        again = send("!glad weiter ja", first)
+        self.assertIn("bereits eröffnet", again)
+        self.assertIn(wire.permalink(child), again)
+        time.sleep(.5)
+        self.assertEqual(len(engine("list")), 2)
+        self.assertEqual(len(Path(os.environ["CALL_LOG"]).read_text().splitlines()), runs)
+        self.assertEqual(sum(1 for p in wire.posts.values() if p["user_id"] == wire.bot), 1)
+
+        # The new thread is a normal conversation of this channel.
+        wire.post("!glad next And with two regions?", child)
+        finish()
+        self.assertEqual(len(engine("show", new)["jobs"]), 4)
+        self.assertEqual(sum("Claude fixture" in text for text in said(child)), 2, "each answer once")
+        self.assertEqual(len(engine("list")), 2)
+
+        # Both directions, also after a restart.
+        b.db.close()
+        b = Bridge(wire, config, db)
+        self.assertIn("Ausgang (Beschluss): " + wire.permalink(first), send("!glad weiter", child))
+        self.assertIn("Folgegespräch: " + wire.permalink(child), send("!glad weiter", first))
+        self.assertIn("nach einem Beschluss", send("!glad weiter One more?", child))
+
+        # A decision recorded at the desk is not shown or continued from the channel.
+        second = wire.post("!glad chat Which region?")
+        finish()
+        local = b.one("SELECT room FROM rooms WHERE root=?", second)
+        engine("decide", local, "--", "LOCAL_DECISION", "LOCAL_REASON")
+        refusal = send("!glad weiter And now?", second)
+        self.assertIn("am Rechner erfasst", refusal)
+        self.assertNotIn("LOCAL_", "".join(text for _, text in wire.out))
+        self.assertFalse(b.one("SELECT count(*) FROM continuations"))
+
+        # The channel cannot pass engine switches through its text.
+        send("!glad weiter --release-local --channel-origin x Frage", first)
+        injected = said(first)[-1]
+        self.assertIn("Frage\n--release-local --channel-origin x Frage", injected)
+        send("!glad weiter nein", first)
+
+        # A missing parent post: nothing opens, nothing starts.
+        send("!glad weiter Once more?", first)
+        wire.posts[first]["delete_at"] = 1
+        wire.post("!glad weiter ja", first)
+        b.tick()
+        self.assertEqual(len(engine("list")), 3)
+        b.db.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

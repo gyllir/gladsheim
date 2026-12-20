@@ -339,7 +339,7 @@ export GLADSHEIM_HOME="$state/home" GLADSHEIM_WORK="$state/work"
 mkdir -p "$lib" "$cfg" "$GLADSHEIM_HOME" "$GLADSHEIM_WORK" "$units"
 install -m 700 "$binary" "$lib/gladsheim"
 cd integrations/mattermost
-install -m 600 bridge.py addressing.py assignment.py projects.py sources.py transport.py "$lib/"
+install -m 600 bridge.py addressing.py assignment.py projects.py sources.py successor.py transport.py "$lib/"
 install -m 600 gladsheim-engine.service gladsheim-mattermost.service "$units/"
 python3 "$lib/bridge.py" --help
 "$lib/gladsheim" setup
@@ -444,6 +444,14 @@ original threads. These commands do not call a model.
 - `!glad decide Document setup | INSTALL.md line 2 | Windows upgrades still open`
   closes the conversation. The last field is optional. Include the evidence
   in the second field. The checked revision comes from the room.
+- `!glad weiter Question` in a decided thread previews a follow-up
+  conversation: your question, the decision with its recorded evidence,
+  objection and follow-up, the recipients and the answer limit. Nothing has
+  started. `!glad weiter ja` opens a new thread, linked both ways, and starts
+  its first round. `!glad weiter nein` cancels. `!glad weiter` alone lists the
+  linked threads. The decided thread stays unchanged. Only decisions recorded
+  with `!glad decide` in this channel can be continued here; the approval code
+  stays on the bridge host and is never posted.
 - `!glad why` posts the decision, evidence, quoted findings and their history
   in the private thread. This includes human findings recorded in the terminal.
   A later assessment leaves earlier reasons and objections in the history.

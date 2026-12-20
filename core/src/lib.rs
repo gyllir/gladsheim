@@ -582,6 +582,54 @@ pub enum Action {
         #[serde(default)]
         record: DecisionDetails,
     },
+    /// Continue from a decided room in a new, linked room. Shows a preview first; --approve opens it.
+    Continue {
+        id: String,
+        /// What changed since the decision: the opening message of the new room.
+        question: Option<String>,
+        /// Take the recorded evidence, objection and follow-up along.
+        #[arg(long)]
+        #[serde(default)]
+        recorded: bool,
+        #[command(flatten)]
+        #[serde(default)]
+        take: successor::Take,
+        /// Seat names of the new room, in order (default A and B).
+        #[arg(long = "member")]
+        #[serde(default)]
+        members: Vec<String>,
+        #[arg(long, default_value_t = 20)]
+        budget: i64,
+        #[arg(long, default_value_t = 86400)]
+        seconds: i64,
+        #[arg(long)]
+        #[serde(default)]
+        root: Option<PathBuf>,
+        /// The code of the preview you checked. Opens the room once and starts its first round.
+        #[arg(long, conflicts_with = "cancel")]
+        #[serde(default)]
+        approve: Option<String>,
+        /// Withdraw the open preview. Nothing was started.
+        #[arg(long)]
+        #[serde(default)]
+        cancel: bool,
+        #[arg(skip)]
+        #[serde(default)]
+        profiles: Vec<String>,
+        #[arg(skip)]
+        #[serde(default)]
+        scope: Option<String>,
+        #[arg(skip)]
+        #[serde(default)]
+        release_local: bool,
+    },
+    /// Show the decision a room continues from and the rooms that continue it.
+    Linked {
+        id: String,
+        #[arg(skip)]
+        #[serde(default)]
+        scope: Option<String>,
+    },
     /// Inspect ordered lifecycle events without prompts or answers.
     History {
         id: String,
@@ -1144,6 +1192,9 @@ fn apply_room(
     let mut opening = None;
     let mut names = vec![];
     let source;
+    if matches!(cmd, Continue { .. } | Linked { .. }) {
+        return successor::command(db, cmd);
+    }
     let cmd = match cmd {
         ProjectChat {
             setup,
@@ -1464,6 +1515,7 @@ fn apply_room(
         | RunRound { .. } => {
             anyhow::bail!("native review requires an enabled engine")
         }
+        Continue { .. } | Linked { .. } => unreachable!(),
         New { .. } | ProjectChat { .. } | Topic { .. } | Chat { .. } | Revise { .. } => {
             unreachable!()
         }

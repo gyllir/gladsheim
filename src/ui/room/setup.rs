@@ -362,6 +362,16 @@ pub(super) fn work(text: String, live: bool) -> Result<bool> {
         if live { View::Work } else { View::Rehearsal },
     )
 }
+pub(super) fn follow_up(text: &str) -> Result<bool> {
+    scroll(
+        "Continue from decision",
+        &Source {
+            label: "Preview · nothing is opened or started yet".into(),
+            text: text.to_owned(),
+        },
+        View::FollowUp,
+    )
+}
 pub(super) fn share_channel(target: &str, text: &str) -> Result<bool> {
     scroll(
         "Share with Mattermost",
@@ -401,6 +411,7 @@ enum View {
     Channel,
     Work,
     Rehearsal,
+    FollowUp,
     Decision,
     Passage,
     ConfirmCheck,
@@ -444,6 +455,9 @@ fn scroll(title: &str, source: &Source, mode: View) -> Result<bool> {
                 View::Channel => "Enter publish and continue in this channel   Esc cancel",
                 View::Rehearsal => "Enter rehearse only   Esc edit or exit",
                 View::Work => "Enter approve listed handovers   Esc edit or exit",
+                View::FollowUp => {
+                    "Enter open the room and start its first round   Esc cancel, nothing starts"
+                }
                 View::ConfirmCheck => "Enter approve one turn   Esc back to edit",
                 View::Passage => "Enter attach to draft   Esc adjust lines or omit text",
                 View::Decision => "Enter options   Esc back to list",
@@ -466,6 +480,7 @@ fn scroll(title: &str, source: &Source, mode: View) -> Result<bool> {
                         | View::Download
                         | View::Channel
                         | View::Work
+                        | View::FollowUp
                         | View::Rehearsal
                         | View::Attach
                         | View::Bookmark

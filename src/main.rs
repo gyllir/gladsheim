@@ -723,6 +723,9 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
             if let Action::Send(submission) = cmd {
                 return send::submit(home, &mut db, *submission, enable_native);
             }
+            if matches!(cmd, Action::Continue { .. } | Action::Linked { .. }) {
+                return send::follow_up(home, &mut db, cmd, enable_native);
+            }
             if matches!(cmd, Action::Shutdown) {
                 let active:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM deliveries WHERE state IN ('claimed','pending','started')) OR EXISTS(SELECT 1 FROM local_workers WHERE status='active') OR EXISTS(SELECT 1 FROM work_orders WHERE state='running')",[],|r|r.get(0))?;
                 ensure!(!active, "stop or reconcile outstanding native jobs first");
@@ -1861,7 +1864,20 @@ fn run() -> Result<()> {
                     _ => bail!("--guide only applies to discuss"),
                 }
             }
-            if let Some(token) = args.send_id {
+            // Continue and linked are their own retry-safe requests: the approval
+            // code is the send ID. Profiles and the bridge come from the caller.
+            let follow_up = matches!(cmd, Action::Continue { .. } | Action::Linked { .. });
+            match &mut cmd {
+                Action::Continue {
+                    profiles, scope, ..
+                } => {
+                    *profiles = args.profile.clone();
+                    *scope = args.channel_origin.clone();
+                }
+                Action::Linked { scope, .. } => *scope = args.channel_origin.clone(),
+                _ => (),
+            }
+            if let Some(token) = args.send_id.filter(|_| !follow_up) {
                 let submission = Box::new(gladsheim_core::send::Submission {
                     mattermost: args.channel_origin,
                     token,
@@ -1889,6 +1905,16 @@ fn run() -> Result<()> {
                 );
             } else if args.json {
                 println!("{}", json!({"v":1,"data":data}))
+            } else if let Some(text) = data["text"].as_str().filter(|_| follow_up) {
+                println!("{}", clean(text));
+                if let Some(code) = data["code"].as_str() {
+                    println!(
+                        "Nothing was opened or started. To open it, repeat the command with --approve {code} within ten minutes. To cancel, repeat it with --cancel."
+                    );
+                }
+                if let Some(room) = data["room"]["id"].as_str() {
+                    println!("Room {room}");
+                }
             } else if let Some(s) = data.as_str() {
                 println!("{}", clean(s))
             } else {

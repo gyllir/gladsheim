@@ -7,17 +7,26 @@ use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 
 /// What the owner takes along. The decision itself always travels.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, clap::Args)]
 #[serde(default, deny_unknown_fields)]
 pub struct Take {
+    /// Take the recorded reason or evidence along.
+    #[arg(long)]
     pub evidence: bool,
+    /// Take the remaining objection along.
+    #[arg(long)]
     pub objection: bool,
+    /// Take the recorded follow-up along.
+    #[arg(long)]
     pub follow_up: bool,
     /// Reviewed commit and named evidence as a reference. No checkout is attached.
+    #[arg(long)]
     pub revision: bool,
-    /// Point numbers with their human findings.
+    /// Point numbers with their human findings. Repeatable.
+    #[arg(long = "point")]
     pub points: Vec<usize>,
-    /// Labels of snapshots the owner shared in the origin.
+    /// Labels of snapshots the owner shared in the origin. Repeatable.
+    #[arg(long = "source")]
     pub sources: Vec<String>,
 }
 
@@ -329,6 +338,7 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
         preview: json!({
             "origin": req.origin, "stand": stand, "question": req.change, "items": items,
             "available": available, "members": seats, "profiles": req.profiles,
+            "labels": if req.members.is_empty() { vec!["A".to_owned(), "B".to_owned()] } else { req.members.clone() },
             "budget": req.budget, "seconds": req.seconds,
             "destination": if req.scope.is_some() { "channel" } else { "local" },
             // Shown so nobody assumes otherwise.
@@ -524,4 +534,169 @@ fn links(db: &Connection, id: &str, scope: Option<&str>) -> Result<Value> {
         }
     }
     Ok(json!({"id":id,"origin":origin,"successors":successors,"elsewhere":hidden}))
+}
+
+/// The one entry for terminal, command line and channel adapters: `continue`
+/// previews, approves or cancels, `linked` lists both directions. Every answer
+/// carries a `text` a person can read as it is.
+pub fn command(db: &mut Connection, cmd: Action) -> Result<Value> {
+    let Action::Continue {
+        id,
+        question,
+        recorded,
+        take,
+        members,
+        budget,
+        seconds,
+        root,
+        approve,
+        cancel,
+        profiles,
+        scope,
+        release_local,
+    } = cmd
+    else {
+        let Action::Linked { id, scope } = cmd else {
+            anyhow::bail!("expected continue or linked")
+        };
+        let mut found = apply(db, Op::Links { id, scope })?;
+        found["text"] = json!(describe_links(&found));
+        return Ok(found);
+    };
+    if cancel {
+        let mut done = apply(db, Op::Withdraw { origin: id, scope })?;
+        done["text"] = json!("Cancelled. No room was opened and nothing was started.");
+        return Ok(done);
+    }
+    let mut request = Request {
+        origin: id,
+        change: question.context("Add your question: what changed since the decision?")?,
+        take,
+        members,
+        profiles,
+        budget,
+        seconds,
+        order: Order::RoundRobin,
+        root,
+        scope,
+        release_local,
+    };
+    if recorded {
+        table(db)?;
+        let offer = plan(db, &request)?.preview["available"].take();
+        request.take.evidence |= offer["evidence"] == true;
+        request.take.objection |= offer["objection"] == true;
+        request.take.follow_up |= offer["follow_up"] == true;
+    }
+    let request = Box::new(request);
+    match approve {
+        None => {
+            let mut preview = apply(db, Op::Preview { request, ttl: 600 })?;
+            preview["text"] = json!(describe(&preview));
+            Ok(preview)
+        }
+        Some(code) => {
+            let mut opened = apply(db, Op::Confirm { code, request })?;
+            opened["text"] = json!(if opened["fresh"] == true {
+                "Follow-up room opened. The decided room is unchanged."
+            } else {
+                "This follow-up room was already opened. Nothing was started again."
+            });
+            Ok(opened)
+        }
+    }
+}
+
+fn names(v: &Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str().map(String::from))
+        .collect()
+}
+
+/// The preview as plain text: the question, every carried item in full, who
+/// receives it and what it may cost.
+pub fn describe(preview: &Value) -> String {
+    let mut out = format!(
+        "A new room opens, linked to this decision. The decided room stays as it is.\n\nYour question\n{}\n\nTaken along as quoted evidence\n",
+        preview["question"].as_str().unwrap_or_default()
+    );
+    for item in preview["items"].as_array().into_iter().flatten() {
+        out += &format!(
+            "\n{}\n{}\n",
+            item["label"].as_str().unwrap_or_default(),
+            item["text"].as_str().unwrap_or_default().trim_end()
+        );
+    }
+    out += &format!(
+        "\nNot taken along: {}.\n\n",
+        names(&preview["not_carried"]).join(", ")
+    );
+    let (labels, profiles) = (names(&preview["labels"]), names(&preview["profiles"]));
+    if profiles.is_empty() {
+        out += &format!(
+            "Recipients: {} (no model starts by itself; hand the turns over manually)\n",
+            labels.join(", ")
+        );
+    } else {
+        let seats: Vec<String> = labels
+            .iter()
+            .zip(&profiles)
+            .map(|(label, profile)| format!("{label} ({profile})"))
+            .collect();
+        out += &format!(
+            "Recipients: {}. They receive your question and the text above.\n",
+            seats.join(", ")
+        );
+    }
+    out += &format!(
+        "Limit: up to {} answers within {} h. Approving starts the first round at once.\n",
+        preview["budget"],
+        preview["seconds"]
+            .as_i64()
+            .unwrap_or_default()
+            .div_euclid(3600)
+            .max(1)
+    );
+    if preview["destination"] == "channel" {
+        out += "The new room belongs to the same private channel.\n";
+    }
+    out
+}
+
+fn describe_links(found: &Value) -> String {
+    let line = |room: &Value| {
+        format!(
+            "{} · {} · {}",
+            room["question"]
+                .as_str()
+                .unwrap_or_default()
+                .lines()
+                .next()
+                .unwrap_or_default(),
+            room["phase"].as_str().unwrap_or_default(),
+            room["id"].as_str().unwrap_or_default()
+        )
+    };
+    let mut out = String::new();
+    if found["origin"].is_object() {
+        out += &format!("Continues from decision\n  {}\n", line(&found["origin"]));
+    }
+    let rooms = found["successors"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    if !rooms.is_empty() {
+        out += "Follow-up rooms\n";
+        for room in rooms {
+            out += &format!("  {}\n", line(room));
+        }
+    }
+    if out.is_empty() {
+        out += "No linked rooms.\n";
+    }
+    if found["elsewhere"].as_i64().unwrap_or(0) > 0 {
+        out += &format!("{} more outside this channel.\n", found["elsewhere"]);
+    }
+    out
 }
