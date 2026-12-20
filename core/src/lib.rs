@@ -45,6 +45,7 @@ pub mod send;
 pub mod sharing;
 pub mod snapshot;
 pub mod sources;
+pub mod successor;
 mod usage;
 pub mod workspace;
 pub use workspace::{
