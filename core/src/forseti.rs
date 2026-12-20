@@ -9,6 +9,7 @@
 use super::*;
 use clap::ValueEnum;
 use serde::Serializer;
+pub mod choices;
 
 const OPENING: &str = "Forseti opening for ";
 /// Start of `guide::moderator_brief`, which marks a moderation turn.
