@@ -228,6 +228,8 @@ fn forseti_moderates_rooms_whose_seats_are_all_held() -> Result<()> {
             assert!(request.contains(&format!("PUBLIC_{seat}")), "{seat}");
         }
         assert!(request.contains("Act as Forseti") && request.contains("failover"));
+        assert!(!request.contains("SHARED_RESTART_EVIDENCE"));
+        assert!(!request.contains("PRIVATE_SEAT_ROLE"));
         for private in PRIVATE {
             assert!(!request.contains(private), "{private}");
         }

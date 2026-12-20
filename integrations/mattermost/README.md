@@ -498,7 +498,8 @@ original threads. These commands do not call a model.
 * If a session holds the seat, keep it. Use `!glad forseti fresh B` for
   one summary or `!glad step start fresh B` for the next question. B
   selects a model profile for one turn. The client sees the shared
-  discussion. A session, notebook and vote stay with their owner.
+  discussion. Decision steps also receive the room's selected source
+  snapshots. A session, notebook and vote stay with their owner.
   `!glad step 2` continues a step with that profile. A step opened on
   the desktop with a profile outside the thread must be answered there.
   If a start is uncertain, check `!glad status`. `!glad unrequest`

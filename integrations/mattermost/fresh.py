@@ -4,7 +4,7 @@ import addressing
 from transport import Blocked
 
 HELP = ("Mit `!glad forseti fresh A` fasst ein neuer Moderator den gemeinsamen Verlauf zusammen. "
-        "`!glad step start fresh B` fragt nach der nächsten Entscheidung. "
+        "`!glad step start fresh B` fragt nach der nächsten Entscheidung mit den freigegebenen Raumquellen. "
         "A oder B wählt das Profil. Alle Sitzungen behalten ihre Plätze. "
         "Für eine unabhängige Prüfung zuerst `!glad quote B 1.1`, dann `!glad fresh Frage`.")
 

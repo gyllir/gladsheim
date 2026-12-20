@@ -57,7 +57,7 @@ pub(super) fn write(
         Ask::Step => (
             "Decide step by step · independent moderator",
             "Question · optional",
-            "Published discussion only. One question at a time. No automatic decision.".into(),
+            "Shared discussion and selected sources. One question at a time.".into(),
         ),
         Ask::Answer(hint) => (
             "Decision step · independent moderator",

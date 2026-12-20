@@ -570,7 +570,10 @@ Limits and errors:
   that does not fit only gets a hint.
 * In Mattermost `!glad stop` still stops the whole thread. To end only the
   steps, use `!glad step stop`.
-* A seat held by a running session cannot moderate. Choose another seat.
+* Keep running sessions in place with **Independent moderator** or
+  `!glad step start fresh B`. Each decision step receives the shared
+  discussion and the source snapshots selected for the room. A one-off
+  summary receives the published discussion alone.
 * A new question after `start` begins again. Without one, the steps continue
   from your earlier answers.
 * The same question in different words is not recognized as a repetition.

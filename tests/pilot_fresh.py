@@ -83,6 +83,44 @@ class Fresh(pilot.Pilot):
         step(b"Checked just the selected paragraph.")
         self.unchanged_seats(view, 1)
 
+    def test_channel_moderator_then_step_answered_in_room(self):
+        root, view = self.channel()
+        _, summary = self.post("!glad forseti fresh A summary-case", root)
+        self.assertIn("Two queues remain.", summary)
+        self.unchanged_seats(view, 1)
+        _, question = self.post("!glad step start fresh B First step?", root)
+        self.assertIn("Do you accept a restart test", question)
+        self.assertIn("!glad step 1", question)
+        self.unchanged_seats(view, 2)
+        _, step, _ = self.open_room()
+        step(b"Two queues remain.", b"!")
+        step(b"Answer the open decision step", b"\x1b[B\r")
+        step(b"Your answer", b"2\r")
+        step(b"How long may recovery take?", b"q")
+        self.unchanged_seats(view, 3)
+        self.assertEqual(len(self.calls.read_text().splitlines()), 5)
+
+    def test_tui_withdraw_failed_check(self):
+        root, view = self.channel()
+        self.post("!glad quote A 1.1", root)
+        self.post("!glad fresh expired-login-test", root)
+        _, step, _ = self.open_room()
+        step(b"Withdraw request", b"k")
+        step(b"Withdrawn")
+        self.assertEqual(self.unchanged_seats(view, 1)["omission"], "missing")
+        self.assertEqual(len(self.calls.read_text().splitlines()), 3)
+
+    def test_tui_original_check(self):
+        _, view = self.channel(git=True)
+        (self.repo / "example").write_text("private change")
+        _, step, _ = self.open_room()
+        step(b"selected-711", b"c")
+        step(b"Independent check", b"]")
+        step(b"Paragraph 1", b"I")
+        step(b"Question for the new reviewer", b"Verify quote at original\t\x15claude:fixture:low\r\r")
+        step(b"Checked just the selected paragraph.")
+        self.assertEqual(self.unchanged_seats(view, 1)["point"]["material"], "original")
+
     def test_room_summary_and_check(self):
         members = [arg for letter in "abcde" for arg in ("--member", "Tester " + letter)]
         room = self.ok("chat", "Five seats", *members, "--order", "together")["id"]
