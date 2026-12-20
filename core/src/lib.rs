@@ -46,6 +46,7 @@ pub mod sharing;
 pub mod snapshot;
 pub mod sources;
 mod usage;
+pub mod voice;
 pub mod workspace;
 pub use workspace::{
     git_text, repository_root, rescue_status, resolve_commit, verify as verify_checkout,
@@ -510,6 +511,10 @@ pub enum Action {
     },
     /// Preview or approve a new assessment of just one pinned point.
     Recheck(Box<recheck::Request>),
+    /// Commission one turn from a fresh client that holds no seat: a moderator
+    /// or an independent check. `pass` withdraws it.
+    #[command(skip)]
+    Voice(Box<voice::Request>),
     /// Ask one participant to verify a published answer or a numbered paragraph.
     Check {
         id: String,
@@ -637,14 +642,15 @@ pub fn open(path: &Path) -> Result<Connection> {
     db.execute_batch("PRAGMA foreign_keys=ON;")?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     ensure!(
-        (0..=12).contains(&version),
+        (0..=13).contains(&version),
         "newer or unsupported database schema {version}"
     );
     let contract = "SELECT review_sources.root_key,jobs.review,jobs.seat,answer,jobs.path,phase,remaining FROM jobs JOIN reviews ON jobs.review=id LEFT JOIN review_sources ON review_sources.review=id LEFT JOIN room_replies USING(job) JOIN job_inputs USING(job) LEFT JOIN shared_turns USING(job) LEFT JOIN reassessments USING(job) LEFT JOIN work_orders ON work_orders.review=jobs.review LEFT JOIN work_steps ON work_steps.ticket=work_orders.ticket LEFT JOIN note_changes USING(job) LEFT JOIN note_sessions USING(job) LEFT JOIN note_grants ON note_grants.review=jobs.review AND note_grants.seat=jobs.seat LIMIT 0";
     let sources = "SELECT sources.name,sources.entry,seq,kind,at FROM sources LEFT JOIN source_events USING(name) LIMIT 0";
     let approvals = "SELECT code,scope,binding,created,expires,state FROM approvals LIMIT 0";
     let corrections = "SELECT room,text,job,origin,created FROM corrections LIMIT 0";
-    if version < 12 {
+    let voices = "SELECT job,kind,profile,template,role FROM voices LIMIT 0";
+    if version < 13 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("schema.sql"))?;
         ensure!(
@@ -655,13 +661,15 @@ pub fn open(path: &Path) -> Result<Connection> {
         tx.prepare(sources)?;
         tx.prepare(approvals)?;
         tx.prepare(corrections)?;
-        tx.pragma_update(None, "user_version", 12)?;
+        tx.prepare(voices)?;
+        tx.pragma_update(None, "user_version", 13)?;
         tx.commit()?;
     }
     db.prepare(contract)?;
     db.prepare(sources)?;
     db.prepare(approvals)?;
     db.prepare(corrections)?;
+    db.prepare(voices)?;
     Ok(db)
 }
 
@@ -862,6 +870,7 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
         material::Opening::recorded(db, id)?
     ));
     dispatch::annotate(db, id, &mut view, &mut jobs)?;
+    voice::annotate(db, id, &mut jobs)?;
     view["jobs"] = json!(jobs);
     Ok(view)
 }
@@ -1660,6 +1669,15 @@ fn apply_room(
             isolated = dir;
             response
         }
+        Voice(req) => {
+            let (response, dir) = voice::commission(&tx, &req)?;
+            isolated = dir;
+            response
+        }
+        Pass { job } if voice::is(&tx, &job)? => voice::withdraw(&tx, &job)?,
+        Start { job } | Answer { job, .. } if !worker && voice::is(&tx, &job)? => {
+            anyhow::bail!(voice::OWN_CLIENT)
+        }
         Checkpoint { id, text } => notes::manual(&tx, &id, &text)?,
         Propose { job, text, cwd } => notes::from_agent(&tx, &job, &cwd, &text, true)?,
         Note { job, text, cwd } => notes::from_agent(&tx, &job, &cwd, &text, false)?,
@@ -2056,6 +2074,7 @@ fn apply_room(
                     enabled(&tx, id)?;
                     ensure!(phase == "open" && pending == 0, "finish the current round");
                     discussion::check_latest(&tx, id, after.as_deref())?;
+                    voice::participant(&tx, id, seat)?;
                     if forseti::turn(question) {
                         forseti::open_seat(&tx, id, seat)?;
                     }

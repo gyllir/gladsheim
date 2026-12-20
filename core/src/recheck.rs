@@ -117,6 +117,10 @@ pub(super) fn prepare(
         .find(|j| j["job"] == p["check_job"])
         .context("Select a point checked in this room")?;
     let seat = prior["seat"].as_str().context("missing reviewer")?;
+    ensure!(
+        prior["voice"].is_null(),
+        "This point was checked independently. Commission a new independent check."
+    );
     let path: PathBuf = db.query_row(
         "SELECT path FROM jobs WHERE job=?",
         [prior["job"].as_str()],

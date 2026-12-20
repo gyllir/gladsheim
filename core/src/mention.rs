@@ -90,7 +90,8 @@ pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Resul
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     // A moderator's reply hands nobody a turn: one explicit call, one answer.
-    if !open || forseti::turn(&question) {
+    // The same holds for every commissioned voice.
+    if !open || forseti::turn(&question) || voice::is(tx, job)? {
         return Ok(());
     }
     let people: Vec<(String, String)> = people(tx, id)?

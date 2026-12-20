@@ -254,6 +254,8 @@ fn speakers(jobs: &[Value]) -> Vec<&str> {
     let mut seats: Vec<&str> = jobs
         .iter()
         .filter(|j| j["shared"] == true && j["answer"].is_string() && j["omission"].is_null())
+        // A commissioned voice holds no seat: it is never cited and never votes.
+        .filter(|j| j["voice"].is_null())
         .filter_map(|j| j["seat"].as_str())
         .collect();
     seats.sort();
@@ -270,7 +272,7 @@ fn standstill(jobs: &[Value]) -> Option<&'static str> {
     let start = jobs.iter().rposition(opens)?;
     if jobs[start..]
         .iter()
-        .filter(|j| j["shared"] == true)
+        .filter(|j| j["shared"] == true && j["voice"].is_null())
         .all(|j| j["omission"].is_string())
     {
         return Some("the last shared question brought no reply");
@@ -286,14 +288,7 @@ fn standstill(jobs: &[Value]) -> Option<&'static str> {
 /// reply. The seat's profile is whatever the owner sends it with. The brief
 /// is published, so it carries no count taken from unshared turns.
 pub fn moderation(view: &Value, seat: &str, focus: Option<&str>) -> Result<Action> {
-    let jobs = view["jobs"].as_array().context("missing turns")?;
-    ensure!(
-        view["phase"] == "open"
-            && view["paused"] == false
-            && jobs.iter().all(|j| j["state"] == "done"),
-        "finish the round first"
-    );
-    ensure!(view["remaining"].as_i64() > Some(0), "no turns left");
+    let brief = brief(view, focus)?;
     let member = view["participants"]
         .as_array()
         .into_iter()
@@ -305,6 +300,28 @@ pub fn moderation(view: &Value, seat: &str, focus: Option<&str>) -> Result<Actio
         "Seat {} is held by a running session. Choose another seat for Forseti.",
         seat.to_uppercase()
     );
+    let latest = view["jobs"].as_array().and_then(|jobs| jobs.last());
+    Ok(Action::Challenge {
+        id: view["id"].as_str().context("missing room")?.into(),
+        seat: seat.into(),
+        question: brief,
+        criterion: false,
+        shared_context: true,
+        after: latest.and_then(|j| j["job"].as_str()).map(String::from),
+    })
+}
+
+/// The published brief of one moderation turn, whoever answers it: a seat or
+/// a commissioned voice (`voice`).
+pub(super) fn brief(view: &Value, focus: Option<&str>) -> Result<String> {
+    let jobs = view["jobs"].as_array().context("missing turns")?;
+    ensure!(
+        view["phase"] == "open"
+            && view["paused"] == false
+            && jobs.iter().all(|j| j["state"] == "done"),
+        "finish the round first"
+    );
+    ensure!(view["remaining"].as_i64() > Some(0), "no turns left");
     ensure!(!speakers(jobs).is_empty(), "nothing published yet");
     let mut brief = guide::moderator_brief(None);
     if let Some(fact) = standstill(jobs) {
@@ -318,15 +335,7 @@ pub fn moderation(view: &Value, seat: &str, focus: Option<&str>) -> Result<Actio
         brief += &format!("\nOwner focus (quoted): {quoted}");
     }
     valid(&brief)?;
-    let latest = jobs.last().and_then(|j| j["job"].as_str());
-    Ok(Action::Challenge {
-        id: view["id"].as_str().context("missing room")?.into(),
-        seat: seat.into(),
-        question: brief,
-        criterion: false,
-        shared_context: true,
-        after: latest.map(String::from),
-    })
+    Ok(brief)
 }
 
 /// Read the recorded reply of a moderation turn. Every cited seat must have

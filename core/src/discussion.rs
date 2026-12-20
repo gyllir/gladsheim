@@ -376,19 +376,53 @@ pub(super) fn prompt(
     Ok(out)
 }
 
-fn context(db: &Connection, id: &str, job: &str, first: Option<&str>) -> Result<String> {
+/// Published turns before this job, from the history start the owner chose.
+/// With `since`, only what others contributed from that turn on.
+pub(super) fn shared_rows(
+    db: &Connection,
+    id: &str,
+    job: &str,
+    since: Option<i64>,
+) -> Result<Vec<Value>> {
     let mut stmt = db.prepare(
         "WITH turns AS (SELECT rowid AS seq,*,row_number() OVER (ORDER BY rowid)-1 AS n FROM jobs WHERE review=?1)
         SELECT job,seat,question,answer,
             (SELECT json_extract(body,'$.'||seat||'.name') FROM room_settings WHERE review=?1 AND offset<=n ORDER BY offset DESC LIMIT 1),
             CASE WHEN mention.job IS NULL THEN 'both' ELSE seat END,
             (SELECT provider FROM native_runs WHERE job=t.job),
-            (SELECT substr(kind,10) FROM events WHERE job=t.job AND kind LIKE 'asked by %')
+            (SELECT substr(kind,10) FROM events WHERE job=t.job AND kind LIKE 'asked by %'),
+            (SELECT kind FROM voices WHERE job=t.job)
         FROM turns t LEFT JOIN room_replies mention USING(job)
         WHERE state='done' AND answer IS NOT NULL AND n>=?3 AND seq < (SELECT rowid FROM jobs WHERE job=?2)
         AND (?4 IS NULL OR (seq>=?4 AND seat<>(SELECT seat FROM jobs WHERE job=?2)))
         AND EXISTS(SELECT 1 FROM shared_turns WHERE job=t.job) ORDER BY seq",
     )?;
+    let rows = stmt
+        .query_map(
+            params![id, job, meeting::latest(db, id)?.history_start, since],
+            |r| {
+                let mut row = json!({
+                    "seat":r.get::<_,String>(1)?,
+                    "asked_by":r.get::<_,Option<String>>(7)?,
+                    "provider":r.get::<_,Option<String>>(6)?,
+                    "perspective":r.get::<_,Option<String>>(4)?,
+                    "addressed_to":r.get::<_,String>(5)?,
+                    "question":r.get::<_,String>(2)?,
+                    "answer":r.get::<_,String>(3)?
+                });
+                // Not a participant: nobody answers or addresses this voice.
+                if let Some(kind) = r.get::<_, Option<String>>(8)? {
+                    row["commissioned"] = json!(kind);
+                    row["addressed_to"] = json!("owner");
+                }
+                Ok(row)
+            },
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn context(db: &Connection, id: &str, job: &str, first: Option<&str>) -> Result<String> {
     // A seat held by a running session remembers what it has answered there. After its
     // first answer it gets only the others' contributions from that round on.
     // ponytail: an older exchange shared afterwards is missed; `turn --all` lists everything.
@@ -404,22 +438,7 @@ fn context(db: &Connection, id: &str, job: &str, first: Option<&str>) -> Result<
             |r| r.get(0),
         )
         .optional()?;
-    let rows = stmt
-        .query_map(
-            params![id, job, meeting::latest(db, id)?.history_start, since],
-            |r| {
-                Ok(json!({
-                    "seat":r.get::<_,String>(1)?,
-                    "asked_by":r.get::<_,Option<String>>(7)?,
-                    "provider":r.get::<_,Option<String>>(6)?,
-                    "perspective":r.get::<_,Option<String>>(4)?,
-                    "addressed_to":r.get::<_,String>(5)?,
-                    "question":r.get::<_,String>(2)?,
-                    "answer":r.get::<_,String>(3)?
-                }))
-            },
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows = shared_rows(db, id, job, since)?;
     let seat: String = db.query_row("SELECT seat FROM jobs WHERE job=?", [job], |r| r.get(0))?;
     let together: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM round_turns WHERE job=? AND summary LIKE ?)",

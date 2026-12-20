@@ -116,3 +116,9 @@ CREATE TABLE IF NOT EXISTS approvals(code TEXT PRIMARY KEY, scope TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open','used','withdrawn','expired')));
 CREATE TABLE IF NOT EXISTS corrections(room TEXT PRIMARY KEY, text TEXT NOT NULL,
     job TEXT NOT NULL, origin TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL DEFAULT(unixepoch()));
+-- Schema 13: a commissioned voice answers one turn and holds no seat. Its
+-- jobs.seat is a display name such as forseti1, never a participant.
+CREATE TABLE IF NOT EXISTS voices(
+    job TEXT PRIMARY KEY REFERENCES jobs(job),
+    kind TEXT NOT NULL CHECK(kind IN ('moderation','check')),
+    profile TEXT NOT NULL, template TEXT, role TEXT);
