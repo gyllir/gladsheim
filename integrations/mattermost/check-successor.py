@@ -91,6 +91,15 @@ class Test(unittest.TestCase):
             engine("continue", room, "Still one queue with mirroring?", "--recorded", "--approve", code)
         self.assertEqual(len(engine("list")), 1)
 
+        # Approval cannot survive an edit or deletion of the change request.
+        for change in (dict(message="!glad weiter Other?", edit_at=1), dict(delete_at=1)):
+            send("!glad weiter Change of plan?", first)
+            source = b.one("SELECT source FROM continuations WHERE root=?", first)
+            wire.posts[source].update(change)
+            self.assertIn("nicht mehr gültig", send("!glad weiter ja", first))
+            self.assertEqual(len(engine("list")), 1)
+            self.assertFalse(b.one("SELECT count(*) FROM continuations"))
+
         # Preview again, restart the bridge, then confirm.
         send("!glad weiter Still one queue with mirroring?", first)
         saved = b.db.execute("SELECT * FROM continuations WHERE root=?", (first,)).fetchone()
@@ -126,7 +135,7 @@ class Test(unittest.TestCase):
         confirmation = max(k for k, p in wire.posts.items() if p["message"] == "!glad weiter ja")
         b.incoming(wire.posts[confirmation])
         self.assertEqual(len(wire.out), answers)
-        b.db.execute("INSERT INTO continuations VALUES(?,?,?,?,?)", saved)
+        b.db.execute("INSERT INTO continuations VALUES(?,?,?,?,?,?,?)", saved)
         runs = len(Path(os.environ["CALL_LOG"]).read_text().splitlines())
         again = send("!glad weiter ja", first)
         self.assertIn("bereits eröffnet", again)

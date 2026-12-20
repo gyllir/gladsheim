@@ -26,14 +26,15 @@ def setup(db):
     db.execute("CREATE TABLE IF NOT EXISTS continuations("
                "root TEXT PRIMARY KEY,room TEXT,args TEXT,code TEXT,question TEXT)")
 
-
-def bound(bridge, view):
-    """--channel-origin only for a room the engine itself bound to this bridge."""
-    return ["--channel-origin", bridge.scope] if view.get("mattermost") == bridge.scope else []
+    # Older approvals have no source proof. Never confirm them after upgrade.
+    columns = {r[1] for r in db.execute("PRAGMA table_info(continuations)")}
+    for name in ("source", "stamp"):
+        if name not in columns:
+            db.execute(f"ALTER TABLE continuations ADD COLUMN {name} TEXT")
 
 
 def links(bridge, root, room, view, say):
-    found = bridge.call("--send-id", "mm-links-"+root, *bound(bridge, view), "linked", room)
+    found = bridge.call("--send-id", "mm-links-"+root, "--channel-origin", bridge.scope, "linked", room)
     lines, elsewhere = [], found.get("elsewhere", 0)
 
     def thread(item):
@@ -70,15 +71,12 @@ def links(bridge, root, room, view, say):
 
 def cancel(bridge, root, room, view):
     bridge.db.execute("DELETE FROM continuations WHERE root=?", (root,))
-    bridge.call("--send-id", "mm-cancel-"+root, *bound(bridge, view), "continue", room, "--cancel")
+    bridge.call("--send-id", "mm-cancel-"+root, "--channel-origin", bridge.scope, "continue", room, "--cancel")
 
 
-def preview(bridge, root, msg, room, view, choice, question, say):
+def preview(bridge, root, msg, room, view, choice, question, say, stamp):
     if view.get("phase") != "decided":
         say("Weiterberaten geht nach einem Beschluss. Hier ist noch keiner erfasst (`!glad decide Beschluss | Beleg`).")
-        return
-    if view.get("mattermost") not in (None, bridge.scope):
-        say("Dieses Gespräch gehört zu einem anderen Kanal. Nichts geteilt.")
         return
     if ((view.get("record") or {}).get("basis") or {}).get("via") != "mattermost":
         say("Dieser Beschluss wurde am Rechner erfasst. Dort im Terminal mit „Continue from decision“ "
@@ -92,7 +90,7 @@ def preview(bridge, root, msg, room, view, choice, question, say):
     if len(members) != len(profiles) or len(profiles) > choice["turns"]:
         say("Kein Start. Profile und Limit mit `!glad defaults` prüfen.")
         return
-    args = ["--send-id", "mm-"+msg, *bound(bridge, view),
+    args = ["--send-id", "mm-"+msg, "--channel-origin", bridge.scope,
             *[a for profile in profiles for a in ("--profile", profile)],
             "continue", room, "--recorded",
             *[a for member in members for a in ("--member", member)],
@@ -119,20 +117,27 @@ def preview(bridge, root, msg, room, view, choice, question, say):
         cancel(bridge, root, room, view)
         say(refusal)
         return
-    bridge.db.execute("INSERT OR REPLACE INTO continuations VALUES(?,?,?,?,?)",
-                      (root, room, json.dumps(args), shown["code"], question))
+    bridge.db.execute("INSERT OR REPLACE INTO continuations VALUES(?,?,?,?,?,?,?)",
+                      (root, room, json.dumps(args), shown["code"], question, msg, stamp))
     say(body)
 
 
 def confirm(bridge, p, root, msg, room, view, choice, say, signature):
-    row = bridge.db.execute("SELECT args,code,question FROM continuations WHERE root=? AND room=?",
+    row = bridge.db.execute("SELECT args,code,question,source,stamp FROM continuations WHERE root=? AND room=?",
                             (root, room)).fetchone()
     if not row:
         say("Keine offene Vorschau. Mit `!glad weiter Frage` beginnen. Nichts gestartet.")
         return
     args, code, question = json.loads(row[0]), row[1], row[2]
     try:
-        # The decided thread must still be what the preview was shown in.
+        if not row[3] or not row[4] or args[2:4] != ["--channel-origin", bridge.scope]:
+            raise Blocked("Expired preview")
+        bridge.checked(root, row[3], row[4])
+    except Blocked:
+        cancel(bridge, root, room, view)
+        say("Vorschau nicht mehr gültig. Bitte die Frage mit `!glad weiter Frage` neu stellen. Nichts gestartet.")
+        return
+    try:
         bridge.checked(root, msg, signature(p))
     except Blocked:
         cancel(bridge, root, room, view)
@@ -175,6 +180,9 @@ def confirm(bridge, p, root, msg, room, view, choice, say, signature):
 
 
 def command(bridge, p, root, msg, room, view, choice, question, say, signature):
+    if view.get("mattermost") != bridge.scope:
+        say("Kein eindeutig zugeordneter Kanal. Bitte am Rechner weiterberaten. Nichts geteilt oder gestartet.")
+        return
     word = question.strip().lower()
     if not word:
         links(bridge, root, room, view, say)
@@ -184,4 +192,4 @@ def command(bridge, p, root, msg, room, view, choice, question, say, signature):
     elif word in YES:
         confirm(bridge, p, root, msg, room, view, choice, say, signature)
     else:
-        preview(bridge, root, msg, room, view, choice, question.strip(), say)
+        preview(bridge, root, msg, room, view, choice, question.strip(), say, signature(p))
