@@ -142,8 +142,23 @@ the CLI. A change in one place shows up in the others within 30 seconds.
 | `!glad repo update NAME` | Fast-forwards a managed copy. For a registered local checkout it reads the current HEAD without changing files. |
 | `!glad repo pin NAME COMMIT` | New conversations use this commit while the branch moves on. `!glad repos` shows when a newer commit is available. |
 | `!glad repo unpin NAME` | Follow the branch again. |
+| `!glad repo switch NAME BRANCH` | Shows the new branch, its commit and what stays (pin, earlier conversations), then ✅ switches a managed copy. A new commit on the remote after the preview voids it. |
 | `!glad repo remove NAME` | Shows whether a copy Gladsheim created will be deleted, then ✅ confirms. A checkout you registered yourself is never changed or deleted. |
 | `!glad repos` | Lists every repository with branch, effective commit and pin. |
+
+After you accepted work in the terminal, its thread takes two more messages:
+
+| Message | Result |
+|---|---|
+| `!glad work adopt` | Previews a new branch for the accepted commit in your registered checkout. ✅ on that card creates it. No file, other branch or remote changes. With several fitting checkouts name one: `!glad work adopt SOURCE [BRANCH]`. |
+| `!glad work handover` | Shows the push and pull request commands for you to run. The bridge runs none of them. |
+
+Previews and commands appear complete and unchanged in a code block. A
+preview too long for one post gets no card: the thread names the host
+command that shows and approves it, for example
+`gladsheim adopt branch ROOM --source app --branch topic`. A mistyped
+`!glad work adopt` or one sent before acceptance is answered with the right
+form and never starts an assignment.
 
 Managed clones live in the `sources` directory configured in the engine
 home's `config.toml`. Use an absolute path outside the home. The default
@@ -263,6 +278,13 @@ Short jobs may finish between polls. The service needs permission to edit
 its own posts and manage its own reactions. If a status update fails,
 answers can still arrive. Use `!glad status` for a fresh snapshot.
 
+The progress post and `!glad status` show provider warnings for the current
+round, including a reported reset in UTC. A warning allows an answer to
+arrive. A refusal names the participant and the affected window if known.
+Check delivery on the engine host before trying again. The bridge never
+retries a refused turn on reset. A provider can omit the reset or the
+entire notice. The bridge receives no account balance in these notices.
+
 Send the following as **thread replies**. With conversation enabled, you
 can also send them in the channel for the current topic. Attachments,
 webhooks and edited messages do not start turns. The command prefix is literal.
@@ -324,7 +346,7 @@ export GLADSHEIM_HOME="$state/home" GLADSHEIM_WORK="$state/work"
 mkdir -p "$lib" "$cfg" "$GLADSHEIM_HOME" "$GLADSHEIM_WORK" "$units"
 install -m 700 "$binary" "$lib/gladsheim"
 cd integrations/mattermost
-install -m 600 bridge.py addressing.py assignment.py projects.py sources.py transport.py "$lib/"
+install -m 600 bridge.py addressing.py assignment.py projects.py sources.py fresh.py steps.py successor.py transport.py "$lib/"
 install -m 600 gladsheim-engine.service gladsheim-mattermost.service "$units/"
 python3 "$lib/bridge.py" --help
 "$lib/gladsheim" setup
@@ -429,6 +451,14 @@ original threads. These commands do not call a model.
 - `!glad decide Document setup | INSTALL.md line 2 | Windows upgrades still open`
   closes the conversation. The last field is optional. Include the evidence
   in the second field. The checked revision comes from the room.
+- `!glad weiter Question` in a decided thread previews a follow-up
+  conversation: your question, the decision with its recorded evidence,
+  objection and follow-up, the recipients and the answer limit. Nothing has
+  started. `!glad weiter ja` opens a new thread, linked both ways, and starts
+  its first round. `!glad weiter nein` cancels. `!glad weiter` alone lists the
+  linked threads. The decided thread stays unchanged. Only decisions recorded
+  with `!glad decide` in this channel can be continued here; the approval code
+  stays on the bridge host and is never posted.
 - `!glad why` posts the decision, evidence, quoted findings and their history
   in the private thread. This includes human findings recorded in the terminal.
   A later assessment leaves earlier reasons and objections in the history.
@@ -438,18 +468,51 @@ original threads. These commands do not call a model.
 
 ### Ask Forseti
 
-* For help choosing two perspectives, start a separate message such as
+* For a plan before you start, send a separate message such as
+  `!glad advice B Compare two queues`, or with a goal
   `!glad advice B minimize data loss | Compare two queues`. Choose A or B
-  from `!glad defaults`. Only the chosen profile receives the question and
+  from `!glad defaults`. Only the chosen profile receives the thought and
   goal with the built-in role names. The model gets a fresh workspace without
-  project files or history. The reply suggests roles in text. Choose your
-  own group, or ignore the suggestions. Regular channel messages continue
+  project files or history. The reply proposes an order, a role per default
+  participant and a guiding question. Regular channel messages continue
   the previous topic.
+
+  ```text
+  !glad advice B Compare two queues
+  !glad clarify For the homelab        (only if Forseti asked one question first)
+  !glad adopt                          (or: !glad adopt Architect | Skeptic)
+  ```
+
+  `!glad clarify` takes only your answer and returns the plan. `!glad adopt`
+  starts the conversation with the plan's order and roles. Its first message
+  is your thought followed by the guiding question. With your own roles it
+  starts with your thought alone. A reply that is no usable plan says so and
+  names both ways on.
 * To get a summary, reply in the open thread with `!glad forseti B` or
-  `!glad forseti B focus on failover`. Choose any occupied seat. That participant
+  `!glad forseti B focus on failover`. Choose a seat free of a running session. That participant
   gets the shared context and spends one of the thread's remaining turns.
-  The reply can suggest a decision or a follow-up. Neither takes effect
-  automatically.
+  It starts fresh, without its earlier session or notebook. The reply names
+  agreement, disagreement and missing evidence, then one next question or a
+  decision draft. Neither takes effect automatically. Send the question
+  yourself with `!glad next`, or decide with `!glad decide`.
+* If a session holds the seat, keep it. Use `!glad forseti fresh B` for
+  one summary or `!glad step start fresh B` for the next question. B
+  selects a model profile for one turn. The client sees the shared
+  discussion. Decision steps also receive the room's selected source
+  snapshots. A session, notebook and vote stay with their owner.
+  `!glad step 2` continues a step with that profile. A step opened on
+  the desktop with a profile outside the thread must be answered there.
+  If a start is uncertain, check `!glad status`. `!glad unrequest`
+  withdraws the outstanding request and keeps a started turn charged.
+* To get to a decision step by step, reply in the open thread with
+  `!glad step start B` or `!glad step start B Your question`. B names only the
+  next question you can decide, with options and a recommendation, or the one
+  missing fact. Answer with `!glad step 1`, `!glad step ok`, a short text of
+  your own, or `!glad step unknown` for a fact you do not have. `!glad step`
+  alone shows the open step again. `!glad step stop` ends the steps and sends
+  nothing; `!glad stop` would stop the whole thread. Each step spends one of
+  the thread's remaining turns. An entry that fits no open step sends nothing.
+  [More on steps, limits and errors](../../README.md#decide-step-by-step).
 
 ### Choose participants
 
@@ -490,7 +553,11 @@ reply in conversation mode. Only Betrieb answers. Everyone in the group and
 the private channel can see the exchange. Use `!glad cancel` to discard the
 selection. A new turn or ten minutes invalidate the selection.
 
-A quote check supplies the excerpt alone with the question and role brief.
+For an independent check, use `!glad fresh What is your evidence?` after
+the preview. The selected profile checks the excerpt in a new client without
+the role or the participant's session. Everyone in the thread sees the result.
+A request to a participant who holds the seat can draw on their own session.
+A regular native quote check includes the seat's role brief.
 In a code review, use `!glad original Betrieb` to preview a check against
 the pinned checkout. Use `!glad argument Betrieb` to switch back. These
 checks use fresh sessions without unrelated attachments or room history.

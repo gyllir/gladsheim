@@ -17,6 +17,16 @@ def receive():
 
 
 def review(provider, prompt):
+    if "independent reviewer the owner commissioned" in prompt and "Verify quote" in prompt:
+        assert "--resume" not in sys.argv
+        assert "selected-711" in prompt and "other-842" not in prompt
+        if "at original" in prompt:
+            assert Path("example").read_text() == "return 3"
+        else:
+            assert not Path("example").exists()
+        return "Checked just the selected paragraph."
+    if "Held room fixture" in prompt and "Act as Forseti" not in prompt:
+        return "selected-711\n\nother-842"
     if "Guest excerpt fixture" in prompt:
         assert Path("service.md").read_text()=="Only the service needs elevated access."
         return "Only the service needs elevated access.\n\nPRIVATE-DRAFT-781"
@@ -62,7 +72,43 @@ def review(provider, prompt):
         assert "NEVER_ATTACH" not in prompt
         assert not Path("example").exists()
         return "We need operational and technical challenge.\nROLES: Operations | Skeptic"
+    if "Forseti opening for" in prompt:
+        import re
+        assert "Compare two queues" in prompt
+        assert "NEVER_ATTACH" not in prompt
+        assert not Path("example").exists()
+        if "clarify-case" in prompt and '"clarified"' not in prompt:
+            return "CLARIFY: Homelab or work?"
+        count=int(re.search(r'"count":(\d+)',prompt)[1])
+        seats=["ROLE: Operations | Tests recovery."]+["ROLE: Skeptic | Doubts the claim."]*(count-1)
+        order="round-robin | Each builds on the other." if "rotate-case" in prompt else "together | Independent first voices."
+        return "\n".join(["Two risks stand out.","PROCEDURE: "+order,
+                          *seats,"QUESTION: Which queue survives a restart?"])
+    if "Act as Forseti for this turn. Decision step" in prompt:
+        # The reply follows the owner's answers carried in the request.
+        assert "--resume" not in sys.argv
+        asked=json.loads(prompt.splitlines()[-1])
+        answers=[entry["answer"] for entry in asked["trail"]]
+        if "unusable-case" in asked.get("ask","") and not answers:
+            return "I would simply test first."
+        if not answers:
+            return ("DECISION: Do you accept a restart test before choosing?\nCRITERION: Loss on restart.\n"
+                    "OPTION: Test first | Settles mirroring, opens the choice of broker.\n"
+                    "OPTION: Choose now | Skips the test, opens the rollback plan.\n"
+                    "RECOMMEND: Test first | Nobody measured mirroring.\nBASIS: A | Names loss on restart.")
+        if answers==["Choose now"]:
+            return "FACT: How long may recovery take?\nBLOCKS: The rollback plan."
+        if answers==["Test first"]:
+            return ("DECISION: Who runs the restart test?\nCRITERION: Availability this week.\n"
+                    "OPTION: You | Result tomorrow.\nOPTION: Operations | Result next week.\n"
+                    "RECOMMEND: You | Fastest.\nBASIS: D1 | You chose to test first.")
+        return "RETURN: Run the restart test, then record your decision."
+    if "summary-case" in prompt and "Act as Forseti for this turn" in prompt:
+        assert "--resume" not in sys.argv
+        return ("STATE: Two queues remain.\nAGREEMENT: A, B | Loss on restart decides.\n"
+                "GAP: Nobody ran a restart test.\nQUESTION: Which restart test settles it?")
     if "Act as Forseti for this turn" in prompt:
+        assert "--resume" not in sys.argv
         assert "Compare two queues" in prompt and "missing evidence" in prompt
         return "PROPOSAL: Defer selection pending a failover test."
     if "empty-reply-case" in prompt:
@@ -210,6 +256,26 @@ if Path(sys.argv[0]).name == "claude":
     assert (tools!="Read")==msg["message"]["content"].startswith("Gladsheim assignment · writer"), "write access only for the writer"
     send(type="system",subtype="init",session_id=sid)
     record(msg["message"]["content"])
+    prompt = msg["message"]["content"]
+    if "claude-window-" in prompt:
+        info = dict(rateLimitType="five_hour", resetsAt=1797772200,
+                    status="allowed_warning", overageStatus="rejected",
+                    overageDisabledReason="out_of_credits", account="private-account")
+        if "claude-window-week" in prompt:
+            info.update(rateLimitType="seven_day", status="rejected")
+            del info["resetsAt"]
+        if "claude-window-block" in prompt:
+            info["status"] = "rejected"
+        extra = "claude-window-overage" in prompt
+        if extra:
+            info.update(status="rejected", isUsingOverage=True, overageStatus="allowed",
+                        unifiedWindows=dict(seven_day_overage_included=dict(
+                            status="allowed_warning", resetsAt=1798246800)))
+        send(type="rate_limit_event", session_id=sid, rate_limit_info=info)
+        if info["status"] == "rejected" and not extra:
+            send(type="assistant", error="rate_limit", session_id=sid,
+                 api_error_params=dict(rate_limit_info=info), message="private-provider-text")
+            sys.exit(1)
     if "expired-login-test" in msg["message"]["content"]:
         send(type="assistant", error="authentication_failed", message="sensitive provider text")
         sys.exit(1)
@@ -284,6 +350,19 @@ else:
         send(method="item/commandExecution/requestApproval",params={},id=90)
         sys.exit()
     base=dict(threadId=sid,turnId="turn")
+    if "codex-custom-windows" in prompt:
+        send(method="account/rateLimits/updated", params=dict(rateLimits=dict(
+             limitId="codex", primary=dict(usedPercent=92, windowDurationMins=299),
+             secondary=dict(usedPercent=95, windowDurationMins=10079))))
+    if "codex-window-" in prompt:
+        window = dict(usedPercent=100, windowDurationMins=10080, resetsAt=1798246800)
+        send(method="account/rateLimits/updated", params=dict(rateLimits=dict(
+            secondary=window, credits=dict(balance="private-balance"))))
+    if "codex-window-block" in prompt or "codex-unknown-limit" in prompt:
+        send(method="turn/completed", params=dict(threadId=sid, turn=dict(
+            id="turn", status="failed", error=dict(codexErrorInfo="usageLimitExceeded",
+                                                   message="private-provider-text"))))
+        sys.exit()
     for tid,turn,status in [(sid,"other","failed"),("other","turn","stopped"),
                             (sid,"turn","blocked" if "hook-only" in prompt else "completed")]:
         send(method="hook/completed",params=dict(threadId=tid,turnId=turn,

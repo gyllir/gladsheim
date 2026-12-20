@@ -142,9 +142,11 @@ using the returned `approval` to save the checkout without starting models.
 The reserve is a free-space check. The download has no size limit.
 You can then open Gladsheim in that directory.
 
-To add, update, pin, unpin or remove a repository, open **n** or **Shift+G**
-and choose **Manage repositories** in the picker. If the draft opens first,
-press **F8** in the question or repository field. The [repository guide](docs/surface-parity.md#updating-code-and-integrating-work)
+To add, update, pin, unpin or remove a repository, press **Shift+R** with
+the command keys, also in an empty room, or choose **Repositories** after
+**Ctrl+P**. No thread or draft is needed. The picker behind **n** or
+**Shift+G** offers the same under **Manage repositories**, as does **F8** in
+the question or repository field of a draft. The [repository guide](docs/surface-parity.md#updating-code-and-integrating-work)
 explains which copies Gladsheim can change and how to do this from chat.
 
 Starting outside a checkout? **G** and **n** offer the bridge's pinned
@@ -409,28 +411,174 @@ working directories under your own account, with no operating system sandbox.
 
 ### Ask Forseti who should join
 
-In a new draft with native clients enabled, type your question and press
-**F5**. Say what you want to achieve. For example, when comparing queues
-you might care most about recovering messages after a restart. Tab lets
-you change the moderator profile independently. Sending from the goal field
-requests **one additional model turn** in its own local thread. The request
-contains the draft question, your goal, the seat count and built-in role
-names. Gladsheim leaves out attached documents, project files and history.
-Esc before sending costs nothing. Esc while waiting returns to your draft
-and leaves the request running.
+In a new draft with native clients enabled, type your thought and press
+**F5**. A goal is optional. For example, when comparing queues you might
+care most about recovering messages after a restart. Tab lets you change
+the moderator profile independently. Sending requests **one additional
+model turn** in its own local thread. The request contains your thought,
+the goal, the seat count and built-in role names. Gladsheim leaves out
+attached documents, project files and history. Esc before sending costs
+nothing. Esc while waiting returns to your draft and leaves the request
+running.
 
-Review the suggested assignments. Enter applies the roles to your draft,
-Esc keeps the current lineup and **F4** lets you replace individual roles,
-including with your own. The reviewers, attachments and question stay in
-place. The advice thread remains available in search. Its model does not
-replace your usual reviewer defaults. Only sending the main draft starts
-the discussion. Skip F5 to work without a moderator.
+Forseti replies with a plan, or first with one clarifying question:
 
-In the private Mattermost channel, send `!glad advice B minimize data loss | Compare two queues`.
-Profile B suggests two perspectives in a separate thread. Your ongoing discussion
-stays current. In an open thread, `!glad forseti B` asks B to summarize the
-disagreement and missing evidence. Both requests are optional. Each costs one
-reply. [See how the two commands differ](integrations/mattermost/README.md#ask-forseti).
+```text
+Order · together     Independent first voices.
+A · Operations       Tests recovery.
+B · Skeptic          Doubts the claim.
+Guiding question     Which queue survives a restart?
+```
+
+Enter applies the order and roles and puts your thought with the guiding
+question into the draft. Esc keeps the draft as it was and **F4** replaces
+individual roles, including with your own. Reviewers and attachments stay
+in place. A clarifying question takes only your answer. The second request
+carries the thought for you and returns the plan. A reply that fits neither
+form is shown as written and changes nothing. The advice thread remains
+available in search. Its model does not replace your usual reviewer
+defaults. Only sending the main draft starts the discussion. Skip F5 to
+work without a moderator.
+
+The same steps from the shell. Each line is one explicit call:
+
+```sh
+# 1. Ask for a plan. One model turn in its own thread. Note its id from the output.
+gladsheim --send-id plan-1 --profile claude:sonnet:high --advice-goal "minimize data loss" \
+  chat --budget 1 "Compare two queues"
+
+# 2. Read the reply: a plan, one clarifying question, or "not usable".
+gladsheim forseti THREAD
+
+# 3. Only after a clarifying question: answer it once, then read the new thread.
+gladsheim --send-id plan-2 --profile claude:sonnet:high --advice-goal "minimize data loss" \
+  --clarified "Homelab or work?" "Homelab" chat --budget 1 "Compare two queues"
+
+# 4. Start the conversation yourself with the plan's order, roles and message.
+gladsheim --send-id start-1 --profile claude:sonnet:high --profile codex:YOUR_MODEL:high \
+  --role Operations --role Skeptic chat --order together "Compare two queues
+
+Which queue survives a restart?"
+
+# 5. Later: one moderation turn by seat B after the latest reply, then its summary.
+gladsheim --send-id sum-1 --profile codex:YOUR_MODEL:high --forseti \
+  challenge ROOM b --shared-context --after JOB "focus on failover"
+gladsheim forseti ROOM
+```
+
+`--advice-seats 5` plans for five participants. Step 2 prints the plan
+with its `order`, `seats` and first `message`, ready for step 4. In step 5
+the text after `JOB` is an optional focus, and `gladsheim forseti ROOM --job JOB`
+reads an earlier summary.
+
+In the private Mattermost channel, send `!glad advice B Compare two queues`.
+Profile B plans in a separate thread and `!glad adopt` starts that plan.
+Your ongoing discussion stays current. In an open thread, `!glad forseti B`
+asks B for a summary with agreement, disagreement and missing evidence.
+Both requests are optional. Each costs one reply.
+[See how the two commands differ](integrations/mattermost/README.md#ask-forseti).
+
+### Ask for one independent turn
+
+Keep your Claude and Codex sessions in their seats. With native clients
+enabled, you can bring in a moderator or check a claim even when every seat
+is taken. A new client answers once in the same conversation. It gets no
+seat or vote. Your original sessions can keep talking afterwards.
+
+| In an open thread | Terminal room | Private Mattermost thread |
+|---|---|---|
+| Summarize the published discussion | **!** → **Independent moderator** | `!glad forseti fresh A` |
+| Ask the next decision question | **!** → **Decide step by step** → **Independent moderator**. The room skips the last choice when all seats are taken. | `!glad step start fresh B` |
+| Answer that question | **!** → **Answer the open decision step**, then a number or a few words | `!glad step 2` |
+| Check an excerpt | **c**, Left/Right for the answer, **[** and **]** for the paragraph, **i** for a fresh reviewer | `!glad quote A 2.1` shows paragraph 1 of answer 2, then `!glad fresh Is this accurate?` |
+| Include the original code | **Shift+I** in the excerpt picker | `!glad original A` before `!glad fresh Is this accurate?` |
+
+In the terminal, **Ctrl+P** finds **Forseti** and **Cross-check**. **Tab**
+edits the proposed model. In the channel A or B chooses a profile from this
+thread. A fresh check receives the question and selected text. In a Git
+review you can also send the pinned commit. The client's earlier session,
+other answers and private notes stay out of the check. The reply is visible
+in the room. To ask an existing participant instead, use **Enter** in the
+excerpt picker or `!glad ask` in the thread. A participant in a running
+session can remember its own history.
+
+Cancel a draft with **Esc** or discard a channel selection with
+`!glad cancel`. Both are free. If delivery is uncertain, check the thread
+before retrying. **k** or `!glad unrequest` withdraws a pending one-off
+request. A client that has already started can keep running and the turn
+stays spent. Resume a paused room explicitly.
+
+For scripts, preview the exact input first. Use a unique send ID and the
+returned guard for the same request. Repeating that delivery starts nothing.
+
+```sh
+gladsheim voice ROOM --client PROFILE moderation "Focus on recovery"
+gladsheim --send-id summary-1 voice ROOM --client PROFILE --guard HASH moderation "Focus on recovery"
+```
+
+Use `step "What comes first?"`, `answer 2` or
+`check JOB --paragraph 1 "Can we reproduce this?"` in place of
+`moderation "Focus on recovery"`. PROFILE is `provider:model:effort`.
+For an independent check, `--template a` before `check` also copies A's
+assigned role. A changed request or intervening turn requires a new preview.
+
+### Decide step by step
+
+After a few replies you can ask Forseti for only the next question you can
+decide now. This is optional. The opening plan and the one-turn summary work
+as before.
+
+* **Terminal room:** press **!**. Below the seats, choose **Decide step by
+  step**, then the moderator. Type your question or leave it empty to use the
+  room's question. Ctrl+P, then Forseti, opens the same list.
+* **Mattermost thread:** `!glad step start B` or
+  `!glad step start B Which queue do we pick?`.
+* **Command line:**
+  `gladsheim --send-id s1 --profile PROFILE --step begin challenge ROOM b --shared-context --after JOB "Your question"`,
+  then `gladsheim forseti ROOM` to read the step.
+
+Each step shows one of three things:
+
+* a decision: the question, what decides it, two to four numbered options, a
+  recommendation and what it rests on. "No evidence cited apart from the
+  moderator" means the recommendation is Forseti's own judgment.
+* a missing fact that blocks every decision.
+* a return to you, when nothing more can be decided or the same question came
+  up again.
+
+Answer with a number, an option's name, `ok` for the recommendation, or a
+short text of your own. For a missing fact, give it or answer `unknown`. Your
+answer is carried into the next step and changes what is asked. Earlier
+answers are not asked again.
+
+| Where | Answer | Stop |
+| --- | --- | --- |
+| Terminal room | **!**, then **Answer the open decision step** | type `stop`, or Esc before sending |
+| Mattermost thread | `!glad step 2`, `!glad step ok`, `!glad step your text` | `!glad step stop` |
+| Command line | `--step answer` in place of `--step begin`, with the answer as text | `gladsheim forseti ROOM --answer stop` |
+
+Limits and errors:
+
+* Each step is one reply from the moderator's seat and counts against the
+  conversation's remaining turns. Stopping sends nothing and costs nothing.
+  When no turn is left, your last answer comes back with what is settled.
+* Nothing is decided for you. Record the decision yourself with **d** or
+  `!glad decide Decision | Evidence`.
+* A reply Forseti did not write in the expected form is shown as written,
+  marked "Not usable". Answer `again` to ask once more, or stop.
+* A wrong entry sends nothing: no step open, an unknown seat or an answer
+  that does not fit only gets a hint.
+* In Mattermost `!glad stop` still stops the whole thread. To end only the
+  steps, use `!glad step stop`.
+* Keep running sessions in place with **Independent moderator** or
+  `!glad step start fresh B`. Each decision step receives the shared
+  discussion and the source snapshots selected for the room. A one-off
+  summary receives the published discussion alone.
+* A new question after `start` begins again. Without one, the steps continue
+  from your earlier answers.
+* The same question in different words is not recognized as a repetition.
+* Starting from a bare question without a conversation is not offered on
+  these surfaces yet. Open a chat first.
 
 ### Bring an existing project into the conversation
 
@@ -689,6 +837,20 @@ lists the participants and puts the chosen name into the field. The history stay
 **PgDn** scroll it, and at the end it follows new answers.
 
 **Esc** switches to the command keys and **m** returns to the input field.
+
+Inside a thread the action bar shows only what moves that thread on, with
+the order switch **Shift+O** first where the thread has one. Every other
+key keeps working. **Ctrl+P** lists all actions allowed here by name,
+also while you type: type to filter, mark a row with **Up** or **Down**,
+then **Enter** runs it. A single match that only opens a view or menu, such
+as *Repositories*, is marked at once; reveal, pause, order and the like never
+are. Enter without a marked row does nothing, and **Esc**
+returns to your text as it was. With the mouse, click the title of *Your
+actions*, click a row to mark it and click it again to run it. Use that
+click if your terminal keeps Ctrl+P for itself. Choosing *Ask both* from the
+list opens the form with your text and sends nothing. In the room, Ctrl or
+Alt with a letter is never a command key, so Ctrl+P cannot pause.
+
 **F2** opens the full form with the typed text, for profiles, roles and
 [F6](#limit-what-you-share). On Windows 11, and with
 `GLADSHEIM_UNFRAMED_INPUT=1`, **Enter** opens that form and **F2** sends,
@@ -782,7 +944,10 @@ and eventually reach model context limits.
 - In a review **m** alternates the starting seat. **w** rolls a D20 for each participant.
   The higher roll goes first and ties reroll. For a new chat or brainstorm,
   choose `d20` in the order field to roll for the opening message.
-- **O** is the room's order switch: together, round robin or D20. It applies to
+- **O** (Shift+O) is the room's order switch: together, round robin or D20. It
+  shows in the first row of an open thread as `[Shift+O] Order: Together`. While
+  you type, O is a letter and the row reads `[Esc, Shift+O]`: Esc first. It also
+  leads the action bar and the Ctrl+P list and names the current order. It applies to
   every shared question that names no order, in the terminal and in the
   Mattermost thread, until you change it. The status column shows the setting
   and, for round robin, who starts next. **w** still rolls for one question
@@ -832,9 +997,19 @@ new starts. An incomplete delivery or another incoming turn stops the plan.
 At most ten questions can be authorized. The owner still makes the decision.
 
 Press **!** to ask an existing participant to moderate one turn as Forseti.
-Choose the speaker and edit the brief. The shared reply costs one turn.
-The moderator can outline disagreement, missing evidence and a next
-question or tentative decision. Only the owner
+Choose the speaker and optionally type a focus. The brief itself is fixed
+and comes from the engine, so no edit can drop its protections. A seat
+held by a running session keeps its private context. With native clients
+enabled choose **Independent moderator** to keep every seat as it is. The shared reply costs one turn.
+The moderator states where the discussion stands, who visibly agrees, who
+contradicts whom and which evidence is missing. It ends with one next
+question or a tentative decision with its uncertainties. The moderator
+starts fresh from what the room published, even where its seat continues
+an earlier session. Its reply gives nobody a turn, even where it
+addresses a participant with `@Name?`. **;** lists these parts. Pick the
+question and press **m** to edit it as your next message. Nothing is sent
+or decided for you. A reply in another form stays readable and offers no
+draft. Only the owner
 can accept a decision. **h** offers a guided discussion without an extra model.
 
 #### When a guide needs your decision
@@ -1029,6 +1204,52 @@ labels in brackets. People and models can still quote sensitive text or
 abbreviate identifiers. Read the file before sharing it. **e** keeps the
 detailed record for the owner, including private follow-ups.
 
+### Continue from a decision
+
+Something changed after you decided? Open a follow-up room from the decided
+one. You type only the new question. The decision travels as quoted evidence,
+and you do not copy it, its objection or its source by hand.
+
+| Step | Terminal | Private Mattermost channel |
+|---|---|---|
+| Find it | In a decided thread the bar and **Ctrl+P** show **Continue from decision** (**Shift+C**) | `!glad help` in the decided thread shows `!glad weiter` |
+| Ask | Type what changed | `!glad weiter Question` in the decided thread |
+| Choose | Switch off what should stay behind. Decision, reason, objection, follow-up and the commit reference start switched on if recorded. Points and shared sources are optional | The decision with its recorded evidence, objection and follow-up |
+| Check | The preview shows every carried text in full, the recipients with their models and the answer limit | The same preview as a post |
+| Start | **Enter** opens the room and starts its first round. There is no second confirmation | `!glad weiter ja` opens a new thread and starts the first round |
+| Cancel | **Esc** at any step | `!glad weiter nein` |
+| Navigate | **Shift+K** (Linked rooms) jumps to the decision or to a follow-up | The new thread links to the decided one and back. `!glad weiter` alone lists both directions |
+
+On the command line `gladsheim continue ROOM "Question" --recorded` prints the
+preview and a code. Repeat the command with `--approve CODE` to open the room,
+or with `--cancel`. `gladsheim linked ROOM` lists the decision a room continues
+from and its follow-ups.
+
+What to expect:
+
+* The decided room is never changed. You can open several follow-ups from it.
+* Roles, running sessions, notebook rights, private notes, assignments and the
+  checkout stay behind. The commit travels only as a reference.
+* A preview is free and starts nothing. It is valid for ten minutes and for
+  exactly the content you saw. A newer preview replaces an older one.
+* Opening twice with the same approval returns the same room and starts
+  nothing again.
+* A follow-up opened in the terminal stays local, also for a decision from the
+  channel. Share it with **Shift+M** as usual.
+* In the channel only a decision recorded there with `!glad decide` can be
+  continued. This requires a room bound to that bridge (desktop integration
+  enabled). Editing or deleting the request invalidates the preview.
+  Points, shared sources and commit references are never shown
+  there. For a decision recorded in the terminal the channel answers that you
+  continue at the desk, and shows nothing of it.
+* The preview must fit one post. If it does not, the channel says so and you
+  continue in the terminal.
+
+Messages you may see: "Continue from a decided room" (decide first),
+"Approval expired", "Approval was withdrawn" or "Content changed since the
+preview" (open the preview again), and "This decision records no …" (that
+part was never recorded, switch it off).
+
 ### Return to a conversation
 
 After reconnecting, the thread preview shows the first new reply, pending
@@ -1171,6 +1392,23 @@ Use `wait` to poll for completed answers or `attach` to watch interactively.
 `wait --seconds 0` checks once. A timeout ends polling and leaves jobs
 running. Paused, stopped or uncertain reviews return an error. Success
 reports the phase and answer count. Only `reveal` opens the blind round.
+
+Watch the line below each participant for a **provider limit**. A warning
+leaves the answer readable. Even at full usage the current answer can
+finish. If the provider refuses a turn, check the affected seat and reset
+time (UTC) in the room, `gladsheim show "$REVIEW"` or `!glad status` in
+its private thread. For a work order, open its status to see the affected
+step. If no reset is reported, check the provider. Inspect uncertain
+delivery with `gladsheim recover JOB` before deciding how to continue.
+The reset does not resend a request or restore a spent room turn.
+
+Gladsheim uses structured events from native clients. Claude supplies its
+own warning level. For Codex, the room warns from 90% usage per reported
+window and shows full usage at 100%. Five-hour and weekly windows are
+separate. A client can omit these events. A quiet room tells you nothing
+about the remaining account balance. `--json show` keeps notices on the
+individual jobs in `limits` and lists current ones in `current_limits`.
+Both fields are optional.
 
 Each profile specifies provider, model and effort. The same profile can
 occupy both seats. Each starts a separate session. The client checks both
@@ -1351,6 +1589,24 @@ Final acceptance is local to the owner. For the CLI use
 `gladsheim work REVIEW accept REVISION STAMP` with the reviewed revision
 and current mandate from `status`. Use `gladsheim work REVIEW history`
 to compare previous verdicts and the owner's recorded decisions.
+
+### Take accepted work into your repository
+
+After acceptance, open **8** again and type **adopt**. Gladsheim offers the
+accepted commit, your registered checkout and a branch name, shows a preview
+and creates the branch after you confirm. Your files, your other branches and
+every remote stay as they are. Nothing is merged or pushed.
+
+```sh
+gladsheim adopt branch "$REVIEW"                    # preview, ends with the next command
+gladsheim adopt branch "$REVIEW" --source app --branch accepted-1a2b3c4d --approve CODE
+gladsheim adopt handover "$REVIEW"                  # push and pull request commands to run yourself
+```
+
+In the work thread use `!glad work adopt` and `!glad work handover`. If the
+target branch moved on, the preview names the conflicting files and a safe
+way to resolve them. The resolved commit is a new revision and needs its own
+review. Details: [Git handover](docs/git-handover.md).
 
 ## Control and recovery
 

@@ -17,7 +17,22 @@ pub fn submit(
     if !fresh {
         view["notice"] =
             json!("Already received. Check the existing turns before starting anything.");
-    } else if !profiles.is_empty() {
+    } else {
+        start(home, db, &mut view, &profiles, resume);
+    }
+    Ok(view)
+}
+
+/// Start the clients of a message that was accepted just now. A failure
+/// becomes a notice on the view; the saved turns stay.
+pub fn start(
+    home: &Path,
+    db: &mut rusqlite::Connection,
+    view: &mut Value,
+    profiles: &[String],
+    resume: Option<String>,
+) {
+    if !profiles.is_empty() {
         let start = || -> Result<()> {
             let jobs = view["jobs"].as_array().context("missing turns")?;
             let last = jobs.last().context("missing turn")?;
@@ -29,7 +44,7 @@ pub fn submit(
                         .any(|p| p["seat"] == j["seat"] && p["session"] == true)
                 })
             };
-            match profiles.as_slice() {
+            match profiles {
                 [_] if seated(last) => (),
                 [only] => {
                     native::launch(home, db, run_request(&job(last)?, only, resume)?)?;
@@ -60,7 +75,7 @@ pub fn submit(
                         // a session's answer when ordered rounds with sessions get used.
                         let free = round.iter().take_while(|j| !seated(j)).count();
                         if free > 0 {
-                            native::chain(home, db, &round[..free], &profiles)?;
+                            native::chain(home, db, &round[..free], profiles)?;
                         }
                         ensure!(
                             free == round.len(),
@@ -75,5 +90,25 @@ pub fn submit(
             view["notice"] = json!(format!("Saved. Check turns before retrying. {e:#}"));
         }
     }
-    Ok(view)
+}
+
+/// Continue from a decision: the core previews, approves or cancels; only the
+/// delivery that opened the room starts its clients, and only with profiles.
+pub fn follow_up(
+    home: &Path,
+    db: &mut rusqlite::Connection,
+    cmd: Action,
+    enabled: bool,
+) -> Result<Value> {
+    let profiles = match &cmd {
+        Action::Continue { profiles, .. } => profiles.clone(),
+        _ => vec![],
+    };
+    ensure!(enabled || profiles.is_empty(), "native execution disabled");
+    clients::required_all(profiles.iter().map(String::as_str))?;
+    let mut answer = gladsheim_core::successor::command(db, cmd)?;
+    if answer["fresh"] == true {
+        start(home, db, &mut answer["room"], &profiles, None);
+    }
+    Ok(answer)
 }

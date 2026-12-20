@@ -15,7 +15,7 @@ pub(in crate::ui) struct Drafts {
     /// Text typed in the room's input field, and whether to send it without the form.
     pub(in crate::ui) quick: Option<(String, bool)>,
     text: std::collections::BTreeMap<(String, char, String), Draft>,
-    retries: std::collections::BTreeMap<String, String>,
+    pub(super) retries: std::collections::BTreeMap<String, String>,
 }
 
 // The two native adapters snapshot each prompt at dispatch. Never turn
@@ -123,8 +123,11 @@ pub(super) fn write(
     };
     let mut revisit = None;
     let quote = if matches!(key, 'c' | 'r') {
-        match counterpoint(view, focus, key == 'r')? {
+        match counterpoint(view, focus, key == 'r', native)? {
             None => return Ok(None),
+            Some(Selection::Fresh(index, part, material)) => {
+                return fresh::write(home, view, fresh::Ask::Check(index, part, material), drafts);
+            }
             Some(Selection::Answer(index, part)) => Some((&jobs[index], part)),
             Some(Selection::Revisit(index)) => {
                 revisit = Some(&jobs[index]);
@@ -139,32 +142,83 @@ pub(super) fn write(
     } else {
         None
     };
+    let mut step = None;
     let recipient = match key {
         '!' => {
-            let seats = &gladsheim_core::participants::SEATS[..count];
-            let Some(i) = setup::choose(
-                "Forseti   ·   choose a moderator for one turn",
-                seats
-                    .iter()
-                    .map(|s| {
-                        (
-                            name(view, s),
-                            "Uses this seat's context. Public advice only. One turn.".into(),
-                        )
-                    })
-                    .collect(),
-            )?
+            let seats: Vec<_> = gladsheim_core::participants::SEATS[..count]
+                .iter()
+                .copied()
+                .filter(|s| {
+                    !native
+                        || !view["participants"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|p| p["seat"] == **s && p["session"] == true)
+                })
+                .collect();
+            let mut menu: Vec<_> = seats
+                .iter()
+                .map(|s| {
+                    (
+                        name(view, s),
+                        "One fresh turn using this seat's profile. Published replies only.".into(),
+                    )
+                })
+                .collect();
+            let extra = decide::entries(view);
+            let held = seats.is_empty();
+            if !native && held {
+                bail!(
+                    "All seats are in use. Start the engine with --enable-native for a one-off moderator."
+                );
+            }
+            let independent = (
+                "Independent moderator".into(),
+                "No seat needed. Choose a model for one turn. Published replies only.".into(),
+            );
+            if held {
+                menu.push(independent.clone());
+            }
+            let first_step = menu.len();
+            menu.extend(extra);
+            let one_off = menu.len();
+            if native && !held {
+                menu.push(independent);
+            }
+            let Some(i) = setup::choose("Forseti   ·   choose a moderator for one turn", menu)?
             else {
                 return Ok(None);
             };
-            Some(seats[i])
+            if i < seats.len() {
+                Some(seats[i])
+            } else if i < first_step || i == one_off {
+                return fresh::write(home, view, fresh::Ask::Moderate, drafts);
+            } else {
+                let Some((mode, seat)) = decide::pick(view, i - first_step, &seats, native)? else {
+                    return Ok(None);
+                };
+                let Some(seat) = seat else {
+                    ensure!(
+                        native,
+                        "Start the engine with --enable-native for a fresh step."
+                    );
+                    let ask = match mode {
+                        decide::Mode::Begin => fresh::Ask::Step,
+                        decide::Mode::Answer(hint) => fresh::Ask::Answer(hint),
+                    };
+                    return fresh::write(home, view, ask, drafts);
+                };
+                step = Some(mode);
+                Some(seat)
+            }
         }
         'r' => Some(field(&quote.unwrap().0["seat"])),
         'a' => Some("a"),
         'b' => Some("b"),
         'f' => Some("c"),
         'c' if revisit.is_some() => Some(field(&revisit.unwrap()["seat"])),
-        'c' => Some(if quote.unwrap().0["seat"] == "a" {
+        'c' => Some(if count > 1 && quote.unwrap().0["seat"] == "a" {
             "b"
         } else {
             "a"
@@ -172,10 +226,11 @@ pub(super) fn write(
         _ => None,
     };
     let (title, hint, label) = match key {
+        '!' if step.is_some() => decide::form(step.as_ref().unwrap()),
         '!' => (
             "Forseti",
-            "One public moderation turn. You decide what to do next.",
-            "Moderator brief",
+            "Fixed brief: state, agreement, disagreement, gaps, then one question or decision draft. Fresh session, published replies only.",
+            "Focus   ·   optional",
         ),
         '@' => (
             "Mention in room",
@@ -284,7 +339,7 @@ pub(super) fn write(
         key,
         quote
             .map(|(j, p)| format!("{}:{p:?}", field(&j["job"])))
-            .or_else(|| recipient.map(String::from))
+            .or_else(|| recipient.map(|seat| decide::draft(seat, &step)))
             .or_else(|| point.map(|p| format!("P{}", p["number"])))
             .unwrap_or_default(),
     );
@@ -370,15 +425,18 @@ pub(super) fn write(
             "Guide complete. No new question to send."
         );
     }
+    // The brief is the contract's and stays out of the form: the owner edits a focus only.
+    // Asking here refuses a seat that cannot moderate before anything is typed.
+    if let ('!', Some(seat)) = (key, recipient) {
+        gladsheim_core::forseti::moderation(view, seat, None)?;
+    }
     let initial = drafts
         .text
         .get(&draft_key)
         .filter(|d| key != 'h' || d.setup == plan)
         .map(|d| d.values[0].clone())
         .unwrap_or_else(|| {
-            if key == '!' {
-                gladsheim_core::guide::moderator_brief(Some(view))
-            } else if key == '@' {
+            if key == '@' {
                 "@".into()
             } else if let Some(p) = point {
                 p["draft"]
@@ -474,7 +532,9 @@ pub(super) fn write(
         })
         .collect();
     let bridge = (!opening).then(|| view["mattermost"].as_str()).flatten();
-    let label = if bridge.is_some() {
+    let label = if bridge.is_some() && key == '!' && step.is_none() {
+        "Focus   ·   optional   ·   brief and reply go to the original Mattermost thread"
+    } else if bridge.is_some() {
         "Shared · question and replies go to the original Mattermost thread"
     } else {
         label
@@ -752,6 +812,17 @@ pub(super) fn write(
     if let Some(next) = transition {
         guide::advance(&mut editor.plan, next);
     }
+    // A decision step: the contract builds the request. A stop sends nothing.
+    let stepped = match (&step, recipient) {
+        (Some(mode), Some(seat)) => match decide::action(view, seat, mode, &question)? {
+            Ok(action) => Some(action),
+            Err(notice) => {
+                drafts.text.remove(&draft_key);
+                return Ok(Some((id, notice)));
+            }
+        },
+        _ => None,
+    };
     let setup = (editor.plan != Setup::default() || !opening && view["setup"].is_object())
         .then(|| Box::new(editor.plan));
     let result = (|| -> Result<Value> {
@@ -833,8 +904,12 @@ pub(super) fn write(
                     seconds,
                 },
             }
+        } else if let Some(action) = stepped {
+            action
         } else if let Some(seat) = recipient {
-            if let Some((source, paragraph)) = quote {
+            if key == '!' {
+                gladsheim_core::forseti::moderation(view, seat, Some(&question))?
+            } else if let Some((source, paragraph)) = quote {
                 Action::Check {
                     id,
                     source: field(&source["job"]).into(),

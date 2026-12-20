@@ -84,12 +84,14 @@ pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Resul
     if !matches!(discussion::purpose(tx, id)?.as_str(), "chat" | "brainstorm") {
         return Ok(());
     }
-    let (open, author): (bool, String) = tx.query_row(
-        "SELECT phase='open' AND paused=0 AND deadline>unixepoch(),seat FROM jobs JOIN reviews ON review=id WHERE job=?",
+    let (open, author, question): (bool, String, String) = tx.query_row(
+        "SELECT phase='open' AND paused=0 AND deadline>unixepoch(),seat,jobs.question FROM jobs JOIN reviews ON review=id WHERE job=?",
         [job],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    if !open {
+    // A moderator's reply hands nobody a turn: one explicit call, one answer.
+    // The same holds for every commissioned voice.
+    if !open || forseti::turn(&question) || voice::is(tx, job)? {
         return Ok(());
     }
     let people: Vec<(String, String)> = people(tx, id)?

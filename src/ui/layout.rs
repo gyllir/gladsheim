@@ -382,15 +382,15 @@ impl Screen {
             );
             x += text.len() + usize::from(!compact);
         }
-        if hits.len() < actions.len() {
-            self.put(
-                self.left + 2,
-                top,
-                self.width,
-                " Your actions   Tab more   ? all ",
-                ACCENT,
-            );
-        }
+        // The title leads to every other action, by key or by click.
+        let title = if hits.len() < actions.len() {
+            " Your actions   Tab more   Ctrl+P all "
+        } else {
+            " Your actions   Ctrl+P all "
+        };
+        let x = self.left + 2;
+        self.put(x, top, self.width, title, ACCENT);
+        hits.push((top, x, x + title.len().min(self.width), super::PALETTE));
         if !notice.is_empty() {
             self.put(self.left + 2, top + 3, self.width, notice, GOLD);
         }

@@ -1,7 +1,10 @@
 //! Experimental transport for trusted local test repositories.
 //! A single explicitly requested turn, with no automatic provider fallback.
 use super::*;
-use gladsheim_core::delivery::{self, Adapter};
+use gladsheim_core::{
+    delivery::{self, Adapter},
+    limits,
+};
 use rusqlite::{Connection, params};
 use std::{
     process::{Child, Command, Stdio},
@@ -126,7 +129,7 @@ impl Process {
             .try_send(value)
             .map_err(|_| anyhow::anyhow!("harness input unavailable"))
     }
-    fn next(&self, db: &Connection, job: &str) -> Result<Value> {
+    fn next(&self, db: &Connection, job: &str, claude_session: Option<&str>) -> Result<Value> {
         loop {
             let (active,expired):(bool,bool)=db.query_row(if job.starts_with("impl-"){"SELECT state='running' AND outcome='running', unixepoch()>=deadline FROM work_steps JOIN work_orders USING(ticket) WHERE job=?"}else{"SELECT state='reserved' AND phase!='stopped', unixepoch()>=deadline FROM jobs JOIN reviews ON review=id WHERE job=?"},[job],|r|Ok((r.get(0)?,r.get(1)?)))?;
             ensure!(active, "job stopped");
@@ -136,6 +139,13 @@ impl Process {
             }
             match self.lines.recv_timeout(Duration::from_millis(250)) {
                 Ok(msg) => {
+                    // A provider notice is best effort. Never lose a reply or mask a
+                    // rejection because the separate notice could not be stored.
+                    if let Some(session) = claude_session {
+                        let _ = limits::claude(db, job, session, &msg);
+                    } else if msg["method"] == "account/rateLimits/updated" {
+                        let _ = limits::codex(db, job, "", "", &msg);
+                    }
                     if msg["error"] == "authentication_failed" || msg["error"]["code"] == 401 {
                         delivery::login_required(db, job)?;
                         bail!("client authentication failed");
@@ -163,7 +173,7 @@ impl Process {
     ) -> Result<Value> {
         self.write(json!({"id":id,"method":method,"params":params}))?;
         loop {
-            let mut msg = self.next(db, job)?;
+            let mut msg = self.next(db, job, None)?;
             if msg["id"] == id {
                 ensure!(msg["result"].is_object(), "invalid reply");
                 return Ok(msg["result"].take());
@@ -289,7 +299,8 @@ impl Native {
         let p = self.proc.as_mut().context("no native process")?;
         let mut answer = String::new();
         loop {
-            let v = p.next(&self.db, job)?;
+            let is_claude = self.provider == "claude";
+            let v = p.next(&self.db, job, is_claude.then_some(self.session.as_str()))?;
             if self.provider == "claude" {
                 if v["session_id"] == self.session
                     && ((v["type"] == "user"
@@ -336,6 +347,9 @@ impl Native {
                 }
                 continue;
             }
+            if v["method"] == "turn/completed" || v["method"] == "error" {
+                let _ = limits::codex(&self.db, job, &self.session, &self.turn, &v);
+            }
             let data = &v["params"];
             if data["threadId"] != self.session {
                 continue;
@@ -351,8 +365,11 @@ impl Native {
                 p.input.take();
                 let until = Instant::now() + Duration::from_secs(2);
                 while let Some(left) = until.checked_duration_since(Instant::now()) {
-                    if p.lines.recv_timeout(left).is_err() {
+                    let Ok(msg) = p.lines.recv_timeout(left) else {
                         break;
+                    };
+                    if msg["method"] == "account/rateLimits/updated" {
+                        let _ = limits::codex(&self.db, job, &self.session, &self.turn, &msg);
                     }
                 }
                 return Ok(answer);
@@ -409,7 +426,7 @@ impl Adapter for Native {
             let mut check =
                 Process::read_process(self.command(job).args(["auth", "status", "--json"]), true)?;
             check.until = Instant::now() + Duration::from_secs(10);
-            let auth = check.next(&self.db, job)?;
+            let auth = check.next(&self.db, job, None)?;
             if auth["loggedIn"] != true
                 || auth["authMethod"] != "claude.ai"
                 || auth["apiProvider"] != "firstParty"
@@ -449,7 +466,7 @@ impl Adapter for Native {
             self.record(job)?;
             p.send(json!({"type":"user","message":{"role":"user","content":self.prompt}}))?;
             loop {
-                let v = p.next(&self.db, job)?;
+                let v = p.next(&self.db, job, Some(&self.session))?;
                 if v["type"] == "system" && v["subtype"] == "init" {
                     ensure!(v["session_id"] == self.session, "wrong Claude session");
                     break;
@@ -609,11 +626,17 @@ fn launch_one(
     };
     validate_profile(&provider, &model, &effort)?;
     clients::available(&provider)?;
-    let (id, seat): (String, String) = db.query_row(
-        "SELECT review,seat FROM jobs WHERE job=? AND state='ready'",
+    let (id, seat, question): (String, String, String) = db.query_row(
+        "SELECT review,seat,question FROM jobs WHERE job=? AND state='ready'",
         [&job],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
+    // A moderation turn is public: never a resumed session, never a notebook.
+    let (continue_from, notes) = if gladsheim_core::voice::is(db, &job)? {
+        (None, false)
+    } else {
+        gladsheim_core::forseti::carried(&question, continue_from)
+    };
     let session = if let Some(previous) = &continue_from {
         let session:String=db.query_row(
             "SELECT n.session FROM jobs current JOIN reviews r ON r.id=current.review
@@ -633,23 +656,21 @@ fn launch_one(
     } else {
         uuid::Uuid::new_v4().to_string()
     };
-    knowledge::exchange::bind(
-        home,
-        db,
-        &id,
-        &seat,
-        &format!("{provider}:{model}:{effort}"),
-        &job,
-        continue_from.as_deref(),
-    )?;
-    let notebook = knowledge::exchange::brief(
-        home,
-        db,
-        &id,
-        &seat,
-        &format!("{provider}:{model}:{effort}"),
-        &job,
-    )?;
+    let notebook = if notes {
+        let profile = format!("{provider}:{model}:{effort}");
+        knowledge::exchange::bind(
+            home,
+            db,
+            &id,
+            &seat,
+            &profile,
+            &job,
+            continue_from.as_deref(),
+        )?;
+        knowledge::exchange::brief(home, db, &id, &seat, &profile, &job)?
+    } else {
+        String::new()
+    };
     let info = apply(db, Action::Prompt { id, seat })?;
     ensure!(info["job"] == job, "stale job");
     let checkout = PathBuf::from(info["path"].as_str().context("missing checkout")?);

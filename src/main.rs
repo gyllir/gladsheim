@@ -12,11 +12,13 @@ use std::{
 };
 mod channel;
 mod clients;
+mod decide;
 mod implementation;
 mod import;
 mod knowledge;
 mod native;
 mod presets;
+mod provider_limits;
 mod rounds;
 mod send;
 mod settings;
@@ -49,12 +51,22 @@ struct Args {
     /// Native profile, once per recipient, in seat order.
     #[arg(long, requires = "send_id")]
     profile: Vec<String>,
-    /// Ask one profile for suggested roles for a pair. Starts a separate one-turn chat.
+    /// Ask one profile for a clarifying question or a plan (order, roles, guiding
+    /// question) for this draft. The goal may be empty. Starts a separate one-turn chat.
     #[arg(long, requires="send_id", conflicts_with_all=["group_version","forseti"])]
     advice_goal: Option<String>,
+    /// Participants the plan is for (1 to 8, default 2).
+    #[arg(long, requires = "advice_goal")]
+    advice_seats: Option<usize>,
+    /// Forseti's clarifying question and your answer. The next reply is the plan.
+    #[arg(long, requires = "advice_goal", num_args = 2, allow_hyphen_values = true, value_names = ["QUESTION", "ANSWER"])]
+    clarified: Vec<String>,
     /// Ask one participant to summarize the shared thread and propose a next step.
     #[arg(long, requires = "send_id", conflicts_with = "group_version")]
     forseti: bool,
+    /// Ask one participant for the next decision step, or answer the open one.
+    #[arg(long, value_enum, requires = "send_id", conflicts_with_all = ["group_version", "forseti"])]
+    step: Option<decide::Mode>,
     /// Use a saved group snapshot in a new chat or independent Git review.
     #[arg(long, requires = "send_id")]
     group_version: Option<String>,
@@ -134,10 +146,27 @@ enum Cmd {
     },
     /// Does this sentence ask for implementation plus review? Local, no engine or model.
     Intent { text: String },
+    /// Read Forseti's recorded reply: a plan, a clarifying question or a summary.
+    /// Nothing is sent, changed or decided.
+    Forseti {
+        id: String,
+        /// A moderation turn other than the latest one.
+        #[arg(long)]
+        job: Option<String>,
+        /// Show what this answer to the open decision step would lead to.
+        #[arg(long, conflicts_with = "job")]
+        answer: Option<String>,
+    },
     /// Manage Git sources: add from a remote, update, pin, unpin, remove. No model starts.
     Source {
         #[command(subcommand)]
         op: gladsheim_core::sources::Op,
+    },
+    /// After `work accept`: take the accepted commit into a new branch of your
+    /// own checkout, or prepare its push. Nothing is merged or pushed.
+    Adopt {
+        #[command(subcommand)]
+        op: gladsheim_core::adopt::Op,
     },
     /// Preview or acquire one immutable public GitHub snapshot. No model starts.
     GithubSnapshot {
@@ -366,6 +395,7 @@ fn check_isolation(cmd: &Action, client: &Value) -> Result<()> {
     if matches!(
         cmd,
         Action::Work { .. }
+            | Action::Adopt { .. }
             | Action::Send(_)
             | Action::ConfirmReview(_)
             | Action::New { .. }
@@ -398,7 +428,8 @@ fn call(home: &Path, cmd: Action) -> Result<Value> {
 }
 // v1 clients promised to exclude addressed answers. Neither direction
 // of a rolling upgrade should silently change the scope of a send.
-const CURRENT_PROTOCOL: u8 = 16;
+use gladsheim_core::SCHEMA;
+const CURRENT_PROTOCOL: u8 = 17;
 /// The previewed guide a send is bound to.
 fn guide_of(cmd: &Action) -> Option<&str> {
     match cmd {
@@ -423,6 +454,13 @@ fn check_guide(home: &Path, guide: &str) -> Result<()> {
 }
 
 fn request_version(cmd: &Action) -> u8 {
+    if matches!(
+        cmd,
+        Action::Voice(_) | Action::Continue { .. } | Action::Linked { .. }
+    ) || matches!(cmd, Action::Send(s) if matches!(s.message,Action::Voice(_)))
+    {
+        return 17;
+    }
     if matches!(
         cmd,
         Action::SourceList | Action::SourceRecord { .. } | Action::SourceForget { .. }
@@ -475,8 +513,10 @@ fn request_version(cmd: &Action) -> u8 {
     {
         return 6;
     }
+    // ponytail: no protocol of its own. An engine of this protocol without
+    // adoption names the unknown request; bump with the next protocol change.
     // An older engine would accept the send without checking the guide (R18).
-    if guide_of(cmd).is_some() {
+    if guide_of(cmd).is_some() || matches!(cmd, Action::Adopt { .. }) {
         return 16;
     }
     if matches!(cmd, Action::Discuss { guard: Some(_), .. })
@@ -642,7 +682,8 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                     || req["v"] == 13
                     || req["v"] == 14
                     || req["v"] == 15
-                    || req["v"] == 16,
+                    || req["v"] == 16
+                    || req["v"] == 17,
                 "unsupported protocol on {}. Basic reading remains available. Update both clients before implementation work",
                 gladsheim_core::capacity::hostname()
             );
@@ -698,6 +739,9 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
             }
             if let Action::Send(submission) = cmd {
                 return send::submit(home, &mut db, *submission, enable_native);
+            }
+            if matches!(cmd, Action::Continue { .. } | Action::Linked { .. }) {
+                return send::follow_up(home, &mut db, cmd, enable_native);
             }
             if matches!(cmd, Action::Shutdown) {
                 let active:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM deliveries WHERE state IN ('claimed','pending','started')) OR EXISTS(SELECT 1 FROM local_workers WHERE status='active') OR EXISTS(SELECT 1 FROM work_orders WHERE state='running')",[],|r|r.get(0))?;
@@ -1016,8 +1060,8 @@ fn piped(text: &mut String) -> Result<()> {
 }
 
 fn run() -> Result<()> {
-    let args = Args::parse();
-    if args.advice_goal.is_some() || args.forseti {
+    let mut args = Args::parse();
+    if args.advice_goal.is_some() || args.forseti || args.step.is_some() {
         ensure!(
             matches!(args.command, Cmd::Action(_))
                 && args.profile.len() == 1
@@ -1045,7 +1089,7 @@ fn run() -> Result<()> {
                 !label.trim().is_empty() && !label.chars().any(char::is_control),
                 "invalid device name"
             );
-            if version != format!("{CURRENT_PROTOCOL}/12") {
+            if version != format!("{CURRENT_PROTOCOL}/{SCHEMA}") {
                 blocked.push(label.clone());
             }
             devices.push(json!({"device":label,"report":version}));
@@ -1062,7 +1106,7 @@ fn run() -> Result<()> {
             "Keep the old installation for existing discussions. Update listed devices before sharing new work."
         };
         return print_value(
-            json!({"device":gladsheim_core::capacity::hostname(),"schema":12,"protocol":CURRENT_PROTOCOL,"report":format!("{CURRENT_PROTOCOL}/12"),"incompatible":blocked,"devices":devices,"git_ready":git_ok, "ready":blocked.is_empty() && git_ok,"guidance":note}),
+            json!({"device":gladsheim_core::capacity::hostname(),"schema":SCHEMA,"protocol":CURRENT_PROTOCOL,"report":format!("{CURRENT_PROTOCOL}/{SCHEMA}"),"incompatible":blocked,"devices":devices,"git_ready":git_ok, "ready":blocked.is_empty() && git_ok,"guidance":note}),
             args.json,
         );
     }
@@ -1187,6 +1231,15 @@ fn run() -> Result<()> {
                    "visibility": gladsheim_core::work::visibility_question(&text)}),
             args.json,
         ),
+        Cmd::Forseti { id, job, answer } => print_value(
+            decide::shown(
+                &call(&home, Action::Show { id })?,
+                &presets::Config::parse("")?.roles,
+                job.as_deref(),
+                answer.as_deref(),
+            )?,
+            args.json,
+        ),
         Cmd::Source { op } => {
             let entries = serde_json::from_value(call(&home, Action::SourceList)?)?;
             print_value(
@@ -1196,6 +1249,13 @@ fn run() -> Result<()> {
                     entries,
                     |a| call(&home, a),
                 )?,
+                args.json,
+            )
+        }
+        Cmd::Adopt { op } => {
+            let entries = serde_json::from_value(call(&home, Action::SourceList)?)?;
+            print_value(
+                gladsheim_core::adopt::run(op, entries, |a| call(&home, a))?,
                 args.json,
             )
         }
@@ -1573,6 +1633,13 @@ fn run() -> Result<()> {
                     matches!(view["phase"].as_str(), Some("blind" | "open" | "decided")),
                     "review closed"
                 );
+                let alerts = &view["current_limits"];
+                if jobs.iter().any(|j| j["state"] == "uncertain") && alerts.is_array() {
+                    if args.json {
+                        println!("{}", json!({"v":1,"error":"uncertain","limits":alerts}));
+                    }
+                    provider_limits::report(alerts);
+                }
                 ensure!(
                     !jobs.iter().any(|j| j["state"] == "uncertain"),
                     "uncertain delivery, inspect with gladsheim recover"
@@ -1580,11 +1647,14 @@ fn run() -> Result<()> {
                 ensure!(view["paused"] == false, "review paused");
                 if !jobs.is_empty() && jobs.iter().all(|j| j["state"] == "done") {
                     if args.json {
-                        println!(
-                            "{}",
-                            json!({"v":1,"data":{"id":id,"phase":view["phase"],"completed":jobs.len()}})
-                        );
+                        let mut data =
+                            json!({"id":id,"phase":view["phase"],"completed":jobs.len()});
+                        if alerts.is_array() {
+                            data["limits"] = alerts.clone();
+                        }
+                        println!("{}", json!({"v":1,"data":data}));
                     } else {
+                        provider_limits::report(alerts);
                         println!(
                             "{} answers complete ({})",
                             jobs.len(),
@@ -1698,6 +1768,24 @@ fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Action(mut cmd) => {
+            if let Action::Voice(req) = &mut cmd {
+                ensure!(
+                    args.profile.is_empty(),
+                    "Use voice ROOM --client provider:model:effort"
+                );
+                req.preview = req.guard.is_none();
+                ensure!(
+                    req.preview == args.send_id.is_none(),
+                    "Preview first without --send-id. Then supply both --send-id and --guard."
+                );
+                if !req.preview {
+                    args.profile.push(
+                        req.profile
+                            .clone()
+                            .context("Repeat the previewed --client when sending")?,
+                    );
+                }
+            }
             match &mut cmd {
                 Action::Brief { cwd, .. }
                 | Action::JobStatus { cwd, .. }
@@ -1778,33 +1866,43 @@ fn run() -> Result<()> {
                     bail!("role advice requires a new chat");
                 };
                 ensure!(members.is_empty(), "role advice runs alone");
-                cmd = gladsheim_core::guide::advice_request(
-                    question,
-                    &goal,
-                    2,
+                let clarified = match &args.clarified[..] {
+                    [question, answer] => Some((question.as_str(), answer.as_str())),
+                    _ => None,
+                };
+                cmd = gladsheim_core::forseti::opening_request(
+                    &gladsheim_core::forseti::thought(question, &goal),
+                    clarified,
+                    args.advice_seats.unwrap_or(2),
                     &presets::Config::parse("")?.roles,
                     None,
                 )?;
             }
             if args.forseti {
                 let Action::Challenge {
+                    id,
+                    seat,
                     question,
                     shared_context: true,
                     criterion: false,
-                    after: Some(_),
-                    ..
-                } = &mut cmd
+                    after: Some(after),
+                } = &cmd
                 else {
                     bail!("moderation requires a shared challenge bound to the latest reply");
                 };
-                let mut brief = gladsheim_core::guide::moderator_brief(None);
-                if !question.trim().is_empty() {
-                    brief.push_str(&format!(
-                        " Owner focus (quoted): {}",
-                        serde_json::to_string(question)?
-                    ));
-                }
-                *question = brief;
+                let view = call(&home, Action::Show { id: id.clone() })?;
+                let request = gladsheim_core::forseti::moderation(&view, seat, Some(question))?;
+                ensure!(
+                    matches!(&request, Action::Challenge { after: latest, .. } if latest.as_ref() == Some(after)),
+                    "Conversation changed. Check the latest replies before sending."
+                );
+                cmd = request;
+            }
+            if let (Some(mode), Action::Challenge { id, .. }) = (args.step, &cmd) {
+                let view = call(&home, Action::Show { id: id.clone() })?;
+                cmd = decide::request(&view, &cmd, mode)?;
+            } else if args.step.is_some() {
+                bail!("a decision step requires a shared challenge");
             }
             if let Some(version) = args.group_version {
                 let groups = call(&home, Action::Lineups)?;
@@ -1818,7 +1916,20 @@ fn run() -> Result<()> {
                     _ => bail!("--guide only applies to discuss"),
                 }
             }
-            if let Some(token) = args.send_id {
+            // Continue and linked are their own retry-safe requests: the approval
+            // code is the send ID. Profiles and the bridge come from the caller.
+            let follow_up = matches!(cmd, Action::Continue { .. } | Action::Linked { .. });
+            match &mut cmd {
+                Action::Continue {
+                    profiles, scope, ..
+                } => {
+                    *profiles = args.profile.clone();
+                    *scope = args.channel_origin.clone();
+                }
+                Action::Linked { scope, .. } => *scope = args.channel_origin.clone(),
+                _ => (),
+            }
+            if let Some(token) = args.send_id.filter(|_| !follow_up) {
                 let submission = Box::new(gladsheim_core::send::Submission {
                     mattermost: args.channel_origin,
                     token,
@@ -1839,6 +1950,10 @@ fn run() -> Result<()> {
                     println!("{}", json!({"v":1,"workspace_problem":problem}));
                 }
             })?;
+            if !args.json {
+                provider_limits::report(&data["current_limits"]);
+                provider_limits::report(&data["limits"]);
+            }
             if let Some(key) = id_field {
                 println!(
                     "{}",
@@ -1846,6 +1961,30 @@ fn run() -> Result<()> {
                 );
             } else if args.json {
                 println!("{}", json!({"v":1,"data":data}))
+            } else if let Some(prompt) = data["voice"]["prompt"].as_str() {
+                let proof = &data["voice"];
+                println!(
+                    "Preview · {} · one fresh client · one turn\n{}",
+                    clean(proof["profile"].as_str().unwrap_or_default()),
+                    clean(prompt)
+                );
+                if let Some(sha) = proof["revision"].as_str() {
+                    println!("Checkout: {sha}");
+                }
+                println!(
+                    "Nothing sent. To send, repeat with --send-id ID before voice and --guard {} before the task.",
+                    proof["guard"].as_str().unwrap_or_default()
+                );
+            } else if let Some(text) = data["text"].as_str().filter(|_| follow_up) {
+                println!("{}", clean(text));
+                if let Some(code) = data["code"].as_str() {
+                    println!(
+                        "Nothing was opened or started. To open it, repeat the command with --approve {code} within ten minutes. To cancel, repeat it with --cancel."
+                    );
+                }
+                if let Some(room) = data["room"]["id"].as_str() {
+                    println!("Room {room}");
+                }
             } else if let Some(s) = data.as_str() {
                 println!("{}", clean(s))
             } else {

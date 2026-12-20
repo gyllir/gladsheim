@@ -22,7 +22,7 @@ pub fn git_text(repo: &Path, revision: &str, path: &str) -> Result<(String, Stri
     ensure!(size <= 2_097_152, "Choose a file up to 2 MiB");
     Ok((sha, raw_git(repo, &["cat-file", "blob", &object])?))
 }
-fn raw_git(dir: &Path, args: &[&str]) -> Result<String> {
+fn local_git(dir: &Path) -> Result<Command> {
     ensure!(dir.is_dir(), "expected local repository");
     let mut cmd = Command::new("git");
     for (key, _) in std::env::vars_os() {
@@ -30,8 +30,7 @@ fn raw_git(dir: &Path, args: &[&str]) -> Result<String> {
             cmd.env_remove(key);
         }
     }
-    let out = cmd
-        .current_dir(dir)
+    cmd.current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
         .env(
@@ -50,9 +49,16 @@ fn raw_git(dir: &Path, args: &[&str]) -> Result<String> {
             "core.fsmonitor=false",
             "--no-replace-objects",
             "--no-lazy-fetch",
-        ])
-        .args(args)
-        .output()?;
+        ]);
+    Ok(cmd)
+}
+/// Exit code and output of a Git command whose failure is an answer, e.g. a trial merge.
+pub(crate) fn git_code(dir: &Path, args: &[&str]) -> Result<(Option<i32>, String)> {
+    let out = local_git(dir)?.args(args).output()?;
+    Ok((out.status.code(), String::from_utf8(out.stdout)?))
+}
+fn raw_git(dir: &Path, args: &[&str]) -> Result<String> {
+    let out = local_git(dir)?.args(args).output()?;
     if !out.status.success() {
         let msg = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
         if msg.contains("unknown option: --no-lazy-fetch") {

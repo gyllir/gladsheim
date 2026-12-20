@@ -22,6 +22,15 @@ jobs:
       # Also after failed Rust tests: whether the program runs is its own question.
       - if: ${{ !cancelled() }}
         run: python tests/pilot.py
+      - if: ${{ !cancelled() }}
+        run: python tests/pilot_choices.py
+      - if: ${{ !cancelled() && runner.os != 'Windows' }}
+        run: |
+          python tests/pilot_fresh.py
+          python tests/pilot_limits.py
+          python tests/successor.py
+          GLADSHEIM_BIN="$PWD/target/debug/gladsheim" python integrations/mattermost/check.py
+          python integrations/mattermost/check-successor.py
       # Windows has no PTY tests. Drive the real console once and keep the ZIP for a Windows 11 machine.
       - if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: cargo build --locked --release

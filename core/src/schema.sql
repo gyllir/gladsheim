@@ -116,3 +116,29 @@ CREATE TABLE IF NOT EXISTS approvals(code TEXT PRIMARY KEY, scope TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open','used','withdrawn','expired')));
 CREATE TABLE IF NOT EXISTS corrections(room TEXT PRIMARY KEY, text TEXT NOT NULL,
     job TEXT NOT NULL, origin TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL DEFAULT(unixepoch()));
+-- Schema 13: a commissioned voice answers one turn and holds no seat. Its
+-- jobs.seat is a display name such as forseti1, never a participant. `kind`
+-- carries no CHECK: later kinds arrive without rebuilding the table.
+CREATE TABLE IF NOT EXISTS voices(
+    job TEXT PRIMARY KEY REFERENCES jobs(job),
+    kind TEXT NOT NULL,
+    profile TEXT NOT NULL, template TEXT, role TEXT);
+-- The send receipt links a successor to its room in the same transaction.
+CREATE TABLE IF NOT EXISTS successors(token TEXT PRIMARY KEY,
+    origin TEXT NOT NULL REFERENCES reviews(id), request TEXT NOT NULL,
+    binding TEXT NOT NULL, record TEXT NOT NULL, created INTEGER NOT NULL DEFAULT(unixepoch()),
+    surface TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS successors_of ON successors(origin);
+
+-- Owner-facing provider notices. Keep no account identifier, diagnostic or balance.
+CREATE TABLE IF NOT EXISTS provider_limits(
+    review TEXT NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+    job TEXT NOT NULL,
+    provider TEXT NOT NULL CHECK(provider IN ('claude','codex')),
+    window TEXT NOT NULL CHECK(window IN ('five_hour','seven_day','seven_day_opus','seven_day_sonnet',
+        'seven_day_overage_included','other_primary','other_secondary','credits','usage')),
+    status TEXT NOT NULL CHECK(status IN ('warning','exhausted','rejected')),
+    resets_at INTEGER,
+    PRIMARY KEY(job,window)
+);
+CREATE INDEX IF NOT EXISTS provider_limit_rooms ON provider_limits(review);

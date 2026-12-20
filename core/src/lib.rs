@@ -12,8 +12,11 @@ mod discussion;
 mod dispatch;
 pub mod draft;
 mod erase;
+pub mod forseti;
+pub mod limits;
 pub mod project;
 pub use discussion::{Order, request_marker};
+pub mod adopt;
 mod adr;
 mod catch_up;
 pub use catch_up::first_unread;
@@ -43,7 +46,9 @@ pub mod send;
 pub mod sharing;
 pub mod snapshot;
 pub mod sources;
+pub mod successor;
 mod usage;
+pub mod voice;
 pub mod workspace;
 pub use workspace::{
     git_text, repository_root, rescue_status, resolve_commit, verify as verify_checkout,
@@ -285,6 +290,16 @@ pub enum Action {
     SourceForget {
         previous: sources::Entry,
     },
+    /// Engine side of `adopt`: the accepted assignment of a room, or with
+    /// `record` the note that its commit became a branch of a local project.
+    #[command(skip)]
+    Adopt {
+        id: String,
+        #[serde(default)]
+        ticket: Option<String>,
+        #[serde(default)]
+        record: Option<adopt::Record>,
+    },
     /// Remove a named group. Existing conversations are unaffected.
     ForgetLineup {
         name: String,
@@ -498,6 +513,9 @@ pub enum Action {
     },
     /// Preview or approve a new assessment of just one pinned point.
     Recheck(Box<recheck::Request>),
+    /// Commission one turn from a fresh client that holds no seat: a moderator
+    /// or an independent check. `pass` withdraws it.
+    Voice(Box<voice::Request>),
     /// Ask one participant to verify a published answer or a numbered paragraph.
     Check {
         id: String,
@@ -569,6 +587,54 @@ pub enum Action {
         #[serde(default)]
         record: DecisionDetails,
     },
+    /// Continue from a decided room in a new, linked room. Shows a preview first; --approve opens it.
+    Continue {
+        id: String,
+        /// What changed since the decision: the opening message of the new room.
+        question: Option<String>,
+        /// Take the recorded evidence, objection and follow-up along.
+        #[arg(long)]
+        #[serde(default)]
+        recorded: bool,
+        #[command(flatten)]
+        #[serde(default)]
+        take: successor::Take,
+        /// Seat names of the new room, in order (default A and B).
+        #[arg(long = "member")]
+        #[serde(default)]
+        members: Vec<String>,
+        #[arg(long, default_value_t = 20)]
+        budget: i64,
+        #[arg(long, default_value_t = 86400)]
+        seconds: i64,
+        #[arg(long)]
+        #[serde(default)]
+        root: Option<PathBuf>,
+        /// The code of the preview you checked. Opens the room once and starts its first round.
+        #[arg(long, conflicts_with = "cancel")]
+        #[serde(default)]
+        approve: Option<String>,
+        /// Withdraw the open preview. Nothing was started.
+        #[arg(long)]
+        #[serde(default)]
+        cancel: bool,
+        #[arg(skip)]
+        #[serde(default)]
+        profiles: Vec<String>,
+        #[arg(skip)]
+        #[serde(default)]
+        scope: Option<String>,
+        #[arg(skip)]
+        #[serde(default)]
+        release_local: bool,
+    },
+    /// Show the decision a room continues from and the rooms that continue it.
+    Linked {
+        id: String,
+        #[arg(skip)]
+        #[serde(default)]
+        scope: Option<String>,
+    },
     /// Inspect ordered lifecycle events without prompts or answers.
     History {
         id: String,
@@ -619,20 +685,25 @@ pub enum Action {
     Shutdown,
 }
 
+pub const SCHEMA: i64 = 14;
+
 pub fn open(path: &Path) -> Result<Connection> {
     let db = Connection::open(path)?;
     db.busy_timeout(std::time::Duration::from_secs(3))?;
     db.execute_batch("PRAGMA foreign_keys=ON;")?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     ensure!(
-        (0..=12).contains(&version),
+        (0..=SCHEMA).contains(&version),
         "newer or unsupported database schema {version}"
     );
     let contract = "SELECT review_sources.root_key,jobs.review,jobs.seat,answer,jobs.path,phase,remaining FROM jobs JOIN reviews ON jobs.review=id LEFT JOIN review_sources ON review_sources.review=id LEFT JOIN room_replies USING(job) JOIN job_inputs USING(job) LEFT JOIN shared_turns USING(job) LEFT JOIN reassessments USING(job) LEFT JOIN work_orders ON work_orders.review=jobs.review LEFT JOIN work_steps ON work_steps.ticket=work_orders.ticket LEFT JOIN note_changes USING(job) LEFT JOIN note_sessions USING(job) LEFT JOIN note_grants ON note_grants.review=jobs.review AND note_grants.seat=jobs.seat LIMIT 0";
     let sources = "SELECT sources.name,sources.entry,seq,kind,at FROM sources LEFT JOIN source_events USING(name) LIMIT 0";
     let approvals = "SELECT code,scope,binding,created,expires,state FROM approvals LIMIT 0";
     let corrections = "SELECT room,text,job,origin,created FROM corrections LIMIT 0";
-    if version < 12 {
+    let voices = "SELECT job,kind,profile,template,role FROM voices LIMIT 0";
+    let limits = "SELECT review,job,provider,window,status,resets_at FROM provider_limits LIMIT 0";
+    let links = "SELECT token,origin,request,binding,record,created,surface,expires FROM successors LIMIT 0";
+    if version < SCHEMA {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("schema.sql"))?;
         ensure!(
@@ -643,13 +714,19 @@ pub fn open(path: &Path) -> Result<Connection> {
         tx.prepare(sources)?;
         tx.prepare(approvals)?;
         tx.prepare(corrections)?;
-        tx.pragma_update(None, "user_version", 12)?;
+        tx.prepare(voices)?;
+        tx.prepare(limits)?;
+        tx.prepare(links)?;
+        tx.pragma_update(None, "user_version", SCHEMA)?;
         tx.commit()?;
     }
     db.prepare(contract)?;
     db.prepare(sources)?;
     db.prepare(approvals)?;
     db.prepare(corrections)?;
+    db.prepare(voices)?;
+    db.prepare(limits)?;
+    db.prepare(links)?;
     Ok(db)
 }
 
@@ -737,6 +814,7 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
         item["basis"]=json!(r.get::<_,i64>(5)?);
         item["new_criterion"]=json!(r.get::<_,bool>(6)?);
         item["shared"]=json!(r.get::<_,bool>(10)?);
+        if let Some(kind)=forseti::kind(&r.get::<_,String>(3)?) {item["forseti"]=json!(kind);}
         if r.get::<_,bool>(8)? {item["room_reply"]=json!(r.get::<_,bool>(9)?);}
         if public {
             item["answer"]=json!(r.get::<_,Option<String>>(4)?);
@@ -834,6 +912,12 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
     if !settings.is_null() {
         view["setup"] = settings;
     }
+    voice::annotate(db, id, &mut jobs)?;
+    limits::annotate(db, id, &mut jobs)?;
+    let notices = limits::current(&jobs, people.len());
+    if !notices.is_empty() {
+        view["current_limits"] = Value::Array(notices);
+    }
     if public {
         catch_up::annotate(db, id, &jobs, &mut view)?;
         points::annotate(db, id, &mut jobs)?;
@@ -849,6 +933,16 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
         material::Opening::recorded(db, id)?
     ));
     dispatch::annotate(db, id, &mut view, &mut jobs)?;
+    for job in &mut jobs {
+        // A desktop post must never use the stored model brief as the owner's question.
+        if job["delivery_status"].is_string() {
+            if let Some(q) = job["point"]["question"].as_str() {
+                job["display_question"] = json!(q);
+            } else if job["forseti"].is_string() {
+                job["display_question"] = json!(followup(&view, job));
+            }
+        }
+    }
     view["jobs"] = json!(jobs);
     Ok(view)
 }
@@ -1009,6 +1103,18 @@ pub fn quotation(job: &Value, answer: &str) -> Result<String> {
 
 // Collapse only a complete quotation of a previously published turn.
 pub fn followup(view: &Value, job: &Value) -> String {
+    if job["voice"]["kind"] == "moderation" {
+        return job["question"]
+            .as_str()
+            .and_then(|q| q.rsplit_once("\nOwner focus (quoted): "))
+            .and_then(|(_, s)| serde_json::from_str::<String>(s).ok())
+            .unwrap_or_else(|| {
+                "Summarize the shared discussion and suggest the next step.".into()
+            });
+    }
+    if let Some(line) = forseti::choices::headline(job) {
+        return line;
+    }
     if let Some(point) = job.get("point")
         && let Some(n) = point["paragraph"].as_u64()
     {
@@ -1016,7 +1122,13 @@ pub fn followup(view: &Value, job: &Value) -> String {
             "{}\nP{} · {} paragraph {}\n{}",
             point["question"].as_str().unwrap_or_default(),
             point["number"],
-            point["author"].as_str().unwrap_or_default().to_uppercase(),
+            view["jobs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|j| j["job"] == point["source"])
+                .map(channel::short_author)
+                .unwrap_or_else(|| point["author"].as_str().unwrap_or_default().to_uppercase()),
             n,
             point["excerpt"].as_str().unwrap_or_default()
         );
@@ -1063,7 +1175,7 @@ pub fn followup(view: &Value, job: &Value) -> String {
                 return format!(
                     "{ask}\nIncludes answer {} from {}",
                     i + 1,
-                    prior["seat"].as_str().unwrap_or_default().to_uppercase()
+                    channel::short_author(prior)
                 );
             }
         }
@@ -1130,6 +1242,9 @@ fn apply_room(
     let mut opening = None;
     let mut names = vec![];
     let source;
+    if matches!(cmd, Continue { .. } | Linked { .. }) {
+        return successor::command(db, cmd);
+    }
     let cmd = match cmd {
         ProjectChat {
             setup,
@@ -1352,6 +1467,16 @@ fn apply_room(
     let mut isolated = None;
     let v = match cmd {
         Work { id, command } => work::apply(&tx, &id, command, None)?,
+        Adopt { id, ticket, record } => {
+            if let Some(rec) = &record {
+                ensure!(
+                    ticket.as_ref() == Some(&rec.ticket),
+                    "wrong assignment for this record"
+                );
+                adopt::record(&tx, &id, rec)?;
+            }
+            json!(adopt::accepted(&tx, &id, ticket.as_deref())?)
+        }
         Approval { op } => approvals::apply(&tx, op)?,
         Correction { op } => corrections::apply(&tx, op, &|id| state(&tx, id))?,
         Waiting { id, after } => inbox::waiting(&tx, id.as_deref(), after)?,
@@ -1440,6 +1565,7 @@ fn apply_room(
         | RunRound { .. } => {
             anyhow::bail!("native review requires an enabled engine")
         }
+        Continue { .. } | Linked { .. } => unreachable!(),
         New { .. } | ProjectChat { .. } | Topic { .. } | Chat { .. } | Revise { .. } => {
             unreachable!()
         }
@@ -1636,6 +1762,19 @@ fn apply_room(
             let (response, dir) = recheck::prepare(&tx, &req)?;
             isolated = dir;
             response
+        }
+        Voice(req) => {
+            ensure!(
+                req.preview || receipt.is_some(),
+                "Send a commissioned voice as one message with a send ID."
+            );
+            let (response, dir) = voice::commission(&tx, &req)?;
+            isolated = dir;
+            response
+        }
+        Pass { job } if voice::is(&tx, &job)? => voice::withdraw(&tx, &job)?,
+        Start { job } | Answer { job, .. } if !worker && voice::is(&tx, &job)? => {
+            anyhow::bail!(voice::OWN_CLIENT)
         }
         Checkpoint { id, text } => notes::manual(&tx, &id, &text)?,
         Propose { job, text, cwd } => notes::from_agent(&tx, &job, &cwd, &text, true)?,
@@ -2033,6 +2172,10 @@ fn apply_room(
                     enabled(&tx, id)?;
                     ensure!(phase == "open" && pending == 0, "finish the current round");
                     discussion::check_latest(&tx, id, after.as_deref())?;
+                    voice::participant(&tx, id, seat)?;
+                    if forseti::turn(question) {
+                        forseti::open_seat(&tx, id, seat)?;
+                    }
                     ensure!(
                         !(*shared_context && *criterion),
                         "independent criteria cannot inherit answers"

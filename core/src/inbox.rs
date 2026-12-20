@@ -190,6 +190,7 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
                 json!({"id":room,"room":short(&view["question"]),"number":p["number"],
                 "status":p["status"],"version":p["version"],"question":short(&p["question"]),
                 "claim":short(&p["excerpt"]),"routes":routes,"reason":reason,"ready":ready,
+                "withdrawn":p["withdrawn"]==true,
                 "changes":changes(p),"guard":guard(&view,p)?,"with":with}),
             );
         }

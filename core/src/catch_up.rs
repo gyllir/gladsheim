@@ -31,7 +31,8 @@ pub(super) fn read(db: &Connection, id: &str, through: Option<&str>) -> Result<V
         .filter(|j| shown(j))
         .map(|j| {
             json!({
-                "seat":j["seat"],"job":j["job"],"answer":j["answer"],"question":followup(&view,j)
+                "seat":j["seat"],"job":j["job"],"author":channel::short_author(j),
+                "answer":j["answer"],"question":followup(&view,j)
             })
         })
         .collect::<Vec<_>>();

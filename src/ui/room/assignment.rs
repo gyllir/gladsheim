@@ -35,7 +35,7 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
     loop {
         let summary = field(&order["summary"]);
         if order["state"] != "draft" {
-            let mut report = summary.to_string();
+            let mut report = provider_limits::lines(&order["limits"]) + summary;
             for record in order["result"]["history"].as_array().into_iter().flatten() {
                 if let Some(diff) = record["diff"].as_str() {
                     report.push_str(&format!("\n{}\n{diff}", field(&record["revision"])));
@@ -50,11 +50,14 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
             let state = field(&order["state"]);
             if !matches!(
                 state,
-                "running" | "paused" | "queued" | "held" | "uncertain" | "complete"
+                "running" | "paused" | "queued" | "held" | "uncertain" | "complete" | "accepted"
             ) {
                 return Ok(format!("Assignment · {state}"));
             }
             let hint = match state {
+                "accepted" => {
+                    "adopt names this commit with a new branch in your checkout · handover shows push commands · Esc back"
+                }
                 "complete" => {
                     "accept records approval of this local revision · stop declines · Esc back"
                 }
@@ -73,6 +76,17 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
                 return Ok("No change.".into());
             };
             let command = match v[0].as_str() {
+                "adopt" | "handover" if state == "accepted" => {
+                    let ticket = field(&order["plan"]["ticket"]);
+                    return Ok(match adopt(home, id, ticket, v[0] == "handover") {
+                        Ok(message) => message,
+                        Err(e) => {
+                            setup::read("Accepted work", "Not changed", &format!("{e:#}"))?;
+                            "No change.".into()
+                        }
+                    });
+                }
+                _ if state == "accepted" => return Ok("No change.".into()),
                 "accept" if state == "complete" => Command::Accept {
                     revision: field(&order["result"]["reviewed"]).into(),
                     stamp: field(&order["stamp"]).into(),
@@ -201,4 +215,91 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
             Err(err) => error = err.to_string(),
         }
     }
+}
+
+/// Input and display only: `adopt::run` offers what is known, previews,
+/// checks the approval and names every step.
+fn adopt(home: &Path, id: &str, ticket: &str, handover: bool) -> Result<String> {
+    use gladsheim_core::adopt::{Op, run};
+    let run = |op| run(op, crate::channel::sources(home), |a| call(home, a));
+    let (id, ticket) = (id.to_string(), Some(ticket.to_string()));
+    if handover {
+        let plan = run(Op::Handover {
+            id,
+            source: None,
+            branch: None,
+            remote: "origin".into(),
+            ticket,
+        })?;
+        setup::read(
+            "Handover",
+            "Commands for you to run. Nothing was sent.",
+            field(&plan["handover"]["summary"]),
+        )?;
+        return Ok("Handover shown. Nothing was pushed.".into());
+    }
+    let offer = run(Op::Offer {
+        id: id.clone(),
+        ticket: ticket.clone(),
+    })?;
+    let names: Vec<_> = offer["sources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|s| (field(&s["name"]).to_string(), field(&s["path"]).to_string()))
+        .collect();
+    // One fitting checkout needs no question; none is explained by the core.
+    let source = if names.len() > 1 {
+        let Some(i) = setup::choose("Adopt   ·   choose your checkout", names.clone())? else {
+            return Ok("No change.".into());
+        };
+        Some(names[i].0.clone())
+    } else {
+        None
+    };
+    let Some(v) = form(
+        "Adopt the accepted commit",
+        "A new branch names the commit. Target empty: the branch checked out there.",
+        &[
+            ("New branch", field(&offer["branch"]).into()),
+            ("Target branch", String::new()),
+        ],
+    )?
+    else {
+        return Ok("No change.".into());
+    };
+    let filled = |s: &String| Some(s.trim().to_string()).filter(|s| !s.is_empty());
+    let request = |approve| Op::Branch {
+        id: id.clone(),
+        revision: None,
+        source: source.clone(),
+        branch: filled(&v[0]),
+        onto: filled(&v[1]),
+        ticket: ticket.clone(),
+        approve,
+    };
+    let preview = run(request(None))?;
+    let p = &preview["preview"];
+    let text = field(&p["summary"]);
+    setup::read(
+        "Adopt this commit?",
+        "Read the whole preview before deciding",
+        text,
+    )?;
+    if !repositories::confirm("Adopt this commit?", "Adopt", text)? {
+        return Ok("No change.".into());
+    }
+    let done = run(request(p["approval"].as_str().map(String::from)))?;
+    let steps: Vec<_> = done["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(field)
+        .collect();
+    setup::read("Adopted", field(&done["message"]), &steps.join("\n"))?;
+    Ok(format!(
+        "Adopted · branch {} in {}",
+        field(&done["branch"]),
+        field(&done["source"])
+    ))
 }
