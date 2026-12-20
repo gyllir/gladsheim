@@ -1670,6 +1670,10 @@ fn apply_room(
             response
         }
         Voice(req) => {
+            ensure!(
+                req.preview || receipt.is_some(),
+                "Send a commissioned voice as one message with a send ID."
+            );
             let (response, dir) = voice::commission(&tx, &req)?;
             isolated = dir;
             response
