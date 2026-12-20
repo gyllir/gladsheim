@@ -139,6 +139,7 @@ pub(super) fn write(
     } else {
         None
     };
+    let mut step = None;
     let recipient = match key {
         '!' => {
             let seats = &gladsheim_core::participants::SEATS[..count];
@@ -152,12 +153,22 @@ pub(super) fn write(
                             "Uses this seat's context. Public advice only. One turn.".into(),
                         )
                     })
+                    .chain(decide::entries(view))
                     .collect(),
             )?
             else {
                 return Ok(None);
             };
-            Some(seats[i])
+            if i < seats.len() {
+                Some(seats[i])
+            } else {
+                // Below the seats: the decision steps.
+                let Some((mode, seat)) = decide::pick(view, i - seats.len(), seats)? else {
+                    return Ok(None);
+                };
+                step = Some(mode);
+                Some(seat)
+            }
         }
         'r' => Some(field(&quote.unwrap().0["seat"])),
         'a' => Some("a"),
@@ -172,6 +183,7 @@ pub(super) fn write(
         _ => None,
     };
     let (title, hint, label) = match key {
+        '!' if step.is_some() => decide::form(step.as_ref().unwrap()),
         '!' => (
             "Forseti",
             "Fixed brief: state, agreement, disagreement, gaps, then one question or decision draft. Fresh session, published replies only.",
@@ -284,7 +296,7 @@ pub(super) fn write(
         key,
         quote
             .map(|(j, p)| format!("{}:{p:?}", field(&j["job"])))
-            .or_else(|| recipient.map(String::from))
+            .or_else(|| recipient.map(|seat| decide::draft(seat, &step)))
             .or_else(|| point.map(|p| format!("P{}", p["number"])))
             .unwrap_or_default(),
     );
@@ -477,7 +489,7 @@ pub(super) fn write(
         })
         .collect();
     let bridge = (!opening).then(|| view["mattermost"].as_str()).flatten();
-    let label = if bridge.is_some() && key == '!' {
+    let label = if bridge.is_some() && key == '!' && step.is_none() {
         "Focus   ·   optional   ·   brief and reply go to the original Mattermost thread"
     } else if bridge.is_some() {
         "Shared · question and replies go to the original Mattermost thread"
@@ -757,6 +769,17 @@ pub(super) fn write(
     if let Some(next) = transition {
         guide::advance(&mut editor.plan, next);
     }
+    // A decision step: the contract builds the request. A stop sends nothing.
+    let stepped = match (&step, recipient) {
+        (Some(mode), Some(seat)) => match decide::action(view, seat, mode, &question)? {
+            Ok(action) => Some(action),
+            Err(notice) => {
+                drafts.text.remove(&draft_key);
+                return Ok(Some((id, notice)));
+            }
+        },
+        _ => None,
+    };
     let setup = (editor.plan != Setup::default() || !opening && view["setup"].is_object())
         .then(|| Box::new(editor.plan));
     let result = (|| -> Result<Value> {
@@ -838,6 +861,8 @@ pub(super) fn write(
                     seconds,
                 },
             }
+        } else if let Some(action) = stepped {
+            action
         } else if let Some(seat) = recipient {
             if key == '!' {
                 gladsheim_core::forseti::moderation(view, seat, Some(&question))?

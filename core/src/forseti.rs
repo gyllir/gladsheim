@@ -9,6 +9,7 @@
 use super::*;
 use clap::ValueEnum;
 use serde::Serializer;
+pub mod choices;
 
 const OPENING: &str = "Forseti opening for ";
 /// Start of `guide::moderator_brief`, which marks a moderation turn.
@@ -218,6 +219,9 @@ pub fn turn(question: &str) -> bool {
 /// Marks Forseti's turns in a room view, so a surface knows which replies to
 /// read through `read`.
 pub fn kind(question: &str) -> Option<&'static str> {
+    if choices::is_step(question) {
+        return Some("step");
+    }
     if turn(question) {
         return Some("moderation");
     }
@@ -251,11 +255,25 @@ pub(super) fn open_seat(db: &Connection, id: &str, seat: &str) -> Result<()> {
 
 /// Seats with a published reply. Unshared exchanges and missing replies never count.
 fn speakers(jobs: &[Value]) -> Vec<&str> {
+    published(jobs, |_| true)
+}
+
+/// Seats that can be cited: a published reply of the seat's own. A moderation
+/// turn reports on the room, so its reply is no contribution to cite, and
+/// neither is a reply given by a voice that is not the seat.
+fn contributors(jobs: &[Value]) -> Vec<&str> {
+    published(jobs, |j| {
+        !j["question"].as_str().is_some_and(turn)
+    })
+}
+
+fn published(jobs: &[Value], counts: fn(&Value) -> bool) -> Vec<&str> {
     let mut seats: Vec<&str> = jobs
         .iter()
         .filter(|j| j["shared"] == true && j["answer"].is_string() && j["omission"].is_null())
         // A commissioned voice holds no seat: it is never cited and never votes.
         .filter(|j| j["voice"].is_null())
+        .filter(|j| counts(j))
         .filter_map(|j| j["seat"].as_str())
         .collect();
     seats.sort();
@@ -359,7 +377,7 @@ fn read_review(view: &Value, job: &str) -> Read<Review> {
         return Err(OTHER);
     }
     let answer = jobs[at]["answer"].as_str().ok_or("No reply to read.")?;
-    let voices = speakers(&jobs[..at]);
+    let voices = contributors(&jobs[..at]);
     let items = tagged(
         answer,
         &[
@@ -1043,6 +1061,20 @@ mod tests {
         let mut unshared = view.clone();
         unshared["jobs"][6]["shared"] = json!(false);
         unusable_review(&unshared, "forseti");
+        // A moderation reply is no contribution: E passed, then moderated, and
+        // still agrees with nobody in a later summary.
+        let mut twice = view.clone();
+        twice["jobs"][6]["seat"] = json!("e");
+        let cites = format!("{SUMMARY}AGREEMENT: A, E | Both agree.\n{question}");
+        let mut later = view["jobs"][6].clone();
+        later["job"] = json!("later");
+        later["answer"] = json!(cites);
+        twice["jobs"].as_array_mut().unwrap().push(later);
+        unusable_review(&twice, "later");
+        // Neither is a reply given by a voice that is not the seat.
+        let mut voiced = view.clone();
+        voiced["jobs"][2]["voice"] = json!("reviewer");
+        unusable_review(&voiced, "forseti");
         // A voice needs a published reply: once C's only shared reply is private, C is none.
         let mut private_only = view;
         private_only["jobs"][2]["shared"] = json!(false);
@@ -1056,5 +1088,12 @@ mod tests {
         assert_eq!(kind(&guide::moderator_brief(None)), Some("moderation"));
         assert_eq!(kind("Forseti opening for 2 participants."), Some("opening"));
         assert_eq!(kind("Compare two queues"), None);
+        // A decision step is a moderation turn for the engine and a kind of its own to read.
+        let step = choices::begin(&room(), "a", None).unwrap();
+        let Action::Challenge { question, .. } = step else {
+            panic!()
+        };
+        assert!(turn(&question));
+        assert_eq!(kind(&question), Some("step"));
     }
 }

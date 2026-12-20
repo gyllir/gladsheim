@@ -1445,6 +1445,9 @@ fn details(
         if let Some(answer) = job["answer"].as_str() {
             if raw {
                 text.push_str(answer)
+            } else if let Some(step) = gladsheim_core::forseti::choices::rendered(v, job) {
+                text.push_str(&step);
+                text.push_str("\n! answers or stops this step.");
             } else {
                 text.push_str(&prose(answer));
             }

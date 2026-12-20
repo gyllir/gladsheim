@@ -12,6 +12,7 @@ use std::{
 };
 mod channel;
 mod clients;
+mod decide;
 mod implementation;
 mod import;
 mod knowledge;
@@ -62,6 +63,9 @@ struct Args {
     /// Ask one participant to summarize the shared thread and propose a next step.
     #[arg(long, requires = "send_id", conflicts_with = "group_version")]
     forseti: bool,
+    /// Ask one participant for the next decision step, or answer the open one.
+    #[arg(long, value_enum, requires = "send_id", conflicts_with_all = ["group_version", "forseti"])]
+    step: Option<decide::Mode>,
     /// Use a saved group snapshot in a new chat or independent Git review.
     #[arg(long, requires = "send_id")]
     group_version: Option<String>,
@@ -148,6 +152,9 @@ enum Cmd {
         /// A moderation turn other than the latest one.
         #[arg(long)]
         job: Option<String>,
+        /// Show what this answer to the open decision step would lead to.
+        #[arg(long, conflicts_with = "job")]
+        answer: Option<String>,
     },
     /// Manage Git sources: add from a remote, update, pin, unpin, remove. No model starts.
     Source {
@@ -1041,7 +1048,7 @@ fn piped(text: &mut String) -> Result<()> {
 
 fn run() -> Result<()> {
     let args = Args::parse();
-    if args.advice_goal.is_some() || args.forseti {
+    if args.advice_goal.is_some() || args.forseti || args.step.is_some() {
         ensure!(
             matches!(args.command, Cmd::Action(_))
                 && args.profile.len() == 1
@@ -1211,11 +1218,12 @@ fn run() -> Result<()> {
                    "visibility": gladsheim_core::work::visibility_question(&text)}),
             args.json,
         ),
-        Cmd::Forseti { id, job } => print_value(
-            gladsheim_core::forseti::read(
+        Cmd::Forseti { id, job, answer } => print_value(
+            decide::shown(
                 &call(&home, Action::Show { id })?,
                 &presets::Config::parse("")?.roles,
                 job.as_deref(),
+                answer.as_deref(),
             )?,
             args.json,
         ),
@@ -1848,6 +1856,12 @@ fn run() -> Result<()> {
                     "Conversation changed. Check the latest replies before sending."
                 );
                 cmd = request;
+            }
+            if let (Some(mode), Action::Challenge { id, .. }) = (args.step, &cmd) {
+                let view = call(&home, Action::Show { id: id.clone() })?;
+                cmd = decide::request(&view, &cmd, mode)?;
+            } else if args.step.is_some() {
+                bail!("a decision step requires a shared challenge");
             }
             if let Some(version) = args.group_version {
                 let groups = call(&home, Action::Lineups)?;

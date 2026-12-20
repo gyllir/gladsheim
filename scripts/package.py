@@ -17,7 +17,7 @@ ASSETS = ["README.md", "docs/screenshots/conversation.png", "docs/screenshots/re
           "docs/examples/quota-decision.md", "scripts/demo.py",
           "scripts/check-windows-room.py", "scripts/reader-trial.py",
           "scripts/check-update.py", "scripts/verify-update.py", "docs/update.md", "docs/surface-parity.md", "docs/git-handover.md", "docs/data.md","integrations/mattermost/check-recovery.py",
-          "integrations/mattermost/assignment.py", "integrations/mattermost/sources.py",
+          "integrations/mattermost/assignment.py", "integrations/mattermost/sources.py", "integrations/mattermost/steps.py",
           "integrations/mattermost/README.md", "integrations/mattermost/bridge.py",
           "integrations/mattermost/addressing.py", "integrations/mattermost/projects.py", "integrations/mattermost/transport.py", "integrations/mattermost/gladsheim-engine.service",
           "integrations/mattermost/gladsheim-mattermost.service"]

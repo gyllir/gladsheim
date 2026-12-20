@@ -339,7 +339,7 @@ export GLADSHEIM_HOME="$state/home" GLADSHEIM_WORK="$state/work"
 mkdir -p "$lib" "$cfg" "$GLADSHEIM_HOME" "$GLADSHEIM_WORK" "$units"
 install -m 700 "$binary" "$lib/gladsheim"
 cd integrations/mattermost
-install -m 600 bridge.py addressing.py assignment.py projects.py sources.py transport.py "$lib/"
+install -m 600 bridge.py addressing.py assignment.py projects.py sources.py steps.py transport.py "$lib/"
 install -m 600 gladsheim-engine.service gladsheim-mattermost.service "$units/"
 python3 "$lib/bridge.py" --help
 "$lib/gladsheim" setup
@@ -480,6 +480,15 @@ original threads. These commands do not call a model.
   agreement, disagreement and missing evidence, then one next question or a
   decision draft. Neither takes effect automatically. Send the question
   yourself with `!glad next`, or decide with `!glad decide`.
+* To get to a decision step by step, reply in the open thread with
+  `!glad step start B` or `!glad step start B Your question`. B names only the
+  next question you can decide, with options and a recommendation, or the one
+  missing fact. Answer with `!glad step 1`, `!glad step ok`, a short text of
+  your own, or `!glad step unknown` for a fact you do not have. `!glad step`
+  alone shows the open step again. `!glad step stop` ends the steps and sends
+  nothing; `!glad stop` would stop the whole thread. Each step spends one of
+  the thread's remaining turns. An entry that fits no open step sends nothing.
+  [More on steps, limits and errors](../../README.md#decide-step-by-step).
 
 ### Choose participants
 

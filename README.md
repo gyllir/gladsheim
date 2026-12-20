@@ -478,6 +478,61 @@ asks B for a summary with agreement, disagreement and missing evidence.
 Both requests are optional. Each costs one reply.
 [See how the two commands differ](integrations/mattermost/README.md#ask-forseti).
 
+### Decide step by step
+
+After a few replies you can ask Forseti for only the next question you can
+decide now. This is optional. The opening plan and the one-turn summary work
+as before.
+
+* **Terminal room:** press **!**. Below the seats, choose **Decide step by
+  step**, then the moderator. Type your question or leave it empty to use the
+  room's question. Ctrl+P, then Forseti, opens the same list.
+* **Mattermost thread:** `!glad step start B` or
+  `!glad step start B Which queue do we pick?`.
+* **Command line:**
+  `gladsheim --send-id s1 --profile PROFILE --step begin challenge ROOM b --shared-context --after JOB "Your question"`,
+  then `gladsheim forseti ROOM` to read the step.
+
+Each step shows one of three things:
+
+* a decision: the question, what decides it, two to four numbered options, a
+  recommendation and what it rests on. "No evidence cited apart from the
+  moderator" means the recommendation is Forseti's own judgment.
+* a missing fact that blocks every decision.
+* a return to you, when nothing more can be decided or the same question came
+  up again.
+
+Answer with a number, an option's name, `ok` for the recommendation, or a
+short text of your own. For a missing fact, give it or answer `unknown`. Your
+answer is carried into the next step and changes what is asked. Earlier
+answers are not asked again.
+
+| Where | Answer | Stop |
+| --- | --- | --- |
+| Terminal room | **!**, then **Answer the open decision step** | type `stop`, or Esc before sending |
+| Mattermost thread | `!glad step 2`, `!glad step ok`, `!glad step your text` | `!glad step stop` |
+| Command line | `--step answer` in place of `--step begin`, with the answer as text | `gladsheim forseti ROOM --answer stop` |
+
+Limits and errors:
+
+* Each step is one reply from the moderator's seat and counts against the
+  conversation's remaining turns. Stopping sends nothing and costs nothing.
+  When no turn is left, your last answer comes back with what is settled.
+* Nothing is decided for you. Record the decision yourself with **d** or
+  `!glad decide Decision | Evidence`.
+* A reply Forseti did not write in the expected form is shown as written,
+  marked "Not usable". Answer `again` to ask once more, or stop.
+* A wrong entry sends nothing: no step open, an unknown seat or an answer
+  that does not fit only gets a hint.
+* In Mattermost `!glad stop` still stops the whole thread. To end only the
+  steps, use `!glad step stop`.
+* A seat held by a running session cannot moderate. Choose another seat.
+* A new question after `start` begins again. Without one, the steps continue
+  from your earlier answers.
+* The same question in different words is not recognized as a repetition.
+* Starting from a bare question without a conversation is not offered on
+  these surfaces yet. Open a chat first.
+
 ### Bring an existing project into the conversation
 
 Suppose you want ideas for a product that already has a design document.
