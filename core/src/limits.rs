@@ -18,7 +18,9 @@ fn reset(v: &Value) -> Option<i64> {
 fn claude_window(kind: &str) -> &'static str {
     match kind {
         "five_hour" => "five_hour",
-        "seven_day" | "seven_day_opus" | "seven_day_sonnet" => "seven_day",
+        "seven_day" | "seven_day_overage_included" | "seven_day_opus" | "seven_day_sonnet" => {
+            "seven_day"
+        }
         "overage" | "credits" => "credits",
         _ => "usage",
     }
@@ -32,6 +34,10 @@ fn claude_notices(info: &Value) -> Vec<Notice> {
         (primary, info),
         ("five_hour", &windows["five_hour"]),
         ("seven_day", &windows["seven_day"]),
+        (
+            "seven_day_overage_included",
+            &windows["seven_day_overage_included"],
+        ),
     ] {
         let status = match data["status"].as_str() {
             Some("allowed_warning") => "warning",
@@ -367,6 +373,22 @@ mod tests {
         err["params"]["error"]["codexErrorInfo"] = json!("rateLimitExceeded");
         codex(&db, "b", "o", "t", &err)?;
         assert!(shown(&db)[1].get("limits").is_none());
+        Ok(())
+    }
+    #[test]
+    fn included_overage_uses_the_weekly_reset() -> Result<()> {
+        let db = db();
+        let data = json!({"status":"allowed_warning","rateLimitType":"seven_day_overage_included",
+            "resetsAt":1798246800,"unifiedWindows":{
+                "five_hour":{"status":"allowed","resetsAt":1797790200},
+                "seven_day":{"status":"allowed","resetsAt":1798246800},
+                "seven_day_overage_included":{"status":"allowed_warning","resetsAt":1798246800}}});
+        claude(&db, "a", "owner", &event(data))?;
+        let jobs = shown(&db);
+        assert_eq!(jobs[0]["limits"].as_array().unwrap().len(), 1);
+        assert_eq!(jobs[0]["limits"][0]["window"], "seven_day");
+        assert_eq!(jobs[0]["limits"][0]["status"], "warning");
+        assert_eq!(jobs[0]["limits"][0]["resets_at"], 1798246800_i64);
         Ok(())
     }
     #[test]

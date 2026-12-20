@@ -79,6 +79,19 @@ class Limits(pilot.Pilot):
         self.assertNotIn("private-provider-text", json.dumps(order))
         self.assertFalse(any("limits" in j for j in self.ok("show", self.work_id)["jobs"]))
 
+    def test_notice_write_failure_does_not_discard_answer(self):
+        from contextlib import closing
+        import sqlite3
+        with closing(sqlite3.connect(self.home / "state.sqlite3")) as db, db:
+            db.execute("CREATE TRIGGER reject_notice BEFORE INSERT ON provider_limits "
+                       "BEGIN SELECT RAISE(FAIL, 'no notice'); END")
+        for marker, provider in (("claude-window-warn", "claude"), ("codex-window-full", "codex")):
+            job = self.single(marker, provider)["jobs"][0]
+            self.assertEqual(job["answer"], "No findings.")
+            self.assertNotIn("limits", job)
+        self.assertEqual(self.single("claude-window-block")["jobs"][0]["state"], "uncertain")
+        self.assertEqual(len(self.calls.read_text().splitlines()), 3)
+
     def test_at_capacity_can_finish(self):
         job = self.single("codex-window-full", "codex")["jobs"][0]
         self.assertEqual(job["answer"], "No findings.")

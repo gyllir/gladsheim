@@ -139,10 +139,12 @@ impl Process {
             }
             match self.lines.recv_timeout(Duration::from_millis(250)) {
                 Ok(msg) => {
+                    // A provider notice is best effort. Never lose a reply or mask a
+                    // rejection because the separate notice could not be stored.
                     if let Some(session) = claude_session {
-                        limits::claude(db, job, session, &msg)?;
+                        let _ = limits::claude(db, job, session, &msg);
                     } else if msg["method"] == "account/rateLimits/updated" {
-                        limits::codex(db, job, "", "", &msg)?;
+                        let _ = limits::codex(db, job, "", "", &msg);
                     }
                     if msg["error"] == "authentication_failed" || msg["error"]["code"] == 401 {
                         delivery::login_required(db, job)?;
@@ -346,7 +348,7 @@ impl Native {
                 continue;
             }
             if v["method"] == "turn/completed" || v["method"] == "error" {
-                limits::codex(&self.db, job, &self.session, &self.turn, &v)?;
+                let _ = limits::codex(&self.db, job, &self.session, &self.turn, &v);
             }
             let data = &v["params"];
             if data["threadId"] != self.session {
@@ -367,7 +369,7 @@ impl Native {
                         break;
                     };
                     if msg["method"] == "account/rateLimits/updated" {
-                        limits::codex(&self.db, job, &self.session, &self.turn, &msg)?;
+                        let _ = limits::codex(&self.db, job, &self.session, &self.turn, &msg);
                     }
                 }
                 return Ok(answer);
