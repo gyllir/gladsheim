@@ -808,7 +808,7 @@ class Pilot(unittest.TestCase):
         ui,step,master=self.open_room()
         def head(data):
             row=data[data.rindex(b"\x1b[1;2H")+6:]
-            return re.sub(rb"\x1b\[[0-9;]*m","",row).split(b"\x1b")[0].decode()
+            return re.sub(rb"\x1b\[[0-9;]*m",b"",row).split(b"\x1b")[0].decode()
         # The index stays an overview; opening the thread from it brings the order up.
         self.assertNotIn("Shift+O",head(step(b"1 thread")))
         os.write(master,b"\r")
