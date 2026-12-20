@@ -235,7 +235,7 @@ fn a_bare_question_opens_one_bounded_thread() -> Result<()> {
     let shown = choices::read(&view, None)?;
     assert_eq!(shown["kind"], "unusable");
     assert_eq!(shown["reply"], own);
-    assert_eq!(shown["answers"][0], "stop");
+    assert_eq!(shown["answers"][0], "again");
     assert!(choices::reply(&view, "1").is_err());
 
     // Asking again keeps what the owner had answered and takes the last turn.

@@ -5,6 +5,7 @@ mod address;
 mod advice;
 mod assignment;
 mod compose;
+mod decide;
 mod editor_input;
 pub(crate) mod mattermost;
 mod moderation;

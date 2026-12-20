@@ -7,4 +7,5 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo build --locked
 cargo test --workspace --locked
 python3 tests/pilot.py
+python3 tests/pilot_choices.py
 python3 scripts/demo.py

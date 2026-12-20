@@ -16,6 +16,7 @@ import addressing
 import assignment
 import projects
 import sources
+import steps
 from transport import Blocked, Channel, identifier
 
 
@@ -904,6 +905,7 @@ class Bridge:
                 "Stellt Forseti eine Rückfrage, antwortet !glad clarify Antwort, ohne die Frage zu wiederholen. "
                 "Im Forseti-Thread startet !glad adopt das Gespräch mit Ablauf, Rollen und Leitfrage des Plans, !glad adopt Rolle | Rolle mit eigenen Rollen. "
                 "Im Thread fasst !glad forseti A Einigkeit, Widerspruch und Lücken zusammen und schlägt eine Frage oder einen Beschluss vor. Nichts wird gesendet oder beschlossen. Du entscheidest. "
+                + steps.HELP + " "
                 "Einzelantworten gehören zum gemeinsamen Verlauf. Nur Text, keine Dateien.")
             return
         # The newest *topic* stays current. Replies in older threads never
@@ -1213,8 +1215,13 @@ class Bridge:
                 profiles = [profiles[addressing.SEATS.index(pin["seat"])]]
                 action = ["check",room,pin["source"],pin["seat"],"--paragraph",str(pin["number"]),
                           "--after",pin["after"],"--material",pin["kind"]]
-            elif op == "forseti" or op in tuple(addressing.SEATS):
-                if op == "forseti":
+            elif op in ("forseti", "step") or op in tuple(addressing.SEATS):
+                if op == "step":
+                    planned = steps.plan(self, room, view, question, say)
+                    if not planned:
+                        return
+                    seat, question, special = planned
+                elif op == "forseti":
                     fields = question.split(None, 1)
                     if not fields or fields[0].lower() not in tuple(addressing.SEATS):
                         say("Wer soll zusammenfassen? Beispiel !glad forseti B oder !glad forseti A offene Risiken")
@@ -1286,7 +1293,7 @@ class Bridge:
                 say(f"Kein Start. Die Gruppe braucht {len(profiles)} Antworten, das Limit ist {choice['turns']}. Kleinere Gruppe wählen oder das Limit lokal anpassen.")
                 return
             action.extend(["--budget", str(choice["turns"]), "--seconds", str(choice["hours"]*3600)])
-        if (not question and op != "forseti") or len(question.encode()) > 8192 or question == "-":
+        if (not question and op not in ("forseti", "step")) or len(question.encode()) > 8192 or question == "-":
             say("Bitte sende eine Textfrage mit höchstens 8192 UTF-8-Bytes.")
             return
         opts = special + [arg for profile in profiles for arg in ("--profile", profile)]
@@ -1483,7 +1490,7 @@ class Bridge:
                 seat = j["seat"].upper()
                 label = choice["pair"][addressing.SEATS.index(seat.lower())]
                 label = label.split()[0] if label.startswith("Sitzung") else label
-                body = addressing.safe(j["answer"]) + self.forseti_note(room, j)
+                body = steps.published(self, room, j) or addressing.safe(j["answer"]) + self.forseti_note(room, j)
                 index = view["jobs"].index(j)+1
                 role = " · "+addressing.safe(j["role"]) if j.get("role") else ""
                 for i in range(0, len(body), 3500):

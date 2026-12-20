@@ -74,6 +74,25 @@ def review(provider, prompt):
         order="round-robin | Each builds on the other." if "rotate-case" in prompt else "together | Independent first voices."
         return "\n".join(["Two risks stand out.","PROCEDURE: "+order,
                           *seats,"QUESTION: Which queue survives a restart?"])
+    if "Act as Forseti for this turn. Decision step" in prompt:
+        # The reply follows the owner's answers carried in the request.
+        assert "--resume" not in sys.argv
+        asked=json.loads(prompt.splitlines()[-1])
+        answers=[entry["answer"] for entry in asked["trail"]]
+        if "unusable-case" in asked.get("ask","") and not answers:
+            return "I would simply test first."
+        if not answers:
+            return ("DECISION: Do you accept a restart test before choosing?\nCRITERION: Loss on restart.\n"
+                    "OPTION: Test first | Settles mirroring, opens the choice of broker.\n"
+                    "OPTION: Choose now | Skips the test, opens the rollback plan.\n"
+                    "RECOMMEND: Test first | Nobody measured mirroring.\nBASIS: A | Names loss on restart.")
+        if answers==["Choose now"]:
+            return "FACT: How long may recovery take?\nBLOCKS: The rollback plan."
+        if answers==["Test first"]:
+            return ("DECISION: Who runs the restart test?\nCRITERION: Availability this week.\n"
+                    "OPTION: You | Result tomorrow.\nOPTION: Operations | Result next week.\n"
+                    "RECOMMEND: You | Fastest.\nBASIS: D1 | You chose to test first.")
+        return "RETURN: Run the restart test, then record your decision."
     if "summary-case" in prompt and "Act as Forseti for this turn" in prompt:
         assert "--resume" not in sys.argv
         return ("STATE: Two queues remain.\nAGREEMENT: A, B | Loss on restart decides.\n"

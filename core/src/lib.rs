@@ -1022,6 +1022,9 @@ pub fn quotation(job: &Value, answer: &str) -> Result<String> {
 
 // Collapse only a complete quotation of a previously published turn.
 pub fn followup(view: &Value, job: &Value) -> String {
+    if let Some(line) = forseti::choices::headline(job) {
+        return line;
+    }
     if let Some(point) = job.get("point")
         && let Some(n) = point["paragraph"].as_u64()
     {

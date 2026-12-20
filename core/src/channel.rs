@@ -63,6 +63,8 @@ pub fn published(view: &Value) -> Result<Vec<(usize, String)>> {
         } else if i == 0 || j["discussion"]["first"] == true {
             text += &format!("You\n{}\n\n", field(&j["question"]));
         }
+        let readable = forseti::choices::rendered(view, j);
+        let answer = readable.as_deref().unwrap_or(answer);
         text += &format!("{}\n{answer}\n\n", author(view, j));
         turns.push((i, text));
     }

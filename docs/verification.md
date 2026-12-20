@@ -945,6 +945,9 @@ with scripted clients, temporary homes and no real model.
 | **;** reads a summary through the engine, `gladsheim forseti` prints plan and summary | `test_forseti_advice`, `test_channel_forseti` |
 | `!glad advice`, `clarify`, `adopt` with order and guiding question, `!glad forseti` with usable and unusable summary, nothing sent or decided | `test_channel_forseti` (simulated chat transport) |
 | A moderation turn never resumes a session or attaches the notebook | scripted client in `tests/fixtures/harness.py`, notebook and resume tests |
+| Decision steps: reply forms, grounds, repetition, missing fact, stop without cost, readable request and reply | unit tests in `core/src/forseti/choices.rs`, `core/tests/choices.rs` |
+| **!** → Decide step by step, readable step in the room, stop sends nothing, a number continues, `gladsheim forseti` reads and previews | `test_room_steps` in `tests/pilot_choices.py` (PTY) |
+| `!glad step`: mistaken entries send nothing, two answers lead to two different steps, stop, hand-back, unusable reply and `again`, no brief or reply tags in the thread | `test_channel_steps` in `tests/pilot_choices.py` (simulated chat transport) |
 
 Not observed: a real model following the reply form, and the refusal
 text for a session seat inside a Mattermost thread.

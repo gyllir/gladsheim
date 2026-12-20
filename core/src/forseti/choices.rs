@@ -249,7 +249,11 @@ pub fn reply(view: &Value, answer: &str) -> Result<Move> {
             }
         }
         Step::Handback { reason, .. } => anyhow::bail!("The dialogue ended: {reason}"),
-        Step::Unusable { reason } => anyhow::bail!("{reason} Ask again or decide yourself."),
+        // The same request once more, with what was settled before it.
+        Step::Unusable { .. } if word == "again" => {
+            return Ok(Move::Step(Box::new(begin(view, seat, None)?)));
+        }
+        Step::Unusable { reason } => anyhow::bail!("{reason} Answer again or stop."),
     };
     trail.push(entry);
     // The budget is the room's record: without a turn left the answer is
@@ -498,9 +502,56 @@ impl Step {
             }
             Step::Fact { .. } => fixed(&["unknown", "stop"]),
             // Nothing to answer, but the dialogue can still be ended.
-            _ => fixed(&["stop"]),
+            Step::Unusable { .. } => fixed(&["again", "stop"]),
+            Step::Handback { .. } => fixed(&["stop"]),
         }
     }
+}
+
+/// The request of a step as a conversation shows it: its number and the
+/// owner's question or last answer, never the brief or its data.
+pub fn headline(job: &Value) -> Option<String> {
+    job["question"].as_str().filter(|q| is_step(q))?;
+    let asked = context(job)?;
+    let trail = entries(&asked);
+    let title = format!("Forseti · decision step {}", trail.len() + 1);
+    Some(match (trail.last(), asked["ask"].as_str()) {
+        (Some(entry), _) => {
+            let answer = entry.answer.as_deref().unwrap_or("unknown");
+            format!("{title}\nYour answer to “{}”: {answer}", entry.question)
+        }
+        (None, Some(ask)) => format!("{title}\n{ask}"),
+        (None, None) => title,
+    })
+}
+
+/// The reply of a step as a conversation shows it: the outline as labelled
+/// lines. An unusable reply keeps its own text below the reason.
+pub fn rendered(view: &Value, job: &Value) -> Option<String> {
+    headline(job)?;
+    let reply = job["answer"].as_str()?;
+    let step = step(view, job["job"].as_str()?);
+    let lines = step.outline().into_iter();
+    let mut text: Vec<String> = lines
+        .map(|(label, text)| format!("{label}: {text}"))
+        .collect();
+    if matches!(step, Step::Unusable { .. }) {
+        text.push(format!("\n{reply}"));
+    }
+    Some(text.join("\n"))
+}
+
+/// What stopping leaves behind, in plain words.
+pub fn stopped(summary: &Value) -> String {
+    let mut text = summary["reason"].as_str().unwrap_or_default().to_owned();
+    for (label, key) in [("Settled", "settled"), ("Still unknown", "open")] {
+        for entry in summary[key].as_array().into_iter().flatten() {
+            let question = entry["question"].as_str().unwrap_or_default();
+            let answer = entry["answer"].as_str().map(|a| format!(" → {a}"));
+            text += &format!("\n{label}: {question}{}", answer.unwrap_or_default());
+        }
+    }
+    text + "\nNothing is decided. Record your decision yourself."
 }
 
 /// What a surface shows for a step (the latest one unless a job is named):
@@ -524,6 +575,10 @@ pub fn read(view: &Value, job: Option<&str>) -> Result<Value> {
     out["ask"] = asked["ask"].clone();
     out["reply"] = turn["answer"].clone();
     out["remaining"] = view["remaining"].clone();
+    out["seat"] = turn["seat"].clone();
+    // The owner's answer is due while nothing followed the step in the room.
+    out["open"] = json!(jobs.last().is_some_and(|j| j["job"] == id) && turn["answer"].is_string());
+    out["text"] = json!(rendered(view, turn));
     Ok(out)
 }
 
@@ -1032,9 +1087,10 @@ mod tests {
             let shown = read(&view, None)?;
             assert_eq!(shown["kind"], "unusable", "{answer}");
             assert_eq!(shown["outline"][0][0], "Not usable");
-            assert_eq!(shown["answers"], json!(["stop"]));
-            // The reply's text stays readable and nothing can be answered but stop.
+            assert_eq!(shown["answers"], json!(["again", "stop"]));
+            // The reply's text stays readable and nothing can be answered: again or stop.
             assert_eq!(shown["reply"], answer.as_str());
+            assert!(shown["text"].as_str().unwrap().ends_with(answer.as_str()));
             assert!(reply(&view, "1").is_err(), "{answer}");
         }
         let request = begin(&room(), "b", None)?;
@@ -1055,6 +1111,41 @@ mod tests {
         let data = context(&json!({"question":brief(begin(&broken, "b", None)?)})).unwrap();
         assert_eq!(data["trail"][0]["answer"], "Choose now");
         assert_eq!(data["ask"], "Which queue do I pick?");
+        // "again" is that same request, as the owner's short answer.
+        let again = context(&json!({"question":brief(next(&broken, "Again"))})).unwrap();
+        assert_eq!(again, data);
+
+        // What a conversation shows: the step by number with the owner's words,
+        // the reply as labelled lines, and neither the brief nor its data.
+        let asked = &broken["jobs"][5];
+        let line = headline(asked).unwrap();
+        assert!(line.starts_with("Forseti · decision step 2\nYour answer to “Do you accept"));
+        assert!(line.ends_with(": Choose now") && !line.contains("trail"));
+        assert_eq!(crate::followup(&broken, asked), line);
+        let first = headline(&view["jobs"][4]).unwrap();
+        assert_eq!(first, "Forseti · decision step 1\nWhich queue do I pick?");
+        assert_eq!(headline(&view["jobs"][0]), None);
+        let shown = read(&view, None)?;
+        let text = shown["text"].as_str().unwrap();
+        assert!(text.starts_with("Decide: Do you accept") && text.contains("\n1 · Test first: "));
+        assert!(!text.contains("DECISION:") && !text.contains("OPTION:"));
+        assert_eq!(
+            (&shown["seat"], &shown["open"]),
+            (&json!("b"), &json!(true))
+        );
+        // Once the room moved on, the step no longer waits for an answer.
+        assert_eq!(
+            read(&broken, view["jobs"][4]["job"].as_str())?["open"],
+            false
+        );
+        let Move::Stop(summary) = reply(&broken, "stop")? else {
+            panic!()
+        };
+        let words = stopped(&summary);
+        assert!(
+            words.contains("Settled: Do you accept a restart test before choosing? → Choose now")
+        );
+        assert!(words.ends_with("Nothing is decided. Record your decision yourself."));
         // A new question of the owner's starts over.
         let data =
             context(&json!({"question":brief(begin(&broken, "b", Some("Other?"))?)})).unwrap();

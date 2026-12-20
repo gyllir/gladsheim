@@ -1,0 +1,116 @@
+//! Forseti's decision steps in the room, reached through `!`. The contract
+//! is `gladsheim_core::forseti::choices`: this module only asks and shows.
+use super::*;
+use gladsheim_core::forseti::choices::{self, Move};
+
+pub(super) enum Mode {
+    Begin,
+    /// Holds the form's hint: the open question and the answers on offer.
+    Answer(String),
+}
+
+const BEGIN: &str = "Decide step by step";
+const ANSWER: &str = "Answer the open decision step";
+
+fn open(view: &Value) -> Option<Value> {
+    choices::read(view, None)
+        .ok()
+        .filter(|step| step["open"] == true)
+}
+
+/// Entries below the seats in the `!` list.
+pub(super) fn entries(view: &Value) -> Vec<(String, String)> {
+    let mut items = vec![];
+    if open(view).is_some() {
+        items.push((
+            ANSWER.into(),
+            "A number, a short text or stop. Stopping sends nothing.".into(),
+        ));
+    }
+    items.push((
+        BEGIN.into(),
+        "Forseti asks only the next question you can decide, with a recommendation. One turn per step."
+            .into(),
+    ));
+    items
+}
+
+/// The owner picked entry `index` below the seats: who moderates, and how.
+pub(super) fn pick(
+    view: &Value,
+    index: usize,
+    seats: &[&'static str],
+) -> Result<Option<(Mode, &'static str)>> {
+    if let Some(step) = open(view).filter(|_| index == 0) {
+        let seat = seats.iter().find(|s| step["seat"] == **s);
+        let seat = *seat.context("The step's moderator left the room")?;
+        let first = step["outline"][0][1].as_str().unwrap_or_default();
+        let answers: Vec<&str> = step["answers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        // The answers lead: the form cuts a long hint, and the step itself is in the room.
+        let hint = format!(
+            "Answer with {} or your own text. Esc sends nothing.   {first}",
+            answers.join(", ")
+        );
+        return Ok(Some((Mode::Answer(hint), seat)));
+    }
+    let items = seats
+        .iter()
+        .map(|s| {
+            (
+                name(view, s),
+                "Moderates the steps. Fresh session, published replies only.".into(),
+            )
+        })
+        .collect();
+    let title = "Decide step by step   ·   choose the moderator";
+    Ok(setup::choose(title, items)?.map(|i| (Mode::Begin, seats[i])))
+}
+
+/// Title, hint and field label of the form.
+pub(super) fn form(mode: &Mode) -> (&'static str, &str, &'static str) {
+    match mode {
+        Mode::Begin => (
+            BEGIN,
+            // One line: the form cuts a longer hint.
+            "The next question you can decide, with a recommendation. One step per turn. You decide.",
+            "Your question   ·   optional, empty continues or uses the room's question",
+        ),
+        Mode::Answer(hint) => ("Decision step", hint, "Your answer"),
+    }
+}
+
+/// Keeps a step's unsent text apart from a moderation focus for the same seat.
+pub(super) fn draft(seat: &str, mode: &Option<Mode>) -> String {
+    match mode {
+        None => seat.into(),
+        Some(Mode::Begin) => format!("{seat}:begin"),
+        Some(Mode::Answer(_)) => format!("{seat}:answer"),
+    }
+}
+
+/// The request to send, or the notice for a stop, which sends nothing.
+pub(super) fn action(
+    view: &Value,
+    seat: &str,
+    mode: &Mode,
+    text: &str,
+) -> Result<std::result::Result<Action, String>> {
+    Ok(match mode {
+        Mode::Begin => Ok(choices::begin(view, seat, Some(text))?),
+        Mode::Answer(_) => match choices::reply(view, text)? {
+            Move::Step(action) => Ok(*action),
+            Move::Stop(summary) => {
+                let settled = summary["settled"].as_array().map_or(0, Vec::len);
+                Err(format!(
+                    "{} {settled} answered so far. Nothing is decided: record your decision yourself.",
+                    field(&summary["reason"])
+                ))
+            }
+        },
+    })
+}
