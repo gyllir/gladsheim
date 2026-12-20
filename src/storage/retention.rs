@@ -202,6 +202,7 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
             "DELETE FROM note_grants WHERE review=?",
             "DELETE FROM note_changes WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "DELETE FROM note_sessions WHERE job IN (SELECT job FROM jobs WHERE review=?)",
+            "DELETE FROM provider_limits WHERE review=?",
             "UPDATE native_runs SET session=NULL,usage=NULL WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "UPDATE work_steps SET path='',session=NULL,usage=NULL WHERE ticket IN (SELECT ticket FROM work_orders WHERE review=?)",
             "UPDATE work_orders SET result=json_set(json_remove(result,'$.checkout','$.history'),'$.message','[evidence removed]'),plan=json_remove(plan,'$.policy') WHERE review=?",

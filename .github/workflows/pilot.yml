@@ -27,6 +27,7 @@ jobs:
       - if: ${{ !cancelled() && runner.os != 'Windows' }}
         run: |
           python tests/pilot_fresh.py
+          python tests/pilot_limits.py
           python tests/successor.py
           GLADSHEIM_BIN="$PWD/target/debug/gladsheim" python integrations/mattermost/check.py
           python integrations/mattermost/check-successor.py

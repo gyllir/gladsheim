@@ -1001,6 +1001,12 @@ pub fn apply(db: &Connection, id: &str, cmd: Command, policy: Option<Value>) -> 
         }
     }
     let mut order = json!({"state":stage,"stamp":stamp,"missing":missing(&data),"summary":description,"plan":data,"result":result});
+    if let Some(ticket) = order["plan"]["ticket"].as_str() {
+        let limits = crate::limits::work(db, id, ticket)?;
+        if !limits.is_empty() {
+            order["limits"] = json!(limits);
+        }
+    }
     if stage == "draft" {
         order["seat_profiles"] = json!(seat_profiles(&state(db, id)?));
     }

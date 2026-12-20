@@ -13,6 +13,7 @@ mod dispatch;
 pub mod draft;
 mod erase;
 pub mod forseti;
+pub mod limits;
 pub mod project;
 pub use discussion::{Order, request_marker};
 pub mod adopt;
@@ -684,7 +685,7 @@ pub enum Action {
     Shutdown,
 }
 
-pub const SCHEMA: i64 = 13;
+pub const SCHEMA: i64 = 14;
 
 pub fn open(path: &Path) -> Result<Connection> {
     let db = Connection::open(path)?;
@@ -700,6 +701,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     let approvals = "SELECT code,scope,binding,created,expires,state FROM approvals LIMIT 0";
     let corrections = "SELECT room,text,job,origin,created FROM corrections LIMIT 0";
     let voices = "SELECT job,kind,profile,template,role FROM voices LIMIT 0";
+    let limits = "SELECT review,job,provider,window,status,resets_at FROM provider_limits LIMIT 0";
     let links = "SELECT token,origin,request,binding,record,created,surface,expires FROM successors LIMIT 0";
     if version < SCHEMA {
         let tx = db.unchecked_transaction()?;
@@ -713,6 +715,7 @@ pub fn open(path: &Path) -> Result<Connection> {
         tx.prepare(approvals)?;
         tx.prepare(corrections)?;
         tx.prepare(voices)?;
+        tx.prepare(limits)?;
         tx.prepare(links)?;
         tx.pragma_update(None, "user_version", SCHEMA)?;
         tx.commit()?;
@@ -722,6 +725,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     db.prepare(approvals)?;
     db.prepare(corrections)?;
     db.prepare(voices)?;
+    db.prepare(limits)?;
     db.prepare(links)?;
     Ok(db)
 }
@@ -909,6 +913,7 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
         view["setup"] = settings;
     }
     voice::annotate(db, id, &mut jobs)?;
+    limits::annotate(db, id, &mut jobs)?;
     if public {
         catch_up::annotate(db, id, &jobs, &mut view)?;
         points::annotate(db, id, &mut jobs)?;

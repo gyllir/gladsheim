@@ -256,6 +256,21 @@ if Path(sys.argv[0]).name == "claude":
     assert (tools!="Read")==msg["message"]["content"].startswith("Gladsheim assignment · writer"), "write access only for the writer"
     send(type="system",subtype="init",session_id=sid)
     record(msg["message"]["content"])
+    prompt = msg["message"]["content"]
+    if "claude-window-" in prompt:
+        info = dict(rateLimitType="five_hour", resetsAt=1797772200,
+                    status="allowed_warning", overageStatus="rejected",
+                    overageDisabledReason="out_of_credits", account="private-account")
+        if "claude-window-week" in prompt:
+            info.update(rateLimitType="seven_day", status="rejected")
+            del info["resetsAt"]
+        if "claude-window-block" in prompt:
+            info["status"] = "rejected"
+        send(type="rate_limit_event", session_id=sid, rate_limit_info=info)
+        if info["status"] == "rejected":
+            send(type="assistant", error="rate_limit", session_id=sid,
+                 api_error_params=dict(rate_limit_info=info), message="private-provider-text")
+            sys.exit(1)
     if "expired-login-test" in msg["message"]["content"]:
         send(type="assistant", error="authentication_failed", message="sensitive provider text")
         sys.exit(1)
@@ -330,6 +345,15 @@ else:
         send(method="item/commandExecution/requestApproval",params={},id=90)
         sys.exit()
     base=dict(threadId=sid,turnId="turn")
+    if "codex-window-" in prompt:
+        window = dict(usedPercent=100, windowDurationMins=10080, resetsAt=1798246800)
+        send(method="account/rateLimits/updated", params=dict(rateLimits=dict(
+            secondary=window, credits=dict(balance="private-balance"))))
+    if "codex-window-block" in prompt or "codex-unknown-limit" in prompt:
+        send(method="turn/completed", params=dict(threadId=sid, turn=dict(
+            id="turn", status="failed", error=dict(codexErrorInfo="usageLimitExceeded",
+                                                   message="private-provider-text"))))
+        sys.exit()
     for tid,turn,status in [(sid,"other","failed"),("other","turn","stopped"),
                             (sid,"turn","blocked" if "hook-only" in prompt else "completed")]:
         send(method="hook/completed",params=dict(threadId=tid,turnId=turn,

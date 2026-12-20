@@ -129,3 +129,15 @@ CREATE TABLE IF NOT EXISTS successors(token TEXT PRIMARY KEY,
     binding TEXT NOT NULL, record TEXT NOT NULL, created INTEGER NOT NULL DEFAULT(unixepoch()),
     surface TEXT NOT NULL, expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS successors_of ON successors(origin);
+
+-- Owner-facing provider notices. Keep no account identifier, diagnostic or balance.
+CREATE TABLE IF NOT EXISTS provider_limits(
+    review TEXT NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+    job TEXT NOT NULL,
+    provider TEXT NOT NULL CHECK(provider IN ('claude','codex')),
+    window TEXT NOT NULL CHECK(window IN ('five_hour','seven_day','credits','usage')),
+    status TEXT NOT NULL CHECK(status IN ('warning','exhausted','rejected')),
+    resets_at INTEGER,
+    PRIMARY KEY(job,window)
+);
+CREATE INDEX IF NOT EXISTS provider_limit_rooms ON provider_limits(review);
