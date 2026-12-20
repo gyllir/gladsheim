@@ -78,8 +78,8 @@ pub enum Step {
 
 /// What the owner's answer leads to. `Stop` asks nobody and spends nothing.
 #[derive(Debug)]
-pub enum Move {
-    Step(Box<Action>),
+pub enum Move<T = Box<Action>> {
+    Step(T),
     Stop(Value),
 }
 
@@ -91,9 +91,9 @@ pub fn is_step(question: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(STEP))
 }
 
-fn request(view: &Value, seat: &str, ask: Option<&str>, trail: &[Entry]) -> Result<Action> {
-    // The moderation turn sets who may speak when. Only its brief is replaced.
-    let mut action = moderation(view, seat, None)?;
+fn request(view: &Value, ask: Option<&str>, trail: &[Entry]) -> Result<String> {
+    // A seat and a one-off client use the same validated decision brief.
+    super::brief(view, None)?;
     let jobs = view["jobs"].as_array().context("missing turns")?;
     let known: Vec<Value> = view["points"]
         .as_array()
@@ -118,6 +118,11 @@ fn request(view: &Value, seat: &str, ask: Option<&str>, trail: &[Entry]) -> Resu
     }
     let brief = format!("{TURN}{STEP}{}. {FORM}\n{context}", trail.len() + 1);
     valid(&brief)?;
+    Ok(brief)
+}
+
+fn on_seat(view: &Value, seat: &str, brief: String) -> Result<Action> {
+    let mut action = moderation(view, seat, None)?;
     if let Action::Challenge { question, .. } = &mut action {
         *question = brief;
     }
@@ -134,6 +139,10 @@ fn labels(view: &Value) -> Vec<&str> {
 /// question of the owner's the dialogue starts over; without one it continues
 /// from what the latest step had settled, or from the room's question.
 pub fn begin(view: &Value, seat: &str, ask: Option<&str>) -> Result<Action> {
+    on_seat(view, seat, first_brief(view, ask)?)
+}
+
+pub(crate) fn first_brief(view: &Value, ask: Option<&str>) -> Result<String> {
     let ask = ask.map(str::trim).filter(|a| !a.is_empty());
     let (carried, trail) = match (ask, latest(view)) {
         (None, Some(job)) => context(job)
@@ -141,7 +150,7 @@ pub fn begin(view: &Value, seat: &str, ask: Option<&str>) -> Result<Action> {
             .unwrap_or_default(),
         _ => (ask.map(String::from), vec![]),
     };
-    request(view, seat, carried.as_deref(), &trail)
+    request(view, carried.as_deref(), &trail)
 }
 
 /// Start from a concrete question without a discussion: a room with one
@@ -199,9 +208,40 @@ fn plain(text: &str) -> String {
 /// "stop" ends the dialogue; any other text is the owner's own answer.
 /// Continuing costs one turn of the room's budget, stopping costs none.
 pub fn reply(view: &Value, answer: &str) -> Result<Move> {
+    match next_brief(view, answer)? {
+        Move::Stop(summary) => Ok(Move::Stop(summary)),
+        Move::Step(brief) => {
+            let job = latest(view).context("no decision step")?;
+            let seat = job["seat"].as_str().context("missing seat")?;
+            let action = if let Some(profile) = job["voice"]["profile"].as_str() {
+                Action::Voice(Box::new(voice::Request {
+                    id: view["id"].as_str().context("missing room")?.to_owned(),
+                    task: voice::Task::Answer {
+                        answer: answer.to_owned(),
+                    },
+                    profile: Some(profile.to_owned()),
+                    template: None,
+                    preview: true,
+                    guard: None,
+                }))
+            } else {
+                on_seat(view, seat, brief)?
+            };
+            Ok(Move::Step(Box::new(action)))
+        }
+    }
+}
+
+pub(crate) fn next_brief(view: &Value, answer: &str) -> Result<Move<String>> {
     let job = latest(view).context("no decision step in this room")?;
-    let (id, seat) = (job["job"].as_str(), job["seat"].as_str());
-    let (id, seat) = id.zip(seat).context("missing turn")?;
+    let id = job["job"].as_str().context("missing turn")?;
+    ensure!(
+        view["jobs"]
+            .as_array()
+            .and_then(|js| js.last())
+            .is_some_and(|j| j["job"] == id),
+        "New replies arrived. Start a step with the current discussion."
+    );
     let answer = answer.trim();
     let word = answer.to_lowercase();
     let asked = context(job).unwrap_or_default();
@@ -251,7 +291,7 @@ pub fn reply(view: &Value, answer: &str) -> Result<Move> {
         Step::Handback { reason, .. } => anyhow::bail!("The dialogue ended: {reason}"),
         // The same request once more, with what was settled before it.
         Step::Unusable { .. } if word == "again" => {
-            return Ok(Move::Step(Box::new(begin(view, seat, None)?)));
+            return Ok(Move::Step(first_brief(view, None)?));
         }
         Step::Unusable { reason } => anyhow::bail!("{reason} Answer again or stop."),
     };
@@ -261,12 +301,7 @@ pub fn reply(view: &Value, answer: &str) -> Result<Move> {
     if view["remaining"].as_i64() <= Some(0) {
         return Ok(stop("No turns left in this room.", &trail));
     }
-    Ok(Move::Step(Box::new(request(
-        view,
-        seat,
-        asked["ask"].as_str(),
-        &trail,
-    )?)))
+    Ok(Move::Step(request(view, asked["ask"].as_str(), &trail)?))
 }
 
 /// Read the recorded reply of a step.
@@ -576,6 +611,9 @@ pub fn read(view: &Value, job: Option<&str>) -> Result<Value> {
     out["reply"] = turn["answer"].clone();
     out["remaining"] = view["remaining"].clone();
     out["seat"] = turn["seat"].clone();
+    if let Some(voice) = turn.get("voice") {
+        out["voice"] = voice.clone();
+    }
     // The owner's answer is due while nothing followed the step in the room.
     out["open"] = json!(jobs.last().is_some_and(|j| j["job"] == id) && turn["answer"].is_string());
     out["text"] = json!(rendered(view, turn));

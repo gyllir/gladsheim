@@ -685,13 +685,15 @@ pub enum Action {
     Shutdown,
 }
 
+pub const SCHEMA: i64 = 13;
+
 pub fn open(path: &Path) -> Result<Connection> {
     let db = Connection::open(path)?;
     db.busy_timeout(std::time::Duration::from_secs(3))?;
     db.execute_batch("PRAGMA foreign_keys=ON;")?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     ensure!(
-        (0..=13).contains(&version),
+        (0..=SCHEMA).contains(&version),
         "newer or unsupported database schema {version}"
     );
     let contract = "SELECT review_sources.root_key,jobs.review,jobs.seat,answer,jobs.path,phase,remaining FROM jobs JOIN reviews ON jobs.review=id LEFT JOIN review_sources ON review_sources.review=id LEFT JOIN room_replies USING(job) JOIN job_inputs USING(job) LEFT JOIN shared_turns USING(job) LEFT JOIN reassessments USING(job) LEFT JOIN work_orders ON work_orders.review=jobs.review LEFT JOIN work_steps ON work_steps.ticket=work_orders.ticket LEFT JOIN note_changes USING(job) LEFT JOIN note_sessions USING(job) LEFT JOIN note_grants ON note_grants.review=jobs.review AND note_grants.seat=jobs.seat LIMIT 0";
@@ -699,7 +701,8 @@ pub fn open(path: &Path) -> Result<Connection> {
     let approvals = "SELECT code,scope,binding,created,expires,state FROM approvals LIMIT 0";
     let corrections = "SELECT room,text,job,origin,created FROM corrections LIMIT 0";
     let voices = "SELECT job,kind,profile,template,role FROM voices LIMIT 0";
-    if version < 13 {
+    let links = "SELECT token,origin,request,binding,record,created,surface,expires FROM successors LIMIT 0";
+    if version < SCHEMA {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("schema.sql"))?;
         ensure!(
@@ -711,7 +714,8 @@ pub fn open(path: &Path) -> Result<Connection> {
         tx.prepare(approvals)?;
         tx.prepare(corrections)?;
         tx.prepare(voices)?;
-        tx.pragma_update(None, "user_version", 13)?;
+        tx.prepare(links)?;
+        tx.pragma_update(None, "user_version", SCHEMA)?;
         tx.commit()?;
     }
     db.prepare(contract)?;
@@ -719,6 +723,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     db.prepare(approvals)?;
     db.prepare(corrections)?;
     db.prepare(voices)?;
+    db.prepare(links)?;
     Ok(db)
 }
 

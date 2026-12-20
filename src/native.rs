@@ -615,7 +615,11 @@ fn launch_one(
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     // A moderation turn is public: never a resumed session, never a notebook.
-    let (continue_from, notes) = gladsheim_core::forseti::carried(&question, continue_from);
+    let (continue_from, notes) = if gladsheim_core::voice::is(db, &job)? {
+        (None, false)
+    } else {
+        gladsheim_core::forseti::carried(&question, continue_from)
+    };
     let session = if let Some(previous) = &continue_from {
         let session:String=db.query_row(
             "SELECT n.session FROM jobs current JOIN reviews r ON r.id=current.review

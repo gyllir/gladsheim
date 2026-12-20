@@ -98,20 +98,6 @@ fn ten_minutes() -> u32 {
     600
 }
 
-// ponytail: created on first use instead of a schema version bump, so parallel
-// packages do not collide on `user_version`. Move to schema.sql when they merge.
-// The successor itself is found through its send receipt (sent_messages.token),
-// written in the same transaction as the room.
-fn table(db: &Connection) -> Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS successors(token TEXT PRIMARY KEY,
-            origin TEXT NOT NULL REFERENCES reviews(id), request TEXT NOT NULL,
-            binding TEXT NOT NULL, record TEXT NOT NULL, created INTEGER NOT NULL DEFAULT(unixepoch()),
-            surface TEXT NOT NULL, expires INTEGER NOT NULL);
-        CREATE INDEX IF NOT EXISTS successors_of ON successors(origin);",
-    )?;
-    Ok(())
-}
 fn sha(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -350,7 +336,6 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
 /// `fresh` is true for the one call that opened the room. Only that caller may
 /// start clients; a repeated delivery gets the same room and starts nothing.
 pub fn apply(db: &mut Connection, op: Op) -> Result<Value> {
-    table(db)?;
     match op {
         Op::Preview { request, ttl } => {
             let plan = plan(db, &request)?;
@@ -582,7 +567,6 @@ pub fn command(db: &mut Connection, cmd: Action) -> Result<Value> {
         release_local,
     };
     if recorded {
-        table(db)?;
         let offer = plan(db, &request)?.preview["available"].take();
         request.take.evidence |= offer["evidence"] == true;
         request.take.objection |= offer["objection"] == true;

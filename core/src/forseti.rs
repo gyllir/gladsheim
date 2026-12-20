@@ -262,9 +262,7 @@ fn speakers(jobs: &[Value]) -> Vec<&str> {
 /// turn reports on the room, so its reply is no contribution to cite, and
 /// neither is a reply given by a voice that is not the seat.
 fn contributors(jobs: &[Value]) -> Vec<&str> {
-    published(jobs, |j| {
-        !j["question"].as_str().is_some_and(turn)
-    })
+    published(jobs, |j| !j["question"].as_str().is_some_and(turn))
 }
 
 fn published(jobs: &[Value], counts: fn(&Value) -> bool) -> Vec<&str> {

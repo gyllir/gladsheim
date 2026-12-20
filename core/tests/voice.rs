@@ -113,6 +113,13 @@ fn send(db: &mut Connection, token: &str, request: Request) -> Result<(Value, bo
     .accept(db)
 }
 
+fn confirmed(db: &mut Connection, token: &str, mut req: Request) -> Result<(Value, bool)> {
+    let shown = preview(db, req.clone())?;
+    req.preview = false;
+    req.guard = Some(shown["guard"].as_str().unwrap().to_owned());
+    send(db, token, req)
+}
+
 fn preview(db: &mut Connection, mut request: Request) -> Result<Value> {
     request.preview = true;
     Ok(apply(db, voice(request))?["voice"].take())
@@ -425,15 +432,16 @@ fn a_refused_request_books_nothing_and_a_withdrawn_voice_ends() -> Result<()> {
             template: template.map(String::from),
             ..moderation(&id, None)
         };
-        assert!(apply(&mut db, voice(request)).is_err(), "{profile:?}");
+        assert!(preview(&mut db, request).is_err(), "{profile:?}");
     }
     // Every refusal left the room, its budget and the disk as they were.
     assert_eq!(show(&mut db, &id)?, before);
     assert_eq!(folders(), stored);
 
+    assert!(send(&mut db, "unguarded", moderation(&id, None)).is_err());
     let pass = |db: &mut Connection, job: &str| apply(db, Pass { job: job.into() });
     let commission = |db: &mut Connection, token: &str| -> Result<String> {
-        let (view, fresh) = send(db, token, moderation(&id, None))?;
+        let (view, fresh) = confirmed(db, token, moderation(&id, None))?;
         assert!(fresh);
         Ok(key(last(&view)))
     };
@@ -517,7 +525,7 @@ fn a_refused_request_books_nothing_and_a_withdrawn_voice_ends() -> Result<()> {
         },
         ..moderation(&id, None)
     };
-    let (view, _) = send(&mut db, "six", request)?;
+    let (view, _) = confirmed(&mut db, "six", request)?;
     let (job, turns) = (key(last(&view)), view["jobs"].as_array().unwrap().len());
     start(&mut db, &job, CLAUDE)?;
     complete_native(&mut db, job, "Yes.\n\n@Ada? Do you agree?".into())?;
@@ -784,7 +792,7 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
     let request = shown["prompt"].as_str().unwrap();
     assert!(request.contains("AUDITOR_BRIEF") && !request.contains("BUILDER_BRIEF"));
     assert!(shown["revision"].is_null());
-    let (view, _) = send(&mut db, "c2", check(MaterialChoice::Argument, own, None))?;
+    let (view, _) = confirmed(&mut db, "c2", check(MaterialChoice::Argument, own, None))?;
     let job = key(last(&view));
     assert_eq!(last(&view)["seat"], "check2");
     assert_eq!(last(&view)["point"]["number"], 2);
@@ -858,6 +866,49 @@ fn the_request_travels_as_one_message() -> Result<()> {
             serde_json::from_value::<Action>(unknown).is_err(),
             "{place}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn decision_steps_leave_every_session_in_place() -> Result<()> {
+    for n in [2, 8] {
+        let home = tempfile::tempdir()?;
+        let mut db = open(&home.path().join("db"))?;
+        let id = held_room(home.path(), &mut db, n)?;
+        let before = show(&mut db, &id)?;
+        let first = Request {
+            task: Task::Step {
+                focus: Some("Transport?".into()),
+            },
+            ..moderation(&id, None)
+        };
+        let (asked, _) = confirmed(&mut db, "begin", first)?;
+        let job = key(last(&asked));
+        start(&mut db, &job, CLAUDE)?;
+        complete_native(&mut db,job,"DECISION: Which transport?\nCRITERION: Recovery\nOPTION: Queue | Buffer first\nOPTION: Retry | Retry first\nRECOMMEND: Queue | Time to recover.\nBASIS: B | test evidence b\nOBJECTION: A | Retry is cheaper.".into())?;
+        let shown = show(&mut db, &id)?;
+        let choices = forseti::choices::read(&shown, None)?;
+        assert_eq!(choices["kind"], "decision", "{choices}");
+        let forseti::choices::Move::Step(action) = forseti::choices::reply(&shown, "2")? else {
+            panic!()
+        };
+        let Voice(req) = *action else { panic!() };
+        let proof = preview(&mut db, (*req).clone())?;
+        let prompt = proof["prompt"].as_str().unwrap();
+        assert!(prompt.contains(r#""answer":"Retry""#));
+        assert!(PRIVATE.iter().all(|secret| !prompt.contains(secret)));
+        let (next, _) = confirmed(&mut db, "reply", *req)?;
+        let job = key(last(&next));
+        start(&mut db, &job, CLAUDE)?;
+        complete_native(&mut db, job, "FACT: How many?\nBLOCKS: Size.".into())?;
+        let end = show(&mut db, &id)?;
+        assert_eq!(end["participants"], before["participants"]);
+        assert_eq!(
+            end["remaining"].as_i64().unwrap(),
+            before["remaining"].as_i64().unwrap() - 2
+        );
+        assert_eq!(end["phase"], "open");
     }
     Ok(())
 }

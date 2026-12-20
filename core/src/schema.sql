@@ -123,3 +123,9 @@ CREATE TABLE IF NOT EXISTS voices(
     job TEXT PRIMARY KEY REFERENCES jobs(job),
     kind TEXT NOT NULL,
     profile TEXT NOT NULL, template TEXT, role TEXT);
+-- The send receipt links a successor to its room in the same transaction.
+CREATE TABLE IF NOT EXISTS successors(token TEXT PRIMARY KEY,
+    origin TEXT NOT NULL REFERENCES reviews(id), request TEXT NOT NULL,
+    binding TEXT NOT NULL, record TEXT NOT NULL, created INTEGER NOT NULL DEFAULT(unixepoch()),
+    surface TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS successors_of ON successors(origin);

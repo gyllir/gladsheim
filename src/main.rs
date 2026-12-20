@@ -427,6 +427,7 @@ fn call(home: &Path, cmd: Action) -> Result<Value> {
 }
 // v1 clients promised to exclude addressed answers. Neither direction
 // of a rolling upgrade should silently change the scope of a send.
+use gladsheim_core::SCHEMA;
 const CURRENT_PROTOCOL: u8 = 16;
 /// The previewed guide a send is bound to.
 fn guide_of(cmd: &Action) -> Option<&str> {
@@ -1079,7 +1080,7 @@ fn run() -> Result<()> {
                 !label.trim().is_empty() && !label.chars().any(char::is_control),
                 "invalid device name"
             );
-            if version != format!("{CURRENT_PROTOCOL}/12") {
+            if version != format!("{CURRENT_PROTOCOL}/{SCHEMA}") {
                 blocked.push(label.clone());
             }
             devices.push(json!({"device":label,"report":version}));
@@ -1096,7 +1097,7 @@ fn run() -> Result<()> {
             "Keep the old installation for existing discussions. Update listed devices before sharing new work."
         };
         return print_value(
-            json!({"device":gladsheim_core::capacity::hostname(),"schema":12,"protocol":CURRENT_PROTOCOL,"report":format!("{CURRENT_PROTOCOL}/12"),"incompatible":blocked,"devices":devices,"git_ready":git_ok, "ready":blocked.is_empty() && git_ok,"guidance":note}),
+            json!({"device":gladsheim_core::capacity::hostname(),"schema":SCHEMA,"protocol":CURRENT_PROTOCOL,"report":format!("{CURRENT_PROTOCOL}/{SCHEMA}"),"incompatible":blocked,"devices":devices,"git_ready":git_ok, "ready":blocked.is_empty() && git_ok,"guidance":note}),
             args.json,
         );
     }

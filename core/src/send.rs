@@ -118,7 +118,13 @@ impl Submission {
             New { .. } | ProjectChat { .. } | Topic { .. } | Chat { .. } => 2,
             Recheck(req) if req.approve.is_some() => 1,
             Check { .. } | Challenge { .. } => 1,
-            Voice(req) if !req.preview => 1,
+            Voice(req) if !req.preview => {
+                ensure!(
+                    self.profiles.len() == 1 && req.profile.as_ref() == self.profiles.first(),
+                    "Supply the same fresh client profile as in the preview"
+                );
+                1
+            }
             _ => anyhow::bail!("expected a new room or message"),
         };
         ensure!(
