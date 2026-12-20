@@ -51,6 +51,8 @@ def plan(bridge, room, view, text, say):
         lines.append("Du entscheidest mit `!glad decide Beschluss | Beleg`.")
         say("\n".join(lines))
         return None
+    if move.get("profile"):
+        return None, text, move["profile"]
     return move["seat"], text, ["--step", "answer"]
 
 

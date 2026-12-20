@@ -478,6 +478,50 @@ asks B for a summary with agreement, disagreement and missing evidence.
 Both requests are optional. Each costs one reply.
 [See how the two commands differ](integrations/mattermost/README.md#ask-forseti).
 
+### Ask for one independent turn
+
+Keep your Claude and Codex sessions in their seats. With native clients
+enabled, you can bring in a moderator or check a claim even when every seat
+is taken. A new client answers once in the same conversation. It gets no
+seat or vote. Your original sessions can keep talking afterwards.
+
+| In an open thread | Terminal room | Private Mattermost thread |
+|---|---|---|
+| Summarize the published discussion | **!** → **Independent moderator** | `!glad forseti fresh A` |
+| Ask the next decision question | **!** → **Decide step by step** → **Independent moderator**. The room skips the last choice when all seats are taken. | `!glad step start fresh B` |
+| Answer that question | **!** → **Answer the open decision step**, then a number or a few words | `!glad step 2` |
+| Check an excerpt | **c**, Left/Right for the answer, **[** and **]** for the paragraph, **i** for a fresh reviewer | `!glad quote A 2.1` shows paragraph 1 of answer 2, then `!glad fresh Is this accurate?` |
+| Include the original code | **Shift+I** in the excerpt picker | `!glad original A` before `!glad fresh Is this accurate?` |
+
+In the terminal, **Ctrl+P** finds **Forseti** and **Cross-check**. **Tab**
+edits the proposed model. In the channel A or B chooses a profile from this
+thread. A fresh check receives the question and selected text. In a Git
+review you can also send the pinned commit. The client's earlier session,
+other answers and private notes stay out of the check. The reply is visible
+in the room. To ask an existing participant instead, use **Enter** in the
+excerpt picker or `!glad ask` in the thread. A participant in a running
+session can remember its own history.
+
+Cancel a draft with **Esc** or discard a channel selection with
+`!glad cancel`. Both are free. If delivery is uncertain, check the thread
+before retrying. **k** or `!glad unrequest` withdraws a pending one-off
+request. A client that has already started can keep running and the turn
+stays spent. Resume a paused room explicitly.
+
+For scripts, preview the exact input first. Use a unique send ID and the
+returned guard for the same request. Repeating that delivery starts nothing.
+
+```sh
+gladsheim voice ROOM --client PROFILE moderation "Focus on recovery"
+gladsheim --send-id summary-1 voice ROOM --client PROFILE --guard HASH moderation "Focus on recovery"
+```
+
+Use `step "What comes first?"`, `answer 2` or
+`check JOB --paragraph 1 "Can we reproduce this?"` in place of
+`moderation "Focus on recovery"`. PROFILE is `provider:model:effort`.
+For an independent check, `--template a` before `check` also copies A's
+assigned role. A changed request or intervening turn requires a new preview.
+
 ### Decide step by step
 
 After a few replies you can ask Forseti for only the next question you can
@@ -952,8 +996,8 @@ At most ten questions can be authorized. The owner still makes the decision.
 Press **!** to ask an existing participant to moderate one turn as Forseti.
 Choose the speaker and optionally type a focus. The brief itself is fixed
 and comes from the engine, so no edit can drop its protections. A seat
-held by a running session is refused with a hint to choose another one,
-because that session keeps its private context. The shared reply costs one turn.
+held by a running session keeps its private context. With native clients
+enabled choose **Independent moderator** to keep every seat as it is. The shared reply costs one turn.
 The moderator states where the discussion stands, who visibly agrees, who
 contradicts whom and which evidence is missing. It ends with one next
 question or a tentative decision with its uncertainties. The moderator
@@ -1190,7 +1234,9 @@ What to expect:
 * A follow-up opened in the terminal stays local, also for a decision from the
   channel. Share it with **Shift+M** as usual.
 * In the channel only a decision recorded there with `!glad decide` can be
-  continued. Points, shared sources and commit references are never shown
+  continued. This requires a room bound to that bridge (desktop integration
+  enabled). Editing or deleting the request invalidates the preview.
+  Points, shared sources and commit references are never shown
   there. For a decision recorded in the terminal the channel answers that you
   continue at the desk, and shows nothing of it.
 * The preview must fit one post. If it does not, the channel says so and you

@@ -17,6 +17,16 @@ def receive():
 
 
 def review(provider, prompt):
+    if "independent reviewer the owner commissioned" in prompt and "Verify quote" in prompt:
+        assert "--resume" not in sys.argv
+        assert "selected-711" in prompt and "other-842" not in prompt
+        if "at original" in prompt:
+            assert Path("example").read_text() == "return 3"
+        else:
+            assert not Path("example").exists()
+        return "Checked just the selected paragraph."
+    if "Held room fixture" in prompt and "Act as Forseti" not in prompt:
+        return "selected-711\n\nother-842"
     if "Guest excerpt fixture" in prompt:
         assert Path("service.md").read_text()=="Only the service needs elevated access."
         return "Only the service needs elevated access.\n\nPRIVATE-DRAFT-781"

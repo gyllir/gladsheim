@@ -262,7 +262,10 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                         .find(|line| !line.trim().is_empty())
                         .unwrap_or_default();
                     lines.push(clip(
-                        &format!("First new · {}   {first}", field(&j["seat"]).to_uppercase()),
+                        &format!(
+                            "First new · {}   {first}",
+                            gladsheim_core::channel::short_author(j)
+                        ),
                         width,
                     ));
                 }
@@ -929,7 +932,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             // Every action allowed here, by name. A choice takes the path of its key.
             let code = if owner && code == KeyCode::Char(PALETTE) {
                 previous.clear();
-                match room::palette(&listed, &shortcuts)? {
+                match room::palette(native_enabled, &listed, &shortcuts)? {
                     // As F2: the form opens with the typed text. Nothing is sent from here.
                     Some('m') if entry => {
                         form = true;
@@ -992,7 +995,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                             inputs.remove(&room_id);
                         }
                         jump_latest = !quick
-                            && matches!(key, 'a' | 'b' | 'f' | 'c' | 'm' | 'w' | 'h')
+                            && matches!(key, 'a' | 'b' | 'f' | 'c' | 'm' | 'w' | 'h' | '!')
                             || (key == 's' && view["phase"] == "open");
                         if selection.as_ref() != Some(&id) {
                             search.returning = false;
@@ -1001,7 +1004,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                         notice = message;
                         reading = true;
                         offset = 0;
-                        follow = quick;
+                        follow = quick || key == '!';
                         if quick {
                             // Started with the command keys: back to them after each message.
                             typing = typing_default;
@@ -1348,12 +1351,18 @@ fn details(
                 Some(asker) => name(v, asker),
                 None => "You".into(),
             };
-            rows.push(format!("{from} to {}   ·   {scope}", name(v, seat)));
+            let recipient = if job["voice"].is_object() {
+                reading::author(v, job)
+            } else {
+                name(v, seat)
+            };
+            rows.push(format!("{from} to {recipient}   ·   {scope}"));
             rows.extend(wrap(&followup(v, job), width));
             rows.push(String::new());
         }
         turns.push(rows.len());
         let state = match field(&job["state"]) {
+            "done" if job["voice"].is_object() && job["omission"].is_string() => "Withdrawn",
             "reserved" if job["native"]["state"] == "started" => "Working",
             "reserved" => "Waiting for delivery",
             "done" if job["omission"] == "passed" => "Passed",
@@ -1380,6 +1389,9 @@ fn details(
         } else {
             format!("{label}   ")
         };
+        if job["voice"].is_object() {
+            who = format!("{} · fresh client   ", reading::author(v, job));
+        }
         if let Some(role) = job["role"].as_str() {
             who += &format!("{role}   ");
         }

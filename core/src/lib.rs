@@ -514,7 +514,6 @@ pub enum Action {
     Recheck(Box<recheck::Request>),
     /// Commission one turn from a fresh client that holds no seat: a moderator
     /// or an independent check. `pass` withdraws it.
-    #[command(skip)]
     Voice(Box<voice::Request>),
     /// Ask one participant to verify a published answer or a numbered paragraph.
     Check {
@@ -909,6 +908,7 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
     if !settings.is_null() {
         view["setup"] = settings;
     }
+    voice::annotate(db, id, &mut jobs)?;
     if public {
         catch_up::annotate(db, id, &jobs, &mut view)?;
         points::annotate(db, id, &mut jobs)?;
@@ -924,7 +924,16 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
         material::Opening::recorded(db, id)?
     ));
     dispatch::annotate(db, id, &mut view, &mut jobs)?;
-    voice::annotate(db, id, &mut jobs)?;
+    for job in &mut jobs {
+        // A desktop post must never use the stored model brief as the owner's question.
+        if job["delivery_status"].is_string() {
+            if let Some(q) = job["point"]["question"].as_str() {
+                job["display_question"] = json!(q);
+            } else if job["forseti"].is_string() {
+                job["display_question"] = json!(followup(&view, job));
+            }
+        }
+    }
     view["jobs"] = json!(jobs);
     Ok(view)
 }
@@ -1085,6 +1094,15 @@ pub fn quotation(job: &Value, answer: &str) -> Result<String> {
 
 // Collapse only a complete quotation of a previously published turn.
 pub fn followup(view: &Value, job: &Value) -> String {
+    if job["voice"]["kind"] == "moderation" {
+        return job["question"]
+            .as_str()
+            .and_then(|q| q.rsplit_once("\nOwner focus (quoted): "))
+            .and_then(|(_, s)| serde_json::from_str::<String>(s).ok())
+            .unwrap_or_else(|| {
+                "Summarize the shared discussion and suggest the next step.".into()
+            });
+    }
     if let Some(line) = forseti::choices::headline(job) {
         return line;
     }
@@ -1095,7 +1113,13 @@ pub fn followup(view: &Value, job: &Value) -> String {
             "{}\nP{} · {} paragraph {}\n{}",
             point["question"].as_str().unwrap_or_default(),
             point["number"],
-            point["author"].as_str().unwrap_or_default().to_uppercase(),
+            view["jobs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|j| j["job"] == point["source"])
+                .map(channel::short_author)
+                .unwrap_or_else(|| point["author"].as_str().unwrap_or_default().to_uppercase()),
             n,
             point["excerpt"].as_str().unwrap_or_default()
         );
@@ -1142,7 +1166,7 @@ pub fn followup(view: &Value, job: &Value) -> String {
                 return format!(
                     "{ask}\nIncludes answer {} from {}",
                     i + 1,
-                    prior["seat"].as_str().unwrap_or_default().to_uppercase()
+                    channel::short_author(prior)
                 );
             }
         }

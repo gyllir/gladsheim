@@ -16,7 +16,11 @@ pub(super) fn select(view: &Value) -> Result<Option<&Value>> {
                 format!(
                     "P{} · {} · {}",
                     p["number"],
-                    field(&p["status"]),
+                    if p["withdrawn"] == true {
+                        format!("{} · check withdrawn", field(&p["status"]))
+                    } else {
+                        field(&p["status"]).into()
+                    },
                     field(&p["excerpt"])
                 ),
                 format!("{}\n{}", browse::short(field(&p["question"]), 90), reason),
@@ -35,7 +39,10 @@ fn evidence(view: &Value, p: &Value, inbox: bool) -> Result<bool> {
     let mut body = format!(
         "Question\n{}\n\nPinned text from {}\n{}\n",
         field(&p["question"]),
-        field(&p["author"]).to_uppercase(),
+        jobs.iter()
+            .find(|j| j["job"] == source)
+            .map(gladsheim_core::channel::short_author)
+            .unwrap_or_else(|| field(&p["author"]).to_uppercase()),
         field(&p["excerpt"])
     );
     if p["version"].as_u64().unwrap_or_default() > 1 {
@@ -50,8 +57,12 @@ fn evidence(view: &Value, p: &Value, inbox: bool) -> Result<bool> {
     if let Some(reply) = jobs.iter().find(|j| j["job"] == p["check_job"]) {
         body += &format!(
             "\nResponse from {}\n{}\n",
-            field(&reply["seat"]).to_uppercase(),
-            field(&reply["answer"])
+            gladsheim_core::channel::short_author(reply),
+            if p["withdrawn"] == true {
+                "Check withdrawn."
+            } else {
+                field(&reply["answer"])
+            }
         );
     }
     for record in std::iter::once(p).chain(p["past"].as_array().into_iter().flatten().rev()) {

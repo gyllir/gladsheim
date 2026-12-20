@@ -8,6 +8,8 @@ cargo build --locked
 cargo test --workspace --locked
 python3 tests/pilot.py
 python3 tests/pilot_choices.py
+python3 tests/pilot_fresh.py
+GLADSHEIM_BIN="$CARGO_TARGET_DIR/debug/gladsheim" python3 integrations/mattermost/check.py
 python3 scripts/demo.py
 python3 tests/successor.py
 python3 integrations/mattermost/check-successor.py

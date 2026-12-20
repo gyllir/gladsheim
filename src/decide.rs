@@ -41,6 +41,7 @@ pub fn shown(
             }
             Move::Step(action) => match *action {
                 Action::Challenge { seat, .. } => json!({"move":"step","seat":seat}),
+                Action::Voice(req) => json!({"move":"step","profile":req.profile}),
                 _ => bail!("unexpected step"),
             },
         });

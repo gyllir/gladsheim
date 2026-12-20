@@ -17,6 +17,7 @@ import assignment
 import projects
 import sources
 import steps
+import fresh
 import successor
 from transport import Blocked, Channel, identifier
 
@@ -436,10 +437,11 @@ class Bridge:
                     self.checked(root,root,stamp)
                     if self.one("SELECT room FROM active_threads WHERE root=?",root) != room:
                         raise Blocked("Thread changed")
-                    seat = entry["seat"].upper()
-                    question = entry["question"].split("\n\nPublished contribution by ",1)[0]
+                    seat = addressing.name(entry)
+                    question = entry.get("display_question") or entry["question"].split("\n\nPublished contribution by ",1)[0]
                     index = view["jobs"].index(entry)+1
-                    text = f"**Am Rechner** · Antwort {index} · {question}\n\n**{seat}**\n{entry['answer']}"
+                    answer = steps.published(self, room, entry) or entry["answer"]
+                    text = f"**Am Rechner** · Antwort {index} · {question}\n\n**{seat}**\n{answer}"
                     text = text.replace("@","@\u200b").replace("![","! [")
                     for i in range(0,len(text),3500):
                         key = f"desktop-{job}-{i}"
@@ -553,6 +555,7 @@ class Bridge:
             elif phase == "open":
                 steps.append(("Einfach weiterschreiben." if self.conversation else "Im Thread mit `!glad next Frage` nachhaken.")
                              + " `!glad w20 Frage` würfelt die Reihenfolge aus. `!glad a Frage` fragt nur A.")
+                steps.append(fresh.HELP)
             elif phase == "decided" and revision:
                 steps.append("Beschlossen. Im Thread mit `!glad work Codex implementiert, Claude prüft` einen Entwurf öffnen.")
             elif phase:
@@ -642,8 +645,11 @@ class Bridge:
         lines = []
         for j in jobs:
             seat = j["seat"]
-            profile = choice["pair"][addressing.SEATS.index(seat)]
-            icon = "👀🧠🔵🟢🟡🟠🟣⚪"[addressing.SEATS.index(seat)]
+            if j.get("voice"):
+                profile, icon = j["voice"]["profile"], "🔎"
+            else:
+                profile = choice["pair"][addressing.SEATS.index(seat)]
+                icon = "👀🧠🔵🟢🟡🟠🟣⚪"[addressing.SEATS.index(seat)]
             state = j["state"]
             if state == "done" and not j.get("omission"):
                 label = "✓ fertig"
@@ -662,9 +668,9 @@ class Bridge:
                          }.get(profile, "startet …")
             profile = profile.split()[0] if profile.startswith("Sitzung") else profile
             role = " · "+addressing.safe(j["role"]) if j.get("role") else ""
-            lines.append(f"{icon} **{seat.upper()}**{role} · `{profile}` · {label}")
+            lines.append(f"{icon} **{addressing.name(j)}**{role} · `{profile}` · {label}")
         title = "Unabhängige Bewertungen" if stage == "blind" else " → ".join(
-            j["seat"].upper() for j in jobs)
+            addressing.name(j) for j in jobs)
         if not end and any(j["state"] != "done" for j in jobs):
             title += " · pausiert" if paused else " · `!glad stop`"
         summary=jobs[0].get("discussion",{}).get("summary") if jobs else None
@@ -909,7 +915,7 @@ class Bridge:
                 "Stellt Forseti eine Rückfrage, antwortet !glad clarify Antwort, ohne die Frage zu wiederholen. "
                 "Im Forseti-Thread startet !glad adopt das Gespräch mit Ablauf, Rollen und Leitfrage des Plans, !glad adopt Rolle | Rolle mit eigenen Rollen. "
                 "Im Thread fasst !glad forseti A Einigkeit, Widerspruch und Lücken zusammen und schlägt eine Frage oder einen Beschluss vor. Nichts wird gesendet oder beschlossen. Du entscheidest. "
-                + steps.HELP + " "
+                + steps.HELP + " " + fresh.HELP + " "
                 "Einzelantworten gehören zum gemeinsamen Verlauf. Nur Text, keine Dateien.")
             return
         # The newest *topic* stays current. Replies in older threads never
@@ -1092,8 +1098,13 @@ class Bridge:
                 say("Runde unterbrochen. Schon gesendete Anfragen können weiterlaufen. "
                     "!glad resume hebt nur die Pause auf. Dein Entwurf wird nicht gesendet.")
                 return
+            if op == "unrequest":
+                fresh.withdraw(self, p, root, view, busy, say, signature)
+                return
             if op == "status":
                 details = ""
+                if fresh.pending(view):
+                    details += "\nStart der Einzelanfrage unklar. Erst prüfen, dann mit `!glad unrequest` zurückziehen. Kein automatischer Neustart."
                 if busy:
                     ids, stage = self.db.execute("SELECT jobs,stage FROM pending WHERE id=?", (busy,)).fetchone()
                     jobs = view["jobs"][-len(json.loads(ids)):]
@@ -1179,6 +1190,8 @@ class Bridge:
                 say("Bewertungen sind verdeckt. Mit `!glad reveal` gemeinsam aufdecken."
                     if view["phase"] == "blind" else "Geschlossen. Neues Thema mit `!glad chat Frage`.")
                 return
+            if fresh.command(self, p, root, view, choice, op, question, say, signature):
+                return
             guard = guide = None
             if op == "guide":
                 question, guard, guide = self.guide_step(room, view, profiles, question, say) or (None, None, None)
@@ -1228,6 +1241,9 @@ class Bridge:
                     if not planned:
                         return
                     seat, question, special = planned
+                    if seat is None:
+                        fresh.send(self, p, root, view, choice, special, ["answer", "--", question], say, signature)
+                        return
                 elif op == "forseti":
                     fields = question.split(None, 1)
                     if not fields or fields[0].lower() not in tuple(addressing.SEATS):
@@ -1240,6 +1256,9 @@ class Bridge:
                     seat = op
                 if seat not in addressing.active_seats(view):
                     say("Dieser Platz ist frei. Mit !glad context die Beteiligten anzeigen.")
+                    return
+                if op in ("forseti", "step") and any(x["seat"] == seat and x.get("session") for x in view["participants"]):
+                    say("Dieser Platz gehört einer Sitzung. " + fresh.HELP)
                     return
                 profiles = [profiles[addressing.SEATS.index(seat)]]
                 action = ["challenge", room, seat, "--shared-context", "--after", view["jobs"][-1]["job"]]
@@ -1426,7 +1445,10 @@ class Bridge:
 
     def started(self,p,root,view,choice,count,say):
         if view.get("notice"):
-            say("Auftrag gespeichert. Start unklar, bitte lokal prüfen. Kein automatischer Neustart.")
+            if fresh.pending(view):
+                say("Start unklar. Bitte lokal prüfen, mit `!glad unrequest` zurückziehen. Kein automatischer Neustart.")
+            else:
+                say("Auftrag gespeichert. Start unklar, bitte lokal prüfen. Kein automatischer Neustart.")
             return
         jobs = view["jobs"][-count:]
         stage = "blind" if view["phase"] == "blind" else "publish"
@@ -1486,7 +1508,13 @@ class Bridge:
         if failed or stage == "blind":
             self.checked(root, msg, stamp)
         if failed:
-            self.send(root, "failed-"+msg, "Runde unvollständig. Bitte lokal prüfen. Kein automatischer Neustart.")
+            if fresh.pending(view):
+                note = "Zustellung unklar. Bitte lokal prüfen. Mit `!glad unrequest` zurückziehen. Kein automatischer Neustart."
+            elif any(j.get("voice") and j.get("omission") for j in jobs):
+                note = "Einzelanfrage zurückgezogen. Kein automatischer Neustart."
+            else:
+                note = "Runde unvollständig. Bitte lokal prüfen. Kein automatischer Neustart."
+            self.send(root, "failed-"+msg, note)
         elif stage == "blind":
             self.send(root, "ready-"+msg, "Bewertung abgeschlossen. Mit `!glad reveal` gemeinsam aufdecken."
                       + (" Mit !glad back zurück zur Diskussion." if self.one("SELECT room FROM review_threads WHERE root=?",root) else ""))
@@ -1494,8 +1522,9 @@ class Bridge:
             if view["phase"] != "open" or not all(j.get("answer") for j in ready):
                 raise Blocked("Unpublished reply")
             for j in ready:
-                seat = j["seat"].upper()
-                label = choice["pair"][addressing.SEATS.index(seat.lower())]
+                seat = addressing.name(j)
+                label = (j["voice"]["profile"] if j.get("voice") else
+                         choice["pair"][addressing.SEATS.index(j["seat"])])
                 label = label.split()[0] if label.startswith("Sitzung") else label
                 body = steps.published(self, room, j) or addressing.safe(j["answer"]) + self.forseti_note(room, j)
                 index = view["jobs"].index(j)+1
@@ -1812,6 +1841,8 @@ class Bridge:
                 state = "vertagt" if item["status"]=="deferred" else "offen"
                 changed = ", ".join(labels.get(x,"Grundlage") for x in item.get("changes",[]))
                 line = f"{ref} · {state}"
+                if item.get("withdrawn"):
+                    line += " · Prüfung zurückgezogen"
                 if item.get("question"):
                     line += " · " + addressing.safe(item["question"])[:200]
                 if item.get("with","me") != "me":

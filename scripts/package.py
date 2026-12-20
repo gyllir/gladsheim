@@ -18,7 +18,7 @@ ASSETS = ["README.md", "docs/screenshots/conversation.png", "docs/screenshots/re
           "scripts/check-windows-room.py", "scripts/reader-trial.py",
           "scripts/check-update.py", "scripts/verify-update.py", "docs/update.md", "docs/surface-parity.md", "docs/git-handover.md", "docs/data.md","integrations/mattermost/check-recovery.py",
           "integrations/mattermost/assignment.py", "integrations/mattermost/sources.py",
-          "integrations/mattermost/steps.py", "integrations/mattermost/successor.py",
+          "integrations/mattermost/fresh.py", "integrations/mattermost/steps.py", "integrations/mattermost/successor.py",
           "integrations/mattermost/README.md", "integrations/mattermost/bridge.py",
           "integrations/mattermost/addressing.py", "integrations/mattermost/projects.py", "integrations/mattermost/transport.py", "integrations/mattermost/gladsheim-engine.service",
           "integrations/mattermost/gladsheim-mattermost.service"]
@@ -54,7 +54,7 @@ def package(binary, target, destination):
     files = {name: data, **{p: (ROOT/p).read_bytes() for p in ASSETS}}
     check_links(files)
     files["build.json"]=json.dumps({"target":target,"binary":sha256(data).hexdigest(),
-                                    "protocol":16,"schema":13},sort_keys=True).encode()
+                                    "protocol":17,"schema":13},sort_keys=True).encode()
     files["SHA256SUMS"] = "".join(
         f"{sha256(b).hexdigest()}  {p}\n" for p, b in files.items()).encode()
     output = destination/f"gladsheim-{target}.zip"

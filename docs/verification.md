@@ -927,6 +927,23 @@ exercise paragraph selection, reusing a question, changing recipients,
 private contributions, and single and group addressing. The latter two
 run the bridge against a simulated chat transport and scripted clients.
 
+### Independent turns and continuing a decision
+
+Run `python3 tests/pilot_fresh.py` on a Unix host after the debug build.
+The test drives the room through a PTY and uses a simulated Mattermost channel.
+A question opened in the room must appear once in the thread without the
+model brief. A numbered answer in the thread must change the next question.
+A quote expires after ten minutes. Cancellation, changed messages and
+repeated delivery must not cause an extra call. The original-code case
+changes the working file and checks the content the reviewer actually reads.
+
+`cargo test --locked -p gladsheim-core --test voice` covers admission,
+withdrawal, private material, budgets and held sessions. For the two paths
+from a decision run `python3 tests/successor.py` and
+`python3 integrations/mattermost/check-successor.py`. The stand-ins use
+temporary homes and scripted clients. These tests do not contact providers
+or a live Mattermost server.
+
 ### Forseti: opening plan and moderation turn
 
 An earlier NixOS terminal trial sent one synthetic question about queue

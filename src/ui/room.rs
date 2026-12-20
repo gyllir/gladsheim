@@ -8,6 +8,7 @@ mod compose;
 mod decide;
 mod editor_input;
 mod follow_up;
+mod fresh;
 pub(crate) mod mattermost;
 mod moderation;
 mod notebook;
@@ -91,6 +92,12 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
             .as_array()
             .is_some_and(|jobs| jobs.iter().any(|j| j["state"] == "uncertain"))
         {
+            if view["jobs"].as_array().is_some_and(|js| {
+                js.iter()
+                    .any(|j| j["state"] == "uncertain" && j["voice"].is_object())
+            }) {
+                keys.push(('k', "Withdraw request"));
+            }
             keys.push(('x', "Stop thread"));
         } else if view["paused"] == true {
             keys.push(('u', "Resume"));
@@ -139,7 +146,12 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
                 keys.push(('p', "Pause"));
             } else {
                 let ready = jobs.iter().filter(|j| j["state"] == "ready").count();
-                if ready > 0 && native_enabled {
+                if ready > 0
+                    && native_enabled
+                    && !jobs
+                        .iter()
+                        .any(|j| j["state"] == "ready" && j["voice"].is_object())
+                {
                     keys.push((
                         's',
                         if jobs.iter().any(|j| j["state"] == "waiting") {
@@ -171,6 +183,13 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
                         if view["remaining"].as_u64().unwrap_or(0) > 0 {
                             if count == 1 {
                                 keys.push(('m', "Reply"));
+                                if native_enabled
+                                    && jobs
+                                        .iter()
+                                        .any(|j| j["shared"] == true && j["answer"].is_string())
+                                {
+                                    keys.push(('c', "Cross-check"));
+                                }
                             } else if matches!(field(&view["purpose"]), "chat" | "brainstorm") {
                                 // One button for any group size; the roster names the seats.
                                 keys.push(('@', "Ask..."));
@@ -280,6 +299,7 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
 
 /// Keys and labels only: no draft, note or answer text ever shows in the list.
 pub(super) fn palette(
+    native: bool,
     actions: &[(char, &str)],
     shortcuts: &std::collections::BTreeMap<String, char>,
 ) -> Result<Option<char>> {
@@ -294,7 +314,12 @@ pub(super) fn palette(
             for (name, _) in shortcuts.iter().filter(|(_, k)| *k == key) {
                 keys += &format!(" / {name}");
             }
-            format!("{keys:<14}{label}")
+            let detail = match key {
+                '!' => " · summary or step-by-step decision",
+                'c' if native => " · check a statement or ask an independent reviewer",
+                _ => "",
+            };
+            format!("{keys:<14}{label}{detail}")
         })
         .collect();
     // Views, menus and forms only: nothing here acts on the thread by itself.
@@ -466,7 +491,7 @@ pub(super) fn perform(
             for j in replies {
                 body += &format!(
                     "{} · {}\n{}\n\n",
-                    field(&j["seat"]).to_uppercase(),
+                    field(&j["author"]),
                     field(&j["question"]),
                     field(&j["answer"])
                 );
@@ -796,8 +821,10 @@ pub(super) fn perform(
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|j| j["state"] == "ready")
-                .context("No ready turn")?;
+                .find(|j| {
+                    j["state"] == "ready" || j["state"] == "uncertain" && j["voice"].is_object()
+                })
+                .context("No pending turn")?;
             Action::Pass {
                 job: field(&job["job"]).to_string(),
             }
@@ -1165,19 +1192,27 @@ fn launch(home: &Path, view: &Value) -> Result<Option<(String, String)>> {
 }
 
 enum Selection {
+    Fresh(usize, Option<usize>, gladsheim_core::MaterialChoice),
     Answer(usize, Option<usize>),
     Revisit(usize),
 }
 
 /// Review the exact attributed quotation before adding it to the other seat's prompt.
-fn counterpoint(view: &Value, focus: Option<usize>, reply: bool) -> Result<Option<Selection>> {
+fn counterpoint(
+    view: &Value,
+    focus: Option<usize>,
+    reply: bool,
+    native: bool,
+) -> Result<Option<Selection>> {
     ensure!(view["phase"] == "open", "Reveal answers first");
     let jobs: Vec<_> = view["jobs"]
         .as_array()
         .context("missing contributions")?
         .iter()
         .enumerate()
-        .filter(|(_, job)| job["answer"].is_string() && job["shared"] == true)
+        .filter(|(_, job)| {
+            job["answer"].is_string() && job["shared"] == true && (!reply || job["voice"].is_null())
+        })
         .collect();
     let mut index = jobs
         .iter()
@@ -1190,7 +1225,7 @@ fn counterpoint(view: &Value, focus: Option<usize>, reply: bool) -> Result<Optio
     loop {
         let job = jobs[index].1;
         let to = match field(&job["seat"]) {
-            "a" => "B",
+            "a" if view["participants"].as_array().is_some_and(|p| p.len() > 1) => "B",
             _ => "A",
         };
         let answer = job["answer"].as_str().context("missing published answer")?;
@@ -1248,8 +1283,20 @@ fn counterpoint(view: &Value, focus: Option<usize>, reply: bool) -> Result<Optio
             GOLD,
         );
         screen.put(x + 2, 2, width, &hint, ACCENT);
-        let revisit = !reply && job["point"]["material"].is_string();
-        if revisit {
+        let revisit = !reply && job["point"]["material"].is_string() && job["voice"].is_null();
+        let independent = !reply && native;
+        let original = independent && view["purpose"] == "review";
+        if independent {
+            let more = if original { "   [I] with Git" } else { "" };
+            let reuse = if revisit { "   [p] reuse claim" } else { "" };
+            screen.put(
+                x + 2,
+                3,
+                width,
+                &format!("[i] Independent check · excerpt only{more}{reuse}"),
+                GOLD,
+            );
+        } else if revisit {
             screen.put(
                 x + 2,
                 3,
@@ -1318,6 +1365,20 @@ fn counterpoint(view: &Value, focus: Option<usize>, reply: bool) -> Result<Optio
             KeyCode::PageDown => offset += page,
             KeyCode::Home => offset = 0,
             KeyCode::End => offset = last,
+            KeyCode::Char(c @ ('i' | 'I'))
+                if (c == 'i' && independent) || (c == 'I' && original) =>
+            {
+                let material = if c == 'I' {
+                    gladsheim_core::MaterialChoice::Original
+                } else {
+                    gladsheim_core::MaterialChoice::Argument
+                };
+                return Ok(Some(Selection::Fresh(
+                    jobs[index].0,
+                    (part > 0).then_some(part),
+                    material,
+                )));
+            }
             KeyCode::Char('p') if revisit => return Ok(Some(Selection::Revisit(jobs[index].0))),
             KeyCode::Enter => {
                 return Ok(Some(Selection::Answer(

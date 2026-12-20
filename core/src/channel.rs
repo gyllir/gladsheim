@@ -5,7 +5,18 @@ use sha2::{Digest, Sha256};
 fn field(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
+pub fn short_author(job: &Value) -> String {
+    match job["voice"]["kind"].as_str() {
+        Some("check") => "Independent reviewer".into(),
+        Some(_) => "Forseti".into(),
+        None => field(&job["seat"]).to_uppercase(),
+    }
+}
+
 pub fn author(view: &Value, job: &Value) -> String {
+    if job["voice"].is_object() {
+        return short_author(job);
+    }
     if let Some(role) = job["role"].as_str() {
         return format!("{} · {role}", field(&job["seat"]).to_uppercase());
     }
@@ -55,11 +66,7 @@ pub fn published(view: &Value) -> Result<Vec<(usize, String)>> {
         };
         let mut text = String::new();
         if mention {
-            text += &format!(
-                "You to {}\n{}\n\n",
-                field(&j["seat"]).to_uppercase(),
-                followup(view, j)
-            );
+            text += &format!("You to {}\n{}\n\n", short_author(j), followup(view, j));
         } else if i == 0 || j["discussion"]["first"] == true {
             text += &format!("You\n{}\n\n", field(&j["question"]));
         }

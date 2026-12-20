@@ -339,7 +339,7 @@ export GLADSHEIM_HOME="$state/home" GLADSHEIM_WORK="$state/work"
 mkdir -p "$lib" "$cfg" "$GLADSHEIM_HOME" "$GLADSHEIM_WORK" "$units"
 install -m 700 "$binary" "$lib/gladsheim"
 cd integrations/mattermost
-install -m 600 bridge.py addressing.py assignment.py projects.py sources.py steps.py successor.py transport.py "$lib/"
+install -m 600 bridge.py addressing.py assignment.py projects.py sources.py fresh.py steps.py successor.py transport.py "$lib/"
 install -m 600 gladsheim-engine.service gladsheim-mattermost.service "$units/"
 python3 "$lib/bridge.py" --help
 "$lib/gladsheim" setup
@@ -482,12 +482,20 @@ original threads. These commands do not call a model.
   starts with your thought alone. A reply that is no usable plan says so and
   names both ways on.
 * To get a summary, reply in the open thread with `!glad forseti B` or
-  `!glad forseti B focus on failover`. Choose any occupied seat. That participant
+  `!glad forseti B focus on failover`. Choose a seat free of a running session. That participant
   gets the shared context and spends one of the thread's remaining turns.
   It starts fresh, without its earlier session or notebook. The reply names
   agreement, disagreement and missing evidence, then one next question or a
   decision draft. Neither takes effect automatically. Send the question
   yourself with `!glad next`, or decide with `!glad decide`.
+* If a session holds the seat, keep it. Use `!glad forseti fresh B` for
+  one summary or `!glad step start fresh B` for the next question. B
+  selects a model profile for one turn. The client sees the shared
+  discussion. A session, notebook and vote stay with their owner.
+  `!glad step 2` continues a step with that profile. A step opened on
+  the desktop with a profile outside the thread must be answered there.
+  If a start is uncertain, check `!glad status`. `!glad unrequest`
+  withdraws the outstanding request and keeps a started turn charged.
 * To get to a decision step by step, reply in the open thread with
   `!glad step start B` or `!glad step start B Your question`. B names only the
   next question you can decide, with options and a recommendation, or the one
@@ -537,7 +545,11 @@ reply in conversation mode. Only Betrieb answers. Everyone in the group and
 the private channel can see the exchange. Use `!glad cancel` to discard the
 selection. A new turn or ten minutes invalidate the selection.
 
-A quote check supplies the excerpt alone with the question and role brief.
+For an independent check, use `!glad fresh What is your evidence?` after
+the preview. The selected profile checks the excerpt in a new client without
+the role or the participant's session. Everyone in the thread sees the result.
+A request to a participant who holds the seat can draw on their own session.
+A regular native quote check includes the seat's role brief.
 In a code review, use `!glad original Betrieb` to preview a check against
 the pinned checkout. Use `!glad argument Betrieb` to switch back. These
 checks use fresh sessions without unrelated attachments or room history.

@@ -204,6 +204,9 @@ pub(super) fn records(db: &Connection, id: &str, jobs: &[Value]) -> Result<Vec<V
         if let Some(point) = job.get("point") {
             let mut item = point.clone();
             item["check_job"] = job["job"].clone();
+            if job["voice"].is_object() && job["omission"].is_string() {
+                item["withdrawn"] = json!(true);
+            }
             list.push(item);
         }
     }

@@ -1,0 +1,152 @@
+//! A one-off participant never takes over a seat. The room editor shows
+//! recipients, input scope and cost, then sends one bound request.
+use super::*;
+use gladsheim_core::{
+    MaterialChoice,
+    forseti::choices,
+    send::Submission,
+    voice::{Request, Task},
+};
+
+pub(super) enum Ask {
+    Moderate,
+    Check(usize, Option<usize>, MaterialChoice),
+    Step,
+    Answer(String),
+}
+
+pub(super) fn write(
+    home: &Path,
+    view: &Value,
+    ask: Ask,
+    drafts: &mut Drafts,
+) -> Result<Option<(String, String)>> {
+    let jobs = view["jobs"].as_array().context("missing turns")?;
+    let latest = jobs.last().context("waiting for a first reply")?;
+    let id = field(&view["id"]).to_owned();
+    let mut seat = "a";
+    let (title, label, hint) = match &ask {
+        Ask::Check(index, part, material) => {
+            let from = &jobs[*index];
+            if from["seat"] == "a" && view["participants"].as_array().is_some_and(|p| p.len() > 1) {
+                seat = "b";
+            }
+            let source = match material {
+                MaterialChoice::Original => {
+                    format!("Git {}", browse::short(field(&view["revision"]), 12))
+                }
+                MaterialChoice::Argument => "no files".into(),
+            };
+            let scope = part
+                .map(|n| format!("paragraph {n}"))
+                .unwrap_or_else(|| "whole answer".into());
+            (
+                "Independent check",
+                "Question for the new reviewer",
+                format!(
+                    "Answer {} · {scope} · {source} · no history or session · one turn",
+                    index + 1
+                ),
+            )
+        }
+        Ask::Moderate => (
+            "Forseti · independent moderator",
+            "Focus · optional",
+            "Published discussion only. One fresh client, one turn, no seat or vote.".into(),
+        ),
+        Ask::Step => (
+            "Decide step by step · independent moderator",
+            "Question · optional",
+            "Published discussion only. One question at a time. No automatic decision.".into(),
+        ),
+        Ask::Answer(hint) => (
+            "Decision step · independent moderator",
+            "Your answer",
+            hint.clone(),
+        ),
+    };
+    let checking = matches!(ask, Ask::Check(..));
+    let profile = jobs
+        .iter()
+        .rev()
+        .find(|j| {
+            j["voice"].is_object()
+                && (j["voice"]["kind"] == "check") == checking
+                && j["answer"].is_string()
+        })
+        .and_then(|j| j["voice"]["profile"].as_str())
+        .map(str::to_owned)
+        .or_else(|| previous_native(jobs, seat).map(|j| profile_spec(&j["native"])));
+    let profile = match profile {
+        Some(p) => p,
+        None => crate::presets::Config::load(home)?
+            .profile(seat, profile_spec(&call(home, Action::LastProfiles)?[seat])),
+    };
+    let bridge = view["mattermost"].as_str();
+    let submit = if bridge.is_some() {
+        "Enter send · shared with Mattermost   Tab profile"
+    } else {
+        "Enter send   Tab profile"
+    };
+    let Some(input) = edit_fields(
+        title,
+        &hint,
+        &[(label, String::new()), ("Profile · fresh client", profile)],
+        Submit::Message(submit, None),
+    )?
+    else {
+        return Ok(None);
+    };
+    let question = input[0].trim().to_owned();
+    let profile = input[1].clone();
+    let focus = (!question.is_empty()).then_some(question.clone());
+    let task = match ask {
+        Ask::Check(index, paragraph, material) => Task::Check {
+            source: field(&jobs[index]["job"]).into(),
+            paragraph,
+            material,
+            question,
+            role: None,
+        },
+        Ask::Moderate => Task::Moderation { focus },
+        Ask::Step => Task::Step { focus },
+        Ask::Answer(_) => {
+            if let choices::Move::Stop(summary) = choices::reply(view, &question)? {
+                return Ok(Some((id, choices::stopped(&summary))));
+            }
+            Task::Answer { answer: question }
+        }
+    };
+    let mut req = Request {
+        id: id.clone(),
+        task,
+        profile: Some(profile.clone()),
+        template: None,
+        preview: true,
+        guard: None,
+    };
+    let shown = call(home, Action::Voice(Box::new(req.clone())))?;
+    let proof = &shown["voice"];
+    ensure!(
+        proof["after"] == latest["job"],
+        "The room changed. Review the latest replies first. Nothing sent."
+    );
+    req.guard = Some(proof["guard"].as_str().context("missing preview")?.into());
+    req.preview = false;
+    let mut send = Submission {
+        mattermost: bridge.map(str::to_owned),
+        message: Action::Voice(Box::new(req)),
+        profiles: vec![profile],
+        resume: None,
+        token: String::new(),
+    };
+    let hash = send.fingerprint()?;
+    send.token = drafts
+        .retries
+        .entry(hash.clone())
+        .or_insert_with(|| uuid::Uuid::new_v4().to_string())
+        .clone();
+    let view = call(home, Action::Send(Box::new(send)))?;
+    drafts.retries.remove(&hash);
+    Ok(Some((id, field(&view["notice"]).to_owned())))
+}

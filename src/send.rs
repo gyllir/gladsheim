@@ -75,7 +75,7 @@ pub fn start(
                         // a session's answer when ordered rounds with sessions get used.
                         let free = round.iter().take_while(|j| !seated(j)).count();
                         if free > 0 {
-                            native::chain(home, db, &round[..free], &profiles)?;
+                            native::chain(home, db, &round[..free], profiles)?;
                         }
                         ensure!(
                             free == round.len(),

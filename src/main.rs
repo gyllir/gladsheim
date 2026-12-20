@@ -428,7 +428,7 @@ fn call(home: &Path, cmd: Action) -> Result<Value> {
 // v1 clients promised to exclude addressed answers. Neither direction
 // of a rolling upgrade should silently change the scope of a send.
 use gladsheim_core::SCHEMA;
-const CURRENT_PROTOCOL: u8 = 16;
+const CURRENT_PROTOCOL: u8 = 17;
 /// The previewed guide a send is bound to.
 fn guide_of(cmd: &Action) -> Option<&str> {
     match cmd {
@@ -453,6 +453,13 @@ fn check_guide(home: &Path, guide: &str) -> Result<()> {
 }
 
 fn request_version(cmd: &Action) -> u8 {
+    if matches!(
+        cmd,
+        Action::Voice(_) | Action::Continue { .. } | Action::Linked { .. }
+    ) || matches!(cmd, Action::Send(s) if matches!(s.message,Action::Voice(_)))
+    {
+        return 17;
+    }
     if matches!(
         cmd,
         Action::SourceList | Action::SourceRecord { .. } | Action::SourceForget { .. }
@@ -674,7 +681,8 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                     || req["v"] == 13
                     || req["v"] == 14
                     || req["v"] == 15
-                    || req["v"] == 16,
+                    || req["v"] == 16
+                    || req["v"] == 17,
                 "unsupported protocol on {}. Basic reading remains available. Update both clients before implementation work",
                 gladsheim_core::capacity::hostname()
             );
@@ -1051,7 +1059,7 @@ fn piped(text: &mut String) -> Result<()> {
 }
 
 fn run() -> Result<()> {
-    let args = Args::parse();
+    let mut args = Args::parse();
     if args.advice_goal.is_some() || args.forseti || args.step.is_some() {
         ensure!(
             matches!(args.command, Cmd::Action(_))
@@ -1749,6 +1757,24 @@ fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Action(mut cmd) => {
+            if let Action::Voice(req) = &mut cmd {
+                ensure!(
+                    args.profile.is_empty(),
+                    "Use voice ROOM --client provider:model:effort"
+                );
+                req.preview = req.guard.is_none();
+                ensure!(
+                    req.preview == args.send_id.is_none(),
+                    "Preview first without --send-id. Then supply both --send-id and --guard."
+                );
+                if !req.preview {
+                    args.profile.push(
+                        req.profile
+                            .clone()
+                            .context("Repeat the previewed --client when sending")?,
+                    );
+                }
+            }
             match &mut cmd {
                 Action::Brief { cwd, .. }
                 | Action::JobStatus { cwd, .. }
@@ -1920,6 +1946,20 @@ fn run() -> Result<()> {
                 );
             } else if args.json {
                 println!("{}", json!({"v":1,"data":data}))
+            } else if let Some(prompt) = data["voice"]["prompt"].as_str() {
+                let proof = &data["voice"];
+                println!(
+                    "Preview · {} · one fresh client · one turn\n{}",
+                    clean(proof["profile"].as_str().unwrap_or_default()),
+                    clean(prompt)
+                );
+                if let Some(sha) = proof["revision"].as_str() {
+                    println!("Checkout: {sha}");
+                }
+                println!(
+                    "Nothing sent. To send, repeat with --send-id ID before voice and --guard {} before the task.",
+                    proof["guard"].as_str().unwrap_or_default()
+                );
             } else if let Some(text) = data["text"].as_str().filter(|_| follow_up) {
                 println!("{}", clean(text));
                 if let Some(code) = data["code"].as_str() {

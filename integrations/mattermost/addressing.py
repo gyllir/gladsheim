@@ -10,6 +10,15 @@ from transport import Blocked
 SEATS = "abcdefgh"
 
 
+def name(job):
+    voice = job.get("voice") or {}
+    if voice.get("kind") == "check":
+        return "Unabhängige Prüfung"
+    if voice:
+        return "Forseti"
+    return job["seat"].upper()
+
+
 def active_seats(view):
     return [p["seat"] for p in view["participants"]]
 
@@ -148,16 +157,19 @@ def preview(bridge, root, view, text, say, post, signature, kind="argument", que
         expires=time.time() + 600,
     )
     body = (
-        f"**Antwort {index} · {source['seat'].upper()} · Absatz {number} von {shown['total']}**\n"
+        f"**Antwort {index} · {name(source)} · Absatz {number} von {shown['total']}**\n"
         + "\n".join("> " + s for s in shown["excerpt"].splitlines())
         + f"\n\nNur **{roles[seat]}** antwortet. {'Beide Rollen und der private Thread lesen mit.' if len(roles)==2 else 'Die Antwort erscheint im privaten Thread.'}\n"
         + "Mit `!glad ask Frage` im Thread senden oder `!glad cancel`. "
         "Andere Stelle mit `!glad quote Rolle Antwort.Absatz`."
     )
+    held = any(p["seat"] == seat and p.get("session") for p in view.get("participants", []))
+    body += ("\nDieser Platz nutzt seine bestehende Sitzung mit eigenem Verlauf." if held else "")
+    body += "\n`!glad fresh Frage` prüft unabhängig mit demselben Profil, ohne Sitzungsverlauf oder Rolle."
     if bridge.conversation:
         body += " Eine normale Nachricht in diesem Thread stellt die Frage direkt."
     scope = "Originalcode am Commit " + view["revision"] if kind == "original" else "Nur das Argument im Auszug"
-    body += f"\n{scope} · {pin['profile']}. Ohne Verlauf oder weitere Anhänge."
+    body += f"\n{scope} · {pin['profile']}. Keine weiteren Anhänge."
     if view.get("purpose") == "review":
         body += "\nWechsel mit `!glad original Rolle` oder `!glad argument Rolle`."
     if question:

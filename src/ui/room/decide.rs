@@ -40,10 +40,15 @@ pub(super) fn pick(
     view: &Value,
     index: usize,
     seats: &[&'static str],
-) -> Result<Option<(Mode, &'static str)>> {
+    native: bool,
+) -> Result<Option<(Mode, Option<&'static str>)>> {
     if let Some(step) = open(view).filter(|_| index == 0) {
         let seat = seats.iter().find(|s| step["seat"] == **s);
-        let seat = *seat.context("The step's moderator left the room")?;
+        let seat = if step["voice"].is_object() {
+            None
+        } else {
+            Some(*seat.context("This moderator is now in a session. Start a fresh step.")?)
+        };
         let first = step["outline"][0][1].as_str().unwrap_or_default();
         let answers: Vec<&str> = step["answers"]
             .as_array()
@@ -58,7 +63,10 @@ pub(super) fn pick(
         );
         return Ok(Some((Mode::Answer(hint), seat)));
     }
-    let items = seats
+    if seats.is_empty() {
+        return Ok(Some((Mode::Begin, None)));
+    }
+    let mut items: Vec<_> = seats
         .iter()
         .map(|s| {
             (
@@ -67,8 +75,14 @@ pub(super) fn pick(
             )
         })
         .collect();
+    if native {
+        items.push((
+            "Independent moderator".into(),
+            "One fresh client. No seat needed.".into(),
+        ));
+    }
     let title = "Decide step by step   ·   choose the moderator";
-    Ok(setup::choose(title, items)?.map(|i| (Mode::Begin, seats[i])))
+    Ok(setup::choose(title, items)?.map(|i| (Mode::Begin, seats.get(i).copied())))
 }
 
 /// Title, hint and field label of the form.

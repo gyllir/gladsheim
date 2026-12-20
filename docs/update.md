@@ -12,7 +12,12 @@ A bare host name is asked over SSH (BatchMode) for its own report. It shows
 `unreachable` without an answer, `missing` without `gladsheim` on that host's
 PATH and `legacy` for a client without this command. All three block.
 
-Protocol 12 and schema 9 identify the local checkout used to open a review.
+Protocol 17 and schema 13 support one-off reviews, decision steps and
+linked follow-up rooms. Upgrade the bridge with the engine, including
+`fresh.py`, `steps.py` and `successor.py`. Back up the engine home and
+bridge database before starting either process.
+
+Protocol 12 and schema 9 introduced the local checkout identity for reviews.
 Update the engine, client and bridge together. An existing Git room without
 a recorded checkout remains readable. To share it as a new channel thread,
 open a fresh review from a pinned checkout. Old rooms already linked to a
@@ -70,6 +75,6 @@ on the Unix binary if extraction dropped the mode. Keep executables and their br
 
 Run the rehearsal in scripts/check-update.py on each target with the prior
 executable, signed archive, pinned signers file and target label. Use a
-pre-v12 build that supports the work command. The probe checks the v12
+prior build with support for work requests. The probe checks the v12
 channel preview and distinguishes the earlier work protocol from v10. It uses
 a disposable discussion, exercises mixed clients and checks rollback.
