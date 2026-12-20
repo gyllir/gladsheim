@@ -442,6 +442,8 @@ class Bridge:
                     index = view["jobs"].index(entry)+1
                     answer = steps.published(self, room, entry) or entry["answer"]
                     text = f"**Am Rechner** · Antwort {index} · {question}\n\n**{seat}**\n{answer}"
+                    if entry.get("limits"):
+                        text = addressing.limit_text(entry["limits"]) + "\n" + text
                     text = text.replace("@","@\u200b").replace("![","! [")
                     for i in range(0,len(text),3500):
                         key = f"desktop-{job}-{i}"
@@ -669,6 +671,8 @@ class Bridge:
             profile = profile.split()[0] if profile.startswith("Sitzung") else profile
             role = " · "+addressing.safe(j["role"]) if j.get("role") else ""
             lines.append(f"{icon} **{addressing.name(j)}**{role} · `{profile}` · {label}")
+            if j.get("limits"):
+                lines.append(addressing.limit_text(j["limits"]))
         title = "Unabhängige Bewertungen" if stage == "blind" else " → ".join(
             addressing.name(j) for j in jobs)
         if not end and any(j["state"] != "done" for j in jobs):
@@ -1110,6 +1114,8 @@ class Bridge:
                     jobs = view["jobs"][-len(json.loads(ids)):]
                     if [j["job"] for j in jobs] == json.loads(ids):
                         details = "\n" + self.activity(self.seated(choice, view), jobs, stage, view.get("paused"))[0]
+                if not busy and view.get("current_limits"):
+                    details += "\n" + addressing.limit_text(view["current_limits"])
                 checkpoint = self.checkpoint(self.call("progress",room))
                 details+=self.publication_status(root,room,view)
                 try:
@@ -1514,6 +1520,10 @@ class Bridge:
                 note = "Einzelanfrage zurückgezogen. Kein automatischer Neustart."
             else:
                 note = "Runde unvollständig. Bitte lokal prüfen. Kein automatischer Neustart."
+            limits = [dict(n, seat=addressing.name(job))
+                      for job in jobs for n in job.get("limits", [])]
+            if limits:
+                note = addressing.limit_text(limits) + "\n" + note
             self.send(root, "failed-"+msg, note)
         elif stage == "blind":
             self.send(root, "ready-"+msg, "Bewertung abgeschlossen. Mit `!glad reveal` gemeinsam aufdecken."

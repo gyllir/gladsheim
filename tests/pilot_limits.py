@@ -1,10 +1,16 @@
 """Provider limits in isolated native processes. No accounts or external calls."""
 import json
 import os
+import subprocess
+import sys
 import time
+from unittest.mock import patch
 import unittest
 
 import pilot
+
+sys.path.insert(0, str(pilot.ROOT / "integrations/mattermost"))
+from check import Bridge, Wire
 
 
 @unittest.skipUnless(os.name == "posix", "uses stand-in clients")
@@ -91,6 +97,60 @@ class Limits(pilot.Pilot):
             self.assertNotIn("limits", job)
         self.assertEqual(self.single("claude-window-block")["jobs"][0]["state"], "uncertain")
         self.assertEqual(len(self.calls.read_text().splitlines()), 3)
+
+    def test_wait_and_terminal(self):
+        warned = self.single("claude-window-warn")
+        room = warned["id"]
+        self.assertEqual(self.ok("wait", room, "--seconds", "1")["limits"][0]["seat"], "a")
+        p = subprocess.run([pilot.BIN, "wait", room, "--seconds", "1"],
+                           capture_output=True, text=True, env=self.env, timeout=5)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("Claude · 5-hour limit · warning", p.stderr)
+        ui, step, master = self.open_room()
+        step((b"5-hour limit", b"warning", b"No findings."), b"q")
+        pilot.wait_terminal(ui, master)
+        refused = self.single("claude-window-block")
+        p = self.exec("wait", refused["id"], "--seconds", "1")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(json.loads(p.stdout)["limits"][0]["status"], "rejected")
+        self.assertIn("5-hour limit · request refused", p.stderr)
+        ui, step, master = self.open_room()
+        data = step((b"5-hour limit", b"request refused", b"13:10 UTC", b"No automatic retry"), b"q")
+        self.assertNotIn(b"No verified reply", data)
+        pilot.wait_terminal(ui, master)
+        self.assertEqual(len(self.calls.read_text().splitlines()), 2)
+
+    def test_private_thread_limits(self):
+        wire = Wire()
+        config = dict(profiles=["claude:fixture:low", "codex:fixture:low"],
+                      conversation=True, url="https://chat.invalid", channel=wire.channel)
+        with patch.dict(os.environ, self.env):
+            bridge = Bridge(wire, config, self.root / "wire.db")
+            self.addCleanup(bridge.db.close)
+
+            def post(text, root=""):
+                start = len(wire.out)
+                key = wire.post(text, root)
+                for _ in range(160):
+                    bridge.tick()
+                    if not bridge.one("SELECT count(*) FROM pending"):
+                        break
+                    time.sleep(.05)
+                self.assertFalse(bridge.one("SELECT count(*) FROM pending"))
+                return key, "\n".join(b for _, b in wire.out[start:])
+
+            root, body = post("!glad chat clean-review-case claude-window-warn")
+            self.assertIn("Claude · 5-Stunden-Limit · Vorwarnung", body)
+            self.assertIn("No findings.", body)
+            self.assertNotIn("abgelehnt", body)
+            self.assertIn("13:10 UTC", post("!glad status", root)[1])
+            root, body = post("!glad chat clean-review-case claude-window-week")
+            self.assertIn("Claude · Wochenlimit · Anfrage abgelehnt", body)
+            self.assertIn("Reset unbekannt", body)
+            self.assertIn("Kein automatischer Neustart", body)
+            self.assertIn("Wochenlimit", post("!glad status", root)[1])
+            self.assertNotIn("private-", str(wire.out))
+            self.assertEqual(len(self.calls.read_text().splitlines()), 3)
 
     def test_at_capacity_can_finish(self):
         job = self.single("codex-window-full", "codex")["jobs"][0]

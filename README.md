@@ -1390,6 +1390,23 @@ Use `wait` to poll for completed answers or `attach` to watch interactively.
 running. Paused, stopped or uncertain reviews return an error. Success
 reports the phase and answer count. Only `reveal` opens the blind round.
 
+Watch the line below each participant for a **provider limit**. A warning
+leaves the answer readable. Even at full usage the current answer can
+finish. If the provider refuses a turn, check the affected seat and reset
+time (UTC) in the room, `gladsheim show "$REVIEW"` or `!glad status` in
+its private thread. For a work order, open its status to see the affected
+step. If no reset is reported, check the provider. Inspect uncertain
+delivery with `gladsheim recover JOB` before deciding how to continue.
+The reset does not resend a request or restore a spent room turn.
+
+Gladsheim uses structured events from native clients. Claude supplies its
+own warning level. For Codex, the room warns from 90% usage per reported
+window and shows full usage at 100%. Five-hour and weekly windows are
+separate. A client can omit these events. A quiet room tells you nothing
+about the remaining account balance. `--json show` keeps notices on the
+individual jobs in `limits` and lists current ones in `current_limits`.
+Both fields are optional.
+
 Each profile specifies provider, model and effort. The same profile can
 occupy both seats. Each starts a separate session. The client checks both
 profile formats before submitting A, then B. The two requests can run

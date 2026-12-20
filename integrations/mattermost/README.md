@@ -278,6 +278,13 @@ Short jobs may finish between polls. The service needs permission to edit
 its own posts and manage its own reactions. If a status update fails,
 answers can still arrive. Use `!glad status` for a fresh snapshot.
 
+The progress post and `!glad status` show provider warnings for the current
+round, including a reported reset in UTC. A warning allows an answer to
+arrive. A refusal names the participant and the affected window if known.
+Check delivery on the engine host before trying again. The bridge never
+retries a refused turn on reset. A provider can omit the reset or the
+entire notice. The bridge receives no account balance in these notices.
+
 Send the following as **thread replies**. With conversation enabled, you
 can also send them in the channel for the current topic. Attachments,
 webhooks and edited messages do not start turns. The command prefix is literal.

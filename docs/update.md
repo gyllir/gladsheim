@@ -12,6 +12,10 @@ A bare host name is asked over SSH (BatchMode) for its own report. It shows
 `unreachable` without an answer, `missing` without `gladsheim` on that host's
 PATH and `legacy` for a client without this command. All three block.
 
+Schema 14 adds provider notices to individual turns and work steps.
+Upgrade the engine, client and bridge together to see them. Protocol 17
+is unchanged. Existing turns gain no retrospective usage information.
+
 Protocol 17 and schema 13 support one-off reviews, decision steps and
 linked follow-up rooms. Upgrade the bridge with the engine, including
 `fresh.py`, `steps.py` and `successor.py`. Back up the engine home and

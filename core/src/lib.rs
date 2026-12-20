@@ -914,6 +914,10 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
     }
     voice::annotate(db, id, &mut jobs)?;
     limits::annotate(db, id, &mut jobs)?;
+    let notices = limits::current(&jobs, people.len());
+    if !notices.is_empty() {
+        view["current_limits"] = Value::Array(notices);
+    }
     if public {
         catch_up::annotate(db, id, &jobs, &mut view)?;
         points::annotate(db, id, &mut jobs)?;

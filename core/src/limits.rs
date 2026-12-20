@@ -243,6 +243,31 @@ pub(super) fn annotate(db: &Connection, room: &str, jobs: &mut [Value]) -> Resul
     Ok(())
 }
 
+/// Keep historical warnings on their own turns. Waiting and channel status
+/// concern the latest round, plus any unresolved delivery.
+pub(super) fn current(jobs: &[Value], seats: usize) -> Vec<Value> {
+    let first = if jobs.len() <= seats {
+        0
+    } else {
+        jobs.iter()
+            .rposition(|j| j["discussion"].is_null() || j["discussion"]["first"] == true)
+            .unwrap_or(0)
+    };
+    let mut out = vec![];
+    for (index, job) in jobs.iter().enumerate() {
+        if index < first && job["state"] != "uncertain" {
+            continue;
+        }
+        for item in job["limits"].as_array().into_iter().flatten() {
+            let mut alert = item.clone();
+            alert["seat"] = job["seat"].clone();
+            alert["job"] = job["job"].clone();
+            out.push(alert);
+        }
+    }
+    out
+}
+
 pub(super) fn work(db: &Connection, room: &str, ticket: &str) -> Result<Vec<Value>> {
     let mut limits = vec![];
     for (job, mut notice) in read(db, room, Some(ticket))? {

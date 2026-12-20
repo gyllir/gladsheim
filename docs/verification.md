@@ -4,6 +4,16 @@ Commit identifiers in this log name revisions of the private development
 history before the public start. They do not exist in this repository.
 The entries stay as a record of what was tested and when.
 
+## Native provider notices
+
+`python3 tests/pilot_limits.py` drives isolated stand-in clients, the
+real engine, a terminal and a simulated private thread. It checks warning
+and refusal, missing reset, simultaneous clients, a review step, restart,
+and a forced failure to store a notice. The tests need a POSIX host.
+On Linux, replaying the structured metadata from a Claude five-hour
+warning and rejection also reproduced the expected job states. No
+provider login or live channel is required by this suite.
+
 ## Windows launch and console checks
 
 On 19 December 2026 the single-user pilot was checked on two different

@@ -2,7 +2,7 @@
 import re
 import time
 
-from addressing import SEATS, safe
+from addressing import SEATS, safe, limit_text
 from transport import Blocked
 
 
@@ -177,7 +177,9 @@ def request(b, room, root, post, op, question, signature, say):
         elif op=="drop" and order["state"]=="draft":
             order=work("cancel",order["stamp"])
     if order["state"]!="draft":
-        say(f"Umsetzung · {order['state']}. "+next_step(order)+"\n"+safe(order.get("summary",""))[:3000])
+        notice = limit_text(order.get("limits", []))
+        say(f"Umsetzung · {order['state']}. "+next_step(order)+"\n"
+            + ((notice + "\n") if notice else "") + safe(order.get("summary",""))[:3000])
         return
     live=order["plan"]["transport"]=="native"
     heading="Umsetzung · Entwurf für echte Modellaufrufe" if live else "Nur Probelauf · keine Modellaufrufe oder Projektänderungen"

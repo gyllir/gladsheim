@@ -18,6 +18,7 @@ mod import;
 mod knowledge;
 mod native;
 mod presets;
+mod provider_limits;
 mod rounds;
 mod send;
 mod settings;
@@ -1632,6 +1633,13 @@ fn run() -> Result<()> {
                     matches!(view["phase"].as_str(), Some("blind" | "open" | "decided")),
                     "review closed"
                 );
+                let alerts = &view["current_limits"];
+                if jobs.iter().any(|j| j["state"] == "uncertain") && alerts.is_array() {
+                    if args.json {
+                        println!("{}", json!({"v":1,"error":"uncertain","limits":alerts}));
+                    }
+                    provider_limits::report(alerts);
+                }
                 ensure!(
                     !jobs.iter().any(|j| j["state"] == "uncertain"),
                     "uncertain delivery, inspect with gladsheim recover"
@@ -1639,11 +1647,14 @@ fn run() -> Result<()> {
                 ensure!(view["paused"] == false, "review paused");
                 if !jobs.is_empty() && jobs.iter().all(|j| j["state"] == "done") {
                     if args.json {
-                        println!(
-                            "{}",
-                            json!({"v":1,"data":{"id":id,"phase":view["phase"],"completed":jobs.len()}})
-                        );
+                        let mut data =
+                            json!({"id":id,"phase":view["phase"],"completed":jobs.len()});
+                        if alerts.is_array() {
+                            data["limits"] = alerts.clone();
+                        }
+                        println!("{}", json!({"v":1,"data":data}));
                     } else {
+                        provider_limits::report(alerts);
                         println!(
                             "{} answers complete ({})",
                             jobs.len(),
@@ -1939,6 +1950,10 @@ fn run() -> Result<()> {
                     println!("{}", json!({"v":1,"workspace_problem":problem}));
                 }
             })?;
+            if !args.json {
+                provider_limits::report(&data["current_limits"]);
+                provider_limits::report(&data["limits"]);
+            }
             if let Some(key) = id_field {
                 println!(
                     "{}",

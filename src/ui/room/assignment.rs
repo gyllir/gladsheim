@@ -35,7 +35,7 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
     loop {
         let summary = field(&order["summary"]);
         if order["state"] != "draft" {
-            let mut report = summary.to_string();
+            let mut report = provider_limits::lines(&order["limits"]) + summary;
             for record in order["result"]["history"].as_array().into_iter().flatten() {
                 if let Some(diff) = record["diff"].as_str() {
                     report.push_str(&format!("\n{}\n{diff}", field(&record["revision"])));

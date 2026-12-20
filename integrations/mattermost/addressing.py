@@ -27,6 +27,24 @@ def safe(text):
     return text.replace("@", "@\u200b").replace("![", "! [")
 
 
+def limit_text(notices):
+    """Only per-request notices. Provider diagnostics and balances stay private."""
+    lines = []
+    for notice in notices:
+        who = "Claude" if notice["provider"] == "claude" else "Codex"
+        if "step" in notice:
+            who = f"Schritt {notice['step']} · {who}"
+        elif "seat" in notice:
+            who = f"{notice['seat'].upper()} · {who}"
+        window = {"five_hour": "5-Stunden-Limit", "seven_day": "Wochenlimit",
+                  "credits": "Guthaben"}.get(notice["window"], "Nutzungslimit")
+        state = {"warning": "Vorwarnung", "exhausted": "ausgeschöpft",
+                 "rejected": "Anfrage abgelehnt"}[notice["status"]]
+        reset = notice.get("reset_utc") or "unbekannt"
+        lines.append(f"{who} · {window} · {state} · Reset {reset}")
+    return "\n".join(lines)
+
+
 def groups(bridge):
     return [
         g
