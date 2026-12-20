@@ -116,10 +116,12 @@ class Fresh(pilot.Pilot):
         _, step, _ = self.open_room()
         step(b"selected-711", b"c")
         step(b"Independent check", b"]")
-        step(b"Paragraph 1", b"I")
-        step(b"Question for the new reviewer", b"Verify quote at original\t\x15claude:fixture:low\r\r")
+        step((b"Paragraph 1", b"selected-711"), b"I")
+        step((b"Question for the new reviewer", b"paragraph 1", b"Git " + self.sha[:11].encode(),
+              b"one turn", b"Profile", b"fixture:low"), b"Verify quote at original\t\x15claude:fixture:low\r\r")
         step(b"Checked just the selected paragraph.")
         self.assertEqual(self.unchanged_seats(view, 1)["point"]["material"], "original")
+        self.assertEqual((self.repo / "example").read_text(), "private change")
 
     def test_room_summary_and_check(self):
         members = [arg for letter in "abcde" for arg in ("--member", "Tester " + letter)]

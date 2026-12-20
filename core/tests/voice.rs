@@ -901,6 +901,14 @@ fn decision_steps_leave_every_session_in_place() -> Result<()> {
         assert!(initial.contains("quoted evidence") && !initial.contains("PRIVATE_SEAT_ROLE"));
         let (asked, _) = confirmed(&mut db, "begin", first)?;
         let job = key(last(&asked));
+        let sent = apply(
+            &mut db,
+            Prompt {
+                id: id.clone(),
+                seat: last(&asked)["seat"].as_str().unwrap().into(),
+            },
+        )?;
+        assert!(sent["prompt"].as_str().unwrap().ends_with(initial));
         start(&mut db, &job, CLAUDE)?;
         complete_native(&mut db,job,"DECISION: Which transport?\nCRITERION: Recovery\nOPTION: Queue | Buffer first\nOPTION: Retry | Retry first\nRECOMMEND: Queue | Time to recover.\nBASIS: B | test evidence b\nOBJECTION: A | Retry is cheaper.".into())?;
         let shown = show(&mut db, &id)?;
@@ -918,6 +926,14 @@ fn decision_steps_leave_every_session_in_place() -> Result<()> {
         assert!(!prompt.contains("PRIVATE_SEAT_ROLE"));
         let (next, _) = confirmed(&mut db, "reply", *req)?;
         let job = key(last(&next));
+        let sent = apply(
+            &mut db,
+            Prompt {
+                id: id.clone(),
+                seat: last(&next)["seat"].as_str().unwrap().into(),
+            },
+        )?;
+        assert!(sent["prompt"].as_str().unwrap().ends_with(prompt));
         start(&mut db, &job, CLAUDE)?;
         complete_native(&mut db, job, "FACT: How many?\nBLOCKS: Size.".into())?;
         let end = show(&mut db, &id)?;

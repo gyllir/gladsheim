@@ -154,7 +154,12 @@ class Limits(pilot.Pilot):
             self.assertNotIn("private-", str(wire.out))
             self.assertEqual(len(self.calls.read_text().splitlines()), 3)
             with patch.object(wire, "progress", side_effect=OSError):
-                _, fallback = post("!glad chat clean-review-case claude-window-overage")
+                root, fallback = post("!glad chat clean-review-case claude-window-overage")
+                self.assertIn("Wochenlimit inkl. Zusatznutzung", post("!glad status", root)[1])
+                _, blind = post("!glad review clean-review-case claude-window-warn")
+                self.assertIn("Claude · 5-Stunden-Limit · Vorwarnung", blind)
+                self.assertIn("!glad reveal", blind)
+                self.assertNotIn("No findings.", blind)
             self.assertIn("5-Stunden-Limit · ausgeschöpft", fallback)
             self.assertIn("Wochenlimit inkl. Zusatznutzung · Vorwarnung", fallback)
             self.assertNotIn("abgelehnt", fallback)
@@ -176,6 +181,34 @@ class Limits(pilot.Pilot):
         order = self.ok(*args, "status")
         self.assertEqual(sorted((n["provider"], n["status"]) for n in order["limits"]),
                          [("claude", "warning"), ("codex", "exhausted")])
+
+    def test_custom_windows_have_no_invented_duration(self):
+        view = self.single("codex-custom-windows", "codex")
+        self.assertEqual([n["window"] for n in view["current_limits"]],
+                         ["other_primary", "other_secondary"])
+        p = subprocess.run([pilot.BIN, "wait", view["id"], "--seconds", "1"],
+                           capture_output=True, text=True, env=self.env, timeout=5)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("primary limit", p.stderr)
+        self.assertIn("secondary limit", p.stderr)
+        self.assertNotIn("weekly", p.stderr)
+        self.assertNotIn("5-hour", p.stderr)
+
+    def test_mentions_keep_the_warning_until_the_next_owner_round(self):
+        view = self.ok("chat", "clean-review-case", "--order", "together", "--budget", "8")
+        room = view["id"]
+        a, b = view["jobs"]
+        self.ok("reply", a["job"], "@B? claude-window-warn")
+        self.ok("reply", b["job"], "No findings.")
+        third = self.ok("show", room)["jobs"][-1]
+        self.assertEqual(third["asked_by"], "a")
+        self.ok("run", third["job"], "claude", "--model", "fixture", "--effort", "low")
+        final = self.finished(room)
+        self.assertEqual(final["current_limits"][0]["job"], third["job"])
+        self.ok("discuss", room, "new question", "--order", "together")
+        newer = self.ok("show", room)
+        self.assertNotIn("current_limits", newer)
+        self.assertEqual(newer["jobs"][2]["limits"][0]["status"], "warning")
 
     def test_at_capacity_can_finish(self):
         job = self.single("codex-window-full", "codex")["jobs"][0]

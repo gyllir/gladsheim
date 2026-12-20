@@ -350,6 +350,10 @@ else:
         send(method="item/commandExecution/requestApproval",params={},id=90)
         sys.exit()
     base=dict(threadId=sid,turnId="turn")
+    if "codex-custom-windows" in prompt:
+        send(method="account/rateLimits/updated", params=dict(rateLimits=dict(
+             limitId="codex", primary=dict(usedPercent=92, windowDurationMins=299),
+             secondary=dict(usedPercent=95, windowDurationMins=10079))))
     if "codex-window-" in prompt:
         window = dict(usedPercent=100, windowDurationMins=10080, resetsAt=1798246800)
         send(method="account/rateLimits/updated", params=dict(rateLimits=dict(
