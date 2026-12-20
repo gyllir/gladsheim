@@ -97,7 +97,8 @@ fn table(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS successors(token TEXT PRIMARY KEY,
             origin TEXT NOT NULL REFERENCES reviews(id), request TEXT NOT NULL,
-            binding TEXT NOT NULL, record TEXT NOT NULL, created INTEGER NOT NULL DEFAULT(unixepoch()));
+            binding TEXT NOT NULL, record TEXT NOT NULL, created INTEGER NOT NULL DEFAULT(unixepoch()),
+            surface TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS successors_of ON successors(origin);",
     )?;
     Ok(())
@@ -147,11 +148,23 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
         ensure!(
             req.release_local
                 || (record["basis"]["via"] == "mattermost"
+                    && !req.take.revision
                     && req.take.points.is_empty()
                     && req.take.sources.is_empty()),
             "Parts of this decision were recorded locally. Release them for the channel first."
         );
     }
+    // Without the owner's release a channel learns no source label, point
+    // number or commit of the origin, not even as an offer.
+    let guarded = req.scope.is_some() && !req.release_local;
+    let offered = |list: &Value, key: &str| -> Vec<Value> {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|_| !guarded)
+            .map(|item| item[key].clone())
+            .collect()
+    };
     let mut sources = vec![meeting::Source {
         label: "Decision".into(),
         text: view["decision"].as_str().unwrap().to_owned(),
@@ -185,9 +198,9 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
         "evidence": text(&view["evidence"]).is_some(),
         "objection": text(&record["objection"]).is_some(),
         "follow_up": text(&record["follow_up"]).is_some(),
-        "revision": !basis.is_empty(),
-        "points": view["points"].as_array().into_iter().flatten().map(|p| p["number"].clone()).collect::<Vec<_>>(),
-        "sources": view["setup"]["sources"].as_array().into_iter().flatten().map(|s| s["label"].clone()).collect::<Vec<_>>(),
+        "revision": !basis.is_empty() && !guarded,
+        "points": offered(&view["points"], "number"),
+        "sources": offered(&view["setup"]["sources"], "label"),
     });
     for (wanted, label, value) in [
         (req.take.evidence, "Evidence", text(&view["evidence"])),
@@ -352,75 +365,107 @@ pub fn apply(db: &mut Connection, op: Op) -> Result<Value> {
             );
             let token = format!("successor:{code}");
             let digest = sha(&serde_json::to_vec(&request)?);
-            let claimed: Option<(String, String)> = db
+            let surface = approval_scope(&request.origin, request.scope.as_deref());
+            let shown = |db: &Connection, room: Option<String>| -> Result<Value> {
+                let room = room.context("This room was deleted. Nothing was sent.")?;
+                Ok(json!({"fresh":false,"origin":request.origin,"room":state(db, &room)?}))
+            };
+            // One writer at a time decides who claims the approval; the other
+            // delivery then reads that claim instead of a used code.
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let claimed: Option<(String, String, bool)> = tx
                 .query_row(
-                    "SELECT request,binding FROM successors WHERE token=?",
+                    "SELECT request,binding,expires<=unixepoch() FROM successors WHERE token=?",
                     [&token],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            if let Some((prior, _)) = &claimed {
+            if let Some((prior, _, expired)) = &claimed {
                 ensure!(
                     *prior == digest,
                     "Approval already used for a different request. Nothing started twice"
                 );
-                let sent: Option<Option<String>> = db
-                    .query_row(
-                        "SELECT review FROM sent_messages WHERE token=?",
-                        [&token],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if let Some(room) = sent {
-                    let room = room.context("This room was deleted. Nothing was sent.")?;
-                    return Ok(
-                        json!({"fresh":false,"origin":request.origin,"room":state(db, &room)?}),
-                    );
+                if let Some(room) = opened(&tx, &token)? {
+                    return shown(&tx, room);
                 }
+                // Claimed, never opened: the approval's own deadline still holds.
+                ensure!(!expired, "Approval expired. Show the preview again");
             }
-            let plan = plan(db, &request)?;
+            let plan = plan(&tx, &request)?;
             match claimed {
-                // Claimed before a crash and never opened: only the same content continues.
-                Some((_, binding)) => ensure!(
+                Some((_, binding, _)) => ensure!(
                     binding == plan.binding,
                     "Content changed since the preview. Check it again"
                 ),
                 None => {
-                    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                     approvals::apply(
                         &tx,
                         approvals::Op::Redeem {
-                            code,
-                            scope: approval_scope(&request.origin, request.scope.as_deref()),
+                            code: code.clone(),
+                            scope: surface.clone(),
                             binding: plan.binding.clone(),
                             check: false,
                         },
                     )?;
                     tx.execute(
-                        "INSERT INTO successors(token,origin,request,binding,record) VALUES(?,?,?,?,?)",
-                        params![token, request.origin, digest, plan.binding, plan.record.to_string()],
+                        "INSERT INTO successors(token,origin,request,binding,record,surface,expires)
+                        SELECT ?,?,?,?,?,?,expires FROM approvals WHERE code=?",
+                        params![
+                            token,
+                            request.origin,
+                            digest,
+                            plan.binding,
+                            plan.record.to_string(),
+                            surface,
+                            code
+                        ],
                     )?;
-                    tx.commit()?;
                 }
             }
-            let (room, fresh) = send::Submission {
+            tx.commit()?;
+            let sent = send::Submission {
                 mattermost: request.scope.clone(),
-                token,
+                token: token.clone(),
                 message: plan.message,
                 profiles: request.profiles.clone(),
                 resume: None,
             }
-            .accept(db)?;
-            Ok(json!({"fresh":fresh,"origin":request.origin,"room":room}))
+            .accept(db);
+            match sent {
+                Ok((room, fresh)) => Ok(json!({"fresh":fresh,"origin":request.origin,"room":room})),
+                Err(error) => {
+                    // A parallel delivery of the same approval may have opened the
+                    // room meanwhile. Wait for its commit, then show that room.
+                    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                    match opened(&tx, &token)? {
+                        Some(room) => shown(&tx, room),
+                        None => Err(error),
+                    }
+                }
+            }
         }
-        Op::Withdraw { origin, scope } => approvals::apply(
-            db,
-            approvals::Op::Withdraw {
-                scope: approval_scope(&origin, scope.as_deref()),
-            },
-        ),
+        // Cancel also ends what was claimed and never opened.
+        Op::Withdraw { origin, scope } => {
+            let surface = approval_scope(&origin, scope.as_deref());
+            db.execute(
+                "DELETE FROM successors WHERE surface=? AND token NOT IN (SELECT token FROM sent_messages)",
+                [&surface],
+            )?;
+            approvals::apply(db, approvals::Op::Withdraw { scope: surface })
+        }
         Op::Links { id, scope } => links(db, &id, scope.as_deref()),
     }
+}
+
+/// The room behind a claim: None while unopened, Some(None) once deleted.
+fn opened(db: &Connection, token: &str) -> Result<Option<Option<String>>> {
+    Ok(db
+        .query_row(
+            "SELECT review FROM sent_messages WHERE token=?",
+            [token],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 /// Both directions. A channel sees only rooms of its own bridge; others are counted.

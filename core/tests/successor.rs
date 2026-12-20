@@ -407,8 +407,45 @@ fn wrong_changed_cancelled_or_expired_states_open_nothing() -> Result<()> {
     assert_eq!(count(&db, "reviews"), rooms);
     assert_eq!(count(&db, "successors"), 0);
 
-    // Claimed, then the opening failed (here: no folder). The same delivery
-    // continues once; the approval is not spent on nothing.
+    // Claimed, then the opening failed (here: no folder). Neither the deadline
+    // nor a cancel is bypassed by repeating that delivery later.
+    let mut stuck = req.clone();
+    stuck.root = Some(home.path().join("never"));
+    std::fs::write(home.path().join("never"), "")?;
+    for cancel in [false, true] {
+        let shown = preview(&mut db, &stuck)?;
+        assert!(confirm(&mut db, &shown["code"], &stuck).is_err());
+        assert_eq!(count(&db, "successors"), 1);
+        if cancel {
+            successor::apply(
+                &mut db,
+                Op::Withdraw {
+                    origin: origin.clone(),
+                    scope: None,
+                },
+            )?;
+            assert_eq!(
+                count(&db, "successors"),
+                0,
+                "the claim ends with the cancel"
+            );
+        } else {
+            db.execute("UPDATE successors SET expires=unixepoch()-1", [])?;
+        }
+        std::fs::remove_file(home.path().join("never"))?;
+        std::fs::create_dir(home.path().join("never"))?;
+        refused(
+            confirm(&mut db, &shown["code"], &stuck),
+            if cancel { "already used" } else { "expired" },
+        );
+        assert_eq!(count(&db, "reviews"), rooms);
+        std::fs::remove_dir(home.path().join("never"))?;
+        std::fs::write(home.path().join("never"), "")?;
+        db.execute("DELETE FROM successors", [])?;
+    }
+
+    // Within the deadline the same delivery continues once; the approval is
+    // not spent on nothing.
     let mut stuck = req.clone();
     stuck.root = Some(home.path().join("later"));
     std::fs::write(home.path().join("later"), "")?;
@@ -483,7 +520,47 @@ fn a_channel_continues_only_its_own_decisions_and_sees_only_its_own_rooms() -> R
     let mut point = within(&posted, CHANNEL);
     point.take.points = vec![1];
     refused(preview(&mut db, &point), "recorded locally");
+    // The evidence basis names local commits, files and point material.
+    let mut basis = within(&posted, CHANNEL);
+    basis.take.revision = true;
+    refused(preview(&mut db, &basis), "recorded locally");
     assert_eq!(count(&db, "approvals"), 0);
+
+    // Unreleased, the channel preview offers no label, point or commit of the origin.
+    let guarded = preview(&mut db, &within(&posted, CHANNEL))?;
+    assert_eq!(guarded["available"]["sources"], json!([]));
+    assert_eq!(guarded["available"]["points"], json!([]));
+    assert_eq!(guarded["available"]["revision"], false);
+    assert_eq!(guarded["available"]["objection"], true);
+    let revision = apply(&mut db, Show { id: posted.clone() })?["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut seen = guarded.clone();
+    seen["origin"] = Value::Null;
+    let seen = seen.to_string();
+    for local in [
+        "\"notes\"",
+        "runbook",
+        "SHARED_SNAPSHOT",
+        "P1",
+        revision.as_str(),
+    ] {
+        assert!(!seen.contains(local), "{local} in {seen}");
+    }
+    let mut offer = within(&posted, CHANNEL);
+    offer.release_local = true;
+    let offer = preview(&mut db, &offer)?;
+    assert_eq!(offer["available"]["sources"], json!(["notes"]));
+    assert_eq!(offer["available"]["points"], json!([1]));
+    assert_eq!(offer["available"]["revision"], true);
+    successor::apply(
+        &mut db,
+        Op::Withdraw {
+            origin: posted.clone(),
+            scope: Some(CHANNEL.into()),
+        },
+    )?;
 
     // Released by the owner, or recorded in the channel to begin with.
     let mut released = within(&typed, CHANNEL);
@@ -534,5 +611,44 @@ fn a_channel_continues_only_its_own_decisions_and_sees_only_its_own_rooms() -> R
     );
     refused(links(&mut db, &local, Some(CHANNEL)), "belongs elsewhere");
     refused(links(&mut db, &posted, Some(OTHER)), "belongs elsewhere");
+    Ok(())
+}
+
+#[test]
+fn two_deliveries_at_once_open_one_room_and_both_see_it() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let path = home.path().join("test.db");
+    let mut db = open(&path)?;
+    let origin = decided(&mut db, home.path(), None, "terminal")?;
+    let rooms = count(&db, "reviews");
+    for round in 0..4 {
+        let mut req = request(&origin, &format!("Next {round}?"));
+        req.root = Some(home.path().into());
+        let code = preview(&mut db, &req)?["code"].clone();
+        let gate = std::sync::Barrier::new(2);
+        let deliver = || {
+            let mut db = open(&path).unwrap();
+            gate.wait();
+            confirm(&mut db, &code, &req).map_err(|e| e.to_string())
+        };
+        let (first, second) = std::thread::scope(|s| {
+            let other = s.spawn(deliver);
+            (deliver(), other.join().unwrap())
+        });
+        let (first, second) = (first.unwrap(), second.unwrap());
+        assert_eq!(first["room"]["id"], second["room"]["id"]);
+        assert_ne!(
+            first["fresh"], second["fresh"],
+            "exactly one may start clients"
+        );
+        assert_eq!(count(&db, "reviews"), rooms + round + 1);
+    }
+    assert_eq!(
+        links(&mut db, &origin, None)?["successors"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
     Ok(())
 }
