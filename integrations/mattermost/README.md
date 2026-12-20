@@ -29,8 +29,9 @@ commands only.
 - Just type a question. Your first message opens a discussion. Further
   channel messages continue the latest topic. Both participants receive
   the shared context. A standard two-seat text chat opens in order.
-  Ordinary chat and brainstorm follow-ups go to everyone together.
-  Use `!glad d20 Question` for an ordered follow-up.
+  Chat and brainstorm follow-ups default to simultaneous answers.
+  Use `!glad order round-robin` for sequential replies from now on or
+  `!glad d20 Question` to roll for just one round.
 - Replies appear under the message you sent. Reply inside any previous
   discussion thread to pick up that topic without changing the channel's
   current topic. One follow-up can wait for an open round to finish.
@@ -293,7 +294,7 @@ The pilot's messages are in German.
 | Thread reply | Result |
 |---|---|
 | `!glad reveal` | Publish both initial reviews to this thread. |
-| `!glad next Which assumption would change your answer?` | Ask both together in a chat or brainstorm. In a review, rotate who goes first. |
+| `!glad next Which assumption would change your answer?` | Use the room order. Chats and brainstorms default to simultaneous replies, reviews to round robin. |
 | `!glad d20 What happens exactly at the boundary?` | Roll for speaking order. The second participant sees the first answer. |
 | `!glad order round-robin`, `!glad order together` or `!glad order d20` | Short and German forms also work: `rr`, `rotate`, `dice`, `reihum`, `gleichzeitig`, `w20`. Set the order for every later question to the group, here and in the terminal, until you change it. `!glad order` and `!glad status` show it. `!glad d20 Question` stays a one-off. |
 | `!glad a Check the example` or `!glad b Check the example` | Ask one participant. The reply is shared history. |
@@ -344,6 +345,7 @@ state="$HOME/.local/share/gladsheim-mattermost"
 units="$HOME/.config/systemd/user"
 export GLADSHEIM_HOME="$state/home" GLADSHEIM_WORK="$state/work"
 mkdir -p "$lib" "$cfg" "$GLADSHEIM_HOME" "$GLADSHEIM_WORK" "$units"
+"$binary" compatibility
 install -m 700 "$binary" "$lib/gladsheim"
 cd integrations/mattermost
 install -m 600 bridge.py addressing.py assignment.py projects.py sources.py fresh.py steps.py successor.py transport.py "$lib/"
@@ -651,10 +653,12 @@ bridge looks for one matching, unedited service post in the same thread.
 It never automatically retries an ambiguous post. Check the thread before
 taking any manual action. This also applies to individual parts of long replies.
 
-Upgrade the engine and bridge together. Stop both and back up the engine
-home and bridge database first. Opening an engine database from schemas 1 to 5 upgrades it to
-schema 6. A rollback requires the matching backups. Linking existing rooms
-does not publish their history.
+[Upgrade the engine, clients and bridge together](../../docs/update.md).
+Check for protocol 17 and engine schema 14 with `gladsheim compatibility`.
+Stop the bridge, let outstanding work finish and stop the engine. Preserve
+the engine home and the separate `bridge.db` before restarting. For rollback
+use the previous programs with their matching backups. Upgrading alone
+does not publish room history.
 
 ## One settings file for the terminal and chat
 

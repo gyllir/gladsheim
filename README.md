@@ -120,7 +120,7 @@ Use the CLI or terminal room locally. The only chat integration is the
 | Reuse one to eight participants | **z** → saved name | `!glad groups`, then `!glad group Name &#124; Question` |
 | Talk through code together | **Shift+G** in the project | Use `!glad repos`, approve the project card and ask your question |
 | Get independent opinions on a commit | **n**, then **r** to reveal | `!glad source NAME Question`, approve, then `!glad reveal` in its thread |
-| Follow up with everyone | Type in a conversation; in a review **m** rotates, **w** rolls a D20 | Reply in the thread, or use `!glad d20 Question` there |
+| Follow up with everyone | Use **m** for the room order or **w** for one D20 round | Reply in the thread, or use `!glad d20 Question` there |
 | Set the order for every later shared question | **O** cycles together, round robin and D20; the status column shows it | `!glad order round-robin`, `together` or `d20` in the thread (German `reihum`, `gleichzeitig`, `w20` also work) |
 | Check what is shared | **F6** in the draft | `!glad context` in the thread |
 
@@ -159,8 +159,8 @@ profile before sending. You can correct an invalid path in the same draft.
 Recent local paths use HEAD and do not grant chat access. Clear local
 history by removing `recent-repos.json` in the engine home.
 
-In a Git chat the second speaker sees the first answer. Both get a copy
-of the selected commit with its history. Local edits stay out. In the
+In a Git chat with round robin or D20, the second speaker sees the first
+answer. Both get a copy of the selected commit with its history. Local edits stay out. In the
 terminal, use Tab to change the speaking order, repository or revision.
 Send from the message field with **Enter** on Unix or **F2** on Windows. Use **z** to save the pair.
 Reusing it opens a fresh draft in the current directory. Check the revision
@@ -192,6 +192,7 @@ that directory. The demo uses scripted answers and a temporary home.
 On Linux or macOS run
 
 ```sh
+./gladsheim compatibility
 ./gladsheim doctor
 PATH="$PWD:$PATH" python3 scripts/demo.py --tui
 ```
@@ -199,6 +200,7 @@ PATH="$PWD:$PATH" python3 scripts/demo.py --tui
 On Windows 11 run in PowerShell
 
 ```powershell
+.\gladsheim.exe compatibility
 .\gladsheim.exe doctor
 $env:Path = "$PWD;$env:Path"
 python.exe scripts\demo.py --interactive
@@ -299,12 +301,12 @@ The commands below use POSIX shell syntax.
 After building, open `gladsheim room` from a terminal. It starts a
 manual engine if needed. Use `gladsheim attach` for a read-only viewer.
 
-To work with signed-in local reviewers, run the following from the build
-directory. Check your account terms and use trusted
+To work with signed-in local reviewers, run the following from the root
+of the source checkout after building. Check your account terms and use trusted
 test inputs. The engine runs as your OS user and can use local CLI sessions.
 
 ```sh
-export PATH="$PWD/target/debug:$PATH"
+export PATH="${CARGO_TARGET_DIR:-$PWD/target}/debug:$PATH"
 gladsheim room --enable-native
 ```
 
@@ -332,7 +334,7 @@ gladsheim room --enable-native
 |---|---|
 | Start with the same people and settings | [**z** Groups](#reuse-a-group) |
 | Check which replies the models will see | [**F6** Context](#limit-what-you-share) |
-| Ask the whole group | [**m** Rotate or **w** Roll D20](#move-from-review-to-discussion) |
+| Ask the whole group | [**m** Room order or **w** Roll D20](#move-from-review-to-discussion) |
 | Check one paragraph and come back to it | [**c** Cross-check, then **j** Points](#revisit-a-single-claim) |
 | See decisions across rooms | **7** Waiting for me |
 | Read new replies after a break | [**,** Catch up](#return-to-a-conversation) |
@@ -829,10 +831,12 @@ the message for CLI handoff.
 
 A chat or brainstorm keeps a framed input field under the history and its
 actions above it. The room opens there, at the first unread reply or at the
-end. **Enter** sends to everyone and all
-participants answer at the same time, so within one round no one sees the
-others' replies to that message. `@name` asks one participant, who sees
-everything; the frame then names the addressee. **@** in the command keys
+end. On Unix with bracketed paste, **Enter** sends to everyone. On
+Windows, **Enter** opens the full form and **F2** sends. By default,
+participants answer chat and brainstorm follow-ups simultaneously.
+For sequential replies, press **Esc** then **Shift+O** to select round
+robin or D20. Type `@name` to ask one participant with the shared history.
+The frame names the addressee. **@** in the command keys
 lists the participants and puts the chosen name into the field. The history stays visible while you write. **PgUp** and
 **PgDn** scroll it, and at the end it follows new answers.
 
@@ -936,12 +940,15 @@ of a new chat.
 After **r**, press **Enter** in the open thread or **m** and ask “Where do
 you disagree, and what would change your mind?” By default both receive the opening
 answers and earlier room exchanges, including questions addressed to one
-participant. Use [F6](#limit-what-you-share) to narrow shared history. The second also gets the first reply.
+participant. Use [F6](#limit-what-you-share) to narrow shared history.
+In round robin or D20 order, later speakers also see earlier replies from
+this round.
 Check that both providers may receive that context. Each shared round uses
 fresh sessions and resends that history, so long conversations can cost more
 and eventually reach model context limits.
 
-- In a review **m** alternates the starting seat. **w** rolls a D20 for each participant.
+- **m** uses the room order. Reviews default to round robin, so the first
+  speaker alternates. **w** rolls a D20 for each participant.
   The higher roll goes first and ties reroll. For a new chat or brainstorm,
   choose `d20` in the order field to roll for the opening message.
 - **O** (Shift+O) is the room's order switch: together, round robin or D20. It
@@ -1299,7 +1306,7 @@ Use the repository root explicitly when working inside nested projects.
 The optional GLADSHEIM_WORK directory must already exist outside the source.
 
 ```sh
-export PATH="$PWD/target/debug:$PATH"
+export PATH="${CARGO_TARGET_DIR:-$PWD/target}/debug:$PATH"
 # export GLADSHEIM_WORK="$HOME/work"
 gladsheim up
 REVIEW=$(gladsheim new "What happens at zero remaining turns?" --repo /path/to/repository --budget 3 --id-only)
@@ -1393,6 +1400,8 @@ Use `wait` to poll for completed answers or `attach` to watch interactively.
 running. Paused, stopped or uncertain reviews return an error. Success
 reports the phase and answer count. Only `reveal` opens the blind round.
 
+### Provider limits
+
 Watch the line below each participant for a **provider limit**. A warning
 leaves the answer readable. Even at full usage the current answer can
 finish. If the provider refuses a turn, check the affected seat and reset
@@ -1409,6 +1418,8 @@ separate. A client can omit these events. A quiet room tells you nothing
 about the remaining account balance. `--json show` keeps notices on the
 individual jobs in `limits` and lists current ones in `current_limits`.
 Both fields are optional.
+
+### Profiles and concurrent starts
 
 Each profile specifies provider, model and effort. The same profile can
 occupy both seats. Each starts a separate session. The client checks both
@@ -1433,12 +1444,13 @@ gladsheim show "$REVIEW"
 ```
 
 Omit `--order` to use the room's switch (`gladsheim order "$REVIEW" d20`),
-or round robin when none is set. Each round starts with the opposite
-seat from the preceding shared round unless dice override the order.
-These turns run sequentially. In manual mode use `prompt`, `start` and
-`answer` in the displayed order. The second job stays locked until the
-first answer is recorded. Inspect `show` after an interruption. If the
-second job is ready, resume the review if paused and start just that seat.
+or round robin in a review when none is set. Round robin alternates the
+starting seat. D20 chooses it by rolling. In either sequential mode, the
+second job stays locked until the first answer is recorded. With
+`--order together` both can answer immediately. In manual mode use
+`prompt`, `start` and `answer` in the displayed order. Inspect `show` after
+an interruption. If the second job is ready, resume the review if paused
+and start just that seat.
 The engine never restores an automatic second start after a restart.
 
 ### Continue one reviewer's session
@@ -1892,8 +1904,12 @@ and external paths, then start the engine. Unfinished rooms and queued assignmen
 awaiting publication are held. Verify authority and grant note access again.
 No previous home is overwritten. Verify with show ID before resuming.
 
-Schema 9 upgrades pilot databases through schema 8 transactionally at startup.
-Keep an offline copy before updating. Unknown versions fail closed.
+This build uses protocol 17 and database schema 14. Check the installed
+binary with `gladsheim compatibility`. Follow the
+[upgrade and rollback guide](docs/update.md) before starting a new
+engine. It migrates older
+supported databases in a transaction on first open and refuses newer
+schemas. Keep the previous binary and an offline backup together.
 If an upgrade fails, keep the original files together, including SQLite
 sidecars. Do not edit the version marker. Restore a verified copy to a
 separate directory before retrying.
