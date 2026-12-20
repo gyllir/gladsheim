@@ -1676,6 +1676,21 @@ exec """ + shlex.quote(git) + ' "$@"\n')
                 finally:
                     proc.terminate()
 
+    def test_source_process_after_restart(self):
+        import sources as src
+        from types import SimpleNamespace
+        # A restarted bridge has no Popen handle. A PID alone is never enough.
+        bridge = SimpleNamespace()
+        pid = os.getpid()
+        token = src.ident(pid)
+        self.assertFalse(src.running(bridge, "job", pid, ""))
+        self.assertFalse(src.running(bridge, "job", pid, "stale"))
+        if Path("/proc/self/stat").is_file():
+            self.assertTrue(token)
+            self.assertTrue(src.running(bridge, "job", pid, token))
+        with patch.object(src, "ident", return_value=""):
+            self.assertFalse(src.running(bridge, "job", pid, "old"))
+
     def test_repo_management(self):
         """AP41: add a remote, update, pin, unpin and remove from the channel."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -1766,7 +1781,11 @@ exec """ + shlex.quote(git) + ' "$@"\n')
                     self.assertNotIn("late",b.projects)
                     # A hanging clone neither blocks the channel nor survives its limit.
                     hang=sp.Popen(["sleep","60"],start_new_session=True)
+                    self.addCleanup(hang.wait, timeout=5)
+                    self.addCleanup(hang.kill)
                     import sources as src
+                    # Keep the live handle just as sources.start does, including on macOS.
+                    b.source_processes["hang"]=hang
                     b.db.execute("INSERT INTO source_jobs(key,root,args,pid,started,ident) VALUES('hang','',?,?,?,?)",
                                  ('["add","x"]',hang.pid,time.time(),src.ident(hang.pid)))
                     wire.post("!glad repos")
