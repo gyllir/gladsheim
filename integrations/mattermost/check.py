@@ -1074,7 +1074,7 @@ class Test(unittest.TestCase):
             post = wire.get(wire.post("!glad work "+action, root))
             replies = []
             assignment.request(b, "room", root, post, "work", action, bridge_module.signature, replies.append)
-            self.assertIn("No assignment", replies[0])
+            self.assertIn("Kein Auftrag", replies[0])
 
     def test_quote_requires_receipt(self):
         import addressing
@@ -1429,8 +1429,8 @@ case " $* " in
         echo "size-pack: 0"
         exit 0
     fi;;
- *" clone "*)
-    echo clone >> "$dir/clones"
+ *" fetch "*)
+    echo fetch >> "$dir/clones"
     if [ "$mode" = quota ] && [ "$(wc -l < "$dir/clones")" -eq 2 ]; then
         echo 'private-origin: Disk quota exceeded' >&2
         exit 1

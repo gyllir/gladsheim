@@ -63,7 +63,8 @@ class Choices(pilot.Pilot):
         asked = self.ok("show", i)["jobs"][-1]
         self.ok("start", asked["job"])
         self.ok("answer", asked["job"], DECISION)
-        step(b"Decide: Do you accept a restart test", b"!")
+        # The first step stays on screen: wait until the answer makes `!` available.
+        step((b"Decide: Do you accept a restart test", b"[!] Forseti"), b"!")
         step(b"Answer the open decision step", b"\x1b[B\x1b[B\r")
         step(b"Your answer", b"2\r")
         step((b"decision step 2", b"Choose now"), b"q")
