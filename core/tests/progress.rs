@@ -148,6 +148,7 @@ fn assignment_progress_uses_the_same_visibility() -> Result<()> {
         db.execute("UPDATE reviews SET phase=?", [phase])?;
         let view = apply(&mut db, Show { id: "r".into() })?;
         let status = work::apply(&db, "r", work::Command::Status, None)?;
+        assert_eq!(view["implementation"]["ticket"], "t");
         let seen = &view["implementation"]["progress"];
         assert_eq!(*seen, status["progress"]);
         assert_eq!(seen["steps"], 1);
@@ -168,5 +169,48 @@ fn assignment_progress_uses_the_same_visibility() -> Result<()> {
         assert_eq!(view["round"]["waiting"]["status"], state);
     }
     progress::end("impl-test");
+    Ok(())
+}
+
+#[test]
+fn only_complete_blind_reviews_wait_for_reveal() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = open(&dir.path().join("db"))?;
+    let view = apply(
+        &mut db,
+        Topic {
+            question: "Which?".into(),
+            brief: "proposal".into(),
+            root: Some(dir.path().into()),
+            budget: 4,
+            seconds: 60,
+            setup: None,
+        },
+    )?;
+    let id = view["id"].as_str().unwrap().to_owned();
+    let waiting = || Waiting {
+        id: Some(id.clone()),
+        after: 0,
+    };
+    for turn in view["jobs"].as_array().unwrap() {
+        let job = turn["job"].as_str().unwrap().to_owned();
+        apply(&mut db, Start { job: job.clone() })?;
+        assert_eq!(apply(&mut db, waiting())?["items"], serde_json::json!([]));
+        apply(
+            &mut db,
+            Answer {
+                job,
+                text: "hidden answer".into(),
+            },
+        )?;
+    }
+    db.execute("UPDATE events SET at=unixepoch()-90 WHERE kind='done'", [])?;
+    let list = apply(&mut db, waiting())?;
+    assert_eq!(list["items"][0]["kind"], "reveal");
+    assert_eq!(list["items"][0]["room"], "Which?");
+    assert!(list["items"][0]["age"].as_i64().unwrap() >= 90);
+    assert!(!list.to_string().contains("hidden answer"));
+    apply(&mut db, Reveal { id: id.clone() })?;
+    assert_eq!(apply(&mut db, waiting())?["items"], serde_json::json!([]));
     Ok(())
 }

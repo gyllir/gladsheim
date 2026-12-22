@@ -224,9 +224,11 @@ pub(super) fn waiting(home: &Path) -> Result<Option<(String, String)>> {
             .iter()
             .map(|row| {
                 let age = age(row["age"].as_i64().unwrap_or(0));
-                if matches!(field(&row["kind"]), "assignment" | "forseti") {
+                if matches!(field(&row["kind"]), "assignment" | "forseti" | "reveal") {
                     let (kind, hint) = if row["kind"] == "assignment" {
                         ("Assignment", "Press 8 to inspect the assignment.")
+                    } else if row["kind"] == "reveal" {
+                        ("Review", "Press r to reveal the answers.")
                     } else {
                         ("Forseti", "Press ! to answer the open question.")
                     };
@@ -293,6 +295,9 @@ pub(super) fn waiting(home: &Path) -> Result<Option<(String, String)>> {
         let id = field(&item["id"]).to_string();
         if item["kind"] == "assignment" {
             return Ok(Some((id, "Press 8 to inspect the assignment.".into())));
+        }
+        if item["kind"] == "reveal" {
+            return Ok(Some((id, "Press r to reveal the answers.".into())));
         }
         if item["kind"] == "forseti" {
             return Ok(Some((id, "Press ! to answer the open question.".into())));

@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 import json
+import itertools
 import os
 import re
 import shutil
@@ -90,7 +91,9 @@ class Wire:
 
     progress_post = Channel.progress_post
 
-    def api(self, path, *, method):
+    def api(self, path, *, method=None):
+        if path == "/users/"+self.owner:
+            return dict(username="owner")
         assert method == "DELETE"
         key = path.removeprefix("/posts/")
         self.cards[key]["delete_at"] = now()
@@ -308,6 +311,149 @@ class Test(unittest.TestCase):
         self.assertNotIn("grant", wire.out[-1][1])
         self.assertFalse(b.one("SELECT 1 FROM pending"))
 
+    def test_short_step_replies(self):
+        for text, route in [("2", "step"), ("ok", "step"), ("JA", "step"), ("Nein", "step"),
+                            ("stop", "stop"), ("0", "invalid"), ("4", "invalid"),
+                            ("2 Fragen", "discuss"), ("nein", "discuss"), ("2", "closed"),
+                            ("2", "quote"), ("2", "stale")]:
+            with self.subTest(text=text, route=route):
+                wire = Wire()
+                step = dict(kind="decision", job="one", answers=["1","2","3","ok","stop"],
+                            options=[dict(name="Nein" if route == "step" else "Später")], open=route!="closed")
+                view = dict(id="room", jobs=[dict(job="one", seat="b", state="done", forseti="step")])
+                sends = []
+                def local(*args):
+                    if args[0] == "forseti":
+                        if "--answer" in args:
+                            self.assertEqual(args[-1], text)
+                            if route == "invalid":
+                                raise Blocked()
+                            if text == "stop":
+                                return dict(move="stop", summary=dict(settled=[], open=[]))
+                            return dict(move="step", seat="b")
+                        if route == "stale":
+                            view["jobs"][-1]["job"] = "two"
+                        return step
+                    if args[0] == "--send-id":
+                        sends.append(args)
+                        return dict(id="room", jobs=[dict(job="new",seat=s,state="reserved") for s in "ab"])
+                    return view
+                b = Bridge(wire, dict(desktop=False, conversation=True), ":memory:", local)
+                self.addCleanup(b.db.close)
+                root = wire.post("Question")
+                b.bind(root, "room", bridge_module.signature(wire.get(root)), False)
+                post = wire.get(wire.post(text, root))
+                post["create_at"] = b.since+1
+                with patch.object(b, "quoted", return_value=route=="quote"):
+                    b.incoming(post)
+                if route in ("invalid","stop","quote","stale"):
+                    self.assertFalse(sends)
+                    hint = dict(invalid="1, 2, 3", stop="Abgebrochen", quote="Zitat fehlt", stale="gewechselt")
+                    self.assertIn(hint[route], wire.out[-1][1])
+                else:
+                    send, = sends
+                    self.assertIn("challenge" if route=="step" else "discuss", send)
+                    self.assertEqual("--step" in send, route=="step")
+                    self.assertEqual(send[send.index("--after")+1], "one")
+
+    def test_inbox_reveal(self):
+        wire = Wire()
+        title = "Was\n[jetzt](x) **@all** " + "ü"*70 + "Ende"
+        item = dict(kind="reveal", room=title, age=20)
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: dict(items=[item]))
+        self.addCleanup(b.db.close)
+        root = wire.post("Question")
+        stamp = bridge_module.signature(wire.get(root))
+        b.bind(root, "room", stamp, False)
+        text = b.pending_threads(1)
+        self.assertIn(r"Was \[jetzt\]\(x\) \*\*@", text)
+        self.assertIn("… · ", text)
+        self.assertIn("UTC]("+wire.permalink(root)+")", text)
+        self.assertNotIn("@all", text)
+        self.assertNotIn("Ende", text)
+        self.assertIn("Bewertung abgeschlossen", text)
+        b.point_card(root, "room", root, stamp)
+        self.assertIn("!glad reveal", wire.out[-1][1])
+
+    def test_post_parts(self):
+        b = Bridge(Wire(), dict(desktop=False), ":memory:", lambda *args: None)
+        self.addCleanup(b.db.close)
+        for sep in ("\n\n", "\n", " ", ""):
+            text = "a"*3000 + sep + "b"*1500
+            parts = list(b.parts("test", text))
+            first, second = parts
+            self.assertTrue(first[0].endswith("-0"))
+            if sep:
+                self.assertTrue(first[1].endswith(sep))
+            bodies = [body.split("\n\n",1)[1] for _,body in parts]
+            self.assertTrue(second[0].endswith("-"+str(len(bodies[0]))))
+            self.assertEqual("".join(bodies), text)
+        for fence in ("```", "~~~~", "````"):
+            text = fence+"rust\n" + "    let n = 7;\n"*700 + fence
+            parts = list(b.parts("test", text, head="Antwort 1 · "))
+            self.assertEqual(parts, list(b.parts("test", text, head="Antwort 1 · ")))
+            for n, (_,body) in enumerate(parts, 1):
+                self.assertLessEqual(len(body), 3500)
+                self.assertTrue(body.startswith(f"Antwort 1 · Teil {n} von {len(parts)}\n\n{fence}rust\n"))
+                self.assertTrue(body.endswith(fence))
+                self.assertEqual(body.count(fence), 2)
+
+    def test_old_answer_resumes_at_old_offset(self):
+        wire = Wire()
+        text = "a"*3100+"\n\n"+"b"*5200
+        job = dict(job="first", seat="a", state="done", answer=text,
+                   limits=[dict(provider="claude", status="warning", window="five_hour")])
+        view = dict(id="room", jobs=[job], phase="open")
+        root = wire.post("!glad chat Question")
+        cfg = dict(desktop=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp)/"bridge"
+            b = Bridge(wire, cfg, db, lambda *args: view)
+            b.incoming(wire.get(root))
+            key = root+"-first-0"
+            b.publish_answer(root, "room", "first", key, "**A** · `claude:fixture:low` · Antwort 1\n\n"+text[:3500])
+            b.db.execute("UPDATE outbox SET receipt=NULL WHERE id=?", (key,))
+            b.db.close()
+            b = Bridge(wire, cfg, db, lambda *args: view)
+            self.addCleanup(b.db.close)
+            b.tick()
+            b.tick()
+            self.assertFalse(b.one("SELECT 1 FROM pending"))
+            self.assertTrue(bridge_module.addressing.published(b, job))
+            self.assertEqual(sum(body.count("b") for _,body in wire.out[1:]), 5200)
+            self.assertEqual(sum(body.count("a"*3100) for _,body in wire.out), 1)
+
+    def test_live_assignment(self):
+        wire = Wire()
+        step = dict(steps=2, last="rg `@all`", quiet=17, partial="Secret")
+        order = dict(state="running", plan=dict(ticket="t"))
+        view = dict(phase="open", implementation=dict(state="running", ticket="t", progress=step))
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: order if args[0]=="work" else view)
+        self.addCleanup(b.db.close)
+        root = wire.post("Review")
+        b.bind(root, "room", bridge_module.signature(wire.get(root)), False)
+        b.db.execute("INSERT INTO work_threads VALUES('room',?,'t')", (root,))
+        msg = wire.post("!glad work", root)
+        b.incoming(wire.get(msg))
+        self.assertIn("Schritt 2", wire.out[0][1])
+        self.assertIn("seit 17 s", wire.out[0][1])
+        self.assertNotIn("@all", wire.out[0][1])
+        self.assertNotIn("Secret", wire.out[0][1])
+        step.update(steps=3, last="Thinking")
+        with patch.object(time, "monotonic", side_effect=itertools.count(100, 5)):
+            bridge_module.assignment.refresh(b)
+            self.assertIn("Denkt nach", wire.out[0][1])
+            view["phase"] = "blind"
+            bridge_module.assignment.refresh(b)
+            self.assertIn("Schritt 3", wire.out[0][1])
+            self.assertNotIn("Denkt nach", wire.out[0][1])
+            self.assertNotIn("17 s", wire.out[0][1])
+            view["implementation"]["ticket"] = "other"
+            bridge_module.assignment.refresh(b)
+            self.assertNotIn("Schritt", wire.out[0][1])
+        self.assertEqual(len(wire.out), 1)
+        self.assertFalse(b.work_posts)
+
     def test_key_reports(self):
         wire, calls = Wire(), []
         view = dict(id="room", purpose="chat", phase="decided",
@@ -348,7 +494,8 @@ class Test(unittest.TestCase):
             body = send(command)
             self.assertIn("Beschlussprotokoll", body)
             self.assertNotIn("@all", body)
-            self.assertTrue(body.endswith("ü"*7100))
+            self.assertEqual(body.count("ü"), 7100)
+            self.assertTrue(wire.out[-1][1].split("\n\n",1)[1].startswith("    ü"))
             self.assertEqual(calls[-1], args)
         self.assertIn("Kein Vergleich", send("vergleich"))
         view["previous"] = {"id":"older"}
@@ -1199,12 +1346,12 @@ class Test(unittest.TestCase):
             self.assertIn("--checkout" if kind == "step" else "--again", sent)
             self.assertEqual(sent[-1], "" if kind == "step" else text)
         b = Mock()
-        b.call.side_effect = [dict(answers=[], open=True), dict(move="step", profile="profile")]
+        b.call.side_effect = [dict(job="job", answers=[], open=True), dict(move="step", profile="profile")]
         choice = "--checkout 2 jetzt "+guard[:10]
-        self.assertEqual(bridge_module.steps.plan(b, "room", {}, choice, notes.append), (None, choice, "profile"))
+        self.assertEqual(bridge_module.steps.plan(b, "room", dict(jobs=[dict(job="job")]), choice, notes.append), (None, choice, "profile"))
         b.call.assert_called_with("forseti", "room", "--answer", "2")
-        b.call.side_effect = [dict(answers=[], open=True), dict(move="step", profile="profile")]
-        bridge_module.steps.plan(b, "room", {}, "--checkout Was machen wir jetzt", notes.append)
+        b.call.side_effect = [dict(job="job", answers=[], open=True), dict(move="step", profile="profile")]
+        bridge_module.steps.plan(b, "room", dict(jobs=[dict(job="job")]), "--checkout Was machen wir jetzt", notes.append)
         b.call.assert_called_with("forseti", "room", "--answer", "Was machen wir jetzt")
 
     def test_project_test_preview(self):
@@ -1606,8 +1753,10 @@ class Test(unittest.TestCase):
                     if args[0] == "reveal":
                         view["phase"] = "open"
                     return view
-                b = Bridge(wire, dict(desktop=False), ":memory:", call)
-                self.addCleanup(b.db.close)
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                path = Path(tmp.name)/"bridge"
+                b = Bridge(wire, dict(desktop=False), path, call)
                 root = wire.post("!glad review Check")
                 key = ("failed-" if failed else "ready-")+root
                 def lose(target, body, receipt):
@@ -1619,6 +1768,10 @@ class Test(unittest.TestCase):
                 b.tick()
                 self.assertFalse(b.one("SELECT count(*) FROM pending"))
                 self.assertNotIn("Hidden", str(wire.out))
+                b.db.close()
+                b = Bridge(wire, dict(desktop=False), path, call)
+                self.addCleanup(b.db.close)
+                self.assertEqual(str(wire.out).count("@owner"), int(not failed))
                 if not failed:
                     wire.post("!glad reveal", root)
                     with patch.object(wire, "recover", side_effect=Blocked()):
@@ -1627,6 +1780,7 @@ class Test(unittest.TestCase):
                 b.tick()
                 self.assertEqual(b.one("SELECT receipt FROM outbox WHERE id=?", key), key)
                 self.assertEqual(wire.out.count(wire.out[wire.positions[key]]), 1)
+                self.assertEqual(str(wire.out).count("@owner"), int(not failed))
 
     def test_backlog(self):
         from urllib.parse import parse_qs, urlsplit
@@ -1800,7 +1954,7 @@ class Test(unittest.TestCase):
         root = wire.post("!glad chat First")
         def lose(target, body, key):
             receipt = Wire.reply(wire,target,body,key)
-            if key.endswith("-3500"):
+            if "Teil 2 von 2" in body:
                 raise Blocked("Lost receipt")
             return receipt
         wire.reply = lose
@@ -1809,6 +1963,8 @@ class Test(unittest.TestCase):
         self.assertEqual(len(wire.out),3)
         b.tick()
         self.assertTrue(b.one("SELECT completed FROM room_status"))
+        self.assertTrue(bridge_module.addressing.published(b, job))
+        self.assertTrue(all(len(body) <= 3500 for _, body in wire.out))
         self.assertEqual(len(wire.out),3)
 
     def test_summary_actions(self):
@@ -2042,7 +2198,7 @@ class Test(unittest.TestCase):
             if args==("work","room","status"):
                 return order
             actions.append(args)
-            return dict(state="accepted" if args[2]=="accept" else "queued")
+            return dict(state="accepted" if args[2]=="accept" else "queued", plan=plan)
         b=Bridge(wire,dict(desktop=False),":memory:",local)
         self.addCleanup(b.db.close)
         b.db.execute("INSERT INTO rooms VALUES(?,?,?)",(root,"room",signature(wire.get(root))))
@@ -2075,12 +2231,15 @@ class Test(unittest.TestCase):
         msg,first=send()
         blocks=wire.out[before:-1]
         self.assertEqual(len(blocks),4)
-        for thread,body in blocks:
+        for n,(thread,body) in enumerate(blocks,1):
             self.assertEqual(thread,root)
+            self.assertLessEqual(len(body),3500)
+            self.assertTrue(body.startswith(f"Teil {n} von 4\n\n"))
+            body=body.split("\n\n",1)[1]
             self.assertTrue(body.startswith("```diff\n") and body.endswith("\n```"))
             self.assertEqual(body.count("```"),2)
             self.assertNotIn("@channel",body)
-        self.assertEqual("".join(body[8:-4] for _,body in blocks).replace("\u200b",""),delta)
+        self.assertEqual("".join(body.split("\n\n",1)[1][8:-4] for _,body in blocks).replace("\u200b",""),delta)
         body=wire.get(first)["message"]
         for item in (plan["base"],result["reviewed"],"Größe","+3001","−2","cargo test","bestanden",
                      "Ende","Vorwarnung","10 Minuten","Kein Push oder Merge"):

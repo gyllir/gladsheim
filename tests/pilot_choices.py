@@ -149,7 +149,9 @@ class Choices(pilot.Pilot):
             size += 1
             used += 1
             # The answer decides what comes next: option 2 leads to a missing fact.
-            reply = send("!glad step 2", root)
+            self.assertIn("1, 2", send("3", root))
+            self.assertEqual(started(), used + 1)
+            reply = send("2", root)
             self.assertIn("**Fehlender Beleg:** How long may recovery take?", reply)
             self.assertIn("`!glad step unknown`", reply)
             # Without the fact Forseti hands back. Nothing further can be answered.
@@ -169,7 +171,7 @@ class Choices(pilot.Pilot):
             other = wire.post("!glad chat Compare two queues")
             send("Which one survives a restart?", other)
             send("!glad step start A", other)
-            reply = send("!glad step ok", other)
+            reply = send("ja", other)
             self.assertIn("**Entscheidung:** Who runs the restart test?", reply)
             self.assertIn("Grundlage (D1):", reply)
             self.assertIn("Kein Beleg außer dem Moderator selbst", reply)

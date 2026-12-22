@@ -25,6 +25,16 @@ def current(bridge, room):
     return read if "answers" in read else None
 
 
+def short_reply(step, text):
+    """Only take words the step offers. Let plan handle invalid numbers too."""
+    word = text.lower()
+    if word.isnumeric():
+        return step["kind"] == "decision"
+    if word == "nein":
+        return any(o["name"].lower() == word for o in step.get("options", []))
+    return ("ok" if word == "ja" else word) in step["answers"]
+
+
 def plan(bridge, room, view, text, say):
     """(seat, text, options) for one step turn, or None when nothing is to be sent."""
     fields = text.split(None, 2)
@@ -37,6 +47,9 @@ def plan(bridge, room, view, text, say):
     if not step or not step["open"]:
         say("Hier ist kein Entscheidungsschritt offen. Nichts gesendet. " + HELP)
         return None
+    if step["job"] != view["jobs"][-1]["job"]:
+        say("Der Schritt hat inzwischen gewechselt. Nichts gesendet.")
+        return None
     if not text.strip():
         say(body(step))
         return None
@@ -45,6 +58,10 @@ def plan(bridge, room, view, text, say):
     try:
         move = bridge.call("forseti", room, "--answer", answer)
     except Blocked:
+        if step["kind"] == "decision" and answer.isnumeric() and answer.lstrip("0") not in step["answers"]:
+            valid = ", ".join(a for a in step["answers"] if a.isnumeric())
+            say(f"Bitte eine dieser Nummern wählen: {valid}. Nichts gesendet.")
+            return None
         say("Diese Antwort passt nicht zum offenen Schritt. Nichts gesendet.\n" + body(step))
         return None
     if move["move"] == "stop":

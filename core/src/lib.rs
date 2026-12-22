@@ -716,7 +716,7 @@ pub enum Action {
         #[serde(default)]
         after: Option<String>,
     },
-    /// Pending owner decisions in creation order, optionally in one room.
+    /// List pending decisions and reviews ready to reveal, optionally in one room.
     Waiting {
         id: Option<String>,
         #[arg(long, default_value_t = 0)]
@@ -2304,9 +2304,9 @@ fn apply_room(
         Show { id } => {
             use rusqlite::OptionalExtension;
             let mut view = room_state(&tx, &id, true)?;
-            if let Some((stage,raw))=tx.query_row("SELECT state,result FROM work_orders WHERE review=? ORDER BY rowid DESC LIMIT 1",[&id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,Option<String>>(1)?))).optional()?{
+            if let Some((stage,raw,ticket))=tx.query_row("SELECT state,result,ticket FROM work_orders WHERE review=? ORDER BY rowid DESC LIMIT 1",[&id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,Option<String>>(1)?,row.get::<_,String>(2)?))).optional()?{
                 let result:Value=serde_json::from_str(raw.as_deref().unwrap_or("null"))?;
-                view["implementation"]=json!({"state":stage,"next":result["next"],"started":result["started"],"message":result["message"],"pause":result["pause"]});
+                view["implementation"]=json!({"ticket":ticket,"state":stage,"next":result["next"],"started":result["started"],"message":result["message"],"pause":result["pause"]});
                 view["implementation"]["acceptance_reason"]=result["acceptance_reason"].clone();
                 if let Some(record) = result["history"].as_array().and_then(|h|h.last()).filter(|r|r["verdict"]=="question") {
                     let (reason,step) = work::question_reason(record);

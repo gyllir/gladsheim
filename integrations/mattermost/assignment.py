@@ -3,7 +3,7 @@ import hashlib
 import re
 import time
 
-from addressing import SEATS, safe, limit_text, model_note, coverage_text
+from addressing import SEATS, safe, limit_text, model_note, coverage_text, step_text
 from transport import Blocked
 
 
@@ -257,9 +257,9 @@ def acceptance(b, room, root, post, signature, order, say, explanation):
     listing=literal("\n".join(files) or "Keine Änderungen")
     msg=post["id"]
     def blocks(key,text,language=""):
-        for i in range(0,len(text),3500):
+        for receipt, part in b.parts(f"{key}-{msg}", text, block=language):
             b.checked(root,msg,signature(post))
-            b.send(root,f"{key}-{msg}-{i}",f"```{language}\n{text[i:i+3500]}\n```")
+            b.send(root, receipt, part)
 
     text=literal(diff["text"])
     note=""
@@ -314,6 +314,34 @@ def acceptance(b, room, root, post, signature, order, say, explanation):
             return
         binding+=":"+explanation
     card(b,room,root,post,signature,body,binding)
+
+
+def live_status(view, ticket, body):
+    order = view.get("implementation") or {}
+    if order.get("ticket") != ticket or order["state"] not in ("queued", "running"):
+        return None
+    step = order.get("progress")
+    if not step:
+        return body
+    if view["phase"] == "blind":
+        return "Auftrag läuft · " + step_text(step, True)
+    return (step_text(step, False, duration=True) + "\n" + body)[:3500]
+
+
+def refresh(b):
+    for room, (msg, root, stamp, ticket, body) in list(b.work_posts.items()):
+        if b.one("SELECT ticket FROM work_threads JOIN active_threads USING(room,root) WHERE room=? AND root=?",
+                 room, root) == ticket:
+            try:
+                text = live_status(b.call("show", room), ticket, body)
+            except (Blocked, OSError, ValueError):
+                continue
+            if text is not None:
+                b.update(msg, root, stamp, text, set(), live=True)
+                continue
+            b.update(msg, root, stamp, "Auftrag läuft nicht mehr. Stand mit `!glad work` prüfen.", set())
+        del b.work_posts[room]
+        b.last.pop(msg, None)
 
 
 def request(b, room, root, post, op, question, signature, say, order=None):
@@ -411,7 +439,14 @@ def request(b, room, root, post, op, question, signature, say, order=None):
                 lines.append(safe(item.get("profile",order["plan"]["reviewer"])+": "+item["finding"]))
         if "task" in order["plan"]:
             lines.append(assignment_text(order))
-        say("\n".join(line for line in lines if line)[:3400])
+        body = "\n".join(line for line in lines if line)[:3400]
+        if order["state"] in ("queued", "running"):
+            ticket = order["plan"]["ticket"]
+            text = live_status(b.call("show", room), ticket, body)
+            if text is not None:
+                b.work_posts.setdefault(room, (post["id"], root, signature(post), ticket, body))
+                body = text
+        say(body)
         return
     live=order["plan"]["transport"]=="native"
     heading="Umsetzung · Entwurf für echte Modellaufrufe" if live else "Nur Probelauf · keine Modellaufrufe oder Projektänderungen"
@@ -484,7 +519,12 @@ def reactions(b, signature):
                 b.send(root,"approved-"+card,next_step(order))
                 continue
             order=b.call("work",room,"approve",binding)
-            b.send(root,"approved-"+card,"Freigabe bestätigt. "+next_step(order))
+            body = "Freigabe bestätigt. " + next_step(order)
+            if order["state"] in ("queued", "running"):
+                b.send(root, "notice-"+msg, body)
+                b.work_posts[room] = (msg, root, stamp, order["plan"]["ticket"], body)
+            else:
+                b.send(root, "approved-"+card, body)
         except Blocked:
             b.db.execute("DELETE FROM work_cards WHERE room=?",(room,))
             try:

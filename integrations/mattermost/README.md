@@ -244,6 +244,11 @@ with the full ID. A reply to the post only gets the same hint. The delegate prev
 shows when to expect this notice. Use `--quiet` on both calls to skip it.
 Other local assignments send no notice.
 
+While an assignment runs, `!glad work` shows the current step and how many
+seconds have passed since the client last reported activity. In a blind room
+only the step count appears. The bridge updates the status post in place.
+After a bridge restart, use `!glad work` to follow the assignment again.
+
 In a linked room the bridge mentions the owner in the assignment thread
 for the same three states. It shows the short task, writer, required
 reviewers and verdicts, project test, reason for a hold or uncertain
@@ -424,6 +429,14 @@ writes. The quote is unfinished. It can change completely after a tool call.
 The bridge edits it only when it changes and at most once every three
 seconds. It posts the answer separately and clears the quote. Everyone
 in the channel can read it. Mattermost may retain earlier edits.
+
+Once all answers in a blind review arrive, the bridge mentions the owner
+once, even across a restart. Use `!glad reveal` to publish the answers together.
+
+Long answers, reports and records arrive in numbered parts of up to 3,500
+characters each. The bridge prefers a paragraph break, then a line break,
+then a space. It cuts a word only if needed. Each part closes an open code
+block and the next repeats its fence and language. Records keep their indentation.
 
 After delivery the status shows turns left, one command for what needs
 you and reported context per seat when available. The next round replaces
@@ -657,8 +670,10 @@ threads, newest first. `!glad inbox 2` checks the next page. If a thread
 cannot be verified, the page reports an incomplete result. A point that
 was deferred stays on the list. Refresh the list after deciding.
 
-The overview shows thread links, times, point references and status.
-Both lists include open Forseti questions and assignments that need the owner.
+The overview links the first 60 characters of the room question and the
+date to the thread. It shows point references and status.
+Both lists include open Forseti questions, assignments that need the owner
+and blind reviews ready to reveal. The answers stay hidden.
 Each entry shows its age. Open the thread and use `!glad step`
 or `!glad work` for details.
 Everyone in the channel can also read up to 160 characters of each listed
@@ -754,7 +769,12 @@ original threads. These commands do not call a model.
   next question you can decide, with options and a recommendation, or the one
   missing fact. Answer with `!glad step 1`, `!glad step ok`, a short text of
   your own, or `!glad step unknown` for a fact you do not have.
-  A number outside the offered options spends no turn. `!glad step`
+  In conversation mode the bridge checks a plain thread reply in this order.
+  A selected paragraph (`!glad quote`) comes first. Then an open decision step
+  takes a number, `ok` or `ja` for the recommendation, or `nein` for an option
+  named Nein. `stop` ends an open step. Other text follows the usual rules.
+  Without an open step, `2` reaches the participants as usual.
+  A number outside the offered options shows the valid numbers and spends no turn. `!glad step`
   alone shows the open step again. `!glad step stop` closes the step in
   the terminal and the thread. It sends nothing and costs no turn. Use
   `!glad step start B` to begin again. `!glad stop` stops the whole room.

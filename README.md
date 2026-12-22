@@ -415,8 +415,12 @@ gladsheim room --enable-native
 | Review changed evidence | [**=** Compare revisions](#compare-evidence) |
 | Save an open question without deciding | [**y** Draft ADR](#draft-a-decision-from-selected-points) |
 
-**7** lists open and deferred points, open Forseti decision steps and
-assignments that need you. Each entry shows its age. Assignments
+**7** and `gladsheim waiting` list open and deferred points, open Forseti
+decision steps, assignments that need you and blind reviews ready to reveal.
+A review appears once all answers arrive. Press **r** in the room to reveal them.
+In Mattermost the bridge mentions the owner once. `!glad inbox` links the
+short room question and date to the thread. Answers stay hidden until reveal.
+Each entry shows its age. Assignments
 include drafts, pauses, holds, uncertain starts and completed reviews awaiting
 acceptance, even after a room decision. Select a room and press **!** for
 Forseti or **8** for the assignment. Select a point to read its source and evidence. Esc goes straight back.
@@ -497,7 +501,9 @@ reviews keep both hidden. `wait` keeps its completion report. `second`
 and `delegate` print steps without the unfinished text.
 
 In a linked Mattermost thread the current status shows a short extract.
-After delivery it shows turns left, the next owner action and reported
+The bridge splits long answers, reports and records into numbered posts.
+It prefers paragraph breaks and repeats code fences across posts.
+After delivery the status shows turns left, the next owner action and reported
 context. See [what stays in the thread](integrations/mattermost/README.md#follow-a-round).
 
 In the owner room press ? or F1 for the available actions. In config.toml,
@@ -669,6 +675,13 @@ answers are not asked again. A participant cannot add an answer to your
 decision steps by quoting a request. Each step checks citations against
 the point verdicts and source labels recorded when you asked.
 The short answer `ok` takes the recommendation even if an option is named OK.
+
+In a Mattermost conversation thread, a paragraph selected with `!glad quote`
+takes priority. Next comes an open Forseti step. Reply with an option number,
+`ok` or `ja` for the recommendation, or `nein` for an option named Nein.
+An invalid number shows the available numbers and starts nothing.
+`stop` ends the step. Other messages follow the usual conversation rules.
+Without an open step, even `2` is an ordinary message.
 
 | Where | Answer | Stop |
 | --- | --- | --- |
@@ -2010,6 +2023,10 @@ Use `gladsheim work REVIEW set base SHA` or `!glad adjust base SHA`.
 Gladsheim checks project permissions for that commit.
 
 The terminal collects missing values in one form. Use **F2** for Claude or **F3** for Codex in a profile field. A saved draft survives leaving the room. Press **8** again or use `!glad work`.
+
+During an assignment, `!glad work` shows the current step and the time
+since the last sign of activity. The bridge edits the status in place.
+A blind room shows only the step count.
 
 * Edit a single field with **Esc** at the preview or `!glad adjust fixes 0`.
   Use `writer`, `reviewer`, `reference`, `base`, `criteria`, `scope`, `tests`,

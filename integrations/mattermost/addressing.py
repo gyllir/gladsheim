@@ -23,6 +23,18 @@ def safe(text):
     return text.replace("@", "@\u200b").replace("![", "! [")
 
 
+def step_text(step, blind, *, duration=False):
+    label = f"Schritt {step['steps']}"
+    if blind or not step.get("last"):
+        return label
+    last = safe(step["last"]).replace("`", "'")
+    last = {"Writing":"Schreibt", "Thinking":"Denkt nach", "Editing files":"Bearbeitet Dateien"}.get(last, last)
+    label += f" · `{last}`"
+    if duration:
+        label += f" · seit {step['quiet']} s"
+    return label
+
+
 def model_note(job):
     run = job.get("native") or {}
     if not run.get("family_mismatch"):

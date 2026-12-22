@@ -149,7 +149,10 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
             SELECT rowid FROM work_orders WHERE review=r.id ORDER BY rowid DESC LIMIT 1)
             AND w.state IN ('draft','held','paused','uncertain','complete')
         WHERE (?1 IS NULL OR id=?1) AND r.rowid>?2 AND
-        (r.phase='open' OR (r.phase='decided' AND w.ticket IS NOT NULL))
+        (r.phase='open' OR (r.phase='decided' AND w.ticket IS NOT NULL)
+         OR (r.phase='blind' AND EXISTS (SELECT 1 FROM jobs WHERE review=r.id)
+             AND NOT EXISTS (SELECT 1 FROM jobs WHERE review=r.id
+                             AND (state!='done' OR answer IS NULL))))
         ORDER BY r.rowid LIMIT 26",
     )?;
     let mut age = db.prepare(
@@ -166,6 +169,17 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
         last = row.get(0)?;
         let room: String = row.get(1)?;
         let title = short(&json!(row.get::<_, String>(4)?));
+        if row.get::<_, String>(5)? == "blind" {
+            let seconds: i64 = db.query_row(
+                "SELECT max(0,unixepoch()-coalesce(max(at),unixepoch())) FROM events
+                 WHERE review=? AND kind IN ('done','manual_recovery')",
+                [&room],
+                |r| r.get(0),
+            )?;
+            items.push(json!({"id":room,"room":title,"kind":"reveal","with":"me",
+                "status":"ready","age":seconds}));
+            continue;
+        }
         if let Some(status) = row.get::<_, Option<String>>(2)? {
             items.push(
                 json!({"id":room,"room":title,"kind":"assignment","with":"me",
@@ -258,6 +272,20 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_rooms_and_missing_answers_never_offer_reveal() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = open(&dir.path().join("db"))?;
+        db.execute_batch(
+            "INSERT INTO reviews(id,question,revision,remaining,deadline)
+             VALUES('empty','q','x',1,0), ('missing','q','x',1,0);
+             INSERT INTO jobs(job,review,seat,state,answer)
+             VALUES('a','missing','a','done','hidden'), ('b','missing','b','done',NULL);",
+        )?;
+        assert_eq!(waiting(&db, None, 0)?, json!({"items":[],"next":null}));
+        Ok(())
+    }
+
     #[test]
     fn only_latest_assessment_changes_are_listed() -> Result<()> {
         let v = json!({"id":"one","jobs":[]});

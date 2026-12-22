@@ -64,8 +64,8 @@ MANUAL = [
         ("unrequest", "offene Einzelanfrage zurückziehen"),
         ("interrupt", "nur diese Runde abbrechen"),
         ("stop", "Gespräch beenden"),
-        ("inbox", "was in allen Threads auf dich wartet"),
-        ("waiting", "was in diesem Thread offen ist"),
+        ("inbox", "Frage, Datum und Link für offene Punkte, fertige Bewertungen und Aufträge"),
+        ("waiting", "offene Punkte, Schritte, fertige Bewertungen und Aufträge in diesem Thread"),
         ("tally 30", "Beiträge und Verbrauch je Profil, letzte 30 Tage"),
         ("context", "freigegebene Quellen"),
         ("defaults", "Profile und Grenzen für neue Gespräche"),
@@ -83,8 +83,8 @@ MANUAL = [
     ]),
     ("Entscheiden", [
         ("step start B", "Forseti führt dich Frage für Frage zur Entscheidung"),
-        ("step 1", "Möglichkeit 1 wählen, auch `step ok` oder eigener Text"),
-        ("step stop", "Entscheidungsschritte beenden"),
+        ("step 1", "Nummer oder eigener Text. Im Gespräch genügt die Nummer, ok oder ja für die Empfehlung, nein nur als Option"),
+        ("step stop", "Entscheidungsschritte beenden, im Gespräch genügt stop"),
         ("forseti A", "Einigkeit, Widerspruch und Lücken zusammenfassen"),
         ("forseti fresh A", "dasselbe mit einem neuen Moderator"),
         ("guide Vorlage", "nächster Schritt der Vorlage"),
@@ -115,7 +115,7 @@ MANUAL_CODE = [
         ("work Codex implementiert, Claude prüft", "Auftrag entwerfen, ✅ gibt ihn frei"),
         ("work --template NAME Auftrag", "Kriterien aus einer Vorlage, `--criteria TEXT` hat Vorrang"),
         ("fix Auftrag", "direkte Korrektur ohne Beschluss"),
-        ("work", "Stand des Auftrags"),
+        ("work", "Stand des Auftrags mit aktuellem Schritt und Dauer"),
         ("work accept | Grund", "Diff ansehen und mit ✅ abnehmen, der Grund ist freiwillig"),
         ("work stop", "ablehnen oder beenden"),
         ("work adopt", "abgenommene Arbeit als Branch übernehmen"),
@@ -401,6 +401,7 @@ class Bridge:
         self.desktop_home = None
         self.last = {}
         self.addition_posts = {}
+        self.work_posts = {}
         self.call = call
         self.desktop = config.get("desktop", True)
         if not isinstance(self.desktop, bool):
@@ -550,9 +551,9 @@ class Bridge:
                 self.db.execute("UPDATE desktop_posts SET root=?,stamp=? WHERE room=?",(root,stamp,room))
                 for item in data["messages"]:
                     job,text=item["job"],item["text"].rstrip()
-                    for i in range(0,len(text),3500):
+                    for key, part in self.parts(f"desktop-history-{job}", text):
                         self.checked(root,root,stamp)
-                        self.publish_answer(root,room,job,f"desktop-history-{job}-{i}",text[i:i+3500])
+                        self.publish_answer(root,room,job,key,part)
                 self.checked(root,root,stamp)
                 if not self.current_catalog() or self.call("chat-preview",room,"--bind-digest",data["digest"])["digest"]!=data["digest"]:
                     continue
@@ -639,11 +640,11 @@ class Bridge:
             except Blocked:
                 reply, current = "", None
             if reply and current == snapshot:
-                for i in range(0,len(reply),3000):
+                for key, part in self.parts(f"watch-{msg}", reply, limit=3000):
                     self.checked(root,msg,stamp)
                     if original != signature(self.channel.get(root)):
                         raise Blocked("Changed watch request")
-                    self.send(root, f"watch-{msg}-{i}", reply[i:i+3000])
+                    self.send(root, key, part)
                 return True
         summary = self.checkpoint(self.call("progress",room))
         self.checked(root,msg,stamp)
@@ -763,10 +764,8 @@ class Bridge:
                     if report:
                         # Nobody waits for a report, so it calls the owner. Only this name is live.
                         text = self.call_owner(text)
-                    for i in range(0,len(text),3500):
-                        key = f"desktop-{job}-{i}"
+                    for key, part in self.parts(f"desktop-{job}", text):
                         self.checked(root,root,stamp)
-                        part = text[i:i+3500]
                         status = "uncertain"
                         self.publish_answer(root,room,job,key,part)
                     status = "sent"
@@ -917,6 +916,67 @@ class Bridge:
             body += "\nKein Git-Projekt freigegeben."
         return body + "\n\nAlle Befehle mit `!glad help all`."
 
+    def parts(self, prefix, text, *, head="", limit=3500, block=None, first=""):
+        """Use source offsets. Only old attempts keep the old cuts for exact receipt recovery."""
+        opening = "```" + block + "\n" if block is not None else ""
+        closing = "\n```" if opening else ""
+        start = 0
+        parts = []
+        while start < len(text) and self.one("SELECT 1 FROM outbox WHERE id=?", f"{prefix}-{start}"):
+            body = head + (first if not start else "") + opening + text[start:start+limit] + closing
+            yield f"{prefix}-{start}", body
+            start += limit
+        if start >= len(text):
+            return
+        if not start and len(head + first + opening + text + closing) <= limit:
+            yield prefix+"-0", head + first + opening + text + closing
+            return
+
+        # Track fences in the original text so a hard cut never creates a new delimiter.
+        room = limit - len(head) - len(f"Teil {len(text)} von {len(text)}\n\n")
+        fences = [(0, opening, closing)]
+        fence = ""
+        for m in re.finditer(r"(?m)^( {0,3})(`{3,}|~{3,})([^\n]*)", text if block is None else ""):
+            spaces, token, info = m.groups()
+            if not fence and len(m[0]) + len(token) + 8 < room:
+                fence = token
+                fences.append((m.end(), m[0]+"\n", "\n"+spaces+token))
+            elif fence and token.startswith(fence) and not info.strip():
+                fence = ""
+                fences.append((m.end(), "", ""))
+        reserve = max(len(close) for _, _, close in fences)
+        index = 0
+        while index+1 < len(fences) and fences[index+1][0] <= start:
+            index += 1
+        previous = start // limit
+        while start < len(text):
+            before = fences[index][1]
+            if start and text[start-1] != "\n" and not before:
+                line = text.rfind("\n", 0, start)+1
+                if text.startswith("    ", line):
+                    before = "    "
+            if not start:
+                before = first + before
+            end = min(len(text), start + room - len(before) - reserve)
+            if end <= start:
+                raise Blocked("Post header too long")
+            if end < len(text):
+                for sep in ("\n\n", "\n", " "):
+                    at = text.rfind(sep, start, end)
+                    if sep == "\n" and index+1 < len(fences) and fences[index+1][0] == at:
+                        # Keep a lone opening fence with the first line of code.
+                        if text[start:at]+"\n" == fences[index+1][1]:
+                            continue
+                    if at > start and text[start:at].strip():
+                        end = at + len(sep)
+                        break
+            while index+1 < len(fences) and fences[index+1][0] <= end:
+                index += 1
+            parts.append((start, before + text[start:end] + fences[index][2]))
+            start = end
+        for n, (offset, body) in enumerate(parts, previous+1):
+            yield f"parts-{prefix}-{offset}", head + f"Teil {n} von {previous+len(parts)}\n\n" + body
+
     def send(self, root, key, text):
         # Record intent before network I/O. Only recover an exact match.
         if self.db.execute("INSERT OR IGNORE INTO outbox VALUES(?,NULL)", (key,)).rowcount:
@@ -1007,12 +1067,9 @@ class Bridge:
                 label = "arbeitet …"
                 step = j.get("progress")
                 if step:
-                    # Names of files and commands come from the model: plain code, no formatting.
-                    last = "" if stage == "blind" else step.get("last", "").replace("`", "'")
-                    last = {"Writing":"Schreibt", "Thinking":"Denkt nach", "Editing files":"Bearbeitet Dateien"}.get(last,last)
-                    if live and last:
+                    if live and stage != "blind" and step.get("last"):
                         partial = step.get("partial")
-                    label += f" · Schritt {step['steps']}" + (f" · `{last}`" if last else "")
+                    label += " · " + addressing.step_text(step, stage == "blind")
             elif paused:
                 label = "pausiert"
             elif state == "waiting":
@@ -1106,6 +1163,8 @@ class Bridge:
         retry_job = None
         readers = not p.get("file_ids") and text.split() == ["!glad", "readers"]
         control = not plain and op in ("add", "pause", "resume", "stop", "interrupt", "reveal", "unrequest", "step", "order", "mehr")
+        short = (plain and msg != root and not deferred
+                 and (text.isnumeric() or text.lower() in ("ok", "ja", "nein", "stop")))
         if not deferred:
             if self.one("SELECT 1 FROM inbox WHERE id=?", msg):
                 return
@@ -1116,7 +1175,7 @@ class Bridge:
             saved = self.db.execute("SELECT stamp,room,last_job FROM received WHERE id=?", (msg,)).fetchone()
             if saved and (saved[0] != signature(p) or saved[1] != target):
                 raise InvalidPost("Message or room changed")
-            last = None if control else self.one(
+            last = None if control or short else self.one(
                 "SELECT json_extract(jobs,'$[#-1]') FROM pending JOIN active_threads USING(root) WHERE room=?", target)
             if saved:
                 if last and last != saved[2]:
@@ -1127,14 +1186,14 @@ class Bridge:
                                 (msg, signature(p), p["create_at"], target, last))
                 # A desktop round may have no pending post. A crash during lookup leaves
                 # the command unbound, so a retry cannot pick up a newer round.
-                if control and target:
+                if (control or short) and target:
                     try:
                         jobs = self.call("show", target)["jobs"]
                         retry_job = jobs[-1].get("job") if jobs else None
                     except (Blocked, OSError, ValueError, subprocess.SubprocessError):
                         pass
                     self.db.execute("UPDATE received SET last_job=? WHERE id=?", (retry_job, msg))
-            if control and target and not retry_job:
+            if (control or short) and target and not retry_job:
                 self.handled(msg)
                 self.send(root, "notice-"+msg, "Runde unbekannt. Bitte den Befehl erneut senden.")
                 return
@@ -1232,6 +1291,17 @@ class Bridge:
             op, question = "next", text
             if msg != root and self.quoted(root):
                 op = "ask"
+            elif short and target:
+                if saved:
+                    jobs = self.call("show", target)["jobs"]
+                latest = jobs[-1]
+                if latest.get("forseti") == "step" and latest["state"] == "done" and not latest.get("step_stopped"):
+                    step = steps.current(self, target)
+                    if not step or step["job"] != retry_job:
+                        say("Schritt nicht mehr verfügbar. Nichts gesendet.")
+                        return
+                    if step["open"] and steps.short_reply(step, text):
+                        op = "step"
             # Reserve only simple visibility questions. Explicit model commands
             # always win, even for the same wording.
             if heard["visibility"]:
@@ -1478,8 +1548,9 @@ class Bridge:
                 say("Für die erste Seite !glad inbox, danach z. B. !glad inbox 2.")
                 return
             body = self.pending_threads(int(question or 1))
-            self.checked(root,msg,signature(p))
-            say(body)
+            for key, part in self.parts(f"inbox-{msg}", body):
+                self.checked(root,msg,signature(p))
+                self.send(root, key, part)
             return
         if op == "project" and question:
             parts = question.split()
@@ -1673,7 +1744,10 @@ class Bridge:
                     details += f"\n{seat} · Kontext {value}"
                     if compacted:
                         details += " · Sitzung komprimiert"
-                say(checkpoint+"\n"+self.describe(choice)+details+"\n"+build())
+                report = checkpoint+"\n"+self.describe(choice)+details+"\n"+build()
+                for key, part in self.parts(f"status-{msg}", report):
+                    self.checked(root, msg, signature(p))
+                    self.send(root, key, part)
                 return
             if op == "order":
                 if question:
@@ -2245,7 +2319,7 @@ class Bridge:
             visible = self.update(status, root, origin, self.summary(view, choice, jobs, stage), set())
             fallback = addressing.limit_text(limits) + "\n" if limits and not visible else ""
             key = "ready-"+msg
-            note = (fallback + "Bewertung abgeschlossen. Mit `!glad reveal` gemeinsam aufdecken."
+            note = self.call_owner(fallback + "Bewertung abgeschlossen. Mit `!glad reveal` gemeinsam aufdecken."
                       + (" Mit !glad back zurück zur Diskussion." if self.one("SELECT room FROM review_threads WHERE root=?",root) else ""))
         else:
             if view["phase"] != "open" or not all(j.get("answer") for j in ready):
@@ -2261,17 +2335,22 @@ class Bridge:
                     body = TOOL_WARNING + "\n\n" + body
                 index = view["jobs"].index(j)+1
                 role = " · "+addressing.safe(j["role"]) if j.get("role") else ""
-                for i in range(0, len(body), 3500):
-                    key = f"{msg}-{j['job']}-{i}"
+                checkout = self.turn_material(choice, j)
+                head = f"**{seat}**{role} · `{label}`{checkout} · Antwort {index}\n\n"
+                first = addressing.limit_text(j["limits"]) + "\n" if j.get("limits") else ""
+                prefix = f"{msg}-{j['job']}"
+                for key, part in self.parts(prefix, body, head=head, first=first):
                     if self.one("SELECT receipt FROM outbox WHERE id=?", key):
                         continue
                     check_source()
-                    checkout = self.turn_material(choice, j)
-                    fallback = ""
-                    if not i and j.get("limits") and status not in self.last:
-                        fallback = addressing.limit_text(j["limits"]) + "\n"
-                    self.publish_answer(root,room,j["job"],key,
-                              f"**{seat}**{role} · `{label}`{checkout} · Antwort {index}\n\n"+fallback+body[i:i+3500])
+                    try:
+                        self.publish_answer(root, room, j["job"], key, part)
+                    except Blocked:
+                        # Old first posts omitted limits when the status already showed them.
+                        # The recorded intent only allows recovery of an exact match.
+                        if not first or key != prefix+"-0":
+                            raise
+                        self.send(root, key, head + part.removeprefix(head + first))
         if not failed and not finished:
             live = any((j.get("progress") or {}).get("partial") for j in jobs)
             self.update(status, root, origin, *self.activity(choice, jobs, stage, view.get("paused"), live=True), live=live)
@@ -2327,6 +2406,9 @@ class Bridge:
             ordered = items + [i for i in every if i.get("with","me")!="me"]
             for item in ordered[:8]:
                 age = since(item.get("age",0))
+                if item.get("kind") == "reveal":
+                    points.append(f"  Bewertung abgeschlossen · {age} · `!glad reveal`")
+                    continue
                 if item.get("kind") == "assignment":
                     points.append(f"  Auftrag · {ORDER.get(item['status'],item['status'])} · {age}")
                     continue
@@ -2346,7 +2428,11 @@ class Bridge:
                 points.append(f"  {ref}" + (f" · {question}" if question else "") + f" · {age}")
             if len(ordered)>8:
                 points.append(f"  +{len(ordered)-8} weitere")
-            lines.append(f"[Thread vom {when}]({link})"
+            title = " ".join(every[0].get("room", "").split())
+            if len(title) > 60:
+                title = title[:59] + "…"
+            title = re.sub(r"([\\`*_{}\[\]()<>#+!|~])", r"\\\1", addressing.safe(title))
+            lines.append(f"[{title or 'Thread'} · {when}]({link})"
                          + (f" · {elsewhere} bei Betrieb oder Umsetzung" if elsewhere else "")
                          + "".join("\n" + p for p in points))
         if not lines:
@@ -2551,14 +2637,19 @@ class Bridge:
         items = waiting["items"]
         coverage = "\n".join(f"Antwort {item['turn']} · " + addressing.safe(addressing.coverage_text(item))
                              for item in waiting.get("coverage", []))
-        for i in range(0,len(coverage),3500):
+        for key, part in self.parts(f"coverage-{msg}", coverage):
             self.checked(root,msg,stamp)
-            self.send(root,f"coverage-{msg}-{i}",coverage[i:i+3500])
+            self.send(root, key, part)
         self.db.execute("DELETE FROM shown_points WHERE root=? AND room=?", (root,room))
         note = "Kein Eintrag. Bitte den aktuellen Stand prüfen.\n" if stale else prefix
         if not items:
             self.checked(root,msg,stamp)
             self.send(root,"points-"+msg,note+"Keine offenen Punkte in diesem Gespräch.")
+            return
+        if items[0].get("kind") == "reveal":
+            self.checked(root,msg,stamp)
+            self.send(root, "points-"+msg, note + "Bewertung abgeschlossen · "
+                      + since(items[0]["age"]) + " · Mit `!glad reveal` gemeinsam aufdecken.")
             return
         note += ("Belege mit !glad why prüfen. Optionen: !glad confirm (Aussage gilt, Punkt geschlossen), "
                  "!glad reject (Aussage verworfen, Punkt geschlossen), !glad defer (bleibt offen mit Grund, später erneut), !glad fixed (an einem neueren Commit behoben).")
@@ -2596,8 +2687,9 @@ class Bridge:
                 else:
                     line += " · noch nicht entscheidbar"
                 lines.append(line)
-            self.checked(root,msg,stamp)
-            self.send(root,f"points-{msg}-{start}","\n".join(lines))
+            for key, part in self.parts(f"points-{msg}-{start}", "\n".join(lines)):
+                self.checked(root,msg,stamp)
+                self.send(root, key, part)
             self.db.executemany("INSERT INTO shown_points VALUES(?,?,?,?,?)",shown)
 
     def change_group(self, p, root, room, text, say):
@@ -2718,9 +2810,9 @@ class Bridge:
             self.call("catch-up", room, "--through", read)
 
     def post_record(self, root, msg, stamp, report):
-        for i in range(0,len(report),3500):
+        for key, part in self.parts(f"evidence-{msg}", report):
             self.checked(root,msg,stamp)
-            self.send(root,f"evidence-{msg}-{i}",report[i:i+3500])
+            self.send(root, key, part)
 
     def finding(self, op, text, view, root, msg, stamp, busy, say):
         room = view["id"]
@@ -2865,6 +2957,7 @@ class Bridge:
         projects.reactions(self,signature)
         sources.reactions(self)
         assignment.reactions(self,signature)
+        assignment.refresh(self)
         if self.desktop:
             self.link_desktop()
         self.publish_desktop()

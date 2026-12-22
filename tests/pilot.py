@@ -3504,6 +3504,19 @@ os.execv({shutil.which("git")!r}, sys.argv)
         self.assertEqual(wait_terminal(ui,master),0)
         self.assertEqual(len(calls.read_text().splitlines()),5)
 
+    def test_waiting_for_reveal(self):
+        room = self.ok("new", "test waiting")
+        i = room["id"]
+        for job in room["jobs"]:
+            self.ok("start", job["job"])
+            self.assertEqual(self.ok("waiting", i)["items"], [])
+            self.ok("answer", job["job"], "hidden marker")
+        item, = self.ok("waiting")["items"]
+        self.assertEqual((item["id"], item["kind"], item["room"]), (i, "reveal", "test waiting"))
+        self.assertNotIn("hidden marker", str(item))
+        self.ok("reveal", i)
+        self.assertEqual(self.ok("waiting", i)["items"], [])
+
     def test_partial_and_pass(self):
         room=self.ok("new","test incomplete","--budget","8")
         i=room["id"]
