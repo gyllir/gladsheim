@@ -26,6 +26,7 @@ mod second;
 mod send;
 mod settings;
 mod storage;
+mod tally;
 mod ui;
 /// Release and source state of this build, see build.rs.
 const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), " ", env!("GLADSHEIM_BUILD"));
@@ -509,7 +510,10 @@ fn check_guide(home: &Path, guide: &str, project: Option<&str>) -> Result<()> {
 fn request_version(cmd: &Action) -> u8 {
     if matches!(
         cmd,
-        Action::Delegate(_) | Action::ChatQueue { .. } | Action::ChatReceipt { .. }
+        Action::Delegate(_)
+            | Action::Tally { .. }
+            | Action::ChatQueue { .. }
+            | Action::ChatReceipt { .. }
     ) {
         return 23;
     }
@@ -2243,6 +2247,7 @@ fn run() -> Result<()> {
                     Action::Send(submission)
                 };
             }
+            let tally = matches!(cmd, Action::Tally { .. });
             let data = call(&home, cmd).inspect_err(|err| {
                 if args.json
                     && let Some(problem) = err.downcast_ref::<gladsheim_core::capacity::Problem>()
@@ -2261,6 +2266,8 @@ fn run() -> Result<()> {
                 );
             } else if args.json {
                 println!("{}", json!({"v":1,"data":data}))
+            } else if tally {
+                print!("{}", clean(&tally::text(&data)));
             } else if let Some(prompt) = data["voice"]["prompt"].as_str() {
                 let proof = &data["voice"];
                 println!(

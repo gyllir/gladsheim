@@ -5467,6 +5467,10 @@ esac
         w1,r1,w2,r2=result["history"]
         self.assertEqual(r1["verdict"],"fix")
         self.assertEqual(r2["verdict"],"pass")
+        counts={r["profile"]:r for r in self.ok("tally","--days","1")["rows"]}
+        self.assertEqual(counts["codex:fixture:low"]["writer"],2)
+        reviewer=counts["claude:fixture:low"]
+        self.assertEqual((reviewer["reviewer"],reviewer["fix"],reviewer["pass"]),(2,1,1))
         self.assertEqual(w1["revision"],r1["revision"])
         self.assertEqual(w2["revision"],r2["revision"])
         self.assertNotEqual(w1["revision"],w2["revision"])
@@ -8681,6 +8685,32 @@ b="Entwicklung"
         self.assertEqual(done["record"]["basis"]["unresolved"],[2,3])
         self.assertIn("Unresolved when decided · P2, P3",self.ok("why",i))
         self.assertIn("Unresolved when decided · P2, P3",self.ok("adr",i))
+
+    def test_tally(self):
+        calls=self.launch_fixture_pair()
+        for days in ("0","-1","bad"):
+            self.reject("tally","--days",days)
+        self.assertEqual(self.ok("tally")["rows"],[])
+        room=self.ok("new","tally-fixture")["id"]
+        self.ok("pair",room,"--a","claude:fixture:low","--b","codex:fixture:low")
+        self.ok("wait",room,"--seconds","8")
+        self.assertEqual([r["findings"] for r in self.ok("tally")["rows"]],[0,0])
+        self.ok("reveal",room)
+        self.ok("resolve",room,"1","confirmed","seen")
+        def tally(*args):
+            return sp.check_output([BIN,"tally",*args],cwd=self.repo,env=self.env,text=True)
+        a,b=json.loads(tally("--days","30","--json"))["data"]["rows"]
+        self.assertEqual((a["input"],a["cached"],a["output"],a["reported_usd"]),(20,8,4,0.125))
+        self.assertEqual((b["input"],b["cached"],b["output"],b["reported_usd"]),(80,30,20,None))
+        self.assertEqual((a["confirmed"],a["alone"],b["open"]),(1,0,1))
+        text=tally()
+        self.assertIn("Fixed also counts as confirmed",text)
+        self.assertIn("codex:fixture:low",text)
+        self.assertNotIn("example",text)
+        self.assertTrue(all(len(line)<=120 for line in text.splitlines()))
+        self.assertEqual(len(calls.read_text().splitlines()),2)
+        self.env["GLADSHEIM_JOB"]="restricted"
+        self.reject("tally")
 
     def test_partial_review_keeps_findings(self):
         room=self.ok("new","safe?")

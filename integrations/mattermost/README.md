@@ -599,6 +599,12 @@ original threads. These commands do not call a model.
   in the private thread. This includes human findings recorded in the terminal.
   A later assessment leaves earlier reasons and objections in the history.
   Use **1** for the same view in the terminal or **y** for a local ADR draft.
+- Only the owner can request `!glad tally` or `!glad tally 30` for the last
+  30 days. Everyone in the channel can read the tables. They cover all rooms
+  in the engine home. They show profile names, counts and reported usage.
+  Room names, questions, paths and finding text stay out. Long tables continue
+  in more posts. See [how the tally counts findings](../../README.md#tally-contributions-by-profile)
+  and [usage](../../README.md#tally-usage).
 
 ## Start with one person or a group
 

@@ -1408,6 +1408,24 @@ different input fails. Inspect the room after interrupted delivery.
 Use `chat "Question" --member Analyst` for one participant, or repeat
 `--member` up to eight times. Topic reviews use two. Git reviews default to two and support one to eight.
 
+### Tally contributions by profile
+
+Run `gladsheim tally` for all turns in this home or `gladsheim tally --days 30`
+for the last 30 days. Add `--json` for the rows as data. The tally reads
+existing records. It starts no clients and saves nothing.
+
+Each revealed `FINDING` paragraph counts once for the profile that reported
+it. A recheck or `revise` updates the verdict and keeps the original turn
+time. Fixed findings also count as confirmed. Points marked by the owner
+and points still under blind review stay out. Running sessions share a
+findings-only row. Erasing a room removes its contributions.
+
+**Alone** counts confirmed findings in rooms with at least two participants.
+Another profile reporting the same file at overlapping or adjacent lines
+rules this out, even if its finding was rejected. **No location** counts
+all findings without an explicit `path:line`. These never count as alone.
+See [usage](#tally-usage) for the other columns.
+
 ### Revisit the evidence
 
 Press **1** in a thread with findings or a decision. The history includes
@@ -2301,6 +2319,21 @@ preview. The original file stays intact. Concurrent successors can coexist.
 After reveal, gladsheim usage ID shows provider-reported counters. Null
 means unavailable. Codex session totals may overlap after a resume. A
 reported USD amount is a provider estimate, not a subscription balance.
+
+#### Tally usage
+
+`gladsheim tally [--days N] [--json]` groups finished room answers by
+`provider:model:effort` as used for each turn. It also counts assignment
+steps as writer and reviewer, pass, fix and question verdicts, turns with
+tool problems and turns that ended without an answer. The time filter uses
+the original turn start. Assignment steps share the assignment start time
+because the record has no individual step times.
+
+Usage includes interrupted turns and superseded or stopped rooms. Input
+includes cached input. For Claude it adds ordinary input, cache writes and
+cache reads. For Codex it uses the reported total. Cached counts reads only.
+Only reported values contribute. A dash means unavailable (`null` in JSON).
+Gladsheim never estimates a price.
 
 Use knowledge digest ID digest.md for a short summary of shared turns.
 Private answers stay out. Each excerpt links to its turn. The decision field stays

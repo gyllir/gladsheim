@@ -17,6 +17,8 @@ def receive():
 
 
 def review(provider, prompt):
+    if "tally-fixture" in prompt:
+        return "FINDING high example:1 Private evidence."
     if "review-template-fixture" in prompt:
         assert Path("AGENTS.md").read_text() == "Keep the example short."
         gap = "FINDING medium No specification found. Requirements were not checked."
@@ -334,7 +336,8 @@ if Path(sys.argv[0]).name == "claude":
         if not late:
             send(**addition,isReplay=True,session_id=sid)
     send(type="result",subtype="success",session_id=sid,is_error=False,
-         result=review("Claude",msg["message"]["content"]),usage={"input_tokens":10})
+         result=review("Claude",msg["message"]["content"]),total_cost_usd=0.125,
+         usage=dict(input_tokens=10,cache_creation_input_tokens=2,cache_read_input_tokens=8,output_tokens=4))
     if late:
         send(**addition,isReplay=True,session_id=sid)
         time.sleep(20)
@@ -437,7 +440,8 @@ else:
              run=dict(status=status,statusMessage="private hook text")))
     send(method="item/completed",params=dict(threadId=sid,turnId="turn" if "issue-test" in prompt else "other",
          item=dict(type="commandExecution",status="failed",exitCode=1,aggregatedOutput="private diagnostic")))
-    send(method="thread/tokenUsage/updated",params=dict(**base,tokenUsage={"total":100}))
+    total=dict(inputTokens=80,cachedInputTokens=30,outputTokens=20,totalTokens=100)
+    send(method="thread/tokenUsage/updated",params=dict(**base,tokenUsage={"total":total}))
     send(method="item/completed",params=dict(**base,item=dict(type="agentMessage",text=review("Codex",prompt))))
     send(method="item/completed",params=dict(threadId="other",turnId="turn",item=dict(type="agentMessage",text="wrong thread")))
     send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="turn",status="completed")))

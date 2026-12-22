@@ -24,6 +24,52 @@ from transport import Blocked, Channel, InvalidPost, identifier
 
 
 TOOL_WARNING = "Ein Werkzeug ist fehlgeschlagen. Die Prüfung kann dadurch unvollständig sein."
+TALLY_HELP = "`!glad tally` zeigt Beiträge und Verbrauch je Profil für alle Räume, `!glad tally 30` für die letzten 30 Tage."
+
+
+def tally_posts(data):
+    days = data["days"]
+    period = "alle Zeiträume" if days is None else ("letzte 24 Stunden" if days == 1 else f"letzte {days} Tage")
+    title = f"**Beiträge je Profil · {period}**"
+    if not data["rows"]:
+        yield title + "\n\nKeine Antworten oder Befunde vorhanden."
+        return
+    post = title
+    for fields, labels in [
+        ("findings confirmed fixed rejected deferred open alone no_location",
+         "Befunde|Bestätigt|Behoben|Abgelehnt|Vertagt|Offen|Allein|Ohne Ort"),
+        ("turns writer reviewer pass fix question input cached output reported_usd tool_issues unanswered",
+         "Antworten|Schreibschritte|Prüfschritte|Bestanden|Nachbessern|Rückfrage|Eingabe|Davon im Cache|Ausgabe|USD|Werkzeugprobleme|Ohne Antwort"),
+    ]:
+        fields = fields.split()
+        header = f"\n\n|Profil|{labels}|\n|" + "---|" * (len(fields) + 1)
+        first = True
+        for row in data["rows"]:
+            profile = row["profile"]
+            if profile == "running session":
+                if "turns" in fields:
+                    continue
+                profile = "Laufende Sitzung"
+            cells = ["–" if row[k] is None else str(row[k]) for k in fields]
+            line = f"\n|`{profile}`|" + "|".join(cells) + "|"
+            if len((post + (header if first else "") + line).encode()) > 3500:
+                yield post
+                post, first = title, True
+            post += (header if first else "") + line
+            first = False
+    legend = ("Behoben zählt auch als bestätigt. Jeder Befund zählt beim ersten Profil mit dem jüngsten sichtbaren Urteil. "
+           "Allein bedeutet bestätigt in einem Raum mit mindestens zwei Teilnehmern, ohne Befund eines anderen Profils "
+           "in derselben Datei auf gleichen oder benachbarten Zeilen. Ohne Ort zählt alle Befunde ohne Ortsangabe. "
+           "Verdeckte Punkte bleiben verborgen. Gelöschte Räume fehlen in der Auswertung.\n\n"
+           "Antworten zählen im Raum. Die drei Prüfurteile gelten für Aufträge. Werkzeugprobleme zählen je Aufruf. "
+           "Der Verbrauch enthält auch unterbrochene Aufrufe sowie ersetzte und gestoppte Räume. "
+           "Die Eingabe enthält auch zwischengespeicherte Token. Nur gemeldete Werte zählen. Ein Strich steht für fehlende Angaben. "
+           "Bei fortgesetzten Sitzungen können sich Summen überschneiden. "
+           "Für den Zeitraum gilt der ursprüngliche Aufruf, bei Auftragsschritten der Auftragsbeginn.")
+    if len((post + "\n\n" + legend).encode()) > 3500:
+        yield post
+        post = title
+    yield post + "\n\n" + legend
 
 
 def now():
@@ -664,6 +710,7 @@ class Bridge:
                          'Anforderungen und Projektregeln getrennt prüfen mit `!glad source NAME --template "Requirements and rules" Frage`.')
         else:
             steps.append("Kein Git-Projekt freigegeben.")
+        steps.append(TALLY_HELP)
         steps.append("`!glad context` zeigt die Quellen. `!glad help all` zeigt weitere Befehle.")
         return "\n".join(steps)
 
@@ -978,6 +1025,15 @@ class Bridge:
         if not plain and op == "repo":
             sources.command(self, root, question, say, lambda text: self.send(root, "source-"+msg, text))
             return
+        if not plain and op == "tally":
+            if question and (not re.fullmatch(r"[0-9]{1,10}", question) or not 1 <= int(question) <= 4294967295):
+                say("Bitte eine positive Anzahl Tage angeben. " + TALLY_HELP)
+                return
+            data = self.call("tally", *(["--days", question] if question else []))
+            for index, body in enumerate(tally_posts(data)):
+                self.checked(root, msg, signature(p))
+                self.send(root, f"tally-{msg}-{index}", body)
+            return
         if plain and op=="next" and heard["intent"]:
             op="work"
         # A renewal carries a specific question. Until approved, a follow-up
@@ -1106,6 +1162,7 @@ class Bridge:
                 "Gespeicherte Gruppen mit `!glad groups`. Absatz prüfen mit `!glad quote Rolle 2.1`. "
                 "Mitlesende nach einer Mitgliederänderung mit !glad readers bestätigen. Alle Threads mit !glad inbox, hier !glad waiting. Mit !glad defer P1 | Grund vertagen. !glad decide Beschluss | Beleg schließt das Thema. !glad why zeigt den Verlauf. Nach einem Beschluss: " + successor.USAGE + " !glad guide Vorlage zeigt den nächsten Vorlagenschritt mit Anlass und Folgen. "
                 "!glad recheck P2 kriterium Windows prüft nur diese Aussage erneut, ebenso mit frage oder material. "
+                f"{TALLY_HELP} "
                 f"{work_help}"
                 "Forseti als neue Nachricht mit !glad advice B Gedanke oder !glad advice B Ziel | Frage um einen Plan bitten (Ablauf, Rollen, Leitfrage), statt B auch ein Modell wie claude:sonnet:high. Nur Forseti sieht den Auftrag. "
                 "Stellt Forseti eine Rückfrage, antwortet !glad clarify Antwort, ohne die Frage zu wiederholen. "

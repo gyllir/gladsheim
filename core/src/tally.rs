@@ -1,0 +1,249 @@
+//! Count recorded turns and revealed findings. Keep the original turn across revisions.
+use super::*;
+use std::collections::BTreeMap;
+
+#[derive(Default, Serialize)]
+struct Counts {
+    turns: u64,
+    writer: u64,
+    reviewer: u64,
+    pass: u64,
+    fix: u64,
+    question: u64,
+    tool_issues: u64,
+    unanswered: u64,
+    input: Option<u64>,
+    cached: Option<u64>,
+    output: Option<u64>,
+    reported_usd: Option<f64>,
+    findings: u64,
+    confirmed: u64,
+    fixed: u64,
+    rejected: u64,
+    deferred: u64,
+    open: u64,
+    alone: u64,
+    no_location: u64,
+}
+
+fn add(sum: &mut Option<u64>, value: &Value) {
+    if let Some(n) = value.as_u64() {
+        *sum = Some(sum.unwrap_or_default().saturating_add(n));
+    }
+}
+
+impl Counts {
+    fn usage(&mut self, profile: &str, data: &Value) {
+        if profile.starts_with("claude:") {
+            // Input includes cache writes and reads, as it does in Codex totals.
+            for field in [
+                "input_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+            ] {
+                add(&mut self.input, &data[field]);
+            }
+            add(&mut self.cached, &data["cache_read_input_tokens"]);
+            add(&mut self.output, &data["output_tokens"]);
+            if let Some(cost) = data["total_cost_usd"].as_f64().filter(|v| *v >= 0.) {
+                *self.reported_usd.get_or_insert(0.) += cost;
+            }
+        } else {
+            let total = &data["total"];
+            add(&mut self.input, &total["inputTokens"]);
+            add(&mut self.cached, &total["cachedInputTokens"]);
+            add(&mut self.output, &total["outputTokens"]);
+        }
+    }
+}
+
+// Only the location immediately after the severity is evidence. Ignore examples in the prose.
+fn location(excerpt: &str) -> Option<(String, u32, u32)> {
+    let tail = excerpt
+        .split_once("FINDING")?
+        .1
+        .trim_start_matches(|c: char| !c.is_alphanumeric());
+    let place = tail
+        .split_once(char::is_whitespace)?
+        .1
+        .split_whitespace()
+        .next()?
+        .trim_start_matches(['*', '`', '(', '['])
+        .trim_end_matches(['*', '`', ')', ']', ',', '.', ':']);
+    let (path, lines) = place.rsplit_once(':')?;
+    let (first, last) = lines.split_once('-').unwrap_or((lines, lines));
+    let first = first.parse().ok()?;
+    let last = last.parse().ok()?;
+    (!path.is_empty() && first > 0 && last >= first).then(|| (path.to_owned(), first, last))
+}
+
+pub(super) fn report(db: &Connection, days: Option<u32>) -> Result<Value> {
+    ensure!(days != Some(0), "days must be positive");
+    let since: Option<i64> = db.query_row("SELECT unixepoch()-?*86400", [days], |r| r.get(0))?;
+    let mut totals = BTreeMap::<String, Counts>::new();
+    // Work history has one entry per recorded answer, in step order. A failure ends
+    // the assignment. Steps share its deadline and have no individual timestamp.
+    let mut turns = db.prepare(
+        "SELECT provider||':'||model||':'||effort, 'room', usage, t.job IS NOT NULL,
+                state='done' AND answer IS NOT NULL, NULL,
+                answer IS NULL AND state IN ('uncertain','cancelled','done')
+         FROM native_runs JOIN jobs USING(job) LEFT JOIN tool_issues t USING(job)
+         WHERE ?1 IS NULL OR (SELECT at FROM events e WHERE e.job=jobs.job
+             AND kind IN ('reserved','done','uncertain','manual_recovery')
+             ORDER BY kind='reserved' DESC, seq DESC LIMIT 1)>=?1
+         UNION ALL
+         SELECT profile,role,usage,tool_issue,0,
+                json_extract(result,'$.history['||(seq-1)||'].verdict'),
+                outcome IN ('uncertain','cancelled') OR (outcome='held'
+                    AND json_array_length(result,'$.history')<seq)
+         FROM work_steps JOIN work_orders USING(ticket)
+         WHERE ?1 IS NULL OR coalesce(deadline-60*json_extract(plan,'$.minutes'),changed)>=?1",
+    )?;
+    let mut rows = turns.query([since])?;
+    while let Some(row) = rows.next()? {
+        let profile: String = row.get(0)?;
+        let c = totals.entry(profile.clone()).or_default();
+        match row.get::<_, String>(1)?.as_str() {
+            "writer" => c.writer += 1,
+            "reviewer" => {
+                c.reviewer += 1;
+                match row.get::<_, Option<String>>(5)?.as_deref() {
+                    Some("pass") => c.pass += 1,
+                    Some("fix") => c.fix += 1,
+                    Some("question") => c.question += 1,
+                    _ => {}
+                }
+            }
+            _ => c.turns += row.get::<_, u64>(4)?,
+        }
+        c.tool_issues += row.get::<_, u64>(3)?;
+        c.unanswered += row.get::<_, Option<u64>>(6)?.unwrap_or_default();
+        if let Some(raw) = row.get::<_, Option<String>>(2)?
+            && let Ok(data) = serde_json::from_str(&raw)
+        {
+            c.usage(&profile, &data);
+        }
+    }
+
+    // A recheck starts open at its decision offset. A blind copy cannot replace
+    // the last revealed assessment. Compare places before applying the time window.
+    let mut findings = db.prepare(
+        "WITH versions AS (
+            SELECT k.review,k.num,body->>'excerpt' AS excerpt,body->>'source' AS source,
+                row_number() OVER (PARTITION BY body->>'source',body->>'paragraph'
+                    ORDER BY coalesce(json_array_length(body,'$.past'),0) DESC,k.rowid DESC) AS version
+            FROM kept_points k JOIN reviews r ON r.id=k.review
+            WHERE body->>'finding'=1 AND (phase IN ('open','decided','superseded')
+                OR (phase='stopped' AND EXISTS (SELECT 1 FROM events WHERE review=k.review
+                    AND kind IN ('reveal','partial reveal'))))
+         ), decisions AS (
+            SELECT review,num,verdict,row_number() OVER (PARTITION BY review,num ORDER BY rowid) AS n
+            FROM point_decisions
+         )
+         SELECT j.review,coalesce(provider||':'||model||':'||effort,'running session'),
+             excerpt,coalesce((SELECT verdict FROM decisions d
+                 WHERE d.review=v.review AND d.num=v.num AND n>coalesce(
+                     (SELECT max(offset) FROM reassessments a WHERE a.review=v.review AND a.num=v.num),0)
+                 ORDER BY n DESC LIMIT 1),'open'),
+             (SELECT count(*) FROM participants WHERE review=j.review)>=2,
+             ?1 IS NULL OR (SELECT at FROM events e WHERE e.job=j.job
+                AND kind IN ('reserved','done','uncertain','manual_recovery')
+                ORDER BY kind='reserved' DESC, seq DESC LIMIT 1)>=?1
+         FROM versions v JOIN jobs j ON j.job=v.source LEFT JOIN native_runs USING(job)
+         WHERE version=1 AND (native_runs.job IS NOT NULL OR EXISTS (
+             SELECT 1 FROM events e WHERE e.review=j.review AND e.kind='seat '||j.seat
+             AND e.seq < (SELECT max(seq) FROM events WHERE job=j.job AND kind='done'))
+             OR (NOT EXISTS (SELECT 1 FROM events WHERE job=j.job AND kind='done')
+                 AND EXISTS (SELECT 1 FROM participants p WHERE p.review=j.review
+                             AND p.seat=j.seat AND p.owner LIKE 'session:%')))
+         ORDER BY j.review")?;
+    let items = findings
+        .query_map([since], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                location(&r.get::<_, String>(2)?),
+                r.get::<_, String>(3)?,
+                r.get::<_, bool>(4)?,
+                r.get::<_, Option<bool>>(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for room in items.chunk_by(|a, b| a.0 == b.0) {
+        for (_, profile, place, verdict, multi, recent) in room {
+            if *recent != Some(true) {
+                continue;
+            }
+            let c = totals.entry(profile.clone()).or_default();
+            c.findings += 1;
+            c.no_location += u64::from(place.is_none());
+            match verdict.as_str() {
+                "confirmed" | "fixed" => {
+                    c.confirmed += 1;
+                    c.fixed += u64::from(verdict == "fixed");
+                    if *multi
+                        && let Some((path, start, end)) = place
+                        && !room.iter().any(|(_, other, at, ..)| {
+                            other != profile
+                                && at.as_ref().is_some_and(|(file, a, b)| {
+                                    path == file
+                                        && *start <= b.saturating_add(1)
+                                        && *a <= end.saturating_add(1)
+                                })
+                        })
+                    {
+                        c.alone += 1;
+                    }
+                }
+                "rejected" => c.rejected += 1,
+                "deferred" => c.deferred += 1,
+                "open" => c.open += 1,
+                _ => {}
+            }
+        }
+    }
+    let rows: Vec<_> = totals
+        .into_iter()
+        .map(|(profile, counts)| {
+            let mut row = json!(counts);
+            if profile == "running session" {
+                row.as_object_mut().unwrap().retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "findings"
+                            | "confirmed"
+                            | "fixed"
+                            | "rejected"
+                            | "deferred"
+                            | "open"
+                            | "alone"
+                            | "no_location"
+                    )
+                });
+            }
+            row["profile"] = json!(profile);
+            row
+        })
+        .collect();
+    Ok(json!({"days":days,"rows":rows}))
+}
+
+#[test]
+fn explicit_places_only() {
+    assert_eq!(
+        location("FINDING low .env:9 broken"),
+        Some((".env".into(), 9, 9))
+    );
+    assert_eq!(
+        location("**FINDING high** `src/lib.rs:18-21` lost"),
+        Some(("src/lib.rs".into(), 18, 21))
+    );
+    for text in [
+        "FINDING low see src/lib.rs:8",
+        "FINDING medium a:0",
+        "FINDING high f:9-2",
+        "FINDING high",
+    ] {
+        assert_eq!(location(text), None);
+    }
+}

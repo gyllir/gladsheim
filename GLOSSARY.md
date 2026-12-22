@@ -110,6 +110,9 @@ _Avoid_: issue, problem
 One claim that can be confirmed, rejected, deferred or marked as fixed on its own.
 _Avoid_: flag, issue
 
+**Tally**:
+Counts of answers, findings, assignment steps and reported usage for each profile.
+
 **Base**:
 The commit a change under review starts from.
 _Avoid_: parent, target

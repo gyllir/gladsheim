@@ -53,6 +53,7 @@ pub mod sharing;
 pub mod snapshot;
 pub mod sources;
 pub mod successor;
+mod tally;
 mod usage;
 pub mod voice;
 pub mod workspace;
@@ -436,6 +437,12 @@ pub enum Action {
     /// Display available per-provider token and cost counters after reveal.
     Usage {
         id: String,
+    },
+    /// Count room answers, findings, assignment steps and usage by profile.
+    Tally {
+        /// Include the last N days. Omit for all turns.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        days: Option<u32>,
     },
     /// View released notes and status snapshots.
     Notes {
@@ -1839,6 +1846,7 @@ fn apply_room(
         Compare { id, previous } => json!(compare::compare(&tx, &id, previous.as_deref())?),
         CatchUp { id, through } => catch_up::read(&tx, &id, through.as_deref())?,
         Usage { id } => usage::report(&tx, &id)?,
+        Tally { days } => tally::report(&tx, days)?,
         History { id } => history::read(&tx, &id)?,
         Checkout { job } => {
             let (path,revision):(String,String)=tx.query_row(

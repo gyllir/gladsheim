@@ -247,6 +247,52 @@ def setUpModule():
 
 
 class Test(unittest.TestCase):
+    def test_tally(self):
+        wire=Wire()
+        calls=[]
+        row=dict(turns=3,writer=1,reviewer=2,findings=2,confirmed=1,fixed=1,rejected=0,
+                 deferred=0,open=1,alone=1,no_location=1,tool_issues=0,unanswered=0,
+                 input=100,cached=31,output=5,reported_usd=None,**{"pass":1,"fix":1,"question":0})
+        rows=[dict(row,profile="running session"),dict(row,profile="codex:small:low",path="private")]
+        def local(*args):
+            calls.append(args)
+            return dict(rows=rows,days=30 if len(args)>1 else None)
+        b=Bridge(wire,dict(desktop=False),":memory:",local)
+        self.addCleanup(b.db.close)
+        self.assertIn("!glad tally 30",b.guide("unused",True))
+        other=wire.get(wire.post("!glad tally"))
+        other["user_id"]="r"*26
+        b.incoming(other)
+        self.assertFalse(wire.out)
+        for bad in ("0","-1","30 mehr","4294967296"):
+            b.incoming(wire.get(wire.post("!glad tally "+bad)))
+            self.assertIn("positive Anzahl Tage",wire.out[-1][1])
+        self.assertFalse(calls)
+        b.incoming(wire.get(wire.post("!glad tally")))
+        body=wire.out[-1][1]
+        for expected in ("|Profil|Befunde|Bestätigt|","Behoben zählt auch als bestätigt",
+                         "Gelöschte Räume","|100|31|5|–|","Werkzeugprobleme"):
+            self.assertIn(expected,body)
+        self.assertEqual(body.count("Laufende Sitzung"),1)
+        self.assertNotIn("private",body)
+        rows.extend(dict(row,profile=f"codex:fixture-{i}:high") for i in range(150))
+        wire.out.clear()
+        command=wire.get(wire.post("!glad tally 30"))
+        b.incoming(command)
+        b.incoming(command)
+        self.assertEqual(calls,[("tally",),("tally","--days","30")])
+        self.assertGreater(len(wire.out),2)
+        for root,post in wire.out:
+            self.assertEqual(root,command["id"])
+            self.assertLessEqual(len(post.encode()),3500)
+            self.assertIn("letzte 30 Tage",post)
+            if "fixture-" in post:
+                self.assertIn("|Profil|",post)
+        self.assertEqual(sum(p.count("fixture-") for _,p in wire.out),300)
+        rows.clear()
+        b.incoming(wire.get(wire.post("!glad tally 1")))
+        self.assertIn("Keine Antworten oder Befunde",wire.out[-1][1])
+
     def test_inbox_scope(self):
         from bridge import signature
         wire=Wire()
@@ -2419,6 +2465,13 @@ exec """ + shlex.quote(git) + ' "$@"\n')
         self.assertFalse(any("Claude fixture" in t or "Codex fixture" in t for r,t in wire.out if r == review))
         self.assertTrue(any("!glad reveal" in t for r,t in wire.out if r == review))
         self.assertTrue(any("Claude fixture" in t for r,t in wire.out if r == chat))
+        wire.post("!glad tally 30")
+        finish()
+        report=wire.out[-1][1]
+        self.assertIn("Beiträge je Profil",report)
+        self.assertIn("|40|16|8|0.25|",report)
+        self.assertIn("|160|60|40|–|",report)
+        self.assertNotIn("Claude fixture",report)
         b.db.close()
         b = Bridge(wire, config, db)
         before = len(wire.out)
