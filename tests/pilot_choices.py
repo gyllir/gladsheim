@@ -21,7 +21,7 @@ DECISION = ("DECISION: Do you accept a restart test before choosing?\nCRITERION:
 class Choices(pilot.Pilot):
     @unittest.skipUnless(os.name == "posix", "requires PTY")
     def test_room_steps(self):
-        view = self.ok("new", "test discussion")
+        view = self.ok("new", "test discussion", "--budget", "5")
         i = view["id"]
         for job in view["jobs"]:
             self.ok("start", job["job"])
@@ -52,15 +52,25 @@ class Choices(pilot.Pilot):
         step(b"Stopped by the owner")
         room = self.ok("show", i)
         self.assertEqual((len(room["jobs"]), room["remaining"]), (3, left))
-        # A number continues with the next step, which carries the answer.
+        self.assertFalse(self.ok("forseti", i)["open"])
+        self.reject("forseti", i, "--answer", "ok")
+        # Start again before answering with a number.
         os.write(master, b"!")
+        step(b"Decide step by step", b"\x1b[B\x1b[B\r")
+        step(b"choose the moderator", b"\r")
+        step(b"One step per turn. You decide.", b"Again?\r")
+        step(b"Again?")
+        asked = self.ok("show", i)["jobs"][-1]
+        self.ok("start", asked["job"])
+        self.ok("answer", asked["job"], DECISION)
+        step(b"Decide: Do you accept a restart test", b"!")
         step(b"Answer the open decision step", b"\x1b[B\x1b[B\r")
         step(b"Your answer", b"2\r")
         step((b"decision step 2", b"Choose now"), b"q")
         step(b"Leave active thread?", b"k")
         self.assertEqual(wait_terminal(ui, master), 0)
         room = self.ok("show", i)
-        self.assertEqual((len(room["jobs"]), room["phase"], room.get("decision")), (4, "open", None))
+        self.assertEqual((len(room["jobs"]), room["phase"], room.get("decision")), (5, "open", None))
         self.assertIn('"answer":"Choose now"', room["jobs"][-1]["question"])
         # The command line reads the same step and previews an answer without sending.
         self.ok("start", room["jobs"][-1]["job"])
@@ -68,13 +78,12 @@ class Choices(pilot.Pilot):
         read = self.ok("forseti", i)
         self.assertEqual((read["kind"], read["answers"], read["open"]), ("fact", ["unknown", "stop"], True))
         self.assertIn("Missing fact: How long may recovery take?", read["text"])
-        self.assertEqual(self.ok("forseti", i, "--answer", "stop")["move"], "stop")
         # This room's budget is spent: an answer is handed back with what is settled.
         spent = self.ok("forseti", i, "--answer", "two hours")
         self.assertEqual((spent["move"], self.ok("show", i)["remaining"]), ("stop", 0))
         self.assertIn("No turns left in this room.", spent["text"])
         self.assertIn("Settled: How long may recovery take? → two hours", spent["text"])
-        self.assertEqual(len(self.ok("show", i)["jobs"]), 4)
+        self.assertEqual(len(self.ok("show", i)["jobs"]), 5)
 
     def test_channel_steps(self):
         from unittest.mock import patch
@@ -133,6 +142,11 @@ class Choices(pilot.Pilot):
             view = room(root)
             self.assertEqual((len(view["jobs"]), view["remaining"], view["phase"], started()),
                              (size + 1, left, "open", used + 1))
+            self.assertIn("kein Entscheidungsschritt offen", send("!glad step ok", root))
+            self.assertFalse(self.ok("forseti", view["id"])["open"])
+            send("!glad step start B Which queue do I pick?", root)
+            size += 1
+            used += 1
             # The answer decides what comes next: option 2 leads to a missing fact.
             reply = send("!glad step 2", root)
             self.assertIn("**Fehlender Beleg:** How long may recovery take?", reply)
@@ -159,6 +173,8 @@ class Choices(pilot.Pilot):
             self.assertIn("Grundlage (D1):", reply)
             self.assertIn("Kein Beleg außer dem Moderator selbst", reply)
             self.assertEqual(room(other)["jobs"][-1]["native"]["provider"], "claude")
+            self.assertEqual(self.ok("forseti", room(other)["id"], "--answer", "stop")["move"], "stop")
+            self.assertIn("kein Entscheidungsschritt offen", send("!glad step ok", other))
 
             # An unusable reply stays readable and can be asked again on request only.
             odd = wire.post("!glad chat Compare two queues")

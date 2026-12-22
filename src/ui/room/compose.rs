@@ -870,6 +870,7 @@ pub(super) fn write(
         (Some(mode), Some(seat)) => match decide::action(view, seat, mode, &question)? {
             Ok(action) => Some(action),
             Err(notice) => {
+                crate::decide::stop(home, view)?;
                 drafts.text.remove(&draft_key);
                 return Ok(Some((id, notice)));
             }

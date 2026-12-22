@@ -2,8 +2,10 @@
 translates `!glad repo ...` and the check mark on a preview."""
 import json
 import os
+import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -58,10 +60,37 @@ def jobs_dir(bridge):
 
 
 def ident(pid):
-    """Start time of a process, so a reused PID is never mistaken for the job."""
+    """Return the process start time, None after exit or an empty string if unknown."""
+    if sys.platform == "win32":
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(kernel.OpenProcess(0x1000, False, pid))  # Query limited information.
+        if not handle:
+            return None if ctypes.get_last_error() == 87 else ""  # Invalid PID.
+        try:
+            created, exited, system, user = (ctypes.c_ulonglong() for _ in range(4))
+            if not kernel.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
+                                          ctypes.byref(system), ctypes.byref(user)):
+                return ""
+            status = ctypes.c_ulong()
+            if not kernel.GetExitCodeProcess(handle, ctypes.byref(status)):
+                return ""
+            return str(created.value) if status.value == 259 else None  # STILL_ACTIVE
+        finally:
+            kernel.CloseHandle(handle)
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
-    except (OSError, IndexError):
+        os.kill(pid, 0)
+        if sys.platform == "darwin":
+            info = subprocess.check_output(["ps", "-p", str(pid), "-o", "stat=", "-o", "lstart="],
+                                           env=dict(os.environ, LC_ALL="C", TZ="UTC"), text=True, timeout=5)
+            state, started = info.split(None, 1)
+            return None if state.startswith("Z") else started.strip()
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return None if fields[0] == "Z" else fields[19]
+    except ProcessLookupError:
+        return None
+    except (OSError, IndexError, ValueError, subprocess.SubprocessError):
         return ""
 
 
@@ -75,35 +104,48 @@ def start(bridge, key, root, args, kind="source"):
         words = args if args[0] == "adopt" else ["source", *args]
         process = subprocess.Popen([os.environ.get("GLADSHEIM_BIN", "gladsheim"), "--json", *words],
                                    stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, env=env,
-                                   start_new_session=True)
+                                   start_new_session=sys.platform != "win32",
+                                   creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0)
     bridge.source_processes = getattr(bridge, "source_processes", {})
     bridge.source_processes[key] = process
     bridge.db.execute("INSERT INTO source_jobs VALUES(?,?,?,?,?,0,?,?)",
-                      (key, root, json.dumps(args), process.pid, time.time(), ident(process.pid), kind))
+                      (key, root, json.dumps(args), process.pid, time.time(), ident(process.pid) or "", kind))
 
 
 def running(bridge, key, pid, started_ident):
     process = getattr(bridge, "source_processes", {}).get(key)
     if process:
         return process.poll() is None
-    # Started before a bridge restart: only the same process counts.
-    return bool(started_ident) and ident(pid) == started_ident
+    current = ident(pid)
+    if current is None:
+        return False
+    if not started_ident or not current:
+        return None
+    return current == started_ident
 
 
 def stop(bridge, key, pid, started_ident):
-    if not running(bridge, key, pid, started_ident):
-        return
-    try:
-        os.killpg(pid, signal.SIGTERM)
-    except OSError:
-        return
+    active = running(bridge, key, pid, started_ident)
+    if not active:
+        return active is False
     process = getattr(bridge, "source_processes", {}).get(key)
-    if process:
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            os.killpg(pid, signal.SIGKILL)
-            process.wait(timeout=5)
+    try:
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], check=True,
+                           capture_output=True, timeout=5)
+        else:
+            os.killpg(pid, signal.SIGTERM)
+        if process:
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                if sys.platform == "win32":
+                    return False
+                os.killpg(pid, signal.SIGKILL)
+                process.wait(timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return running(bridge, key, pid, started_ident) is False
 
 
 def result(bridge, key):
@@ -123,20 +165,18 @@ def poll(bridge):
     for key, root, args, pid, started, started_ident, kind in bridge.db.execute(
             "SELECT key,root,args,pid,started,ident,kind FROM source_jobs WHERE NOT done").fetchall():
         args = json.loads(args)
-        if running(bridge, key, pid, started_ident):
-            if time.time() - started <= LIMIT:
-                continue
-            stop(bridge, key, pid, started_ident)
-            bridge.db.execute("UPDATE source_jobs SET done=1 WHERE key=?", (key,))
-            data, error = result(bridge, key)
-            if data is None:
-                bridge.send(root, "source-timeout-" + key,
-                            f"Abgebrochen nach {LIMIT // 60} Minuten ohne Ergebnis. Nichts eingetragen. "
-                            "Erneut versuchen oder Verbindung des Hosts prüfen.")
-                continue
-        else:
-            bridge.db.execute("UPDATE source_jobs SET done=1 WHERE key=?", (key,))
-            data, error = result(bridge, key)
+        active = running(bridge, key, pid, started_ident)
+        if active is None:
+            continue
+        if active and (time.time() - started <= LIMIT or not stop(bridge, key, pid, started_ident)):
+            continue
+        bridge.db.execute("UPDATE source_jobs SET done=1 WHERE key=?", (key,))
+        data, error = result(bridge, key)
+        if active and data is None:
+            bridge.send(root, "source-timeout-" + key,
+                        f"Abgebrochen nach {LIMIT // 60} Minuten ohne Ergebnis. Nichts eingetragen. "
+                        "Erneut versuchen oder Verbindung des Hosts prüfen.")
+            continue
         bridge.send(root, "source-done-" + key, report(bridge, args, data, error, root))
 
 
@@ -150,7 +190,6 @@ def report(bridge, args, data, error, root=None):
                               "gladsheim work " + args[2] + " status", approval=False)
         return body or refusal + "\nDer Branch ist angelegt. `!glad work handover` zeigt die Push-Befehle."
     refresh(bridge)
-    bridge.write_catalog()
     s = data["source"]
     if args[0] == "switch":
         return (f"Branch gewechselt von `{data['previous']['branch']}`: " + line(s["name"], s, s)
@@ -173,7 +212,8 @@ def cancel(bridge, root):
     for key, pid, started_ident in bridge.db.execute(
             "SELECT key,pid,ident FROM source_jobs WHERE root=? AND NOT done "
             "AND json_extract(args,'$[0]')='add'", (root,)).fetchall():
-        stop(bridge, key, pid, started_ident)
+        if not stop(bridge, key, pid, started_ident):
+            continue
         bridge.db.execute("UPDATE source_jobs SET done=1 WHERE key=?", (key,))
         result(bridge, key)
 
@@ -199,7 +239,14 @@ def refresh(bridge):
             spec["github_pinned"] = view["github"]
         merged[name] = spec
     changed = merged != bridge.projects
-    bridge.projects = merged
+    if changed:
+        previous = bridge.projects
+        bridge.projects = merged
+        try:
+            bridge.write_catalog()
+        except OSError:
+            bridge.projects = previous
+            raise
     return changed
 
 
@@ -231,6 +278,9 @@ def command(bridge, root, text, say, reply):
     if sub not in shapes or not shapes[sub][0] <= len(rest) <= shapes[sub][1] or any(w.startswith("-") for w in rest):
         say(USAGE)
         return
+    if sub == "add" and not re.fullmatch(r"(?:https://|ssh://|[\w.-]+@[\w.-]+:).+", rest[1]):
+        say("Aus dem Kanal nur HTTPS- oder SSH-Adressen. Einen lokalen Pfad im Terminal auf dem Rechner eintragen.")
+        return
     args = [sub, *rest[:2]]
     if sub == "add" and len(rest) == 3:
         args += ["--branch", rest[2]]
@@ -248,7 +298,6 @@ def command(bridge, root, text, say, reply):
         say(f"Nicht ausgeführt: {error}")
         return
     refresh(bridge)
-    bridge.write_catalog()
     if sub == "add":
         p = data["preview"]
         post = reply("**Neue Quelle prüfen**\n"

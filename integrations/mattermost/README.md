@@ -42,6 +42,8 @@ commands only.
   discussion thread to pick up that topic without changing the channel's
   current topic. One follow-up can wait for an open round to finish.
   Pause or stop cancels that follow-up. Edits and deletions invalidate it.
+  If you edit or delete a question after the round starts, the bridge
+  withholds any replies it has yet to post. You can ask again once the round ends.
 - Use `!glad chat` with a question to start fresh. Use `!glad review` for
   independent answers. A plain message never reveals a blind review.
   A closed or exhausted topic needs an explicit new start.
@@ -123,7 +125,7 @@ full commit ID. Example (replace the sample ID with a real commit) —
 
 Use !glad project sample Check the installer as a new message. This
 authorizes both configured reviewers to read their own checkout, including
-local history. The channel cannot supply arbitrary paths or URLs. A source
+local history. The project must already be on the list. A source
 change requires an updated pin. With no projects configured only text is
 available. If preparation fails, the private thread can show the hostname,
 workspace path and free space. Correct the problem and reply with !glad retry.
@@ -142,6 +144,8 @@ A bridge crash or an interrupted worker requires separate recovery.
 
 The engine keeps one list of repositories for the channel, the terminal and
 the CLI. A change in one place shows up in the others within 30 seconds.
+Use an HTTPS or SSH remote for `!glad repo add`. The bridge refuses local
+paths and `file://` URLs before asking Git for the branch or commit.
 
 | Message | Result |
 |---|---|
@@ -179,7 +183,10 @@ Projects declared in `room.json` remain read-only in the picker.
 Keep credentials out of URLs. For private repositories the service user
 needs Git access in its service environment, including access to the SSH
 agent if used. Clones and updates run in the background with a 15-minute
-limit. [Updating a source](../../docs/surface-parity.md#updating-code-and-integrating-work)
+limit. After a bridge restart, the bridge keeps the output until it can
+verify that the process has ended. If it cannot identify the process,
+it leaves the operation pending and sends no stop signal.
+[Updating a source](../../docs/surface-parity.md#updating-code-and-integrating-work)
 keeps the commits of existing discussions intact.
 
 A GitHub link for a new repository, including a pull request, issue or file
@@ -454,8 +461,10 @@ threads, newest first. `!glad inbox 2` checks the next page. If a thread
 cannot be verified, the page reports an incomplete result. A point that
 was deferred stays on the list. Refresh the list after deciding.
 
-The overview shows only thread links, times, point references and status.
-It never requests a global list from the engine. Resolve points in their
+The overview shows thread links, times, point references and status.
+Everyone in the channel can also read up to 160 characters of each listed
+point's question from its thread.
+The bridge never requests a global list from the engine. Resolve points in their
 original threads. These commands do not call a model.
 
 - `!glad waiting` shows the current open and deferred points. Review changed
@@ -473,7 +482,8 @@ original threads. These commands do not call a model.
 - `!glad weiter Question` in a decided thread previews a follow-up
   conversation: your question, the decision with its recorded evidence,
   objection and follow-up, the recipients and the answer limit. Nothing has
-  started. `!glad weiter ja` opens a new thread, linked both ways, and starts
+  started. Send `!glad weiter ja` after the latest preview appears. The
+  preview must stay unchanged. Approval opens a thread linked both ways and starts
   its first round. `!glad weiter nein` cancels. `!glad weiter` alone lists the
   linked threads. The decided thread stays unchanged. Only decisions recorded
   with `!glad decide` in this channel can be continued here; the approval code
@@ -528,9 +538,11 @@ original threads. These commands do not call a model.
   next question you can decide, with options and a recommendation, or the one
   missing fact. Answer with `!glad step 1`, `!glad step ok`, a short text of
   your own, or `!glad step unknown` for a fact you do not have. `!glad step`
-  alone shows the open step again. `!glad step stop` ends the steps and sends
-  nothing; `!glad stop` would stop the whole thread. Each step spends one of
-  the thread's remaining turns. An entry that fits no open step sends nothing.
+  alone shows the open step again. `!glad step stop` closes the step in
+  the terminal and the thread. It sends nothing and costs no turn. Use
+  `!glad step start B` to begin again. `!glad stop` stops the whole room.
+  Each step spends one of the room's remaining turns. An entry that fits no
+  open step sends nothing.
   [More on steps, limits and errors](../../README.md#decide-step-by-step).
 
 ### Choose participants
@@ -566,7 +578,8 @@ group version, checkout, commit and recipients again.
 In that thread use `!glad quote Betrieb 2.1` to preview the first paragraph
 of answer 2. `!glad quote Betrieb` picks the first paragraph of the latest
 answer. A seat letter works if two roles have the same name. The preview
-shows the exact text, speaker and audience. No turn is spent on previews.
+shows the exact text, participant and audience. The selection takes effect
+only once the bridge posts the preview. No turn is spent on previews.
 Use `!glad ask What is your evidence?`, or simply write the question as a
 reply in conversation mode. Only Betrieb answers. Everyone in the group and
 the private channel can see the exchange. Use `!glad cancel` to discard the
@@ -729,8 +742,11 @@ their choices across restarts.
   intents. A missing receipt is ambiguous. Check the thread and engine before
   retrying. An interrupted or blocked command may require a new message.
   Avoid replaying an old database. There is no guaranteed delivery.
-- A gap of 100 or more posts holds polling for inspection. Model commands
-  and queued questions older than two minutes are refused. Keep both host clocks synchronized.
+- A gap of 100 or more posts holds polling for inspection. The bridge
+  refuses model commands older than two minutes when it first reads them.
+  A question accepted in time can wait longer than two minutes. The bridge
+  checks the post again and sends it when the running round finishes.
+  Keep both host clocks synchronized.
   Stop intake with `systemctl --user disable --now gladsheim-mattermost`.
   Inspect active jobs before stopping the separate engine.
 - Working files, command arguments, provider histories and chat data can
@@ -789,8 +805,9 @@ readers the service now accepts.
 - Only the owner's posts and reactions count. A reader's `!glad` command, ✅
   or plain message starts and approves nothing.
 - Any change of members holds the service ("Channel or audience changed")
-  until the owner sends `!glad readers` again. This also catches a member
-  added by an administrator.
+  until the owner sends `!glad readers` again. This includes changes made
+  by an administrator or while the bridge was offline. The bridge checks
+  the owner's post and thread before accepting the new readers.
 - Platform administrators remain trusted, and a reader can copy a post.
 
 Letting other people ask or steer an agent is outside Gladsheim; see

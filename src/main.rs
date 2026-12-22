@@ -157,7 +157,7 @@ enum Cmd {
     #[command(hide = true)]
     Intent { text: String },
     /// Read Forseti's recorded reply: a plan, a clarifying question or a summary.
-    /// Nothing is sent, changed or decided.
+    /// An answer previews the next step or closes the open step on stop.
     Forseti {
         id: String,
         /// A moderation turn other than the latest one.
@@ -1374,6 +1374,7 @@ fn run() -> Result<()> {
         Cmd::Intent { text } => print_value(gladsheim_core::phrases::read(&text), args.json),
         Cmd::Forseti { id, job, answer } => print_value(
             decide::shown(
+                &home,
                 &call(&home, Action::Show { id })?,
                 &presets::Config::parse("")?.roles,
                 job.as_deref(),

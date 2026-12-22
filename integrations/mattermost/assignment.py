@@ -123,7 +123,10 @@ def request(b, room, root, post, op, question, signature, say):
         b.db.execute("INSERT OR REPLACE INTO work_threads VALUES(?,?,?)",(room,root,order["plan"]["ticket"]))
     else:
         order=work("status")
-        if order["state"]!="none" and b.one("SELECT ticket FROM work_threads WHERE room=? AND root=?",room,root)!=order["plan"]["ticket"]:
+        if order["state"] == "none":
+            say("Kein Auftrag in diesem Review. Mit `!glad work Auftrag` oder `!glad fix Auftrag` beginnen.")
+            return
+        if b.one("SELECT ticket FROM work_threads WHERE room=? AND root=?",room,root)!=order["plan"]["ticket"]:
             say("Der Auftrag gehört zu einem anderen Verlauf. Im ursprünglichen Thread oder im Terminal mit 8 öffnen.")
             return
         if op=="work" and question in ("pause","resume"):

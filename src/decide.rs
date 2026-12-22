@@ -19,9 +19,22 @@ pub enum Mode {
     Answer,
 }
 
+pub fn stop(home: &std::path::Path, view: &Value) -> Result<()> {
+    let step = choices::read(view, None)?;
+    crate::call(
+        home,
+        Action::StopStep {
+            id: view["id"].as_str().context("missing room")?.into(),
+            job: step["job"].as_str().context("missing step")?.into(),
+        },
+    )?;
+    Ok(())
+}
+
 /// `gladsheim forseti ROOM`: the latest Forseti turn, read by its kind. With
-/// an answer, what that answer would lead to. Nothing is sent either way.
+/// an answer, preview the next step or record a stop.
 pub fn shown(
+    home: &std::path::Path,
     view: &Value,
     roles: &[Role],
     job: Option<&str>,
@@ -37,6 +50,7 @@ pub fn shown(
         ensure!(step && job.is_none(), "No decision step to answer here.");
         return Ok(match choices::reply(view, answer)? {
             Move::Stop(summary) => {
+                stop(home, view)?;
                 json!({"move":"stop","text":choices::stopped(&summary),"summary":summary})
             }
             Move::Step(action) => match *action {

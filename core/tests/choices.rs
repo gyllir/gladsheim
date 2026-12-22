@@ -203,6 +203,38 @@ fn a_discussion_is_narrowed_step_by_step_and_the_owner_decides() -> Result<()> {
 }
 
 #[test]
+fn a_stopped_step_stays_closed_after_restart() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let path = home.path().join("test.db");
+    let mut db = open(&path)?;
+    let view = apply(
+        &mut db,
+        choices::open("Which queue?", 3, Some(home.path().to_owned()))?,
+    )?;
+    let id = view["id"].as_str().unwrap().to_owned();
+    let job = last_job(&view);
+    answer(&mut db, &job, "FACT: How long?\nBLOCKS: Recovery.")?;
+    let before = apply(&mut db, Show { id: id.clone() })?;
+    assert_eq!(choices::read(&before, None)?["open"], true);
+    apply(
+        &mut db,
+        StopStep {
+            id: id.clone(),
+            job,
+        },
+    )?;
+    drop(db);
+    let mut db = open(&path)?;
+    let after = apply(&mut db, Show { id })?;
+    assert_eq!(choices::read(&after, None)?["open"], false);
+    assert!(choices::reply(&after, "ok").is_err());
+    assert_eq!(before["remaining"], after["remaining"]);
+    assert_eq!(after["jobs"].as_array().unwrap().len(), 1);
+    apply(&mut db, choices::begin(&after, "a", Some("Start again?"))?)?;
+    Ok(())
+}
+
+#[test]
 fn a_bare_question_opens_one_bounded_thread() -> Result<()> {
     let home = tempfile::tempdir()?;
     let mut db = open(&home.path().join("test.db"))?;

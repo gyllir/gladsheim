@@ -19,7 +19,7 @@ import sources
 import steps
 import fresh
 import successor
-from transport import Blocked, Channel, identifier
+from transport import Blocked, Channel, InvalidPost, identifier
 
 
 def now():
@@ -393,10 +393,15 @@ class Bridge:
             WHERE room NOT IN (SELECT room FROM desktop_origins)
         """).fetchall()
         for room, root, stamp in rows:
-            if self.call("show",room).get("mattermost")!=self.scope:
-                print("Missing room binding. Open the original conversation before sharing.",file=sys.stderr)
-                continue
-            self.call("bind-chat", room, self.scope)
+            try:
+                if self.call("show", room).get("mattermost") != self.scope:
+                    print("Missing room binding. Open the original conversation before sharing.",file=sys.stderr)
+                    continue
+                self.call("bind-chat", room, self.scope)
+            except Blocked as error:
+                if "room was deleted" in getattr(error, "detail", ""):
+                    continue
+                raise
             self.db.execute("INSERT INTO desktop_origins VALUES(?,?,?)", (room,root,stamp))
 
     def publish_desktop(self):
@@ -592,21 +597,22 @@ class Bridge:
         self.checked(root,msg,stamp)
         return draft["text"]
 
-    def checked(self, root, post_id, stamp):
-        self.channel.check()
+    def checked(self, root, post_id, stamp, readers=None):
+        self.channel.check(readers)
         post = self.channel.get(post_id)
-        if (signature(post) != stamp or (post["user_id"] != self.channel.owner
+        if (signature(post) != stamp or post.get("props", {}).get("from_webhook")
+                or (post["user_id"] != self.channel.owner
                 and not (post_id==root and self.desktop_origin(post)))
                 or (post.get("root_id") or post_id) != root):
-            raise Blocked("Changed source")
+            raise InvalidPost("Changed source")
         first = self.channel.get(root) if root != post_id else post
         original = self.one("SELECT stamp FROM active_threads WHERE root=?", root)
         topic = self.one("SELECT topic FROM links WHERE root=?", root)
         if topic and signature(self.channel.get(topic)) != self.one("SELECT stamp FROM rooms WHERE root=?", topic):
-            raise Blocked("Changed topic")
+            raise InvalidPost("Changed topic")
         if ((first["user_id"] != self.channel.owner and not self.desktop_origin(first)) or first.get("root_id")
                 or (original and original != signature(first))):
-            raise Blocked("Changed thread")
+            raise InvalidPost("Changed thread")
 
     @staticmethod
     def seated(choice, view):
@@ -701,10 +707,18 @@ class Bridge:
         if text.split() == ["!glad", "readers"] and -30000 <= now()-p["create_at"] <= 120000:
             # The owner changed the members in Mattermost and accepts the channel as it is now.
             found = self.channel.members()
-            self.db.execute("DELETE FROM readers")
-            self.db.executemany("INSERT INTO readers VALUES(?)", [(i,) for i in found])
+            self.checked(root, msg, signature(p), found)
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                self.db.execute("DELETE FROM readers")
+                self.db.executemany("INSERT INTO readers VALUES(?)", [(i,) for i in found])
+                self.db.commit()
+            except Exception:
+                self.db.rollback()
+                raise
             self.channel.readers = found
-        self.checked(root, msg, signature(p))
+        else:
+            self.checked(root, msg, signature(p))
 
         def say(body):
             if deferred:
@@ -772,7 +786,7 @@ class Bridge:
         # A renewal carries a specific question. Until approved, a follow-up
         # must not silently go to the previous (possibly text-only) topic.
         info = op in ("help","context","status") and not question
-        if not deferred and self.conversation and (info or op in ("next","d20","cancel","a","b","mention","work","fix")):
+        if not deferred and self.conversation and (info or op in ("next","d20","cancel",*addressing.SEATS,"mention","work","fix")):
             pending = projects.renewal(self, None if msg == root else root)
             if pending:
                 origin, ticket = pending
@@ -788,7 +802,7 @@ class Bridge:
                 if ticket.get("attach") and ticket.get("ready") and projects.selection_current(self,ticket):
                     say(projects.pending_notice(self,ticket))
                     return
-        if not deferred and op in ("next","d20","cancel","a","b","mention"):
+        if not deferred and op in ("next","d20","cancel",*addressing.SEATS,"mention"):
             selection = projects.channel_selection(self) if self.conversation and msg == root else None
             if self.conversation and msg == root and op in ("next","d20") and question:
                 expired = projects.expired_choice(self,selection)
@@ -1406,7 +1420,11 @@ class Bridge:
         return f"mm:{self.scope}:{root}"
 
     def quoted(self, root):
-        return self.call("cite","show","--thread",self.thread(root)).get("refused") != "none"
+        pin = self.call("cite", "show", "--thread", self.thread(root))
+        if pin.get("refused"):
+            return pin["refused"] != "none"
+        post = pin["origin"].partition(":")[0]
+        return bool(self.one("SELECT receipt FROM outbox WHERE id=?", "notice-"+post))
 
     def links(self, text):
         return self.call("intent","--",text)["links"]
@@ -1488,8 +1506,18 @@ class Bridge:
         ready = [j for j in jobs if j["state"] == "done"]
         if not failed and not finished and (stage == "blind" or not ready):
             return
+
+        def check_source():
+            try:
+                self.checked(root, msg, stamp)
+            except InvalidPost:
+                if failed or finished:
+                    self.last.pop(msg, None)
+                    self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
+                raise
+
         if failed or stage == "blind":
-            self.checked(root, msg, stamp)
+            check_source()
         limits = [dict(n, seat=addressing.name(job))
                   for job in jobs for n in job.get("limits", [])]
         if failed:
@@ -1518,7 +1546,7 @@ class Bridge:
                     key = f"{msg}-{j['job']}-{i}"
                     if self.one("SELECT receipt FROM outbox WHERE id=?", key):
                         continue
-                    self.checked(root, msg, stamp)
+                    check_source()
                     checkout = " · " + choice["checkout"] if choice.get("checkout") else ""
                     fallback = ""
                     if not visible and not i and j.get("limits"):
@@ -1648,11 +1676,11 @@ class Bridge:
         self.checked(root, msg, signature(p))
         profile = profiles[addressing.SEATS.index(preview["reviewer"])]
         try:
-            self.call("--send-id", "mm-" + msg, "--profile", profile, *cmd, "--approve", preview["approve"])
+            sent = self.call("--send-id", "mm-" + msg, "--profile", profile, *cmd, "--approve", preview["approve"])
         except Blocked as error:
             say(addressing.safe("Nicht gestartet: " + (getattr(error, "detail", "") or "lokalen Stand prüfen.")[:300]))
             return
-        self.started(p, root, self.call("show", room), 1, say)
+        self.started(p, root, sent, 1, say)
 
     def follow(self, p, root, msg, view, op, text, busy, say):
         """`!glad adopt` starts the conversation Forseti planned, `!glad clarify` answers
@@ -1880,8 +1908,7 @@ class Bridge:
     def tick(self):
         if time.time() - self.sources_checked > 30:
             self.sources_checked = time.time()
-            if sources.refresh(self):
-                self.write_catalog()
+            sources.refresh(self)
         self.hand_over()
         before = self.one("SELECT ts FROM cursor")
         posts = self.channel.recent(before)
@@ -1900,6 +1927,10 @@ class Bridge:
                 print("Command blocked. Check source, audience and engine.", file=sys.stderr)
         if posts:
             self.db.execute("UPDATE cursor SET ts=max(ts,?)", (posts[-1]["create_at"],))
+        try:
+            self.channel.check()
+        except Blocked:
+            return
         self.export_desktop()
         projects.reactions(self,signature)
         sources.reactions(self)
@@ -1955,7 +1986,8 @@ def main():
     config = json.loads(args.config.read_text())
     channel = Channel(config, args.credential)
     bridge = Bridge(channel, config, args.state)
-    channel.check()
+    # Poll for reader approval after a membership change. A feed still needs approval.
+    channel.check(None if args.follow else channel.members())
     if args.follow:
         code, summary, preview = bridge.offer(args.follow,args.with_reply)
         print("Read-only for 24 hours · private channel",channel.channel)

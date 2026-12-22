@@ -243,6 +243,10 @@ pub(crate) fn next_brief(view: &Value, answer: &str) -> Result<Move<String>> {
             .is_some_and(|j| j["job"] == id),
         "New replies arrived. Start a step with the current discussion."
     );
+    ensure!(
+        job["step_stopped"] != true,
+        "This decision step has stopped."
+    );
     let answer = answer.trim();
     let word = answer.to_lowercase();
     let asked = context(job).unwrap_or_default();
@@ -622,7 +626,11 @@ pub fn read(view: &Value, job: Option<&str>) -> Result<Value> {
         out["voice"] = voice.clone();
     }
     // The owner's answer is due while nothing followed the step in the room.
-    out["open"] = json!(jobs.last().is_some_and(|j| j["job"] == id) && turn["answer"].is_string());
+    out["open"] = json!(
+        jobs.last().is_some_and(|j| j["job"] == id)
+            && turn["answer"].is_string()
+            && turn["step_stopped"] != true
+    );
     out["text"] = json!(rendered(view, turn));
     Ok(out)
 }

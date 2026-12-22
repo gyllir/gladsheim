@@ -12,6 +12,10 @@ class Blocked(Exception):
     """The configured audience or the identity cannot be verified."""
 
 
+class InvalidPost(Blocked):
+    """The source was changed or removed."""
+
+
 def identifier(value):
     if not isinstance(value, str) or not re.fullmatch("[a-z0-9]{26}", value):
         raise Blocked("Invalid Mattermost id")
@@ -45,6 +49,8 @@ class Channel:
             conn.request(method or ("GET" if body is None else "POST"), "/api/v4" + path,
                          None if body is None else json.dumps(body).encode(), headers)
             response = conn.getresponse()
+            if response.status == 404 and re.fullmatch(r"/posts/[a-z0-9]{26}", path):
+                raise InvalidPost("Post removed")
             if response.status not in (200, 201):
                 raise Blocked(f"Mattermost HTTP {response.status}")
             raw = response.read(4*1024*1024 + 1)
@@ -70,13 +76,13 @@ class Channel:
             raise Blocked("Channel or audience changed")
         return ids - {self.owner, self.bot}
 
-    def check(self):
+    def check(self, readers=None):
         account = self.api("/users/me")
         room = self.api(self.route)
         if (account.get("id") != self.bot or account.get("delete_at") != 0
                 or room.get("id") != self.channel or room.get("team_id") != self.team
                 or room.get("type") != "P" or room.get("delete_at") != 0
-                or self.members() != set(self.readers)):
+                or self.members() != (self.readers if readers is None else readers)):
             raise Blocked("Channel or audience changed")
         self.name = room.get("name") or self.channel
 
@@ -93,8 +99,10 @@ class Channel:
     def get(self, post_id):
         post = self.api("/posts/" + identifier(post_id))
         if (post.get("id") != post_id or post.get("channel_id") != self.channel
-                or post.get("delete_at") != 0):
+                or not isinstance(post.get("delete_at"), int)):
             raise Blocked("Post unavailable")
+        if post["delete_at"]:
+            raise InvalidPost("Post removed")
         return post
 
     def recent(self, since):

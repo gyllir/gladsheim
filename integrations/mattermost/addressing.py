@@ -134,7 +134,12 @@ def preview(bridge, root, view, op, text, say, post, signature):
     if len(body) > 3800:
         refuse("Absatz zu lang für die Vorschau. Bitte im Terminal auswählen.")
         return
-    say(safe(body))
+    try:
+        if not say(safe(body)):
+            raise Blocked("Missing quote preview")
+    except Exception:
+        bridge.call("cite", "drop", *thread)
+        raise
 
 
 def request(bridge, root):
@@ -145,6 +150,13 @@ def request(bridge, root):
     post, _, stamp = pin["origin"].partition(":")
     try:
         bridge.checked(root, post, stamp)
+        receipt = bridge.one("SELECT receipt FROM outbox WHERE id=?", "notice-"+post)
+        if not receipt:
+            return None
+        card = bridge.channel.get(receipt)
+        if (card.get("user_id") != bridge.channel.bot or card.get("root_id") != root
+                or card.get("edit_at") or card.get("delete_at")):
+            return None
     except Blocked:
         return None
     return pin

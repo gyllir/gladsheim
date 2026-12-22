@@ -370,6 +370,11 @@ pub enum Action {
     Show {
         id: String,
     },
+    #[command(hide = true)]
+    StopStep {
+        id: String,
+        job: String,
+    },
     /// Check the last recorded step, turn limits and delivery without starting work.
     Progress {
         id: String,
@@ -943,7 +948,8 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
     EXISTS(SELECT 1 FROM room_replies r WHERE r.job=j.job), EXISTS(SELECT 1 FROM shared_turns t WHERE t.job=j.job),
     (SELECT min(seq) FROM events e WHERE e.job=j.job AND
         (kind IN ('done','manual_recovery') OR kind='asked by '||j.seat)),
-    EXISTS(SELECT 1 FROM reassessments a WHERE a.job=j.job)
+    EXISTS(SELECT 1 FROM reassessments a WHERE a.job=j.job),
+    EXISTS(SELECT 1 FROM events e WHERE e.job=j.job AND e.kind='step stopped')
     FROM jobs j WHERE review=? ORDER BY j.rowid")?;
     let jobs=q.query_map([id],|r|{
         let mut item=json!({"job":r.get::<_,String>(0)?,"seat":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,"question":r.get::<_,String>(3)?});
@@ -951,6 +957,7 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
         item["new_criterion"]=json!(r.get::<_,bool>(6)?);
         item["shared"]=json!(r.get::<_,bool>(10)?);
         if r.get::<_,bool>(12)? {item["reassessment"]=json!(true);}
+        if r.get::<_,bool>(13)? {item["step_stopped"]=json!(true);}
         if r.get::<_,bool>(8)? {item["room_reply"]=json!(r.get::<_,bool>(9)?);}
         if public {
             item["answer"]=json!(r.get::<_,Option<String>>(4)?);
@@ -1947,6 +1954,16 @@ fn apply_room(
             let mut s=tx.prepare("SELECT id,phase,paused,remaining,question FROM reviews ORDER BY rowid DESC LIMIT 50")?;
             let rows=s.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"phase":r.get::<_,String>(1)?,"paused":r.get::<_,bool>(2)?,"remaining":r.get::<_,i64>(3)?,"question":r.get::<_,String>(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
             json!(rows)
+        }
+        StopStep { id, job } => {
+            let view = state(&tx, &id)?;
+            let step = forseti::choices::read(&view, None)?;
+            ensure!(
+                step["open"] == true && step["job"] == job,
+                "No matching open decision step."
+            );
+            event(&tx, &id, "step stopped", Some(&job), "owner")?;
+            Value::Null
         }
         Show { id } => {
             use rusqlite::OptionalExtension;
