@@ -23,6 +23,41 @@ os.environ.setdefault("GLADSHEIM_BIN", str(Path(os.getenv("CARGO_TARGET_DIR", RO
 
 
 class Test(unittest.TestCase):
+    def test_confirmation_requires_posted_preview(self):
+        import successor
+        from bridge import signature
+        wire = check.Wire()
+        root = wire.post("Decision")
+        def local(*args):
+            self.assertNotIn("--approve", args)
+            return dict(code="private", items=[])
+        b = Bridge(wire, dict(profiles=PAIR, desktop=False), ":memory:", local)
+        self.addCleanup(b.db.close)
+        view = dict(phase="decided", record=dict(basis=dict(via="mattermost")),
+                    participants=[dict(label="A"), dict(label="B")], mattermost=b.scope)
+        choice = dict(pair=PAIR, turns=4, hours=1)
+        def handle(msg):
+            p = wire.get(msg)
+            successor.command(b, p, root, msg, "room", view, choice, p["message"],
+                              lambda body: b.send(root, "notice-"+msg, body), signature)
+        handle(wire.post("First?", root))
+        replacement = wire.post("Replacement?", root)
+        yes = wire.post("yes", root)
+        handle(replacement)
+        handle(yes)
+        self.assertIn("nicht mehr gültig", wire.out[-1][1])
+        msg = wire.post("Another?", root)
+        handle(msg)
+        card = wire.cards["notice-"+msg]
+        card["message"] = "Changed"
+        yes = wire.post("yes", root)
+        wire.posts[yes]["create_at"] = card["create_at"] + 1
+        handle(yes)
+        self.assertIn("nicht mehr gültig", wire.out[-1][1])
+        with patch.object(wire, "reply", side_effect=Blocked("No receipt")):
+            self.assertRaises(Blocked, handle, wire.post("Lost?", root))
+        self.assertFalse(b.one("SELECT count(*) FROM continuations"))
+
     def test_continue_from_a_decision(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -108,6 +143,7 @@ class Test(unittest.TestCase):
         code = saved[3]
         b.db.close()
         b = Bridge(wire, config, db)
+        time.sleep(.002)
         linked = send("!glad weiter ja", first)
         rooms = engine("list")
         self.assertEqual(len(rooms), 2)
@@ -137,7 +173,7 @@ class Test(unittest.TestCase):
         confirmation = max(k for k, p in wire.posts.items() if p["message"] == "!glad weiter ja")
         b.incoming(wire.posts[confirmation])
         self.assertEqual(len(wire.out), answers)
-        b.db.execute("INSERT INTO continuations VALUES(?,?,?,?,?,?,?)", saved)
+        b.db.execute("INSERT INTO continuations VALUES(?,?,?,?,?,?,?,?)", saved)
         runs = len(Path(os.environ["CALL_LOG"]).read_text().splitlines())
         again = send("!glad weiter ja", first)
         self.assertIn("bereits eröffnet", again)

@@ -30,7 +30,8 @@ Never start it on your own initiative. You may suggest it once.
 
    Add `--repo .` if the answer needs the code. Only the current commit goes
    along. If the question is about uncommitted work, add `--with-edits` too
-   and read the file list in the preview: nothing private may be on it. Add `--challenge` only if the owner wants your
+   and read the file list in the preview: nothing private may be on it. For
+   a question about a branch add `--base main`, so the other agent sees the diff. Add `--challenge` only if the owner wants your
    answer attacked. The other agent then reads it.
 3. Show the owner the question, the recipient and what goes along. Wait for
    a yes to exactly this. Then repeat the same command with `--approve CODE`.
@@ -63,6 +64,17 @@ the code was already used or delivery is uncertain, do not ask again. Look
 for the room with `gladsheim list` and report what you find.
 “This engine starts no models” or a missing engine is the owner's call. Ask
 before you start or restart one. Never run this inside an assigned job.
+
+## Work through a review
+
+`gladsheim show ROOM` lists numbered `points` and, under `unresolved`, what
+nobody has settled. Check each one yourself in the code and tell the owner
+which hold. The verdict is the owner's: record it with `gladsheim resolve
+ROOM NUMBER confirmed|rejected|deferred "EVIDENCE"` only on their word. After
+the fix is committed, `gladsheim revise ROOM --revision HEAD` opens the next
+version and takes the unsettled points along; start it with `gladsheim pair`,
+or with `gladsheim run JOB …` for a single reviewer. There `resolve … fixed` is possible. Before the owner decides, name what is
+still unresolved.
 
 ## Report without being asked
 

@@ -119,7 +119,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
     // normal state there; Esc switches to the command keys, m back.
     let typing_default = env::var("GLADSHEIM_ROOM_INPUT").as_deref() != Ok("commands");
     let mut typing = typing_default;
-    let mut inputs = std::collections::HashMap::<String, String>::new();
+    let mut connected = false;
     let mut opening = owner && demo.is_none() && typing_default;
     let color = env::var_os("NO_COLOR").is_none();
     let mut notice = String::new();
@@ -147,9 +147,22 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 around: selection.clone(),
                 before: None,
             },
-        );
+        )
+        .and_then(|(rows, native, compatible)| {
+            connected = true;
+            let items = rows["items"].as_array().context("invalid review index")?;
+            let index = items
+                .iter()
+                .position(|v| v["id"].as_str() == selection.as_deref())
+                .unwrap_or(0);
+            let view = match items.get(index).and_then(|v| v["id"].as_str()) {
+                Some(id) => call(home, Action::Show { id: id.into() })?,
+                None => Value::Null,
+            };
+            Ok((rows, native, compatible, index, view))
+        });
         // An engine that restarts keeps the room; this window keeps what was typed.
-        if index.is_err() && !previous.is_empty() {
+        if index.is_err() && connected {
             let (_, h) = terminal::size()?;
             let mut out = io::stdout().lock();
             write!(
@@ -166,7 +179,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             }
             continue;
         }
-        let (rows, native_enabled, compatible) = index
+        let (rows, native_enabled, compatible, index, view) = index
             .context("Cannot load review index. If you updated Gladsheim, restart the engine")?;
         let items = rows["items"].as_array().context("invalid review index")?;
         let total = rows["total"].as_u64().context("missing review count")?;
@@ -178,10 +191,6 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 "review unavailable in this home"
             );
         }
-        let index = items
-            .iter()
-            .position(|v| v["id"].as_str() == selection.as_deref())
-            .unwrap_or(0);
         selection = items
             .get(index)
             .and_then(|v| v["id"].as_str())
@@ -191,7 +200,6 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
         screen.native = native_enabled;
         let width = screen.width;
         let margin = screen.left as u16 + 2;
-        let mut view = Value::Null;
         let mut headers = Vec::new();
         let mut selected = None;
         let mut visible = Vec::new();
@@ -199,8 +207,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
         let mut page = screen.page;
         let mut lines = Vec::new();
         let mut turns = Vec::new();
-        if let Some(id) = &selection {
-            view = call(home, Action::Show { id: id.clone() })?;
+        if selection.is_some() {
             // A conversation opens ready to write: at the first unread reply, else at the end.
             if std::mem::take(&mut opening)
                 && !reading
@@ -372,9 +379,10 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             && view["phase"] == "open"
             && matches!(field(&view["purpose"]), "chat" | "brainstorm");
         let room_id = field(&view["id"]).to_owned();
+        drafts.check_additions(&view, &mut notice);
         let mut input_rows = Vec::new();
         if entry {
-            let text = inputs.get(&room_id).map_or("", String::as_str);
+            let text = drafts.message(&room_id);
             let cursor = if typing { "▏" } else { "" };
             input_rows = wrap(&format!("› {text}{cursor}"), width);
             // ponytail: the last three rows of a long message; F2 opens the full form.
@@ -611,22 +619,24 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
         }
         if entry {
             let to = match view["participants"].as_array().map_or(2, Vec::len) {
-                _ if view["mattermost"].is_string() => {
-                    "Shared · question and replies go to the original Mattermost thread"
-                }
                 1 => "Message",
                 2 => "Message to both",
                 _ => "Message to all",
+            };
+            let to = match room::addressee(&view, drafts.message(&room_id)) {
+                Some(name) if view["mattermost"].is_string() => {
+                    format!("Posts to Mattermost thread · Message to {name}")
+                }
+                Some(name) => format!("Message to {name}"),
+                None if view["mattermost"].is_string() => {
+                    "Shared · question and replies go to the original Mattermost thread".into()
+                }
+                None => to.into(),
             };
             let label = if typing {
                 format!("{to}   ·   Enter send   ·   Esc commands")
             } else {
                 format!("{to}   ·   m or Enter to write")
-            };
-            let text = inputs.get(&room_id).map_or("", String::as_str);
-            let label = match room::addressee(&view, text) {
-                Some(name) => label.replacen(to, &format!("Message to {name}"), 1),
-                None => label,
             };
             screen.panel(
                 screen.left,
@@ -718,30 +728,23 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             let mut form = entry
                 && matches!(&read, Event::Key(k) if k.kind == event::KeyEventKind::Press && k.code == KeyCode::F(2))
                 && commands.iter().any(|(c, _)| *c == 'm');
-            if form {
-                if let Some(text) = inputs.get(&room_id).filter(|t| !t.is_empty()) {
-                    drafts.quick = Some((text.clone(), false));
-                }
-            } else if entry && typing {
-                let input = inputs.entry(room_id.clone()).or_default();
+            if !form && entry && typing {
                 match &read {
                     Event::Paste(text) => {
-                        input.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                        drafts
+                            .input(&room_id)
+                            .push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
                         continue;
                     }
                     Event::Key(k) if k.kind == event::KeyEventKind::Press => match k.code {
                         // ponytail: append and Backspace only; arrows scroll the history.
-                        KeyCode::Char(c)
-                            if !k.modifiers.intersects(
-                                event::KeyModifiers::CONTROL | event::KeyModifiers::ALT,
-                            ) =>
-                        {
-                            input.push(c);
+                        KeyCode::Char(c) if !c.is_control() && !chord(k) => {
+                            drafts.input(&room_id).push(c);
                             continue;
                         }
                         KeyCode::Char(_) if !palette_key(k) => continue,
                         KeyCode::Backspace => {
-                            input.pop();
+                            drafts.input(&room_id).pop();
                             continue;
                         }
                         KeyCode::Esc => {
@@ -749,7 +752,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                             continue;
                         }
                         KeyCode::Enter => {
-                            if input.trim().is_empty() {
+                            if drafts.message(&room_id).trim().is_empty() {
                                 continue;
                             }
                             if !commands.iter().any(|(c, _)| *c == 'm') {
@@ -764,7 +767,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                             }
                             // Consoles that deliver a paste as keystrokes would send after
                             // its first line: there Enter opens the form, which sends with F2.
-                            drafts.quick = Some((input.clone(), !room::unframed()));
+                            drafts.direct = !room::unframed();
                             quick = true;
                         }
                         KeyCode::Tab | KeyCode::BackTab => typing = false,
@@ -888,7 +891,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 }
                 previous.clear();
                 active = None;
-                match browse::open(&mut search, home, selection.as_deref(), color) {
+                match browse::open(&mut search, home, selection.as_deref(), color, owner) {
                     Ok(Some(id)) => {
                         selection = Some(id);
                         reading = true;
@@ -943,9 +946,6 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                     // As F2: the form opens with the typed text. Nothing is sent from here.
                     Some('m') if entry => {
                         form = true;
-                        if let Some(text) = inputs.get(&room_id).filter(|t| !t.is_empty()) {
-                            drafts.quick = Some((text.clone(), false));
-                        }
                         KeyCode::Char('m')
                     }
                     Some(key) => KeyCode::Char(key),
@@ -958,12 +958,9 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             if entry && code == KeyCode::Char('@') && commands.iter().any(|(c, _)| *c == '@') {
                 previous.clear();
                 active = None;
-                match room::ask(&view) {
-                    Ok(Some(mention)) => {
-                        let input = inputs.entry(room_id.clone()).or_default();
-                        if !input.starts_with('@') {
-                            input.insert_str(0, &mention);
-                        }
+                match room::ask(&view, drafts.message(&room_id)) {
+                    Ok(Some(message)) => {
+                        *drafts.input(&room_id) = message;
                         typing = true;
                     }
                     Ok(None) => (),
@@ -998,9 +995,6 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                     selected_answer,
                 ) {
                     Ok(Some((id, message))) => {
-                        if quick || form {
-                            inputs.remove(&room_id);
-                        }
                         jump_latest = !quick
                             && matches!(key, 'a' | 'b' | 'f' | 'c' | 'm' | 'w' | 'h' | '!')
                             || (key == 's' && view["phase"] == "open");
@@ -1021,7 +1015,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                     Ok(None) => (),
                     Err(e) => notice = format!("Error  {e:#}"),
                 }
-                drafts.quick = None;
+                drafts.direct = false;
                 continue;
             }
             if let Some(step) = demo {
@@ -1106,11 +1100,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                             // The index view and interrupted reads leave the bookmark alone.
                             if reading
                                 && offset == last
-                                && let Some(j) = view["jobs"].as_array().and_then(|js| {
-                                    js.iter().rev().find(|j| {
-                                        j["answer"].is_string() && j["omission"].is_null()
-                                    })
-                                })
+                                && let Some(j) = last_answer(&view)
                             {
                                 let _ = call(
                                     home,
@@ -1159,6 +1149,14 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             }
         }
     }
+}
+
+fn last_answer(view: &Value) -> Option<&Value> {
+    view["jobs"]
+        .as_array()?
+        .iter()
+        .filter(|j| j["state"] == "done" && j["answer"].is_string() && j["omission"].is_null())
+        .max_by_key(|j| j["answer_seq"].as_i64())
 }
 
 fn field(v: &Value) -> &str {
@@ -1426,6 +1424,13 @@ fn details(
             String::new()
         };
         text.push_str(&format!("{letter}{who}{state}\n"));
+        for a in job["additions"].as_array().into_iter().flatten() {
+            text.push_str(&format!("Owner addition · {}\n", field(&a["state"])));
+            if let Some(body) = a["text"].as_str() {
+                text.push_str(body);
+                text.push('\n');
+            }
+        }
         if job["progress"].is_object() {
             text.push_str(&format!("{}\n", step(&job["progress"])));
         }
@@ -1544,6 +1549,16 @@ fn step(seen: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn leaving_a_room_marks_the_latest_visible_answer_read() {
+        let view = json!({"jobs":[
+            {"job":"a","state":"done","answer":"later","answer_seq":2},
+            {"job":"b","state":"done","answer":"first","answer_seq":1},
+            {"job":"c","state":"done","omission":"passed","answer_seq":3}
+        ]});
+        assert_eq!(last_answer(&view).unwrap()["job"], "a");
+    }
+
     #[test]
     fn terminal_text_stays_inside_rows() {
         assert_eq!(wrap("abc界d\n\x1b[2J", 4), ["abc", "界d", "[2J"]);

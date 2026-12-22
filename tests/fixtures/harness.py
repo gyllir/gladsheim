@@ -17,6 +17,14 @@ def receive():
 
 
 def review(provider, prompt):
+    if "review-template-fixture" in prompt:
+        assert Path("AGENTS.md").read_text() == "Keep the example short."
+        gap = "FINDING medium No specification found. Requirements were not checked."
+        assert (gap in prompt) == (provider == "Claude")
+        assert ("Design judgement" in prompt) == (provider == "Codex")
+        if provider == "Claude":
+            return gap + "\n\nAsk the owner for the plan."
+        return "Read AGENTS.md.\n\nDesign judgement: consider renaming the example."
     if "independent reviewer the owner commissioned" in prompt and "Verify quote" in prompt:
         assert "--resume" not in sys.argv
         assert "selected-711" in prompt and "other-842" not in prompt
@@ -266,6 +274,8 @@ if Path(sys.argv[0]).name == "claude":
     msg=receive()
     assert ("Write" in tools)==msg["message"]["content"].startswith("Gladsheim assignment · writer"), "write access only for the writer"
     send(type="system",subtype="init",session_id=sid)
+    assert "--replay-user-messages" in sys.argv
+    send(type="user",isReplay=True,uuid=str(uuid.uuid4()),session_id=sid,message=msg["message"])
     record(msg["message"]["content"])
     prompt = msg["message"]["content"]
     if "claude-window-" in prompt:
@@ -294,8 +304,19 @@ if Path(sys.argv[0]).name == "claude":
     steps(prompt,use("Grep",pattern="budget"),use("Read",file_path=os.getcwd()+"/src/a.rs"))
     send(type="user",session_id=sid if "issue-test" in msg["message"]["content"] else "foreign",
          message={"content":[{"type":"tool_result","is_error":True,"content":"private diagnostic"}]})
+    late = prompt.endswith("live-add-late")
+    if late or prompt.endswith("live-add-pair"):
+        addition = receive()
+        assert uuid.UUID(addition["uuid"]).version == 4
+        assert addition["type"] == "user" and addition["message"]["role"] == "user"
+        assert addition["message"]["content"] == "The owner added this while the turn was running.\nboth"
+        if not late:
+            send(**addition,isReplay=True,session_id=sid)
     send(type="result",subtype="success",session_id=sid,is_error=False,
          result=review("Claude",msg["message"]["content"]),usage={"input_tokens":10})
+    if late:
+        send(**addition,isReplay=True,session_id=sid)
+        time.sleep(20)
 else:
     if sys.argv[1:3]==["login","status"]:
         mode=Path(os.environ.get("CALL_LOG","/nonexistent")).parent/"codex-auth-mode"
@@ -359,6 +380,17 @@ else:
             (Path(os.environ["CALL_LOG"]).parent/"blocked.pid").write_text(str(os.getpid()))
             time.sleep(20)
             sys.exit()
+    if prompt.endswith(("live-add-pair","live-add-late")):
+        late = prompt.endswith("live-add-late")
+        for text in (["both"] if late else ["only B","both"]):
+            extra = receive()
+            assert extra["method"] == "turn/steer"
+            assert extra["params"] == dict(threadId=sid,expectedTurnId="turn",
+                input=[dict(type="text",text="The owner added this while the turn was running.\n"+text)])
+            if late:
+                send(id=extra["id"],error=dict(code=-1,message="Inactive turn"))
+            else:
+                send(id=extra["id"],result=dict(turnId="turn"))
     if "approval" in prompt:
         send(method="item/commandExecution/requestApproval",params={},id=90)
         sys.exit()

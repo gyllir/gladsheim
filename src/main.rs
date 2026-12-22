@@ -157,7 +157,7 @@ enum Cmd {
     #[command(hide = true)]
     Intent { text: String },
     /// Read Forseti's recorded reply: a plan, a clarifying question or a summary.
-    /// Nothing is sent, changed or decided.
+    /// An answer previews the next step or closes the open step on stop.
     Forseti {
         id: String,
         /// A moderation turn other than the latest one.
@@ -262,6 +262,9 @@ enum Cmd {
     /// Inspect evidence. Never resume or submit a turn.
     Recover {
         job: String,
+        /// Confirm that the client process is gone. Never resend the turn.
+        #[arg(long, conflicts_with = "mode")]
+        ended: bool,
         #[arg(long,default_value="native",value_parser=["manual","native","native-atuin"])]
         mode: String,
     },
@@ -282,7 +285,7 @@ enum Cmd {
     Turn {
         id: String,
         seat: String,
-        /// Give up after this many seconds. The room is unchanged.
+        /// Stop waiting after this many seconds. The seat stays taken. Use gladsheim seat ROOM SEAT --release to give it back.
         #[arg(long, default_value_t = 1800)]
         seconds: u32,
         /// Keep running and print one JSON line per new turn instead of the prompt.
@@ -430,6 +433,10 @@ fn check_isolation(cmd: &Action, client: &Value) -> Result<()> {
         Action::Work { .. }
             | Action::Adopt { .. }
             | Action::Send(_)
+            | Action::Continue {
+                approve: Some(_),
+                ..
+            }
             | Action::ConfirmReview(_)
             | Action::New { .. }
             | Action::ProjectChat { .. }
@@ -444,9 +451,11 @@ fn check_isolation(cmd: &Action, client: &Value) -> Result<()> {
             | Action::RunRound { .. }
             | Action::Discuss { .. }
             | Action::Start { .. }
+            | Action::Respond { .. }
             | Action::Prompt { .. }
             | Action::Brief { .. }
             | Action::Extend { .. }
+            | Action::Limits { .. }
             | Action::Resume { .. }
     ) {
         ensure!(
@@ -462,7 +471,7 @@ fn call(home: &Path, cmd: Action) -> Result<Value> {
 // v1 clients promised to exclude addressed answers. Neither direction
 // of a rolling upgrade should silently change the scope of a send.
 use gladsheim_core::SCHEMA;
-const CURRENT_PROTOCOL: u8 = 19;
+const CURRENT_PROTOCOL: u8 = 22;
 /// The previewed guide a send is bound to.
 fn guide_of(cmd: &Action) -> Option<&str> {
     match cmd {
@@ -474,11 +483,20 @@ fn guide_of(cmd: &Action) -> Option<&str> {
 
 /// NAME=SHA256: the template's rules are still the previewed ones. Names may
 /// contain `=`, the digest never does (R22).
-fn check_guide(home: &Path, guide: &str) -> Result<()> {
+fn check_guide(home: &Path, guide: &str, project: Option<&str>) -> Result<()> {
     let (name, sha) = guide
         .rsplit_once('=')
         .context("expected --guide NAME=SHA256")?;
-    let template = presets::Config::load(home)?.resolve(name)?;
+    let project = project
+        .map(|key| {
+            ensure!(
+                key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+                "invalid project key"
+            );
+            Ok(home.join(format!("project-{key}.toml")))
+        })
+        .transpose()?;
+    let template = presets::Config::load_for(home, project)?.resolve(name)?;
     ensure!(
         rounds::digest(&json!(template))? == sha,
         "template changed. Preview again"
@@ -487,6 +505,39 @@ fn check_guide(home: &Path, guide: &str) -> Result<()> {
 }
 
 fn request_version(cmd: &Action) -> u8 {
+    if matches!(cmd, Action::Add { .. })
+        || matches!(cmd, Action::Send(s) if matches!(s.message, Action::Add { .. }))
+    {
+        return 22;
+    }
+    // The engine must take seat A and turn off participant questions before B starts.
+    if matches!(cmd, Action::Send(s) if s.token.starts_with("second-")) {
+        return 21;
+    }
+    // An older engine would drop the base and send its reviewers off without the diff.
+    let with_base = |cmd: &Action| {
+        matches!(
+            cmd,
+            Action::New { base: Some(_), .. } | Action::ProjectChat { base: Some(_), .. }
+        )
+    };
+    if with_base(cmd)
+        || matches!(cmd, Action::Send(s) | Action::ConfirmReview(s) if with_base(&s.message))
+        || matches!(
+            cmd,
+            Action::Stopped { .. }
+                | Action::Seat {
+                    session: Some(_),
+                    ..
+                }
+                | Action::Resolve {
+                    verdict: gladsheim_core::Verdict::Fixed,
+                    ..
+                }
+        )
+    {
+        return 20;
+    }
     if matches!(cmd, Action::Report { .. }) {
         return 19;
     }
@@ -603,7 +654,30 @@ fn request_version(cmd: &Action) -> u8 {
         1
     }
 }
+fn session_id() -> Option<String> {
+    ["CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"]
+        .into_iter()
+        .find_map(|name| env::var(name).ok().filter(|s| !s.is_empty()))
+}
+
 fn request(home: &Path, cmd: Action) -> Result<(Value, bool, bool)> {
+    let project = if let Some(guide) = guide_of(&cmd) {
+        let project = gladsheim_core::project::key(&env::current_dir()?).ok();
+        check_guide(home, guide, project.as_deref())?;
+        project
+    } else {
+        None
+    };
+    let session = match &cmd {
+        Action::Send(s) if s.token.starts_with("second-") => session_id(),
+        Action::Hear { .. }
+        | Action::Prompt { .. }
+        | Action::Start { .. }
+        | Action::Respond { .. }
+        | Action::Answer { .. }
+        | Action::Report { .. } => session_id(),
+        _ => None,
+    };
     let mut conn =
         Stream::connect(name(home)?).context("run gladsheim engine in another terminal")?;
     #[cfg(unix)]
@@ -611,7 +685,7 @@ fn request(home: &Path, cmd: Action) -> Result<(Value, bool, bool)> {
     writeln!(
         conn,
         "{}",
-        json!({"v":request_version(&cmd),"cmd":cmd,"minimum":minimum_isolation(),"job_scope":env::var_os("GLADSHEIM_JOB").map(|s|s.to_string_lossy().into_owned())})
+        json!({"v":request_version(&cmd),"guide_project":project,"session":session,"cmd":cmd,"minimum":minimum_isolation(),"job_scope":env::var_os("GLADSHEIM_JOB").map(|s|s.to_string_lossy().into_owned())})
     )?;
     let mut reply = read(&mut conn, 100_000_000)?;
     ensure!(reply["v"] == 1, "unsupported protocol");
@@ -697,9 +771,15 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
         Err(std::fs::TryLockError::WouldBlock) => bail!("engine already running"),
         Err(e) => return Err(e).context("cannot lock engine state"),
     }
+    storage::recover_moves(home)?;
     let mut db = open(&home.join("state.sqlite3"))?;
     gladsheim_core::delivery::recover(&mut db)?;
+    // Queued assignments can start without another client request.
+    let enable_native = enable_native && minimum_isolation() == "trusted";
     implementation::start(home, &db, enable_native)?;
+    if enable_native {
+        native::continue_round(home, &mut db, None, None)?;
+    }
     #[cfg(windows)]
     let listener = windows_listener(home)?;
     #[cfg(unix)]
@@ -739,7 +819,7 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
             check_isolation(&cmd, &req["minimum"])?;
             // Checked in the same request that accepts the send (R18).
             if let Some(guide) = guide_of(&cmd) {
-                check_guide(home, guide)?;
+                check_guide(home, guide, req["guide_project"].as_str())?;
             }
             gladsheim_core::check_actor(req["job_scope"].as_str(), &cmd)?;
             if let Action::Exchange { job, cwd, request } = cmd {
@@ -750,22 +830,10 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 return knowledge::exchange::serve(home, &db, job.as_deref(), &cwd, &request);
             }
             if let Action::Work { id, command } = cmd {
-                let policy = if matches!(
-                    command,
-                    gladsheim_core::work::Command::Plan { .. }
-                        | gladsheim_core::work::Command::Approve { .. }
-                        | gladsheim_core::work::Command::Accept { .. }
-                ) {
-                    let base: String =
-                        db.query_row("SELECT revision FROM reviews WHERE id=?", [&id], |r| {
-                            r.get(0)
-                        })?;
-                    implementation::policy(home, &db, enable_native, &base)?
-                } else {
-                    None
-                };
                 let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                let answer = gladsheim_core::work::apply(&tx, &id, command, policy)?;
+                let answer = gladsheim_core::work::apply_with_policy(&tx, &id, command, |base| {
+                    implementation::policy(home, &tx, enable_native, base)
+                })?;
                 tx.commit()?;
                 return Ok(answer);
             }
@@ -778,13 +846,19 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 return submission.confirmed_review(&mut db);
             }
             if let Action::Send(submission) = cmd {
-                return send::submit(home, &mut db, *submission, enable_native);
+                return send::submit(
+                    home,
+                    &mut db,
+                    *submission,
+                    enable_native,
+                    req["session"].as_str(),
+                );
             }
             if matches!(cmd, Action::Continue { .. } | Action::Linked { .. }) {
                 return send::follow_up(home, &mut db, cmd, enable_native);
             }
             if matches!(cmd, Action::Shutdown) {
-                let active:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM deliveries WHERE state IN ('claimed','pending','started')) OR EXISTS(SELECT 1 FROM local_workers WHERE status='active') OR EXISTS(SELECT 1 FROM work_orders WHERE state='running')",[],|r|r.get(0))?;
+                let active:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM deliveries WHERE state IN ('claimed','pending','started')) OR EXISTS(SELECT 1 FROM local_workers WHERE status='active') OR EXISTS(SELECT 1 FROM work_orders WHERE state='running') OR EXISTS(SELECT 1 FROM work_steps WHERE outcome='running')",[],|r|r.get(0))?;
                 ensure!(!active, "stop or reconcile outstanding native jobs first");
                 stop = true;
             }
@@ -792,11 +866,22 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 ensure!(enable_native, "native execution disabled");
                 return native::launch(home, &mut db, cmd);
             }
-            // Both can put a question to another participant.
-            let answered = matches!(cmd, Action::Answer { .. } | Action::Report { .. });
-            let data = apply(&mut db, cmd)?;
-            if answered && enable_native {
-                native::start_asked(home, &mut db);
+            // Answers and reports can ask another participant for a turn.
+            let answered = matches!(
+                cmd,
+                Action::Answer { .. } | Action::Respond { .. } | Action::Report { .. }
+            );
+            // A round paused between two answers goes on here, not at the next restart.
+            let resumed = matches!(cmd, Action::Resume { .. });
+            let mut data = gladsheim_core::apply_session(&mut db, cmd, req["session"].as_str())?;
+            if resumed && enable_native && req["minimum"] == "trusted" {
+                native::continue_round(home, &mut db, None, Some(&data))?;
+            }
+            if answered {
+                if enable_native && req["minimum"] == "trusted" && data["new"] != false {
+                    native::start_asked(home, &mut db, &data);
+                }
+                data.as_object_mut().unwrap().remove("asked");
             }
             Ok(data)
         })();
@@ -936,13 +1021,16 @@ use gladsheim_core::defaults::parse_profile;
 
 fn run_request(job: &str, spec: &str, continue_from: Option<String>) -> Result<Action> {
     let (provider, model, effort) = parse_profile(spec)?;
-    Ok(Action::Run {
+    let run = Action::Run {
         job: job.into(),
         provider: provider.into(),
         model: model.into(),
         effort: effort.into(),
         continue_from,
-    })
+    };
+    // Automatic turns and ordered rounds also come through here.
+    check_isolation(&run, &json!("trusted"))?;
+    Ok(run)
 }
 fn run_discussion(home: &Path, view: &Value, a: &str, b: &str) -> Result<Value> {
     let jobs = view["jobs"].as_array().context("missing turns")?;
@@ -1095,8 +1183,21 @@ fn main() -> Result<()> {
 /// Text piped in on stdin. Windows shells and editors send CRLF; rooms store LF.
 fn piped(text: &mut String) -> Result<()> {
     text.clear();
-    io::stdin().take(65537).read_to_string(text)?;
-    *text = text.replace("\r\n", "\n");
+    let mut input = io::stdin().lock();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        // Only a final CRLF can shrink this line. Read one more byte to detect overflow.
+        let left = 65536 - text.len();
+        if (&mut input).take(left as u64 + 2).read_line(&mut line)? == 0 {
+            break;
+        }
+        if line.ends_with("\r\n") {
+            line.remove(line.len() - 2);
+        }
+        ensure!(line.len() <= left, "expected at most 65536 bytes of text");
+        text.push_str(&line);
+    }
     Ok(())
 }
 
@@ -1300,6 +1401,7 @@ fn run() -> Result<()> {
         Cmd::Intent { text } => print_value(gladsheim_core::phrases::read(&text), args.json),
         Cmd::Forseti { id, job, answer } => print_value(
             decide::shown(
+                &home,
                 &call(&home, Action::Show { id })?,
                 &presets::Config::parse("")?.roles,
                 job.as_deref(),
@@ -1507,9 +1609,11 @@ fn run() -> Result<()> {
                 call(
                     &home,
                     Action::New {
+                        template: None,
                         question,
                         repo,
                         revision,
+                        base: None,
                         root: env::var_os("GLADSHEIM_WORK")
                             .map(PathBuf::from)
                             .map(|p| p.canonicalize())
@@ -1551,9 +1655,12 @@ fn run() -> Result<()> {
             );
             engine(&home, enable_native)
         }
-        Cmd::Recover { job, mode } => {
-            let trace = call(&home, Action::Trace { job })?;
-            let result = native::evidence(trace, &mode);
+        Cmd::Recover { job, mode, ended } => {
+            let result = if ended {
+                call(&home, Action::ConfirmEnded { job })?
+            } else {
+                native::evidence(call(&home, Action::Trace { job })?, &mode)
+            };
             if args.json {
                 println!("{}", json!({"v":1,"data":result}))
             } else {
@@ -1595,20 +1702,17 @@ fn run() -> Result<()> {
                     matches!(view["phase"].as_str(), Some("blind" | "open")),
                     "room closed"
                 );
-                ensure!(
-                    view["participants"]
-                        .as_array()
-                        .is_some_and(|p| p.iter().any(|p| p["seat"] == seat.as_str())),
-                    "unknown seat"
-                );
-                // Waiting here is taking the seat: no fresh client is started for it,
-                // and later turns list only what is new. --all starts over with everything.
+                let participant = view["participants"]
+                    .as_array()
+                    .and_then(|all| all.iter().find(|p| p["seat"] == seat))
+                    .context("unknown seat")?;
+                let held = participant["session"] == true;
+                ensure!(!claimed || held, "The owner released this seat.");
+                // Bind a seat taken by a client that did not supply an ID.
                 if !std::mem::replace(&mut claimed, true)
                     && (all
-                        || !view["participants"].as_array().is_some_and(|p| {
-                            p.iter()
-                                .any(|p| p["seat"] == seat.as_str() && p["session"] == true)
-                        }))
+                        || !held
+                        || (participant["identified"] != true && session_id().is_some()))
                 {
                     call(
                         &home,
@@ -1616,6 +1720,7 @@ fn run() -> Result<()> {
                             id: id.clone(),
                             seat: seat.clone(),
                             release: false,
+                            session: session_id(),
                         },
                     )?;
                 }
@@ -1648,7 +1753,7 @@ fn run() -> Result<()> {
                         } else {
                             println!(
                                 "JOB {job}\n\n{}\n\nAnswer with: gladsheim reply {job} -   (text on stdin)\nThen wait for the next turn: gladsheim turn {id} {seat}\nTell the room something without being asked: gladsheim report {id} {seat} -\nLater turns list only what is new since your answer. Add --all to repeat the whole history.",
-                                turn["prompt"].as_str().unwrap_or_default()
+                                clean(turn["prompt"].as_str().unwrap_or_default())
                             );
                         }
                         return Ok(());
@@ -1657,13 +1762,12 @@ fn run() -> Result<()> {
                 // A watcher also hears what others address to this seat without a turn.
                 if follow {
                     let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
-                    let people: Vec<(String, String)> = view["participants"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|p| (text(&p["seat"]), text(&p["label"])))
-                        .collect();
+                    let people: Vec<(String, String)> =
+                        serde_json::from_value(view["recipients"].clone())?;
                     for j in view["jobs"].as_array().into_iter().flatten() {
+                        if j["shared"] != true {
+                            continue;
+                        }
                         let (Some(answer), Some(from)) = (j["answer"].as_str(), j["seat"].as_str())
                         else {
                             continue;
@@ -1692,7 +1796,7 @@ fn run() -> Result<()> {
                 }
                 ensure!(
                     follow || start.elapsed() < limit,
-                    "no turn within {seconds} seconds, room unchanged"
+                    "No turn within {seconds} seconds. The seat stays taken. To give it back, run gladsheim seat {id} {seat} --release"
                 );
                 std::thread::sleep(Duration::from_secs(1));
             }
@@ -1701,9 +1805,7 @@ fn run() -> Result<()> {
             if text == "-" {
                 piped(&mut text)?;
             }
-            call(&home, Action::Start { job: job.clone() })
-                .context("no such turn in this Gladsheim home; check GLADSHEIM_HOME")?;
-            let result = call(&home, Action::Answer { job, text })?;
+            let result = call(&home, Action::Respond { job, text })?;
             if args.json {
                 println!("{}", json!({"v":1,"data":result}))
             } else {
@@ -1890,6 +1992,9 @@ fn run() -> Result<()> {
                 | Action::Propose { cwd, .. }
                 | Action::Note { cwd, .. } => *cwd = env::current_dir()?.canonicalize()?,
                 Action::Recheck(r) => {
+                    if args.send_id.is_some() && args.profile.is_empty() {
+                        args.profile.extend(r.client.clone());
+                    }
                     if let Some(repo) = &mut r.repo {
                         *repo = std::path::absolute(&*repo)?;
                     }
@@ -1905,25 +2010,61 @@ fn run() -> Result<()> {
                         *r = std::path::absolute(&*r)?;
                     }
                 }
-                Action::Chat {
-                    root,
-                    question: brief,
-                    ..
-                }
-                | Action::Topic { root, brief, .. } => {
+                Action::Chat { root, .. }
+                | Action::Continue { root, .. }
+                | Action::Topic { root, .. } => {
                     *root = root
                         .take()
                         .or_else(|| env::var_os("GLADSHEIM_WORK").map(PathBuf::from))
                         .map(std::path::absolute)
                         .transpose()?;
-                    if brief == "-" {
+                    if let Action::Chat {
+                        question: brief, ..
+                    }
+                    | Action::Topic { brief, .. } = &mut cmd
+                        && brief == "-"
+                    {
                         piped(brief)?;
                     }
+                }
+                Action::Seat {
+                    session: session @ None,
+                    ..
+                } => *session = session_id(),
+                Action::Stopped { session } if session == "-" => {
+                    piped(session)?;
+                    let hook: Value = serde_json::from_str(session)?;
+                    *session = hook["session_id"].as_str().unwrap_or_default().into();
                 }
                 Action::Answer { text, .. } | Action::Report { text, .. } if text == "-" => {
                     piped(text)?
                 }
                 _ => {}
+            }
+            if let Action::New {
+                repo,
+                reviewer,
+                template,
+                setup,
+                ..
+            } = &mut cmd
+                && let Some(name) = template.take()
+            {
+                let seats = if reviewer.is_empty() {
+                    2
+                } else {
+                    reviewer.len()
+                };
+                let project = settings::project_for(&home, repo)?;
+                let chosen =
+                    presets::Config::load_for(&home, Some(project))?.review(&name, seats)?;
+                if let Some(guide) = args.guide.take() {
+                    ensure!(
+                        guide == format!("{name}={}", rounds::digest(&json!(chosen))?),
+                        "The review template changed. Preview it again."
+                    );
+                }
+                *setup = Some(Box::new(chosen));
             }
             if !args.role.is_empty() {
                 let Action::Chat {
@@ -1999,11 +2140,9 @@ fn run() -> Result<()> {
                 cmd = cmd.with_lineup(&groups, &version, &args.profile, &args.group_swap)?;
             }
             if let Some(guide) = &args.guide {
-                // Checked here for a quick answer and again by the engine on acceptance (N23, R18).
-                check_guide(&home, guide)?;
                 match &mut cmd {
                     Action::Discuss { guide: g, .. } => *g = Some(guide.clone()),
-                    _ => bail!("--guide only applies to discuss"),
+                    _ => bail!("Use --guide with discuss or new --template"),
                 }
             }
             // Continue and linked are their own retry-safe requests: the approval

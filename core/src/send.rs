@@ -22,6 +22,7 @@ pub(super) struct Receipt(
     Option<String>,
     usize,
     Option<launch::Opening>,
+    Vec<String>,
 );
 impl Receipt {
     pub(super) fn opening(mut self, db: &Connection, id: &str) -> Result<()> {
@@ -38,12 +39,43 @@ impl Receipt {
             "INSERT INTO sent_messages VALUES(?,?,?)",
             params![self.0, self.1, id],
         )?;
+        if self.5.len() > 1 {
+            approve_round(db, id, &self.5)?;
+        }
         if let Some(scope) = self.2 {
             dispatch::enqueue(db, id, &scope, self.3)?;
         }
         Ok(())
     }
 }
+/// Only free seats have an approved fresh client. A held seat can have a
+/// stand-in profile that the owner never meant to start.
+pub fn approve_round(db: &Connection, id: &str, profiles: &[String]) -> Result<()> {
+    for (seat, profile) in participants::SEATS.iter().zip(profiles) {
+        db.execute(
+            "INSERT INTO round_profiles(job,profile)
+             SELECT job,? FROM jobs JOIN round_turns USING(job) JOIN participants USING(review,seat)
+             WHERE review=? AND seat=? AND state='waiting' AND owner NOT LIKE 'session:%'",
+            params![profile, id, seat],
+        )?;
+    }
+    Ok(())
+}
+
+/// After a restart, find any answer committed before the next reservation.
+pub fn ready_round(db: &Connection, after: Option<&str>) -> Result<Vec<(String, String)>> {
+    Ok(db.prepare(
+        "SELECT j.job,profile FROM round_profiles JOIN jobs j USING(job)
+         JOIN round_turns n USING(job) JOIN round_turns t ON t.first_job=n.first_job AND t.position+1=n.position
+         JOIN jobs prev ON prev.job=t.job JOIN participants p ON p.review=j.review AND p.seat=j.seat
+         JOIN reviews r ON j.review=r.id
+         WHERE (?1 IS NULL OR t.job=?1) AND prev.answer IS NOT NULL AND j.state='ready'
+         AND p.owner NOT LIKE 'session:%' AND r.phase='open' AND r.paused=0
+         AND r.remaining>0 AND r.deadline>unixepoch()")?
+        .query_map([after],|r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
 impl Submission {
     pub fn fingerprint(&self) -> Result<String> {
         if let Some(scope) = &self.mattermost {
@@ -128,7 +160,14 @@ impl Submission {
             Discuss { id, .. } => participants::count(db, id)?,
             New { reviewer, .. } if !reviewer.is_empty() => reviewer.len(),
             New { .. } | ProjectChat { .. } | Topic { .. } | Chat { .. } => 2,
-            Recheck(req) if req.approve.is_some() => 1,
+            Recheck(req) if req.approve.is_some() => {
+                ensure!(
+                    self.profiles.as_slice() == req.client.as_slice(),
+                    "Repeat the profile from the recheck preview."
+                );
+                1
+            }
+            Add { .. } => 0,
             Check { .. } | Challenge { .. } => 1,
             Voice(req) if !req.preview => {
                 ensure!(
@@ -231,6 +270,10 @@ impl Submission {
         // A seat a running session holds starts no client: its stand-in profile needs none.
         let held = match &self.message {
             Discuss { id, .. } => participants::list(db, id)?,
+            Challenge { id, seat, .. } | Check { id, seat, .. } => participants::list(db, id)?
+                .into_iter()
+                .filter(|p| p["seat"] == *seat)
+                .collect(),
             _ => vec![],
         };
         let needed: Vec<String> = self
@@ -241,7 +284,17 @@ impl Submission {
             .map(|(_, profile)| profile.clone())
             .collect();
         ready(&needed)?;
-        let receipt = Receipt(self.token, digest, self.mattermost, count, opening);
-        Ok((apply_inner(db, self.message, false, Some(receipt))?, true))
+        let receipt = Receipt(
+            self.token,
+            digest,
+            self.mattermost,
+            count,
+            opening,
+            self.profiles,
+        );
+        Ok((
+            apply_inner(db, self.message, false, Some(receipt), None)?,
+            true,
+        ))
     }
 }

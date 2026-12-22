@@ -79,7 +79,8 @@ Rules for every surface:
 
 `Op::Switch { name, branch, approve }`, for sources added with `source add`.
 A registered local checkout is only read: the owner switches it in their own
-checkout and runs `source update`.
+checkout and runs `source update`. This records both the branch and the
+commit, even if only the branch changed.
 
 The preview holds `from`, `branch`, `current`, `revision` (the remote commit
 of the new branch), `pinned`, `effective` (what new conversations will use),
@@ -90,8 +91,9 @@ Guarantees:
 - The code covers the whole stored entry and the remote commit. A new remote
   commit, a changed pin or a changed work permission makes the preview
   invalid. The fetched commit is compared with the previewed one again.
-- A copy with local edits, own commits, further branches, a stash, untracked
-  or ignored files is refused and left untouched, in preview and approval.
+- A copy with local edits, own commits, extra branches, tags, a stash,
+  other local references, untracked or ignored files stays untouched.
+  This check also applies before removal.
 - The engine accepts a switch only if nothing but `branch` and `head`
   differs. Pin and work permission stay as they are.
 - The copy keeps its folder, so earlier conversations still find their
@@ -149,7 +151,8 @@ Guarantees:
 - Only the accepted commit of an unchanged assignment is adopted. Another
   commit, a short hash or `HEAD` is refused, in the owner's process and again
   in the engine. A retained checkout that changed after acceptance is refused.
-- The project must contain the commit the work started from.
+- The project must contain the commit the assignment started from.
+  The registered path must still be the root of that checkout at approval.
 - Approval copies the commit and creates the branch only if it does not
   exist. HEAD, index, files, other branches and remotes of the project are
   not touched, and none of its hooks run. Nothing is merged or pushed.
@@ -191,7 +194,7 @@ commit. It returns `handover` with:
   quoted for a POSIX shell; show it for copying and never rebuild it.
   1. Print the branch commit, to compare with `revision`.
   2. Read what would be published.
-  3. Push with `--force-with-lease=refs/heads/BRANCH:`. It creates the
+  3. Push the accepted commit by ID to the named branch with `--force-with-lease=refs/heads/BRANCH:`. It creates the
      remote branch and is refused if the remote already has a branch of that
      name, also for a fast-forward. Present only if the remote is configured.
   4. `gh pr create`, only for a GitHub remote and a known target branch.

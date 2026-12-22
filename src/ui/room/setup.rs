@@ -4,6 +4,65 @@ use crate::presets::Config;
 use gladsheim_core::meeting::{Role, Setup, Source};
 use gladsheim_core::participants::SEATS;
 
+pub(super) fn ranged(text: &str) -> (String, Option<String>) {
+    match text.split_once("..") {
+        Some((base, rev)) => (rev.trim().to_owned(), Some(base.trim().to_owned())),
+        None => (text.to_owned(), None),
+    }
+}
+
+fn preview_revision(repo: &Path, input: &str) -> Result<String> {
+    let (revision, base) = ranged(input);
+    let sha = gladsheim_core::resolve_commit(repo, &revision)?;
+    if let Some(base) = base {
+        let fork = gladsheim_core::workspace::review_base(repo, &base, &sha)?;
+        return Ok(format!("{sha}\nBase · {fork}"));
+    }
+    Ok(sha)
+}
+
+#[test]
+fn context_resolves_both_ends_of_a_range() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path();
+    let git = |args: &[&str]| -> Result<()> {
+        ensure!(
+            std::process::Command::new("git")
+                .current_dir(repo)
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgSign=false"
+                ])
+                .args(args)
+                .status()?
+                .success(),
+            "git failed"
+        );
+        Ok(())
+    };
+    git(&["init", "-q"])?;
+    git(&["commit", "--allow-empty", "-qm", "base"])?;
+    let base = gladsheim_core::resolve_commit(repo, "HEAD")?;
+    git(&["commit", "--allow-empty", "-qm", "empty"])?;
+    assert!(
+        preview_revision(repo, "HEAD^..HEAD")
+            .unwrap_err()
+            .to_string()
+            .contains("Nothing changed")
+    );
+    std::fs::write(repo.join("file"), "changed")?;
+    git(&["add", "file"])?;
+    git(&["commit", "-qm", "change"])?;
+    let head = gladsheim_core::resolve_commit(repo, "HEAD")?;
+    let preview = preview_revision(repo, "HEAD~2 .. HEAD")?;
+    assert!(preview.contains(&base) && preview.contains(&head));
+    Ok(())
+}
+
 #[derive(Clone, PartialEq)]
 pub(super) struct Check {
     pub target: usize,
@@ -27,6 +86,7 @@ pub(super) struct Editor<'a> {
     pub native: bool,
     pub purpose: &'a str,
     pub git_chat: bool,
+    pub together: bool,
     pub keep_draft: bool,
     pub revision: Option<&'a str>,
 }
@@ -898,7 +958,7 @@ impl Editor<'_> {
             if self.purpose == "review" && self.revision.is_none() {
                 // In a Git opening the final four fields are repo, ref, turns, hours.
                 let repo = Path::new(&values[values.len() - 4]);
-                selected = gladsheim_core::resolve_commit(repo, &values[values.len() - 3])
+                selected = preview_revision(repo, &values[values.len() - 3])
                     .unwrap_or_else(|_| "unresolved · check repository and revision".into());
             }
             let material = gladsheim_core::material::Material::new(
@@ -990,6 +1050,13 @@ impl Editor<'_> {
                 } else {
                     history.extend(wrap(ask, w));
                 }
+                for a in j["additions"].as_array().into_iter().flatten() {
+                    if a["state"] == "taken in" {
+                        let text = field(&a["text"]);
+                        bytes += text.len();
+                        history.extend(wrap(&format!("Owner addition\n{text}"), w));
+                    }
+                }
                 history.extend(wrap(answer, w));
             }
             rows.push(format!(
@@ -1003,6 +1070,8 @@ impl Editor<'_> {
                         && matches!(self.purpose, "topic" | "review")
                     {
                         "Independent first answers stay hidden until reveal."
+                    } else if self.together {
+                        super::compose::TOGETHER
                     } else {
                         "Later speakers also see earlier replies in this round."
                     }

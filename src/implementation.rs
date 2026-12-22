@@ -83,13 +83,13 @@ pub fn policy(home: &Path, db: &Connection, native: bool, base: &str) -> Result<
 }
 
 pub fn start(home: &Path, db: &Connection, native: bool) -> Result<()> {
-    db.execute("UPDATE work_orders SET state='uncertain',result=json_set(result,'$.message','Start or receipt uncertain. Owner must inspect the retained checkout. No retry.') WHERE state='running'",[])?;
+    db.execute("UPDATE work_orders SET changed=unixepoch(),state='uncertain',result=json_set(result,'$.message','Start or receipt uncertain. Owner must inspect the retained checkout. No retry.') WHERE state='running'",[])?;
     db.execute(
         "UPDATE work_steps SET outcome='uncertain' WHERE outcome='running'",
         [],
     )?;
     if !native {
-        db.execute("UPDATE work_orders SET state='paused',result=json_set(result,'$.message','Start a native engine before resuming.') WHERE state='queued'",[])?;
+        db.execute("UPDATE work_orders SET changed=unixepoch(),state='paused',result=json_set(result,'$.message','Start a native engine before resuming.') WHERE state='queued'",[])?;
         return Ok(());
     }
     let dir = home.to_owned();
@@ -153,6 +153,7 @@ struct Step {
     base: String,
     profile: String,
     path: PathBuf,
+    pending: Option<tempfile::TempDir>,
     job: String,
 }
 
@@ -199,10 +200,9 @@ fn guard(
     } else {
         ensure!(
             r["next"] == "reviewer"
-                && history.last().is_some_and(|h| h["role"] == "writer"
-                    && h["revision"] == r["revision"]
-                    && h["diff"].is_string()
-                    && h["tests"].is_string()),
+                && history
+                    .last()
+                    .is_some_and(|h| h["diff"].is_string() && work::tested(p, h, &r["revision"])),
             "Expected a tested revision for the reviewer"
         );
     }
@@ -248,24 +248,26 @@ fn prepare(home: &Path, db: &Connection, p: &Value, stamp: &str, r: &Value) -> R
             base: base.to_owned(),
             profile: strval(&p[role])?.to_owned(),
             path: source,
+            pending: None,
             job: format!("impl-{}", uuid::Uuid::new_v4()),
         });
     }
     let (_, mut copies) = prepare_work(&source, base, Some(&root), 1)
         .context("Check free space, Git objects and write access in the durable home")?;
-    let path = copies.pop().unwrap().keep();
+    let copy = copies.pop().unwrap();
     Ok(Step {
         ticket: strval(&p["ticket"])?.to_owned(),
         role: role.to_owned(),
         base: base.to_owned(),
         profile: strval(&p[role])?.to_owned(),
-        path,
+        path: copy.path().to_owned(),
+        pending: Some(copy),
         job: format!("impl-{}", uuid::Uuid::new_v4()),
     })
 }
 
 fn hold(db: &Connection, ticket: &str, why: &str) -> Result<()> {
-    db.execute("UPDATE work_orders SET state='held',result=json_set(result,'$.message',?) WHERE ticket=? AND state='queued'",params![format!("{why}. Owner can inspect retained work or cancel and replan."),ticket])?;
+    db.execute("UPDATE work_orders SET changed=unixepoch(),state='held',result=json_set(result,'$.message',?) WHERE ticket=? AND state='queued'",params![format!("{why}. Owner can inspect retained work or cancel and replan."),ticket])?;
     Ok(())
 }
 fn tick(home: &Path, db: &mut Connection) -> Result<()> {
@@ -273,7 +275,7 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
         |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).optional()? else{return Ok(())};
     let p: Value = serde_json::from_str(&body)?;
     let mut r: Value = serde_json::from_str(&raw)?;
-    let s = match prepare(home, db, &p, &stamp, &r) {
+    let mut s = match prepare(home, db, &p, &stamp, &r) {
         Ok(x) => x,
         Err(e) => return hold(db, &ticket, &e.to_string()),
     };
@@ -289,9 +291,12 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
         r["checkout"] = json!(s.path);
     }
     r["message"] = json!(format!("{} is working on {}", s.profile, s.base));
-    if tx.execute("UPDATE work_orders SET state='running',result=? WHERE ticket=? AND state='queued' AND result=? AND stamp=?",params![r.to_string(),ticket,raw,stamp])?!=1{return Ok(())}
+    if tx.execute("UPDATE work_orders SET changed=unixepoch(),state='running',result=? WHERE ticket=? AND state='queued' AND result=? AND stamp=?",params![r.to_string(),ticket,raw,stamp])?!=1{return Ok(())}
     tx.execute("INSERT INTO work_steps(job,ticket,seq,role,profile,path,base,deadline,outcome) VALUES(?,?,?,?,?,?,?,?,'running')",params![s.job,ticket,n,s.role,s.profile,s.path.to_str(),s.base,r["deadline"].as_i64()])?;
     tx.commit()?;
+    if let Some(copy) = s.pending.take() {
+        let _ = copy.keep();
+    }
     let before = gladsheim_core::workspace::git_state(&s.path);
     let answer = native::assignment(
         home,
@@ -317,13 +322,20 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
     let next = match outcome {
         Ok(record) => {
             r["revision"] = record["revision"].clone();
+            let tested = work::tested(&p, &record, &r["revision"]);
             let finding = record["finding"].clone();
             let verdict = record["verdict"].clone();
             r["history"]
                 .as_array_mut()
                 .context("missing history")?
                 .push(record);
-            if s.role == "writer" {
+            if s.role == "writer" && !tested {
+                r["next"] = json!("owner");
+                r["message"] = json!(
+                    "The project test did not pass. Inspect the output, cancel and plan again."
+                );
+                "held"
+            } else if s.role == "writer" {
                 r["next"] = json!("reviewer");
                 r["message"] = json!("Local commit and tests ready for independent review.");
                 if r["pause"] == true {
@@ -390,7 +402,7 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
         ],
     )?;
     tx.execute(
-        "UPDATE work_orders SET state=?,result=? WHERE ticket=? AND state='running'",
+        "UPDATE work_orders SET changed=unixepoch(),state=?,result=? WHERE ticket=? AND state='running'",
         params![next, r.to_string(), ticket],
     )?;
     tx.commit()?;
@@ -408,6 +420,15 @@ fn process(
     ensure!(answer.len() <= 256 * 1024, "answer exceeds the pilot limit");
     let reply: Value = serde_json::from_str(answer)
         .context("Missing structured response. Inspect the worktree")?;
+    if s.role == "writer" {
+        ensure!(
+            reply.as_object().is_some_and(|object| object.len() == 1)
+                && ["done", "question"]
+                    .iter()
+                    .any(|key| reply[*key].as_str().is_some_and(|s| !s.trim().is_empty())),
+            "Expected one writer summary or a question for the owner"
+        );
+    }
     let permitted:bool=db.query_row("SELECT state='running' AND unixepoch()<deadline FROM work_orders JOIN work_steps USING(ticket) WHERE job=?",[&s.job],|r|r.get(0))?;
     ensure!(
         permitted && policy(home, db, true, strval(&p["base"])?)?.as_ref() == Some(&p["policy"]),
@@ -442,4 +463,38 @@ fn process(
     Ok(
         json!({"role":"reviewer","revision":s.base,"verdict":reply["verdict"],"finding":reply["finding"]}),
     )
+}
+
+#[test]
+fn a_writer_must_give_one_summary_or_question() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Connection::open_in_memory()?;
+    let step = Step {
+        role: "writer".into(),
+        path: dir.path().to_owned(),
+        pending: None,
+        job: "step".into(),
+        ticket: "ticket".into(),
+        base: "base".into(),
+        profile: "fixture".into(),
+    };
+    for answer in [
+        r#"{}"#,
+        r#"{"done":" "}"#,
+        r#"{"question":1}"#,
+        r#"{"done":"changed","question":"Which file?"}"#,
+    ] {
+        let error = process(
+            dir.path(),
+            &db,
+            &step,
+            &Value::Null,
+            &Value::Null,
+            answer,
+            "",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("writer summary"));
+    }
+    Ok(())
 }

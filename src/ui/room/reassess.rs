@@ -8,11 +8,41 @@ pub(super) fn start(
     native: bool,
 ) -> Result<Option<(String, String)>> {
     let jobs = view["jobs"].as_array().context("missing jobs")?;
-    let prior = jobs
-        .iter()
-        .find(|j| j["job"] == p["check_job"])
-        .context("missing prior check")?;
-    let seat = field(&prior["seat"]);
+    let prior = jobs.iter().find(|j| j["job"] == p["check_job"]);
+    let mut seat = prior.map_or("a", |j| field(&j["seat"]));
+    let mut independent = false;
+    if p["finding"] == true || prior.is_some_and(|j| j["voice"].is_object()) {
+        let seats = view["participants"]
+            .as_array()
+            .context("missing participants")?;
+        let mut options = seats
+            .iter()
+            .map(|person| {
+                (
+                    name(view, field(&person["seat"])),
+                    "Ask this seat for one assessment.".into(),
+                )
+            })
+            .collect::<Vec<_>>();
+        if native {
+            options.push((
+                "Independent fresh client".into(),
+                "One turn without a seat.".into(),
+            ));
+        }
+        let Some(index) = setup::choose("Who should check this point?", options)? else {
+            return Ok(None);
+        };
+        independent = index == seats.len();
+        seat = seats
+            .get(index)
+            .map_or("a", |person| field(&person["seat"]));
+    }
+    let reviewer = if independent {
+        "Independent fresh client".to_owned()
+    } else {
+        name(view, seat)
+    };
     let number = p["number"].as_u64().context("missing point")? as usize;
     let id = field(&view["id"]).to_owned();
     let mut fields = vec![
@@ -42,7 +72,7 @@ pub(super) fn start(
     }
     loop {
         let Some(v) = form(
-            &format!("Update P{number}   ·   {}", name(view, seat)),
+            &format!("Update P{number}   ·   {reviewer}"),
             "Only this claim will reopen. Tab changes fields. Review the changes before sending.",
             &fields,
         )?
@@ -56,6 +86,9 @@ pub(super) fn start(
         let mut req = Request {
             id: id.clone(),
             number,
+            seat: (!independent).then(|| seat.to_owned()),
+            independent,
+            client: native.then(|| v.last().unwrap().clone()),
             question: Some(v[0].clone()),
             criterion: Some(v[1].clone()),
             material: Some(v[2].clone()),
@@ -71,16 +104,15 @@ pub(super) fn start(
         let Some(hash) = preview["approve"].as_str() else {
             return Ok(Some((id, "No change to the claim. No turn spent.".into())));
         };
-        let profiles = if native {
-            vec![v.last().unwrap().clone()]
-        } else {
-            vec![]
-        };
-        let profile = profiles.first().map_or("queue for CLI", String::as_str);
+        let profiles: Vec<_> = req.client.iter().cloned().collect();
+        let profile = profiles.first().map_or_else(
+            || "Manual turn".into(),
+            |spec| format!("Fresh client · {spec}"),
+        );
         let mut body = format!(
-            "P{number}   {} → open   ·   {}   ·   {profile}\nOther points keep their verdicts. The room keeps its original revision.\nOne fresh check. The question and reply are visible in this room.\n\nClaim\n{}\n\n",
+            "P{number}   {} → open   ·   {}   ·   {profile}\nOther points keep their verdicts. The room keeps its original revision.\nThe question and answer are visible in this room.\n\nClaim\n{}\n\n",
             field(&p["status"]),
-            name(view, seat),
+            reviewer,
             field(&p["excerpt"])
         );
         for key in ["question", "criterion", "material", "commit"] {

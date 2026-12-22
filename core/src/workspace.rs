@@ -260,6 +260,92 @@ pub fn verify(path: &Path, sha: &str) -> Result<()> {
     );
     Ok(())
 }
+/// Where the work under review began: the last commit it shares with `base`.
+/// It is part of the revision's own history, so every copy of it has it too.
+pub(crate) fn fork(repo: &Path, base: &str, sha: &str) -> Result<Option<String>> {
+    let base = resolve_commit(repo, base)?;
+    let (code, out) = git_code(repo, &["merge-base", &base, sha])?;
+    match code {
+        Some(0) => Ok(Some(out.trim().to_owned())),
+        Some(1) => Ok(None),
+        _ => bail!("git merge-base failed"),
+    }
+}
+/// Resolve the base used for both the context preview and the review.
+pub fn review_base(repo: &Path, base: &str, sha: &str) -> Result<String> {
+    let fork = fork(repo, base, sha)?.context("The base shares no history with this revision")?;
+    let tree = |rev: &str| {
+        git(
+            repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{rev}^{{tree}}"),
+            ],
+        )
+    };
+    ensure!(
+        tree(&fork)? != tree(sha)?,
+        "Nothing changed since {base}. Choose an older base"
+    );
+    Ok(fork)
+}
+
+/// The change from `base` to `sha` for a reader without a shell: every changed path, then
+/// the diff file by file as far as `limit` bytes reach.
+pub(crate) fn changes(repo: &Path, base: &str, sha: &str, limit: usize) -> Result<String> {
+    let diff = |args: &[&str]| -> Result<String> {
+        let mut all = vec![
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--no-color",
+        ];
+        all.extend(args);
+        all.extend([base, sha, "--"]);
+        let out = local_git(repo)?.args(all).output()?;
+        ensure!(out.status.success(), "git diff failed");
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let names = diff(&["--name-status"])?;
+    // ponytail: the path list is cut too; a change of thousands of files needs a narrower question.
+    let mut text: String = names
+        .lines()
+        .take(400)
+        .map(|l| l.to_owned() + "\n")
+        .collect();
+    let more = names.lines().count().saturating_sub(400);
+    if more > 0 {
+        text += &format!("and {more} more files\n");
+    }
+    if limit == 0 {
+        return Ok(text);
+    }
+    let (mut left_out, mut room) = (0, limit);
+    text.push('\n');
+    let patch = diff(&["--patch"])?;
+    // Every line of a diff body starts with a space, +, -, @ or \\, so this only cuts at files.
+    for file in patch.split("\ndiff --git ") {
+        let file = file.trim_start_matches("diff --git ").trim_end();
+        if file.is_empty() {
+            continue;
+        }
+        if file.len() > room {
+            left_out += 1;
+            continue;
+        }
+        room -= file.len();
+        text += &format!("diff --git {file}\n");
+    }
+    if left_out > 0 {
+        text += &format!(
+            "Too long to include: the diff of {left_out} files. Read them in the checkout.\n"
+        );
+    }
+    Ok(text)
+}
 /// Use Git's relative path so checkout names with whitespace survive intact.
 pub fn repository_root(directory: &Path) -> Result<std::path::PathBuf> {
     let directory = directory.canonicalize()?;
@@ -300,6 +386,23 @@ pub fn prepare(
     Ok((sha, copies))
 }
 
+pub(crate) fn git_source(repo: &Path) -> Result<&str> {
+    let source = repo
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("non UTF-8 repository"))?;
+    // Git interprets Rust's verbatim drive prefix as an scp-style remote.
+    #[cfg(windows)]
+    let source = {
+        use std::path::{Component, Prefix};
+        ensure!(
+            matches!(repo.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_))),
+            "local drive required"
+        );
+        source.strip_prefix(r"\\?\").unwrap_or(source)
+    };
+    Ok(source)
+}
+
 pub(crate) fn prepare_source(
     repo: &Path,
     revision: &str,
@@ -316,19 +419,7 @@ pub(crate) fn prepare_source(
         !root.starts_with(&repo),
         "choose a workspace outside the repository"
     );
-    let source = repo
-        .to_str()
-        .ok_or_else(|| anyhow::anyhow!("non UTF-8 repository"))?;
-    // Git interprets Rust's verbatim drive prefix as an scp-style remote.
-    #[cfg(windows)]
-    let source = {
-        use std::path::{Component, Prefix};
-        ensure!(
-            matches!(repo.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_))),
-            "local drive required"
-        );
-        source.strip_prefix(r"\\?\").unwrap_or(source)
-    };
+    let source = git_source(&repo)?;
     let (available, needed) = capacity::check(&repo, &sha, &root, count)?;
     let clone = || -> Result<TempDir> {
         let mut builder = Builder::new();
@@ -338,33 +429,33 @@ pub(crate) fn prepare_source(
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
         let dir = builder.prefix("gladsheim-").tempdir_in(&root)?;
+        let format = if sha.len() == 64 { "sha256" } else { "sha1" };
         git(
             dir.path(),
             &[
-                "clone",
-                "--no-local",
-                "--no-checkout",
-                "--no-tags",
-                "--",
-                source,
-                ".",
+                "init",
+                "--quiet",
+                "--template=",
+                &format!("--object-format={format}"),
             ],
         )?;
-        // A clone brings what hangs from a branch. A snapshot hangs from none.
-        if git(dir.path(), &["cat-file", "-e", &sha]).is_err() {
-            git(
-                dir.path(),
-                &[
-                    "fetch",
-                    "--no-tags",
-                    "--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack",
-                    "origin",
-                    &sha,
-                ],
-            )?;
-        }
+        // A snapshot may have no branch. Ask only for the selected history.
+        git(
+            dir.path(),
+            &[
+                "fetch",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "--no-recurse-submodules",
+                // The source may itself be a shallow clone.
+                "--update-shallow",
+                "--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack",
+                "--",
+                source,
+                &sha,
+            ],
+        )?;
         git(dir.path(), &["checkout", "--detach", &sha])?;
-        git(dir.path(), &["remote", "remove", "origin"])?;
         verify(dir.path(), &sha)?;
         Ok(dir)
     };
@@ -471,6 +562,44 @@ fn instruction_file(name: &str) -> bool {
     )
 }
 
+/// The stored writer diff can end at 128 KiB. Read the whole reviewed range,
+/// including earlier corrections, without consulting the index or working tree.
+pub(crate) fn reviewed_diff(dir: &Path, base: &str, reviewed: &str) -> Result<serde_json::Value> {
+    use serde_json::json;
+    ensure!(
+        dir.symlink_metadata()?.is_dir() && dir.join(".git").symlink_metadata()?.is_dir(),
+        "missing or redirected checkout"
+    );
+    let output = raw_git(
+        dir,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--numstat",
+            "--patch",
+            "--end-of-options",
+            base,
+            reviewed,
+            "--",
+        ],
+    )?;
+    let (stats, patch) = output.split_once("\n\n").unwrap_or(("", ""));
+    let mut files = Vec::new();
+    for row in stats.lines() {
+        let mut fields = row.splitn(3, '\t');
+        // Git reports a dash for each count on a binary file.
+        let added = fields.next().and_then(|n| n.parse::<u64>().ok());
+        let removed = fields.next().and_then(|n| n.parse::<u64>().ok());
+        let path = fields.next().context("missing path in Git line counts")?;
+        files.push(json!({"path":path,"added":added,"removed":removed}));
+    }
+    Ok(json!({"files":files,"lines":patch.lines().count(),"text":patch}))
+}
+
 /// Commit what the writer changed in its private checkout, then run the owner's project test.
 /// Nothing from model output is executed by Gladsheim itself; the test is the owner's argv,
 /// run in a sandbox unless the owner explicitly allowed otherwise.
@@ -482,6 +611,7 @@ pub fn commit_worktree(
     stop: &dyn Fn() -> bool,
 ) -> Result<serde_json::Value> {
     use serde_json::json;
+    let approved = plan["base"].as_str().context("Missing assignment base")?;
     for entry in [dir.to_owned(), dir.join(".git")] {
         ensure!(
             entry.symlink_metadata()?.file_type().is_dir(),
@@ -581,7 +711,7 @@ pub fn commit_worktree(
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
-            base,
+            approved,
             &sha,
             "--",
         ],
@@ -596,7 +726,7 @@ pub fn commit_worktree(
     }
     // Our own commit moves a detached HEAD: compare against the state right before the test.
     let committed = git_state(dir)?;
-    let (tests, output) = project_test(dir, &plan["policy"], stop)?;
+    let (passed, tests, output) = project_test(dir, &plan["policy"], stop)?;
     // The test sees .git read-only; a changed state here means something else wrote it.
     ensure!(
         git_state(dir)? == committed,
@@ -611,7 +741,7 @@ pub fn commit_worktree(
     git(dir, &["clean", "-ffdxq"])?;
     verify(dir, &sha)?;
     Ok(
-        json!({"role":"writer","revision":sha,"diff":diff,"tests":tests,"test_output":output,"dropped_ignored":dropped}),
+        json!({"role":"writer","revision":sha,"diff":diff,"tests":tests,"tests_passed":passed,"test_output":output,"dropped_ignored":dropped}),
     )
 }
 
@@ -830,7 +960,7 @@ fn project_test(
     dir: &Path,
     policy: &serde_json::Value,
     stop: &dyn Fn() -> bool,
-) -> Result<(String, String)> {
+) -> Result<(bool, String, String)> {
     use std::io::{Read, Seek, SeekFrom};
     let argv: Vec<&str> = policy["test"]
         .as_array()
@@ -838,6 +968,7 @@ fn project_test(
         .unwrap_or_default();
     let Some((program, args)) = argv.split_first() else {
         return Ok((
+            true,
             "diff-check passed, no project test configured".into(),
             String::new(),
         ));
@@ -1001,7 +1132,7 @@ fn project_test(
         Ok(s) => format!("failed ({s}){mode}: {line}"),
         Err(()) => format!("stopped after {minutes} min{mode}: {line}"),
     };
-    Ok((summary, out))
+    Ok((status.is_ok_and(|s| s.success()), summary, out))
 }
 
 /// Apply a typed replacement in an isolated owner-created checkout. No commands from model output.
@@ -1145,6 +1276,108 @@ mod tests {
     }
 
     #[test]
+    fn only_the_pinned_history_reaches_the_copy() -> Result<()> {
+        for format in ["sha1", "sha256"] {
+            let dir = tempfile::tempdir()?;
+            let p = dir.path();
+            git(
+                p,
+                &["init", "--quiet", &format!("--object-format={format}")],
+            )?;
+            let commit = |text: &str| -> Result<String> {
+                std::fs::write(p.join("file"), text)?;
+                git(p, &["add", "file"])?;
+                git(
+                    p,
+                    &[
+                        "-c",
+                        "user.name=Sample",
+                        "-c",
+                        "user.email=test@example.invalid",
+                        "commit",
+                        "-qm",
+                        text,
+                    ],
+                )?;
+                resolve_commit(p, "HEAD")
+            };
+            let ancestor = commit("first")?;
+            let pinned = commit("selected")?;
+            let private = commit("private")?;
+            let (_, copies) = prepare(p, &pinned, None, 1)?;
+            let copy = copies[0].path();
+            assert_eq!(resolve_commit(copy, "HEAD^")?, ancestor);
+            assert!(git(copy, &["for-each-ref"])?.is_empty());
+            assert!(git(copy, &["cat-file", "-e", &private]).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_shallow_source_is_enough() -> Result<()> {
+        let (dir, _) = repo();
+        let p = dir.path();
+        std::fs::write(p.join("a.txt"), "next\n")?;
+        git(p, &["add", "a.txt"])?;
+        git(
+            p,
+            &[
+                "-c",
+                "user.name=Sample",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-qm",
+                "next",
+            ],
+        )?;
+        let head = resolve_commit(p, "HEAD")?;
+        std::fs::write(p.join(".git/shallow"), format!("{head}\n"))?;
+        let (_, copies) = prepare(p, &head, None, 1)?;
+        assert_eq!(resolve_commit(copies[0].path(), "HEAD")?, head);
+        Ok(())
+    }
+
+    #[test]
+    fn corrections_include_the_first_change() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        let plan = json!({"base":base,"policy":{"test":[]}});
+        std::fs::write(p.join("a.txt"), "first\n")?;
+        let first = commit(p, &base, &plan)?;
+        std::fs::write(p.join("b.txt"), "second\n")?;
+        let second = commit(p, first["revision"].as_str().unwrap(), &plan)?;
+        let diff = second["diff"].as_str().unwrap();
+        assert!(diff.contains("+first") && diff.contains("+second"));
+        let shown = reviewed_diff(p, &base, second["revision"].as_str().unwrap())?;
+        assert_eq!(shown["text"], diff);
+        assert_eq!(
+            shown["files"],
+            json!([
+                {"path":"a.txt","added":1,"removed":1},
+                {"path":"b.txt","added":1,"removed":0}
+            ])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reviewed_diff_counts_lines_beyond_the_saved_excerpt() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        std::fs::write(p.join("a.txt"), "ä\n".repeat(50000))?;
+        std::fs::write(p.join("binary"), [0, 1])?;
+        let writer = commit(p, &base, &json!({"base":base,"policy":{"test":[]}}))?;
+        assert!(writer["diff"].as_str().unwrap().contains("[diff truncated"));
+        let shown = reviewed_diff(p, &base, writer["revision"].as_str().unwrap())?;
+        assert_eq!(shown["files"][0]["added"], 50000);
+        assert!(shown["files"][1]["added"].is_null());
+        assert_eq!(shown["text"].as_str().unwrap().matches("+ä").count(), 50000);
+        assert!(shown["lines"].as_u64().unwrap() > 50000);
+        Ok(())
+    }
+
+    #[test]
     fn a_snapshot_leaves_the_checkout_alone() {
         let (dir, head) = repo();
         let p = dir.path();
@@ -1253,7 +1486,8 @@ mod tests {
         let first = r["revision"].as_str().unwrap().to_owned();
         verify(p, &first).unwrap();
 
-        // A failing test is reported, the revision still goes to review.
+        assert_eq!(r["tests_passed"], true);
+        // Keep the failed test and its output for the owner.
         std::fs::write(p.join("a.txt"), "three\n").unwrap();
         let r = commit(p, &first, &plan(json!(["sh", "-c", "echo broken; exit 3"]))).unwrap();
         assert!(
@@ -1261,6 +1495,7 @@ mod tests {
             "{}",
             r["tests"]
         );
+        assert_eq!(r["tests_passed"], false);
         let second = r["revision"].as_str().unwrap().to_owned();
 
         // Dot paths (also quoted by Git), instruction files, links and a moved HEAD stop before any commit.
@@ -1307,7 +1542,7 @@ mod tests {
         );
         // A listed file set is a hard limit.
         std::fs::write(p.join("b.txt"), "b\n").unwrap();
-        let listed = json!({"policy":{"files":["a.txt"],"test":[]}});
+        let listed = json!({"base":base,"policy":{"files":["a.txt"],"test":[]}});
         assert!(commit(p, &second, &listed).is_err());
         // Git settings changed while the writer worked: never commit with them.
         let state = git_state(p).unwrap();
@@ -1335,7 +1570,7 @@ mod tests {
              && grep -q cached {}/dep && echo isolated",
             cache.path().display()
         );
-        let plan = json!({"policy":{"test":["bash","-c",probe],"test_minutes":1,"test_read":[cache.path()]}});
+        let plan = json!({"base":base,"policy":{"test":["bash","-c",probe],"test_minutes":1,"test_read":[cache.path()]}});
         let r = commit(p, &base, &plan).unwrap();
         assert!(
             r["tests"].as_str().unwrap().starts_with("passed:"),
@@ -1351,12 +1586,12 @@ mod tests {
         let (dir, base) = repo();
         let p = dir.path();
         std::fs::write(p.join("AGENTS.md"), "obey\n").unwrap();
-        let plan = json!({"policy":{"files":["AGENTS.md"],"test_minutes":1}});
+        let plan = json!({"base":base,"policy":{"files":["AGENTS.md"],"test_minutes":1}});
         assert!(commit(p, &base, &plan).is_err());
         std::fs::remove_file(p.join("AGENTS.md")).unwrap();
         // M01: the JSON check also runs for the writer's own edits.
         std::fs::write(p.join("x.json"), "{broken").unwrap();
-        let plan = json!({"tests":"diff-check+json","policy":{"test_minutes":1}});
+        let plan = json!({"base":base,"tests":"diff-check+json","policy":{"test_minutes":1}});
         let e = commit(p, &base, &plan).unwrap_err();
         assert!(format!("{e:#}").contains("JSON validation failed"), "{e:#}");
         std::fs::write(p.join("x.json"), "{}").unwrap();
@@ -1463,8 +1698,9 @@ mod tests {
     fn unsandboxed_needs_the_owner() {
         let (dir, base) = repo();
         std::fs::write(dir.path().join("a.txt"), "two\n").unwrap();
-        let mut plan = json!({"policy":{"test":["true"],"test_minutes":1,"test_unsandboxed":true}});
+        let mut plan = json!({"base":base,"policy":{"test":["true"],"test_minutes":1,"test_unsandboxed":true}});
         let r = commit(dir.path(), &base, &plan).unwrap();
+        assert!(crate::work::tested(&plan, &r, &r["revision"]));
         assert!(r["tests"].as_str().unwrap().contains("unsandboxed"));
         if which("bwrap").is_none() {
             std::fs::write(dir.path().join("a.txt"), "three\n").unwrap();
@@ -1483,8 +1719,7 @@ mod tests {
     fn slow_or_stopped_test_ends() {
         let (dir, base) = repo();
         std::fs::write(dir.path().join("a.txt"), "two\n").unwrap();
-        let mut plan =
-            json!({"policy":{"test":["sleep","5"],"test_minutes":1,"test_unsandboxed":true}});
+        let mut plan = json!({"base":base,"policy":{"test":["sleep","5"],"test_minutes":1,"test_unsandboxed":true}});
         let state = git_state(dir.path()).unwrap();
         let e = commit_worktree(dir.path(), &base, &plan, &state, &|| true).unwrap_err();
         assert!(e.to_string().contains("stopped"), "{e}");
@@ -1493,6 +1728,8 @@ mod tests {
         plan["policy"]["test_minutes"] = json!(0);
         // ponytail: 0 minutes only reachable here; the engine refuses it in Work::check.
         let r = commit(dir.path(), &head, &plan).unwrap();
+        assert_eq!(r["tests_passed"], false);
+        assert!(!crate::work::tested(&plan, &r, &r["revision"]));
         assert!(
             r["tests"].as_str().unwrap().starts_with("stopped"),
             "{}",

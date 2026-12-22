@@ -26,13 +26,16 @@ pub(super) fn room(tx: &Connection, id: &str) -> Result<Value> {
         "This room holds a decision or an assignment. Archive it instead."
     );
     let busy: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM jobs WHERE review=? AND state NOT IN ('ready','waiting','done'))",
+        "SELECT EXISTS(SELECT 1 FROM jobs j LEFT JOIN local_workers w USING(job)
+            LEFT JOIN deliveries d USING(job) WHERE review=? AND
+            (j.state NOT IN ('ready','waiting','done','cancelled') OR w.status!='finished'
+             OR d.state NOT IN ('done','cancelled','manual_recovery')))",
         [id],
         |r| r.get(0),
     )?;
     ensure!(
         !busy,
-        "An answer is still being written. Wait for it, then delete."
+        "An answer is still being written or delivery is unresolved. Check the turn before deleting."
     );
     let mut turns = tx.prepare("SELECT job,path FROM jobs WHERE review=?")?;
     let (jobs, mut folders): (Vec<String>, Vec<String>) = turns

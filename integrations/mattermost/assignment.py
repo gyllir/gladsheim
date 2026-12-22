@@ -12,12 +12,14 @@ def next_step(order):
     if state=="none":
         return "Mit !glad work Auftrag oder !glad fix Korrektur beginnen."
     if state=="cancelled":
-        return "Auftrag geschlossen. Vorhandene Arbeitskopien bleiben erhalten."
+        return "Auftrag geschlossen. Vorhandene Arbeitskopien bleiben erhalten. Mit !glad work Auftrag neu beginnen."
+    if state=="draft":
+        return "Mit `!glad work` den Entwurf prüfen oder mit `!glad drop` verwerfen."
     if state=="accepted":
         return ("Lokale Revision abgenommen. Kein Push oder Merge. `!glad work adopt` legt dafür einen neuen "
                 "Branch in deinem Checkout an, `!glad work handover` zeigt danach die Push-Befehle.")
     if state=="complete":
-        return "Im Terminal mit 8 den Diff prüfen und die lokale Revision abnehmen oder hier mit !glad work stop ablehnen."
+        return "Mit `!glad work accept` den Diff prüfen und die lokale Revision abnehmen oder mit `!glad work stop` ablehnen."
     if state=="paused":
         return "!glad work resume oder !glad work stop."
     if state in ("queued","running"):
@@ -102,13 +104,91 @@ def adoption(b, room, root, post, words, ticket, say):
         "--branch",p["branch"],"--approve",p["approval"]],scope="mm:git:"+root)
 
 
-def request(b, room, root, post, op, question, signature, say):
+def card(b, room, root, post, signature, body, binding):
+    msg=post["id"]
+    b.checked(root,msg,signature(post))
+    code=b.approvals.grant("mm:work:"+room,binding,replace=True)
+    body+=" Gültig für 10 Minuten."
+    receipt=b.send(root,"work-"+msg,body)
+    b.db.execute("INSERT OR REPLACE INTO work_cards VALUES(?,?,?,?,?,?,?,?)",
+        (room,root,msg,signature(post),receipt,code+":"+binding,body,int(time.time())))
+
+
+def acceptance(b, room, root, post, signature, order, say):
+    if order["state"]!="complete":
+        say("Keine Abnahme möglich. "+next_step(order))
+        return
+    plan=order["plan"]
+    if plan["transport"]!="native":
+        say(next_step({"state":"rehearsed"}))
+        return
+    diff=order.get("diff")
+    if not diff:
+        say("Diff nicht verfügbar. Bitte die Arbeitskopie im Terminal unter 8 prüfen.")
+        return
+    result=order["result"]
+    revision=result["reviewed"]
+    writer,review=result["history"][-2:]
+    # Keep code and reviewer text inside their blocks, even across a post boundary.
+    def literal(text):
+        return safe(text).replace("``","`\u200b`")
+
+    files=[]
+    for f in diff["files"]:
+        counts="binär" if f["added"] is None else f"+{f['added']} −{f['removed']}"
+        files.append(counts+"  "+f["path"])
+    listing=literal("\n".join(files) or "Keine Änderungen")
+    msg=post["id"]
+    def blocks(key,text,language=""):
+        for i in range(0,len(text),3500):
+            b.checked(root,msg,signature(post))
+            b.send(root,f"{key}-{msg}-{i}",f"```{language}\n{text[i:i+3500]}\n```")
+
+    text=literal(diff["text"])
+    note=""
+    if len(text)>4*3500:
+        note=(f"**Diff nicht vollständig gezeigt.** Nur die Dateiliste ist hier zu sehen. "
+              f"Es fehlen {diff['lines']} Zeilen. Den vollständigen Diff zeigt das Terminal unter **8**.\n")
+    else:
+        blocks("diff",text,"diff")
+
+    test=writer["tests"]
+    if test=="diff-check passed, no project test configured":
+        test="Diff-Prüfung bestanden, kein Projekttest eingerichtet"
+    else:
+        test=test.replace("passed","bestanden",1).replace("(unsandboxed)","(ohne Sandbox)",1)
+    verdict={"pass":"bestanden","fix":"Korrektur nötig","question":"Rückfrage"}[review["verdict"]]
+    finding=literal(review["finding"])
+    if len(finding)>800:
+        finding="…"+finding[-800:]
+    limits=limit_text(order.get("limits",[]))
+    header=(f"**Lokale Revision abnehmen?**\nGeprüfter Commit `{revision}`\nBasis `{plan['base']}`\n"+note)
+    details=(f"Projekttest und Prüfungen\n```\n{literal(test)[:500]}\n```\n"
+             f"Urteil von {safe(plan['reviewer'])} · {verdict}\n```\n{finding}\n```\n"
+             f"Grenzen · {plan['budget']} Aufrufe · {plan['minutes']} Minuten · {plan['fixes']} Korrekturen\n")
+    if len(header+details+limits)>3300:
+        blocks("limits",limits)
+        limits="Nutzungslimits siehe oben."
+    if limits:
+        details+=limits+"\n"
+    if len(header+details+listing)>3300:
+        blocks("files",listing)
+        listing=f"{len(files)} Dateien · Liste oben"
+    body=header+"```\n"+listing+"\n```\n"+details+"✅ auf genau diese Nachricht nimmt nur diesen Commit ab. Kein Push oder Merge."
+    card(b,room,root,post,signature,body,"accept:"+revision+":"+order["stamp"])
+
+
+def request(b, room, root, post, op, question, signature, say, order=None):
+    accepting=op=="work" and question.lower()=="accept"
+    if accepting and (not room or not post.get("root_id")):
+        say("Bitte im ursprünglichen Thread des Auftrags mit `!glad work accept` antworten.")
+        return
     # An explicit `!glad work adopt|handover`, also mistyped or in the wrong phase,
     # is answered here and never becomes an assignment.
-    if op=="work" and str(post.get("message","")).lstrip().startswith("!glad") and b.call("intent","--",question)["git"]:
+    if op=="work" and not accepting and str(post.get("message","")).lstrip().startswith("!glad") and b.call("intent","--",question)["git"]:
         handoff(b,room,root,post,question,say)
         return
-    proposing = op in ("work","fix") and bool(question) and question not in ("pause","resume","stop")
+    proposing = not accepting and op in ("work","fix") and bool(question) and question not in ("pause","resume","stop")
     # A proposal can open a dedicated thread from the current channel topic.
     # Editing, approval and lifecycle controls stay in that exact thread.
     if not room or (not post.get("root_id") and not (b.conversation and proposing)):
@@ -122,9 +202,15 @@ def request(b, room, root, post, op, question, signature, say):
         order=work("plan",*(["--direct"] if op=="fix" else []),"--",question)
         b.db.execute("INSERT OR REPLACE INTO work_threads VALUES(?,?,?)",(room,root,order["plan"]["ticket"]))
     else:
-        order=work("status")
-        if order["state"]!="none" and b.one("SELECT ticket FROM work_threads WHERE room=? AND root=?",room,root)!=order["plan"]["ticket"]:
+        order=order or work("status")
+        if order["state"] == "none":
+            say("Kein Auftrag in diesem Review. Mit `!glad work Auftrag` oder `!glad fix Auftrag` beginnen.")
+            return
+        if b.one("SELECT ticket FROM work_threads WHERE room=? AND root=?",room,root)!=order["plan"]["ticket"]:
             say("Der Auftrag gehört zu einem anderen Verlauf. Im ursprünglichen Thread oder im Terminal mit 8 öffnen.")
+            return
+        if accepting:
+            acceptance(b,room,root,post,signature,order,say)
             return
         if op=="work" and question in ("pause","resume"):
             order=work(question)
@@ -164,23 +250,38 @@ def request(b, room, root, post, op, question, signature, say):
     if order["missing"]:
         say(body)
         return
-    msg=post["id"]
-    b.checked(root,msg,signature(post))
     action="den gesamten Ablauf" if live else "nur diesen Probelauf"
-    body+=f"\n✅ auf genau diese Nachricht gibt {action} frei. Gültig für 10 Minuten."
-    # The engine keeps deadline and single use. The order's own stamp is the content.
-    code=b.approvals.grant("mm:work:"+room,order["stamp"],replace=True)
-    receipt=b.send(root,"work-"+msg,body)
-    b.db.execute("INSERT OR REPLACE INTO work_cards VALUES(?,?,?,?,?,?,?,?)",
-        (room,root,msg,signature(post),receipt,code+":"+order["stamp"],body,int(time.time())))
+    body+=f"\n✅ auf genau diese Nachricht gibt {action} frei."
+    card(b,room,root,post,signature,body,order["stamp"])
+
+
+def refusal(error):
+    detail=getattr(error,"detail","").lower()
+    for key,reason in (
+        ("required isolation","Die geforderte Isolierung ist nicht verfügbar"),
+        ("current reviewed revision","Die Freigabe passt nicht mehr zur geprüften Revision"),
+        ("project test","Der Projekttest ist für diesen Commit nicht bestanden"),
+        ("policy","Die Berechtigung für den Auftrag ist nicht mehr gültig"),
+        ("permission","Die Berechtigung für den Auftrag fehlt"),
+        ("room, decision","Der Raum, der Beschluss oder der Umfang hat sich geändert"),
+        ("profiles","Die gewählten Profile sind nicht mehr zugelassen"),
+        ("specific reviewer","Die vorgeschriebene Prüfung fehlt"),
+        ("checkout changed","Die Arbeitskopie hat sich seit der Prüfung geändert"),
+    ):
+        if key in detail:
+            return reason+" – nichts geändert."
+    return "Abnahme nicht bestätigt, bitte mit `!glad work` den Stand prüfen."
 
 
 def reactions(b, signature):
     for room,root,msg,stamp,card,token,body,created in b.db.execute("SELECT * FROM work_cards").fetchall():
+        code,_,binding=token.partition(":")
+        accepting=binding.startswith("accept:")
         try:
             if time.time()>created+600:
                 b.db.execute("DELETE FROM work_cards WHERE room=?",(room,))
-                b.send(root,"expiry-"+card,"Entwurf abgelaufen. Mit !glad work erneut prüfen.")
+                b.send(root,"expiry-"+card,"Abnahme abgelaufen. Mit `!glad work accept` erneut prüfen."
+                       if accepting else "Entwurf abgelaufen. Mit !glad work erneut prüfen.")
                 continue
             at=b.channel.approval(card)
             if at is None:
@@ -188,13 +289,23 @@ def reactions(b, signature):
             b.checked(root,msg,stamp)
             p=b.channel.get(card)
             if (p["user_id"]!=b.channel.bot or p["root_id"]!=root or p["message"]!=body
+                    or p["channel_id"]!=b.channel.channel
                     or p.get("edit_at") or p.get("delete_at") or at<created*1000
                     or b.one("SELECT room FROM active_threads WHERE root=?",root)!=room):
                 raise Blocked("Assignment changed")
+            # Consume before either engine call. A lost reply must never repeat the action.
             b.db.execute("DELETE FROM work_cards WHERE room=?",(room,))
-            code,_,token=token.partition(":")
-            b.approvals.redeem(code,"mm:work:"+room,token)
-            order=b.call("work",room,"approve",token)
+            b.approvals.redeem(code,"mm:work:"+room,binding)
+            if accepting:
+                _,revision,mandate=binding.split(":")
+                try:
+                    order=b.call("work",room,"accept",revision,mandate)
+                except Blocked as error:
+                    b.send(root,"held-"+card,refusal(error))
+                    continue
+                b.send(root,"approved-"+card,next_step(order))
+                continue
+            order=b.call("work",room,"approve",binding)
             b.send(root,"approved-"+card,"Umsetzung · "+order["state"]+". "+next_step(order))
         except Blocked:
             b.db.execute("DELETE FROM work_cards WHERE room=?",(room,))

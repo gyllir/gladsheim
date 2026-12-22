@@ -130,7 +130,8 @@ pub(super) fn highlights(view: &Value) -> Vec<(String, String)> {
     for (i, j) in view["jobs"].as_array().into_iter().flatten().enumerate() {
         if j["room_reply"] != true
             && j["discussion"].is_null()
-            && (i >= 2 || view["jobs"][0]["discussion"].is_object())
+            && (i >= view["participants"].as_array().map_or(2, Vec::len)
+                || view["jobs"][0]["discussion"].is_object())
         {
             continue;
         }
@@ -206,6 +207,16 @@ pub(super) fn highlights(view: &Value) -> Vec<(String, String)> {
     items
 }
 #[test]
+fn revealed_group_highlights() {
+    let view = json!({"participants":[{"seat":"a"},{"seat":"b"},{"seat":"c"}],
+        "jobs":[{}, {}, {"seat":"c","answer":"OBJECTION: Missing evidence"},
+            {"seat":"a","answer":"QUESTION: Private?"}]});
+    let hits = highlights(&view);
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].0.starts_with("Objection"));
+}
+
+#[test]
 fn signals_keep_origin() {
     let v = json!({"jobs":[{"seat":"a","answer":"QUESTION: Why?\nOBJECTION: Need tests\nA long statement that appears twice."},{"seat":"b","answer":"PROPOSAL: Wait\nA long statement that appears twice.\n~~~\nQUESTION: Ignore?\n~~~"},{"seat":"a","answer":"FRAGE: private?"}]});
     let hits = highlights(&v);
@@ -235,7 +246,15 @@ fn pending(home: &Path) -> Result<Vec<Value>> {
     Ok(list)
 }
 
-pub(super) fn waiting(home: &Path) -> Result<()> {
+fn age(seconds: i64) -> String {
+    match seconds {
+        ..=3599 => format!("{} min", seconds / 60),
+        3600..=172_799 => format!("{} h", seconds / 3600),
+        _ => format!("{} days", seconds / 86400),
+    }
+}
+
+pub(super) fn waiting(home: &Path) -> Result<Option<(String, String)>> {
     let mut cursor = 0;
     loop {
         // Points returned to the operator or implementer wait on them, not on the owner.
@@ -245,11 +264,8 @@ pub(super) fn waiting(home: &Path) -> Result<()> {
             .into_iter()
             .partition(|row| row["with"].as_str().is_none_or(|w| w == "me"));
         if mine.is_empty() && others.is_empty() {
-            return setup::read(
-                "Waiting for me",
-                "All caught up",
-                "No open or deferred points in active conversations.",
-            );
+            setup::read("Waiting for me", "All caught up", "No pending decisions.")?;
+            return Ok(None);
         }
         let title = if others.is_empty() {
             format!("Waiting for me · {}", mine.len())
@@ -264,6 +280,23 @@ pub(super) fn waiting(home: &Path) -> Result<()> {
         let items = list
             .iter()
             .map(|row| {
+                let age = age(row["age"].as_i64().unwrap_or(0));
+                if matches!(field(&row["kind"]), "assignment" | "forseti") {
+                    let (kind, hint) = if row["kind"] == "assignment" {
+                        ("Assignment", "Press 8 to inspect the assignment.")
+                    } else {
+                        ("Forseti", "Press ! to answer the open question.")
+                    };
+                    return (
+                        format!(
+                            "{kind}   {}   {age}   {}   {}",
+                            field(&row["status"]),
+                            browse::short(field(&row["room"]), 32),
+                            field(&row["question"])
+                        ),
+                        format!("Enter opens the room. {hint}"),
+                    );
+                }
                 let routes = row["routes"]
                     .as_array()
                     .into_iter()
@@ -288,7 +321,7 @@ pub(super) fn waiting(home: &Path) -> Result<()> {
                     _ => "",
                 };
                 let label = format!(
-                    "P{}{}   {}   {}   {}{with}",
+                    "P{}{}   {}   {age}   {}   {}{with}",
                     row["number"],
                     revision,
                     field(&row["status"]),
@@ -310,11 +343,17 @@ pub(super) fn waiting(home: &Path) -> Result<()> {
             })
             .collect();
         let Some(n) = setup::choose_at(&title, items, cursor)? else {
-            return Ok(());
+            return Ok(None);
         };
         cursor = n;
         let item = &list[n];
         let id = field(&item["id"]).to_string();
+        if item["kind"] == "assignment" {
+            return Ok(Some((id, "Press 8 to inspect the assignment.".into())));
+        }
+        if item["kind"] == "forseti" {
+            return Ok(Some((id, "Press ! to answer the open question.".into())));
+        }
         let view = call(home, Action::Show { id: id.clone() })?;
         let Some(p) = view["points"]
             .as_array()
@@ -353,6 +392,7 @@ fn decide(home: &Path, item: &Value) -> Result<()> {
                 "Record why the claim fails and remove only this item.",
             ),
             ("Defer", "Keep this item here and explain what is missing."),
+            ("Fixed", "Record how the newer commit fixes it."),
         ]);
     } else {
         options[0].1 = "Finish or resume the round before deciding.";
@@ -418,7 +458,12 @@ fn decide(home: &Path, item: &Value) -> Result<()> {
                 id,
                 number,
                 guard,
-                verdict: [Verdict::Confirmed, Verdict::Rejected, Verdict::Deferred][i - 2],
+                verdict: [
+                    Verdict::Confirmed,
+                    Verdict::Rejected,
+                    Verdict::Deferred,
+                    Verdict::Fixed,
+                ][i - 2],
                 evidence: fields[0].clone(),
                 objection: None,
             },

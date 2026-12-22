@@ -5,6 +5,7 @@ import re
 import subprocess
 import time
 
+import addressing
 import sources
 from transport import Blocked
 
@@ -215,10 +216,12 @@ def deadline(bridge, ticket, kind="valid"):
     return created + seconds*1000 if created and seconds else 0
 
 
-def preview(bridge, root, name, request, *, live, before):
+def preview(bridge, root, name, request, *, live, before, base=None, template=None):
     """The engine resolves commit, recipients and limits and binds one approval to them."""
     pin = bridge.call("offer","preview","--scope","mm:"+root,
                       "--source",json.dumps(bridge.projects[name],sort_keys=True),
+                      *(["--base",base] if base else []),
+                      *(["--template",template] if template else []),
                       *(["--live"] if live else []),
                       *(["--before",json.dumps(before)] if before else []),"--",request)
     return dict(pin,name=name)
@@ -304,8 +307,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             origin=origin["id"], stamp=signature(origin), room=room, remote=op == "link"
         )
         if op == "source":
-            name, _, question = question.partition(" ")
-            ticket["name"] = name
+            ticket["name"] = question.split()[0] if question else ""
         db.execute("DELETE FROM proposals WHERE root=?", (root,))
     elif not ticket or ticket["room"] != room:
         say(
@@ -331,6 +333,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             ticket["name"]=words[2]
     bridge.checked(root, ticket["origin"], ticket["stamp"])
     text = original["message"].strip()
+    base = template = None
     if ticket.get("renewal"):
         names = [ticket["name"]] if ticket["name"] in bridge.projects else []
         request = re.sub(r"^!glad\s+(?:next|w20|d20)\s+", "", text, flags=re.I)
@@ -355,6 +358,23 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
     else:
         names = [ticket["name"]] if ticket["name"] in bridge.projects else []
         request = text.split(None, 3)[3] if len(text.split(None, 3)) == 4 else ""
+        while request:
+            fields = request.split(None, 2)
+            if fields[0] == "--base":
+                if base or len(fields) < 2 or fields[1].startswith("-"):
+                    say("Beispiel `!glad source NAME --base main Frage`.")
+                    return
+                base = fields[1]
+                request = fields[2] if len(fields) == 3 else ""
+            elif fields[0] == "--template":
+                match = re.match(r'--template\s+(?:"([^"]+)"|([^"\s]+))(?=\s|$)', request)
+                if template or not match or (match[1] or match[2]).startswith("-"):
+                    say('Eine Vorlage angeben, z. B. `!glad source NAME --template "Requirements and rules" Frage`.')
+                    return
+                template = match[1] or match[2]
+                request = request[match.end():].strip()
+            else:
+                break
     if not names:
         # Keep a reference to the original post, never an old approval or its contents.
         waiting = {k: ticket[k] for k in ("origin", "stamp", "remote", "room", "name") if k in ticket}
@@ -371,7 +391,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
     if not ticket.get("attach") and not request and room:
         request = bridge.call("show", room)["question"]
     if not request and not ticket.get("attach"):
-        request = "Review this commit."
+        request = "Prüfe diesen Commit."
     if len(request.encode()) > 8192 or request == "-":
         say("Bitte eine kürzere Frage stellen (maximal 8192 UTF-8-Bytes).")
         return
@@ -456,7 +476,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             say(detail+" Mit !glad refresh erneut prüfen.")
             return
         if refused:
-            say({"changed": "Quelle, Frage oder Empfänger geändert. Mit !glad refresh erneut prüfen.",
+            say({"changed": "Quelle, Frage, Vorlage oder Empfänger geändert. Mit !glad refresh erneut prüfen.",
                  "source": "Die freigegebene Git-Kopie ist nicht verfügbar. Kein Modell gestartet. "
                            "Betreiber informieren und danach mit !glad refresh erneut prüfen."}.get(
                 refused, "Freigabe abgelaufen, verbraucht, zurückgezogen oder Inhalt geändert. Kein Start. "
@@ -518,10 +538,16 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
     previous=ticket.pop("pin", None)
     save()
     try:
-        pin = preview(bridge, root, name, request, live=ticket["remote"], before=previous)
+        pin = preview(bridge, root, name, request, live=ticket["remote"], before=previous, base=base, template=template)
     except (Blocked, OSError, subprocess.SubprocessError) as error:
         if hasattr(error,"describe"):
             say(error.describe() + f" Mit !glad pick {names.index(name)+1} erneut prüfen.")
+            return
+        if template:
+            say("Vorschau nicht möglich. Prüfe den Namen der Vorlage, die Rollen für A und B und das Projekt. Nichts gestartet.")
+            return
+        if base:
+            say("Vorschau der Änderung nicht möglich. Lokales Projekt, Basis und Profile prüfen. Nichts gestartet.")
             return
         say(
             f"Quelle {name} nicht verfügbar. Zugriff, lokalen Git-Stand und Profile prüfen. "
@@ -540,10 +566,12 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         changes=[]
         if "revision" in pin["changed"]:
             changes.append("Commit "+previous["revision"][:12]+" → "+pin["revision"][:12])
+        if "base" in pin["changed"]:
+            changes.append("Basis")
         if "request" in pin["changed"]:
             changes.append("Frage")
         if "choice" in pin["changed"]:
-            changes.append("Empfänger oder Grenzen")
+            changes.append("Empfänger, Vorlage oder Grenzen")
         delta=("Geändert · "+", ".join(changes) if changes else "Neue Vorschau · bisherige Freigabe ungültig")+"\n"
     source = bridge.projects[name]
     if "acquire" in pin:
@@ -557,8 +585,15 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         delta += f"Lokale Kopie von {source['github_pinned']} · festgelegter Commit, kein Abruf von GitHub.\n"
     copy = "Git-Kopie dieses Commits" if "acquire" in pin else "Git-Kopie samt Historie"
     history = "" if "acquire" in pin else "Bei Fragen zu Änderungen erhalten beide bis zu 40 Commit-Titel mit Datum."
+    revision = pin["revision"]
+    if "base" in pin:
+        revision = (f"Basis `{pin['base']}`\nStand `{revision}`\n"
+                    "Die Änderung beginnt beim letzten gemeinsamen Commit.")
+    if template:
+        roles = pin["choice"]["template"]
+        revision += addressing.safe(f"\nVorlage · {roles['name']} · A {roles['a']} · B {roles['b']}")
     body = delta + (
-        f"**Git-Review · {name}**\n{pin['revision']}\n{bridge.describe(pin['choice'])}\n"
+        f"**Git-Review · {name}**\n{revision}\n{bridge.describe(pin['choice'])}\n"
         f"Frage\n{summary}\n"
         f"Beide erhalten die Frage und je eine {copy}. Kein bisheriger Chatverlauf.\n"
         "Lokale Änderungen bleiben draußen. Gladsheim hält Entwürfe bis zur Freigabe zurück. Betriebssystemzugriffe sind ungeprüft.\n"

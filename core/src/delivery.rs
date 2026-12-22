@@ -64,6 +64,24 @@ pub fn reserve_native(db: &mut Connection, t: &Ticket, model: &str, effort: &str
     reserve_inner(db, t, Some((model, effort)))
 }
 
+// One client per seat, and earlier turns first. Only the owner's own turn never waits
+// for a question from a participant that nobody has started.
+pub(super) fn available(db: &Connection, job: &str) -> Result<()> {
+    let busy = db
+        .prepare(&format!(
+            "SELECT 1 FROM jobs j JOIN jobs o ON o.review=j.review AND o.seat=j.seat
+         LEFT JOIN local_workers w ON w.job=o.job
+         WHERE j.job=? AND o.job!=j.job AND (w.status IN ('active','unknown')
+         OR o.state IN ('queued','reserved','uncertain')
+         OR (o.rowid<j.rowid AND o.state IN ('ready','waiting') AND ({}
+             OR NOT EXISTS(SELECT 1 FROM events e WHERE e.job=o.job AND e.kind LIKE 'asked by %'))))",
+            mention::ASKED
+        ))?
+        .exists([job])?;
+    ensure!(!busy, "Another turn for this seat must finish first.");
+    Ok(())
+}
+
 fn reserve_inner(db: &mut Connection, t: &Ticket, profile: Option<(&str, &str)>) -> Result<bool> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (id, phase, path): (String, String, String) = tx.query_row(
@@ -75,9 +93,30 @@ fn reserve_inner(db: &mut Connection, t: &Ticket, profile: Option<(&str, &str)>)
         return Ok(false);
     }
     enabled(&tx, &id)?;
+    if profile.is_some()
+        && tx
+            .prepare(
+                "SELECT 1 FROM participants JOIN jobs USING(review,seat)
+         WHERE job=? AND owner LIKE 'session:%'",
+            )?
+            .exists([&t.job])?
+    {
+        return Ok(false);
+    }
+    available(&tx, &t.job)?;
     voice::admit(&tx, &t.job, &t.adapter, profile)?;
+    if let Some(expected) = recheck::recipient(&tx, &t.job)? {
+        let expected = expected.context("This recheck was approved for a manual turn.")?;
+        ensure!(
+            profile.is_some_and(
+                |(model, effort)| format!("{}:{model}:{effort}", t.adapter) == expected
+            ),
+            "This recheck needs a fresh client with profile {expected}."
+        );
+    }
     workspace::verify(Path::new(&path), &t.revision)?;
     ensure!(tx.execute("UPDATE reviews SET remaining=remaining-1 WHERE id=? AND remaining>0 AND deadline>unixepoch()",[&id])?==1,"no remaining budget or time");
+    tx.execute("DELETE FROM round_profiles WHERE job=?", [&t.job])?;
     tx.execute("UPDATE jobs SET state='queued' WHERE job=?", [&t.job])?;
     tx.execute(
         "INSERT INTO deliveries VALUES(?,?,?,'pending')",
@@ -98,11 +137,28 @@ fn release(tx: &rusqlite::Transaction<'_>, id: &str, job: &str) -> Result<()> {
     tx.execute("DELETE FROM native_runs WHERE job=?", [job])?;
     tx.execute("DELETE FROM deliveries WHERE job=?", [job])?;
     tx.execute("UPDATE jobs SET state='ready' WHERE job=?", [job])?;
-    tx.execute(
-        "UPDATE reviews SET remaining=remaining+1, paused=1 WHERE id=?",
-        [id],
-    )?;
+    tx.execute("UPDATE reviews SET remaining=remaining+1 WHERE id=?", [id])?;
     event(tx, id, "released_before_start", Some(job), "engine")?;
+    Ok(())
+}
+
+fn pause(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()> {
+    tx.execute("UPDATE reviews SET paused=1 WHERE id=?", [id])?;
+    queue::withdraw(tx, id)
+}
+
+/// Notebook preparation was refused before any client started. The caller gets
+/// the reason, so the room stays open.
+pub fn release_pending(db: &mut Connection, job: &str) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let id: String = tx.query_row(
+        "SELECT review FROM jobs j JOIN deliveries d USING(job)
+         WHERE job=? AND j.state='queued' AND d.state='pending'",
+        [job],
+        |r| r.get(0),
+    )?;
+    release(&tx, &id, job)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -117,6 +173,17 @@ pub fn dispatch(db: &mut Connection, job: &str, adapter: &mut impl Adapter) -> R
     if status != "pending" {
         return Ok(status);
     }
+    if tx
+        .prepare(
+            "SELECT 1 FROM jobs JOIN native_runs USING(job) JOIN participants USING(review,seat)
+         WHERE job=? AND state='queued' AND owner LIKE 'session:%'",
+        )?
+        .exists([job])?
+    {
+        release(&tx, &id, job)?;
+        tx.commit()?;
+        return Ok("released_before_start".into());
+    }
     if let Err(error) =
         workspace::verify(Path::new(&path), &revision).and_then(|_| enabled(&tx, &id))
     {
@@ -130,6 +197,7 @@ pub fn dispatch(db: &mut Connection, job: &str, adapter: &mut impl Adapter) -> R
             return Err(error);
         }
         release(&tx, &id, job)?;
+        pause(&tx, &id)?;
         tx.commit()?;
         return Ok("released_before_start".into());
     }
@@ -167,7 +235,7 @@ pub fn dispatch(db: &mut Connection, job: &str, adapter: &mut impl Adapter) -> R
             "UPDATE jobs SET state='uncertain' WHERE job=? AND state='reserved'",
             [job],
         )?;
-        tx.execute("UPDATE reviews SET paused=1 WHERE id=?", [&id])?;
+        pause(&tx, &id)?;
     }
     event(&tx, &id, next, Some(job), "adapter")?;
     tx.commit()?;
@@ -179,7 +247,10 @@ pub fn dispatch(db: &mut Connection, job: &str, adapter: &mut impl Adapter) -> R
 pub fn recover(db: &mut Connection) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
-        "UPDATE local_workers SET status='unknown' WHERE status='active'",
+        "UPDATE local_workers SET status=CASE WHEN job IN
+         (SELECT job FROM jobs j JOIN deliveries d USING(job)
+          WHERE j.state='done' AND j.answer IS NOT NULL AND d.state='done')
+         THEN 'finished' ELSE 'unknown' END WHERE status!='finished'",
         [],
     )?;
     // A local worker cannot have called the harness before committing its claim.
@@ -192,6 +263,7 @@ pub fn recover(db: &mut Connection) -> Result<()> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, job) in pending {
         release(&tx, &id, &job)?;
+        pause(&tx, &id)?;
     }
     let affected=tx.prepare("SELECT review,job FROM jobs JOIN deliveries USING(job) WHERE deliveries.state IN ('claimed','started') AND jobs.state='reserved'")?.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, job) in affected {
@@ -200,7 +272,7 @@ pub fn recover(db: &mut Connection) -> Result<()> {
             "UPDATE deliveries SET state='uncertain' WHERE job=?",
             [&job],
         )?;
-        tx.execute("UPDATE reviews SET paused=1 WHERE id=?", [&id])?;
+        pause(&tx, &id)?;
         event(&tx, &id, "uncertain", Some(&job), "engine")?;
     }
     tx.commit()?;

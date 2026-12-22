@@ -18,6 +18,29 @@ brief = "Ground the idea in a real user's day. Suggest something small enough to
 name = "Skeptic"
 brief = "Test the strongest claim. Identify weak evidence and say what would change your mind."
 
+[[roles]]
+name = "Requirements"
+brief = """Name the specification first, with its path or source. Look in the owner's question, \
+then attached sources, then specification, issue or plan files in the checkout. \
+Report each deviation as a finding. Quote the requirement and label the deviation missing, wrong or not asked for. \
+Never infer requirements from code. If there is no specification, use this exact paragraph as your only finding.
+
+FINDING medium No specification found. Requirements were not checked.
+
+Say in a separate paragraph what would settle it."""
+
+[[roles]]
+name = "Project rules"
+brief = """Check only written rules in the checkout. Look for AGENTS.md, CLAUDE.md, CONTRIBUTING.md, \
+GLOSSARY.md, decision records and the README. List the files you read. \
+Quote the rule and its path in every finding. Write concerns without a rule as ordinary text \
+under "Design judgement". Never report them as findings. \
+If there are no written rules, use this exact paragraph as your only finding.
+
+FINDING medium No written rules found. Project rules were not checked.
+
+Say in a separate paragraph what would settle it."""
+
 [[templates]]
 name = "Architecture"
 a = "Architect"
@@ -45,4 +68,13 @@ guide = [
   "Which claim matters most here, and what evidence would change your mind?",
   "What is the smallest way to settle that point?",
   "What is ready for my decision and what remains unresolved?"
+]
+
+[[templates]]
+name = "Requirements and rules"
+a = "Requirements"
+b = "Project rules"
+guide = [
+  "Which requirements or rules remain unchecked? What evidence would settle each point?",
+  "Which points need a change before I decide?"
 ]

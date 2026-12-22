@@ -37,7 +37,15 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
         if order["state"] != "draft" {
             let mut report = provider_limits::lines(&order["limits"]) + summary;
             for record in order["result"]["history"].as_array().into_iter().flatten() {
+                if let Some(output) = record["test_output"].as_str().filter(|s| !s.is_empty()) {
+                    report.push_str(&format!("\nProject test output\n{output}"));
+                }
                 if let Some(diff) = record["diff"].as_str() {
+                    let diff = if record["revision"] == order["result"]["reviewed"] {
+                        order["diff"]["text"].as_str().unwrap_or(diff)
+                    } else {
+                        diff
+                    };
                     report.push_str(&format!("\n{}\n{diff}", field(&record["revision"])));
                 }
             }
@@ -132,6 +140,38 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
                 .iter()
                 .map(|k| field(k).to_owned())
                 .collect();
+            if keys.iter().any(|k| k == "base") {
+                let plan = &order["plan"];
+                let point = &plan["choices"][field(&plan["reference"])];
+                let commits = [&point["revision"], &plan["room_revision"]];
+                let Some(i) = setup::choose(
+                    "Choose the assignment base",
+                    vec![
+                        (
+                            format!("Point commit   {}", field(commits[0])),
+                            field(&plan["task"]).into(),
+                        ),
+                        (
+                            format!("Room commit    {}", field(commits[1])),
+                            field(&plan["task"]).into(),
+                        ),
+                        ("Discard draft".into(), "No assignment will start.".into()),
+                    ],
+                )?
+                else {
+                    return Ok("Draft saved. Press 8 to return.".into());
+                };
+                if i == 2 {
+                    work(Command::Cancel { stamp })?;
+                    return Ok("Assignment cancelled.".into());
+                }
+                order = work(Command::Set {
+                    field: "base".into(),
+                    value: field(commits[i]).into(),
+                    expected: Some(stamp),
+                })?;
+                continue;
+            }
             let fields: Vec<_> = keys
                 .iter()
                 .map(|key| {

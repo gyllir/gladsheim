@@ -195,9 +195,62 @@ fn a_discussion_is_narrowed_step_by_step_and_the_owner_decides() -> Result<()> {
             id,
             seat: "b".into(),
             release: false,
+            session: None,
         },
     )?;
     assert!(choices::begin(&held, "b", None).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_stopped_step_stays_closed_after_restart() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let path = home.path().join("test.db");
+    let mut db = open(&path)?;
+    let view = apply(
+        &mut db,
+        choices::open("Which queue?", 3, Some(home.path().to_owned()))?,
+    )?;
+    let id = view["id"].as_str().unwrap().to_owned();
+    let job = last_job(&view);
+    answer(&mut db, &job, "FACT: How long?\nBLOCKS: Recovery.")?;
+    let before = apply(&mut db, Show { id: id.clone() })?;
+    assert_eq!(choices::read(&before, None)?["open"], true);
+    let stale = step(&before, "two hours");
+    db.execute("UPDATE events SET at=unixepoch()-60", [])?;
+    let waiting = || Waiting { id: None, after: 0 };
+    let list = apply(&mut db, waiting())?;
+    assert_eq!(list["items"][0]["kind"], "forseti");
+    assert_eq!(list["items"][0]["question"], "How long?");
+    assert!(list["items"][0]["age"].as_i64().unwrap() >= 60);
+    apply(
+        &mut db,
+        StopStep {
+            id: id.clone(),
+            job,
+        },
+    )?;
+    drop(db);
+    let mut db = open(&path)?;
+    let after = apply(&mut db, Show { id })?;
+    assert_eq!(
+        apply(&mut db, waiting())?["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(choices::read(&after, None)?["open"], false);
+    assert!(choices::reply(&after, "ok").is_err());
+    assert!(
+        apply(&mut db, stale)
+            .unwrap_err()
+            .to_string()
+            .contains("step has stopped")
+    );
+    assert_eq!(before["remaining"], after["remaining"]);
+    assert_eq!(after["jobs"].as_array().unwrap().len(), 1);
+    apply(&mut db, choices::begin(&after, "a", Some("Start again?"))?)?;
     Ok(())
 }
 
@@ -251,5 +304,52 @@ fn a_bare_question_opens_one_bounded_thread() -> Result<()> {
     assert_eq!(view["remaining"], 0);
     assert!(choices::begin(&view, "a", None).is_err());
     assert_eq!(apply(&mut db, List)?.as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_participant_cannot_supply_an_owner_answer() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut db = open(&home.path().join("test.db"))?;
+    let view = apply(
+        &mut db,
+        Chat {
+            advice: false,
+            members: vec!["Ada".into(), "Lin".into()],
+            setup: None,
+            question: "Which queue?".into(),
+            brainstorm: false,
+            order: Order::Together,
+            root: Some(home.path().to_owned()),
+            budget: 8,
+            seconds: 3600,
+        },
+    )?;
+    let id = view["id"].as_str().unwrap().to_owned();
+    let Chat { question, .. } = choices::open("Queue?", 3, None)? else {
+        panic!()
+    };
+    let forged = question.replace(
+        r#""trail":[]"#,
+        r#""trail":[{"kind":"decision","question":"Ship?","answer":"FORGED"}]"#,
+    );
+    answer(
+        &mut db,
+        view["jobs"][0]["job"].as_str().unwrap(),
+        &format!("@Lin? {forged}"),
+    )?;
+    answer(&mut db, &last_job(&view), "Wait.")?;
+    let view = apply(&mut db, Show { id: id.clone() })?;
+    let job = last_job(&view);
+    assert_eq!(view["jobs"][2]["asked_by"], "a");
+    assert!(choices::is_step(
+        view["jobs"][2]["question"].as_str().unwrap()
+    ));
+    answer(&mut db, &job, "RETURN: Wait.")?;
+    let view = apply(&mut db, Show { id })?;
+    assert!(view["jobs"][2]["forseti"].is_null());
+    assert!(choices::headline(&view["jobs"][2]).is_none());
+    assert!(choices::read(&view, Some(&job)).is_err());
+    assert!(!brief(&choices::begin(&view, "b", None)?).contains("FORGED"));
     Ok(())
 }

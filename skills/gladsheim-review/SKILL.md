@@ -25,7 +25,9 @@ If delivery is unclear, stop and ask the owner to check the notebook.
 Never use direct filesystem access as a fallback. Report missing access.
 
 Return the job ID and commit, then give a concise conclusion, relevant
-file and line references, counterevidence and unresolved assumptions. For
+file and line references, counterevidence and unresolved assumptions.
+Write each defect as a paragraph of its own that begins with FINDING, its
+severity (high, medium or low) and path:line. For
 a follow-up, answer the specific objection and explain any revised conclusion.
 Return the text to the owner. The owner records the response, releases the
 round and makes decisions. Never reserve or trigger another job.

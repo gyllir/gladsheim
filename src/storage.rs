@@ -19,6 +19,7 @@ fn exclusive(home: &Path) -> Result<fs::File> {
         .write(true)
         .open(home.join("engine.lock"))?;
     lock.try_lock().context("stop the engine first")?;
+    recover_moves(home)?;
     Ok(lock)
 }
 fn fresh(parent: &Path) -> Result<tempfile::TempDir> {
@@ -163,6 +164,8 @@ pub fn restore(source: &Path, receipt: &str, parent: &Path) -> Result<Value> {
     )?;
     let grants = tx.execute("DELETE FROM note_grants", [])?;
     tx.execute("DELETE FROM note_sessions", [])?;
+    tx.execute("UPDATE native_runs SET session=NULL", [])?;
+    tx.execute("UPDATE work_steps SET session=NULL", [])?;
     tx.execute(
         "UPDATE reviews SET paused=1 WHERE phase IN ('open','blind')",
         [],
@@ -172,6 +175,64 @@ pub fn restore(source: &Path, receipt: &str, parent: &Path) -> Result<Value> {
     Ok(
         json!({"home":tmp.keep(),"workspaces":dirs.len(),"active_rooms":"paused","implementations":implementations.len(),"assignments_paused":paused,"chat_held":held,"note_grants_removed":grants}),
     )
+}
+
+// Only the engine lock holder may recover. SQLite tells us whether the
+// detachment committed, even after a crash between commit and journal removal.
+pub fn recover_moves(home: &Path) -> Result<()> {
+    let journal = home.join("pending-moves.json");
+    if !journal.try_exists()? {
+        return Ok(());
+    }
+    let moves: Vec<(PathBuf, PathBuf, String)> = serde_json::from_slice(&fs::read(&journal)?)?;
+    let db = Connection::open_with_flags(
+        home.join("state.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?;
+    let mut registered = db.prepare(
+        "SELECT 1 FROM jobs WHERE path=?1 UNION ALL SELECT 1 FROM work_steps WHERE path=?1",
+    )?;
+    for (from, to, _) in moves {
+        if !registered.exists([from.to_str().context("invalid checkout")?])? {
+            continue;
+        }
+        match (from.try_exists()?, to.try_exists()?) {
+            (true, false) => (),
+            (false, true) => fs::rename(&to, &from)
+                .context("Cannot return working copy. Inspect pending-moves.json")?,
+            _ => bail!("Expected one working copy. Inspect pending-moves.json"),
+        }
+    }
+    fs::remove_file(journal)?;
+    Ok(())
+}
+
+fn quarantine(
+    home: &Path,
+    tx: rusqlite::Transaction<'_>,
+    moves: &[(PathBuf, PathBuf, String)],
+) -> Result<()> {
+    let journal = home.join("pending-moves.json");
+    let mut tmp = tempfile::NamedTempFile::new_in(home)?;
+    serde_json::to_writer(&mut tmp, moves)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist_noclobber(&journal)?;
+    #[cfg(unix)]
+    fs::File::open(home)?.sync_all()?;
+    let result = (|| -> Result<()> {
+        for (from, to, hash) in moves {
+            ensure!(archive_tree(from, None)? == *hash, "changed working copy");
+            fs::rename(from, to).with_context(|| format!("check quarantine {}", to.display()))?;
+        }
+        tx.commit()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        recover_moves(home)?;
+    } else {
+        fs::remove_file(journal)?;
+    }
+    result
 }
 
 pub fn retire(home: &Path, days: u32, approve: Option<String>) -> Result<Value> {
@@ -221,15 +282,14 @@ pub fn retire(home: &Path, days: u32, approve: Option<String>) -> Result<Value> 
         "no matching workspaces. Preview again"
     );
     // Keep an ordinary directory: a failed transaction must never drop moved data.
-    let quarantine = fresh(&root)?.keep();
+    let directory = fresh(&root)?.keep();
+    let mut moves = Vec::new();
     for (name, hash) in &eligible {
         let path = Path::new(name);
-        let dest = quarantine.join(path.file_name().context("missing filename")?);
-        ensure!(archive_tree(path, None)? == *hash, "changed worktree");
-        fs::rename(path, &dest)
-            .with_context(|| format!("check quarantine {}", quarantine.display()))?;
+        let dest = directory.join(path.file_name().context("missing filename")?);
         tx.execute("UPDATE jobs SET path='' WHERE path=?", [name])?;
+        moves.push((path.to_owned(), dest, hash.clone()));
     }
-    tx.commit()?;
-    Ok(json!({"quarantine":quarantine,"moved":eligible.len(),"skipped":skipped}))
+    quarantine(home, tx, &moves)?;
+    Ok(json!({"quarantine":directory,"moved":eligible.len(),"skipped":skipped}))
 }

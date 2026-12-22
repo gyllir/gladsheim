@@ -14,9 +14,15 @@ PATH and `legacy` for a client without this command. All three block.
 
 ## Check the versions before switching
 
-Expect **protocol 19 and schema 15** (`19/15`) from this build. The report
+Expect **protocol 22 and schema 16** (`22/16`) from this build. The report
 describes the binary. Use `gladsheim --json doctor` to inspect the selected
 home's database header. A new home may have no database yet.
+
+Protocol 22 adds `gladsheim add`. Update the engine before sending an
+addition to a running fresh client. The engine must also give the running
+session seat A and disable questions between participants when opening a
+second opinion.
+Update the engine before using `gladsheim second` with this client.
 
 Keep the previous programs and matching backups of both the engine home
 and the bridge database. Update engine, clients and the complete bridge
@@ -38,6 +44,10 @@ threads, cards and wording. Let the running round finish before updating:
 a waiting question, an open quote and an open preview from the old bridge
 are not taken over. The new bridge hands the recipients, limits and project
 of its older rooms to the engine on its first run.
+
+Schema 16 lets a room take over more than one point from the previous
+version and stores the base of a review. Older programs refuse the migrated
+database, so a rollback needs the backup made before the update.
 The bridge now requires `shared_defaults` in `room.json`; see
 [one settings file](../integrations/mattermost/README.md#one-settings-file-for-the-terminal-and-chat).
 
@@ -58,6 +68,30 @@ An old client may read basic discussions while the newer engine rejects
 its implementation commands. Keep using the previous installation for work
 until the named devices have matching clients. Never share SQLite over a
 network.
+
+## Recover from a failed rollout
+
+`scripts/rollout.sh` stops both units before it backs up the databases
+with SQLite. It checks both backups and starts the new engine on a
+temporary copy of the engine backup without `--enable-native`. It opens
+each room and shuts down the test engine before switching programs.
+If this check fails, the previous services restart with their original data.
+
+The engine service can start approved work before it accepts commands.
+If its check fails, the script leaves the bridge stopped. Keep the new
+programs and both databases. Do not restore the backups. Check the logs
+and delivery records, fix the cause and start the engine before the bridge.
+
+The script starts the bridge only after the engine passes its checks.
+It waits for the bridge to replace `mattermost.json` after checking the
+private channel. It checks each unit separately. If this fails, the script
+stops the bridge and keeps the new programs and both databases. The bridge
+may already have sent messages or started turns. Keep their receipts.
+
+    journalctl --user -u gladsheim-mattermost.service -u gladsheim-engine.service
+
+Check the channel and delivery records. Fix the cause of the failure.
+Then run `systemctl --user start gladsheim-mattermost.service`.
 
 ## Verify the build before extraction
 
@@ -97,8 +131,11 @@ on the Unix binary if extraction dropped the mode. Keep executables and their br
    upgraded data with the old executable. Changes made in the new home
    remain there. Review and reconcile them before resuming the earlier copy.
 
-Run the rehearsal in scripts/check-update.py on each target with the prior
-executable, signed archive, pinned signers file and target label. Use a
-prior build with support for work requests. The probe checks the v12
-channel preview and distinguishes the earlier work protocol from v10. It uses
-a disposable discussion, exercises mixed clients and checks rollback.
+Run `scripts/check-update.py` on each target with the prior executable,
+signed archive, pinned signers file and target label. The rehearsal uses
+a disposable conversation to test mixed clients, the v12 channel preview
+and rollback. It compares turn IDs, seats, states, questions and answers.
+It checks each restored `answer_seq` against the completion event in the
+room history. It distinguishes legacy builds from protocol 10 and later.
+It asks the prior client to check assignment status and try a plan only
+if its help lists the `work` command.

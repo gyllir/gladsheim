@@ -103,6 +103,17 @@ impl DecisionDetails {
 }
 #[derive(Debug, clap::Subcommand, Serialize, Deserialize)]
 pub enum Action {
+    /// Add text to every running fresh client in ROOM. This uses no turn.
+    Add {
+        #[arg(value_name = "ROOM")]
+        id: String,
+        text: String,
+        /// Send only to this seat (A to H).
+        #[arg(long)]
+        seat: Option<String>,
+        #[arg(long, hide = true)]
+        after: Option<String>,
+    },
     /// A correction kept for the next turn of an open room.
     #[command(hide = true)]
     Correction {
@@ -196,6 +207,10 @@ pub enum Action {
     },
     /// Create an independent review of a local Git commit.
     New {
+        /// Assign one role per seat and a guide, for example "Requirements and rules" for two seats.
+        #[arg(long, value_name = "NAME")]
+        #[serde(skip)]
+        template: Option<String>,
         #[arg(skip)]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         setup: Option<Box<meeting::Setup>>,
@@ -204,6 +219,10 @@ pub enum Action {
         repo: PathBuf,
         #[arg(long, default_value = "HEAD")]
         revision: String,
+        /// Compare with this commit or branch: reviewers get the changed files and the diff since then.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
         #[arg(long)]
         root: Option<PathBuf>,
         #[arg(long, default_value_t = 4)]
@@ -228,6 +247,10 @@ pub enum Action {
         repo: PathBuf,
         #[arg(long)]
         revision: String,
+        /// Compare with this commit or branch: reviewers get the changed files and the diff since then.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
         #[arg(long, value_enum, default_value = "round-robin")]
         order: Order,
         #[arg(long)]
@@ -277,7 +300,7 @@ pub enum Action {
         #[arg(long, default_value_t = 86400)]
         seconds: i64,
     },
-    /// Supersede an open round at the existing deadline and remaining budget.
+    /// Supersede an open round. Keep its roles, deadline and remaining budget.
     Revise {
         id: String,
         /// Send only this point and its question for a fresh independent review.
@@ -361,6 +384,11 @@ pub enum Action {
     },
     Show {
         id: String,
+    },
+    #[command(hide = true)]
+    StopStep {
+        id: String,
+        job: String,
     },
     /// Check the last recorded step, turn limits and delivery without starting work.
     Progress {
@@ -449,6 +477,15 @@ pub enum Action {
         job: String,
         text: String,
     },
+    #[command(skip)]
+    Respond {
+        job: String,
+        text: String,
+    },
+    #[command(skip)]
+    ConfirmEnded {
+        job: String,
+    },
     /// Mark a lost delivery as uncertain.
     Lost {
         job: String,
@@ -458,6 +495,18 @@ pub enum Action {
         id: String,
         seat: String,
         label: String,
+    },
+    #[command(skip)]
+    Names {
+        id: String,
+        labels: std::collections::BTreeMap<String, String>,
+    },
+    #[command(skip)]
+    Limits {
+        id: String,
+        turns: i64,
+        hours: i64,
+        exchanges: Option<u8>,
     },
     /// Set how many turns participants may give each other per owner message (0 to 8).
     Exchanges {
@@ -471,6 +520,12 @@ pub enum Action {
         seat: String,
         #[arg(allow_hyphen_values = true)]
         text: String,
+    },
+    /// For a client's Stop hook: note in linked rooms that this session ended its turn without
+    /// a word. Reads the hook's JSON from stdin.
+    Stopped {
+        #[arg(default_value = "-")]
+        session: String,
     },
     /// Delete an idle chat or brainstorm with all its messages. Reviews and decisions stay.
     Delete {
@@ -489,6 +544,10 @@ pub enum Action {
         /// Hand the seat back, so fresh clients are started for it again.
         #[arg(long)]
         release: bool,
+        /// The client's own session ID, so its Stop hook finds this seat. Claude Code names it by itself.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
     },
     /// Add turns or time without starting jobs or resuming a paused room.
     Extend {
@@ -519,7 +578,8 @@ pub enum Action {
     Stop {
         id: String,
     },
-    /// Skip a ready turn explicitly. No model is started.
+    /// Skip a ready turn or withdraw an uncertain recheck after its fresh client ended.
+    /// No client starts.
     Pass {
         job: String,
     },
@@ -602,7 +662,7 @@ pub enum Action {
         #[serde(default)]
         after: Option<String>,
     },
-    /// Pending point decisions in creation order, optionally in one room.
+    /// Pending owner decisions in creation order, optionally in one room.
     Waiting {
         id: Option<String>,
         #[arg(long, default_value_t = 0)]
@@ -689,7 +749,7 @@ pub enum Action {
         #[serde(default)]
         scope: Option<String>,
     },
-    /// Inspect ordered lifecycle events without prompts or answers.
+    /// Inspect lifecycle events and additions without the original prompts or answers.
     History {
         id: String,
     },
@@ -739,7 +799,7 @@ pub enum Action {
     Shutdown,
 }
 
-pub const SCHEMA: i64 = 15;
+pub const SCHEMA: i64 = 16;
 
 pub fn open(path: &Path) -> Result<Connection> {
     let db = Connection::open(path)?;
@@ -775,6 +835,27 @@ pub fn open(path: &Path) -> Result<Connection> {
         tx.prepare(rooms)?;
         tx.pragma_update(None, "user_version", SCHEMA)?;
         tx.commit()?;
+    }
+    // Also install these tables in homes already on this schema.
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS round_profiles(
+        job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE, profile TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS additions(
+            seq INTEGER PRIMARY KEY REFERENCES events(seq), job TEXT NOT NULL REFERENCES jobs(job),
+            text TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting'
+            CHECK(state IN ('waiting','taken in','too late')));
+        CREATE INDEX IF NOT EXISTS additions_for_turn ON additions(job,seq);
+        CREATE TRIGGER IF NOT EXISTS end_additions AFTER UPDATE OF state ON jobs
+        WHEN OLD.state='reserved' AND NEW.state!='reserved' BEGIN
+            UPDATE additions SET state='too late' WHERE job=NEW.job AND state='waiting';
+        END;",
+    )?;
+    // A previous upgrade also copied one-time voices into the seat list.
+    if db
+        .prepare("SELECT 1 FROM participants WHERE seat NOT GLOB '[a-h]'")?
+        .exists([])?
+    {
+        db.execute("DELETE FROM participants WHERE seat NOT GLOB '[a-h]'", [])?;
     }
     db.prepare(contract)?;
     db.prepare(sources)?;
@@ -815,17 +896,39 @@ fn valid(text: &str) -> Result<()> {
     );
     Ok(())
 }
+fn validate_names(labels: &[&str]) -> Result<()> {
+    let mut names = std::collections::BTreeSet::new();
+    for (i, label) in labels.iter().enumerate() {
+        valid(label)?;
+        let name = label.to_lowercase();
+        // The address parser strips these separators before looking up a name.
+        ensure!(
+            !label.chars().any(char::is_control) && !label.ends_with([':', ',']) && name != "all",
+            "Choose a name other than all. Leave off trailing colons and commas."
+        );
+        ensure!(
+            !participants::SEATS[..labels.len()]
+                .iter()
+                .enumerate()
+                .any(|(j, seat)| i != j && *seat == name)
+                && names.insert(name),
+            "supply distinct participant names"
+        );
+    }
+    Ok(())
+}
+
 fn enabled(db: &Connection, id: &str) -> Result<()> {
     let ok:bool=db.query_row("SELECT paused=0 AND phase IN ('blind','open') AND deadline>unixepoch() FROM reviews WHERE id=?",[id],|r|r.get(0))?;
     ensure!(ok, "review paused, expired or closed");
     Ok(())
 }
 fn state(db: &Connection, id: &str) -> Result<Value> {
+    use rusqlite::OptionalExtension;
     let mut view=db.query_row("SELECT question,revision,phase,paused,remaining,deadline,decision,evidence FROM reviews WHERE id=?",[id],|r|Ok(json!({
         "isolation":"trusted","id":id,"question":r.get::<_,String>(0)?,"revision":r.get::<_,String>(1)?,"phase":r.get::<_,String>(2)?,"paused":r.get::<_,bool>(3)?,
         "remaining":r.get::<_,i64>(4)?,"deadline":r.get::<_,i64>(5)?,"decision":r.get::<_,Option<String>>(6)?,"evidence":r.get::<_,Option<String>>(7)?
-    })))?;
-    use rusqlite::OptionalExtension;
+    }))).optional()?.context("unknown room")?;
     if let Some((a, b, record)) = db
         .query_row(
             "SELECT a,b,details FROM attribution WHERE review=?",
@@ -844,6 +947,14 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
         if let Some(body) = record {
             view["record"] = serde_json::from_str(&body)?;
         }
+    }
+    let base = db
+        .query_row("SELECT sha FROM bases WHERE review=?", [id], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?;
+    if let Some(base) = base {
+        view["base"] = json!(base);
     }
     if let Some((previous, commit)) = db
         .query_row(
@@ -864,24 +975,47 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
     1+(SELECT count(*) FROM amendments a JOIN jobs k ON k.job=a.job WHERE a.review=j.review AND k.rowid<=j.rowid),
     EXISTS(SELECT 1 FROM amendments a WHERE a.job=j.job), EXISTS(SELECT 1 FROM tool_issues t WHERE t.job=j.job),
     EXISTS(SELECT 1 FROM direct_replies d WHERE d.job=j.job),
-    EXISTS(SELECT 1 FROM room_replies r WHERE r.job=j.job), EXISTS(SELECT 1 FROM shared_turns t WHERE t.job=j.job)
+    EXISTS(SELECT 1 FROM room_replies r WHERE r.job=j.job), EXISTS(SELECT 1 FROM shared_turns t WHERE t.job=j.job),
+    (SELECT min(seq) FROM events e WHERE e.job=j.job AND
+        (kind IN ('done','manual_recovery') OR kind='asked by '||j.seat)),
+    EXISTS(SELECT 1 FROM reassessments a WHERE a.job=j.job),
+    EXISTS(SELECT 1 FROM events e WHERE e.job=j.job AND e.kind='step stopped')
     FROM jobs j WHERE review=? ORDER BY j.rowid")?;
     let jobs=q.query_map([id],|r|{
         let mut item=json!({"job":r.get::<_,String>(0)?,"seat":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,"question":r.get::<_,String>(3)?});
         item["basis"]=json!(r.get::<_,i64>(5)?);
         item["new_criterion"]=json!(r.get::<_,bool>(6)?);
         item["shared"]=json!(r.get::<_,bool>(10)?);
-        if let Some(kind)=forseti::kind(&r.get::<_,String>(3)?) {item["forseti"]=json!(kind);}
+        if r.get::<_,bool>(12)? {item["reassessment"]=json!(true);}
+        if r.get::<_,bool>(13)? {item["step_stopped"]=json!(true);}
         if r.get::<_,bool>(8)? {item["room_reply"]=json!(r.get::<_,bool>(9)?);}
         if public {
             item["answer"]=json!(r.get::<_,Option<String>>(4)?);
+            if let Some(seq) = r.get::<_,Option<i64>>(11)? {
+                item["answer_seq"] = json!(seq);
+            }
             if r.get::<_,bool>(7)? {item["tool_issue"]=json!(true);}
         }
         Ok(item)
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
     view["basis"] = jobs.last().context("missing initial jobs")?["basis"].clone();
     let mut jobs = jobs;
+    let mut additions =
+        db.prepare("SELECT seq,state,text FROM additions WHERE job=? ORDER BY seq")?;
     for item in &mut jobs {
+        let entries = additions
+            .query_map([item["job"].as_str()], |row| {
+                let mut entry =
+                    json!({"seq":row.get::<_,i64>(0)?, "state":row.get::<_,String>(1)?});
+                if public {
+                    entry["text"] = json!(row.get::<_, String>(2)?);
+                }
+                Ok(entry)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !entries.is_empty() {
+            item["additions"] = json!(entries);
+        }
         if item["state"] == "reserved" {
             let seen = progress::view(item["job"].as_str().unwrap_or_default(), public);
             if !seen.is_null() {
@@ -976,6 +1110,18 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
         view["setup"] = settings;
     }
     voice::annotate(db, id, &mut jobs)?;
+    for job in &mut jobs {
+        // Participant questions carry an engine event even if they quote a whole brief.
+        if job["asked_by"].is_null()
+            && let Some(kind) = job["question"].as_str().and_then(forseti::kind)
+            && (kind != "step"
+                || job["voice"]["kind"] == "step"
+                || (job["voice"].is_null()
+                    && (job["discussion"]["first"] == true || job["room_reply"] == true)))
+        {
+            job["forseti"] = json!(kind);
+        }
+    }
     limits::annotate(db, id, &mut jobs)?;
     let notices = limits::current(&jobs, people.len());
     if !notices.is_empty() {
@@ -987,6 +1133,10 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
         let records = points::records(db, id, &jobs)?;
         if !records.is_empty() {
             view["points"] = json!(records);
+            let left = points::unresolved(&view);
+            if !left.is_empty() {
+                view["unresolved"] = left.iter().map(|p| p["number"].clone()).collect();
+            }
         }
     }
     view["material"] = json!(material::Material::new(
@@ -1149,6 +1299,7 @@ fn markdown(view: &Value, reader: bool) -> String {
                 block(&Value::String(followup(view, job)))
             );
         }
+        out += &corrections::record(job, index + 1);
         if let Some(reason) = job["omission"].as_str() {
             out += &format!("No answer ({reason})\n\n");
         } else {
@@ -1265,17 +1416,21 @@ pub fn check_actor(scope: Option<&str>, cmd: &Action) -> Result<()> {
     Ok(())
 }
 pub fn apply(db: &mut Connection, cmd: Action) -> Result<Value> {
-    apply_inner(db, cmd, false, None)
+    apply_session(db, cmd, None)
+}
+
+pub fn apply_session(db: &mut Connection, cmd: Action, session: Option<&str>) -> Result<Value> {
+    apply_inner(db, cmd, false, None, session)
 }
 
 /// Only the worker handling the acknowledged turn may use this path.
 /// It cannot be selected through the serialized client command.
 pub fn complete_native(db: &mut Connection, job: String, text: String) -> Result<Value> {
-    apply_inner(db, Action::Answer { job, text }, true, None)
+    apply_inner(db, Action::Answer { job, text }, true, None, None)
 }
 
 pub fn lost_native(db: &mut Connection, job: String) -> Result<Value> {
-    apply_inner(db, Action::Lost { job }, true, None)
+    apply_inner(db, Action::Lost { job }, true, None, None)
 }
 
 fn apply_inner(
@@ -1283,10 +1438,11 @@ fn apply_inner(
     cmd: Action,
     worker: bool,
     receipt: Option<send::Receipt>,
+    session: Option<&str>,
 ) -> Result<Value> {
     // Whatever fails on a deleted room says so, instead of "no rows".
     let room = erase::target(&cmd);
-    apply_room(db, cmd, worker, receipt).map_err(|e| match room {
+    apply_room(db, cmd, worker, receipt, session).map_err(|e| match room {
         Some(id) if erase::gone(db, &id).unwrap_or(false) => {
             anyhow::anyhow!("This room was deleted.")
         }
@@ -1299,6 +1455,7 @@ fn apply_room(
     cmd: Action,
     worker: bool,
     receipt: Option<send::Receipt>,
+    session: Option<&str>,
 ) -> Result<Value> {
     use Action::*;
     // Keep the synthetic source alive until both private checkouts exist.
@@ -1316,6 +1473,7 @@ fn apply_room(
             question,
             repo,
             revision,
+            base,
             order,
             root,
             budget,
@@ -1324,9 +1482,11 @@ fn apply_room(
             // Keep the Git material contract. Only the opening sequence differs.
             opening = Some(order);
             New {
+                template: None,
                 question,
                 repo,
                 revision,
+                base,
                 root,
                 budget,
                 seconds,
@@ -1385,9 +1545,11 @@ fn apply_room(
             source = workspace::topic_source(&brief, root.as_deref())
                 .map_err(|e| capacity::failure(&path, count, &e))?;
             New {
+                template: None,
                 question,
                 repo: source.path().to_owned(),
                 revision: "HEAD".into(),
+                base: None,
                 root,
                 budget,
                 seconds,
@@ -1399,9 +1561,11 @@ fn apply_room(
         other => other,
     };
     if let New {
+        template,
         question,
         repo,
         revision,
+        base,
         root,
         budget,
         seconds,
@@ -1410,6 +1574,7 @@ fn apply_room(
         setup,
     } = cmd
     {
+        ensure!(template.is_none(), "Resolve the review template first");
         valid(&question)?;
         let labels: Vec<&str> = if !names.is_empty() {
             names.iter().map(|s| s.trim()).collect()
@@ -1426,21 +1591,16 @@ fn apply_room(
             (labels.len() as i64..=100).contains(&budget) && (1..=2592000).contains(&seconds),
             "budget must cover all participants (max 100), duration 1..2592000 seconds"
         );
-        for (i, label) in labels.iter().enumerate() {
-            ensure!(
-                !labels[..i]
-                    .iter()
-                    .any(|other| other.eq_ignore_ascii_case(label)),
-                "supply distinct participant names"
-            );
-            valid(label)?;
-            ensure!(
-                label.len() <= 80 && !label.chars().any(char::is_control),
-                "invalid reviewer label"
-            );
+        validate_names(&labels)?;
+        for label in &labels {
+            ensure!(label.len() <= 80, "invalid reviewer label");
         }
         let (sha, dirs, source) =
             workspace::prepare_source(&repo, &revision, root.as_deref(), labels.len())?;
+        let base = match base {
+            Some(base) => Some(workspace::review_base(&source, &base, &sha)?),
+            None => None,
+        };
         let tx = db.transaction()?;
         let id = fresh();
         tx.execute("INSERT INTO reviews(id,question,revision,remaining,deadline) VALUES(?,?,?,?,unixepoch()+?)",params![id,question,sha,budget,seconds])?;
@@ -1456,6 +1616,9 @@ fn apply_room(
         tx.execute("INSERT INTO purposes VALUES(?,?)", params![id, purpose])?;
         if purpose == "review" {
             project::remember(&tx, &id, &source)?;
+        }
+        if let Some(base) = base {
+            tx.execute("INSERT INTO bases VALUES(?,?)", params![id, base])?;
         }
         if advice_only {
             event(&tx, &id, "role advice", None, "owner")?;
@@ -1474,9 +1637,15 @@ fn apply_room(
     {
         enabled(db, &previous)?;
         let old = state(db, &previous)?;
+        let labels: Vec<&str> = old["participants"]
+            .as_array()
+            .context("missing participants")?
+            .iter()
+            .filter_map(|p| p["label"].as_str())
+            .collect();
         ensure!(
-            old["phase"] == "open" && old["remaining"].as_i64().unwrap_or(0) >= 2,
-            "need an open review and two remaining turns"
+            old["phase"] == "open" && old["remaining"].as_i64().unwrap_or(0) >= labels.len() as i64,
+            "need an open review and one remaining turn for each reviewer"
         );
         let question = if let Some(n) = point {
             let item = points::find(&old, n)?;
@@ -1491,16 +1660,29 @@ fn apply_room(
             question.unwrap_or_else(|| old["question"].as_str().unwrap().to_string())
         };
         valid(&question)?;
-        let (sha, dirs, source) = workspace::prepare_source(&repo, &revision, root.as_deref(), 2)?;
+        let (sha, dirs, source) =
+            workspace::prepare_source(&repo, &revision, root.as_deref(), labels.len())?;
         ensure!(
             sha != old["revision"] || question != old["question"],
             "no change to question or commit"
         );
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = fresh();
-        ensure!(tx.execute("UPDATE reviews SET phase='superseded' WHERE id=? AND phase='open' AND paused=0 AND deadline>unixepoch() AND remaining>=2 AND NOT EXISTS(SELECT 1 FROM jobs WHERE review=reviews.id AND state!='done')",[&previous])?==1,"finish outstanding work before revising");
+        ensure!(tx.execute("UPDATE reviews SET phase='superseded' WHERE id=? AND phase='open' AND paused=0 AND deadline>unixepoch() AND remaining>=? AND NOT EXISTS(SELECT 1 FROM jobs WHERE review=reviews.id AND state!='done')",params![previous,labels.len() as i64])?==1,"finish outstanding work before revising");
         tx.execute("INSERT INTO reviews(id,question,revision,remaining,deadline) SELECT ?,?,?,remaining,deadline FROM reviews WHERE id=?",params![id,question,sha,previous])?;
         project::remember(&tx, &id, &source)?;
+        // What changed since the previous version; the same commit again keeps its base.
+        let reviewed = old["revision"].as_str().context("missing revision")?;
+        if reviewed == sha {
+            tx.execute(
+                "INSERT INTO bases SELECT ?,sha FROM bases WHERE review=?",
+                params![id, previous],
+            )?;
+        } else if let Some(fork) = workspace::fork(&source, reviewed, &sha).ok().flatten()
+            && fork != sha
+        {
+            tx.execute("INSERT INTO bases VALUES(?,?)", params![id, fork])?;
+        }
         tx.execute("INSERT INTO lineage VALUES(?,?)", params![id, previous])?;
         tx.execute(
             "INSERT INTO modes SELECT ?,mode FROM modes WHERE review=?",
@@ -1510,25 +1692,52 @@ fn apply_room(
             "INSERT INTO attribution(review,a,b) SELECT ?,a,b FROM attribution WHERE review=?",
             params![id, previous],
         )?;
-        ensure!(
-            participants::count(&tx, &previous)? == 2,
-            "a revision requires a two-person review"
-        );
-        participants::insert(
-            &tx,
-            &id,
-            &[
-                old["reviewers"]["a"].as_str().unwrap(),
-                old["reviewers"]["b"].as_str().unwrap(),
-            ],
-        )?;
+        participants::insert(&tx, &id, &labels)?;
+        // Keep the roles without sharing old attachments or history with a new checkout.
+        let mut setup = meeting::Setup::default();
+        for (slot, role) in setup
+            .roles_mut()
+            .into_iter()
+            .zip(meeting::latest(&tx, &previous)?.roles())
+        {
+            slot.clone_from(role);
+        }
+        meeting::save(&tx, &id, Some(&setup))?;
         if let Some(n) = point {
             points::carry(&tx, &old, &id, n)?;
+        } else {
+            for p in points::unresolved(&old) {
+                let n = p["number"].as_u64().context("missing point number")?;
+                points::carry(&tx, &old, &id, n as usize)?;
+            }
         }
         event(&tx, &previous, "superseded", None, "owner")?;
         return publish_round(tx, id, question, dirs, None, receipt);
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    match &cmd {
+        Hear { id, seat } | Prompt { id, seat } | Report { id, seat, .. } => {
+            participants::check_session(&tx, id, seat, session)?
+        }
+        Seat {
+            id,
+            seat,
+            session,
+            release: false,
+        } => participants::check_session(&tx, id, seat, session.as_deref())?,
+        Start { job } | Respond { job, .. } | Answer { job, .. } if !worker => {
+            let (id, seat): (String, String) =
+                tx.query_row("SELECT review,seat FROM jobs WHERE job=?", [job], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+            participants::check_session(&tx, &id, &seat, session)?;
+            ensure!(
+                recheck::recipient(&tx, job)?.flatten().is_none(),
+                "Only the approved fresh client can answer this recheck."
+            );
+        }
+        _ => {}
+    }
     let mut isolated = None;
     let v = match cmd {
         Work { id, command } => work::apply(&tx, &id, command, None)?,
@@ -1543,6 +1752,18 @@ fn apply_room(
             json!(adopt::accepted(&tx, &id, ticket.as_deref())?)
         }
         Approval { op } => approvals::apply(&tx, op)?,
+        Add {
+            id,
+            seat,
+            text,
+            after,
+        } => {
+            discussion::check_latest(&tx, &id, after.as_deref())?;
+            let added = corrections::add(&tx, &id, seat.as_deref(), &text)?;
+            let mut view = state(&tx, &id)?;
+            view["added"] = json!(added);
+            view
+        }
         Correction { op } => corrections::apply(&tx, op, &|id| state(&tx, id))?,
         Cite { op } => cite::apply(&tx, op, &|id| state(&tx, id))?,
         Address { id, text } => mention::address(&state(&tx, &id)?, &text),
@@ -1605,6 +1826,19 @@ fn apply_room(
                 "SELECT path,input_sha FROM jobs JOIN job_inputs USING(job) JOIN reviews ON review=id WHERE job=? AND path<>'' AND phase IN ('decided','superseded','stopped')",
                 [&job], |r| Ok((r.get(0)?,r.get(1)?))).context("expected a job from a closed review")?;
             json!({"job":job,"path":path,"revision":revision})
+        }
+        ConfirmEnded { job } => {
+            ensure!(
+                tx.execute(
+                    "UPDATE local_workers SET status='finished' WHERE job=? AND status='unknown'",
+                    [&job]
+                )? == 1,
+                "Only a client with unknown status can be confirmed as ended."
+            );
+            let id: String =
+                tx.query_row("SELECT review FROM jobs WHERE job=?", [&job], |r| r.get(0))?;
+            event(&tx, &id, "client ended", Some(&job), "owner")?;
+            json!({"job":job,"local_worker":"finished","automatic_retry":false})
         }
         Trace { job } => {
             let mut trace=tx.query_row(
@@ -1781,7 +2015,7 @@ fn apply_room(
                  ,(SELECT title FROM organization WHERE review=id),coalesce((SELECT favorite FROM organization WHERE review=id),0),
                   coalesce((SELECT archived FROM organization WHERE review=id),0),
                   EXISTS(SELECT 1 FROM points WHERE review=reviews.id)
-                  OR EXISTS(SELECT 1 FROM carried_points WHERE review=reviews.id)
+                  OR EXISTS(SELECT 1 FROM kept_points WHERE review=reviews.id)
                  FROM reviews WHERE rowid < coalesce(?,9223372036854775807)
                  ORDER BY rowid DESC LIMIT 51 OFFSET ?",
             )?;
@@ -1807,6 +2041,16 @@ fn apply_room(
             let mut s=tx.prepare("SELECT id,phase,paused,remaining,question FROM reviews ORDER BY rowid DESC LIMIT 50")?;
             let rows=s.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"phase":r.get::<_,String>(1)?,"paused":r.get::<_,bool>(2)?,"remaining":r.get::<_,i64>(3)?,"question":r.get::<_,String>(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
             json!(rows)
+        }
+        StopStep { id, job } => {
+            let view = state(&tx, &id)?;
+            let step = forseti::choices::read(&view, None)?;
+            ensure!(
+                step["open"] == true && step["job"] == job,
+                "No matching open decision step."
+            );
+            event(&tx, &id, "step stopped", Some(&job), "owner")?;
+            Value::Null
         }
         Show { id } => {
             use rusqlite::OptionalExtension;
@@ -1836,6 +2080,10 @@ fn apply_room(
         }
         Notes { id } => notes::list(&tx, &id)?,
         Recheck(req) => {
+            ensure!(
+                !req.independent || req.approve.is_none() || receipt.is_some(),
+                "Use a send ID and the previewed profile for a fresh client"
+            );
             let (response, dir) = recheck::prepare(&tx, &req)?;
             isolated = dir;
             response
@@ -1850,7 +2098,9 @@ fn apply_room(
             response
         }
         Pass { job } if voice::is(&tx, &job)? => voice::withdraw(&tx, &job)?,
-        Start { job } | Answer { job, .. } if !worker && voice::is(&tx, &job)? => {
+        Start { job } | Answer { job, .. } | Respond { job, .. }
+            if !worker && voice::is(&tx, &job)? =>
+        {
             anyhow::bail!(voice::OWN_CLIENT)
         }
         Checkpoint { id, text } => notes::manual(&tx, &id, &text)?,
@@ -1867,11 +2117,13 @@ fn apply_room(
             json!({"job":job,"revision":revision,"question":question})
         }
         Prompt { id, seat } => {
+            use rusqlite::OptionalExtension;
             enabled(&tx, &id)?;
             let (job,path,q,rev,original):(String,String,String,String,Option<String>)=tx.query_row(
                 "SELECT job,path,j.question,input_sha,CASE WHEN r.phase='open' THEN r.question END
-                 FROM jobs j JOIN job_inputs USING(job) JOIN reviews r ON j.review=r.id WHERE review=? AND seat=? AND state='ready' AND remaining>0",
-                params![id,seat],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+                 FROM jobs j JOIN job_inputs USING(job) JOIN reviews r ON j.review=r.id WHERE review=? AND seat=? AND state='ready' AND remaining>0 ORDER BY j.rowid LIMIT 1",
+                params![id,seat],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?.context("No turn is ready for this seat.")?;
+            delivery::available(&tx, &job)?;
             workspace::verify(Path::new(&path), &rev)?;
             let prompt = discussion::prompt(
                 &tx,
@@ -1893,36 +2145,60 @@ fn apply_room(
                 "UPDATE jobs SET state='done' WHERE review=? AND state='ready'",
                 [&id],
             )?;
+            if discussion::purpose(&tx, &id)? == "review" {
+                points::collect(&tx, &id)?;
+            }
             event(&tx, &id, "partial reveal", None, "owner")?;
             state(&tx, &id)?
         }
-        action @ (Pass { .. } | Start { .. } | Lost { .. } | Answer { .. }) => {
+        action @ (Pass { .. } | Start { .. } | Lost { .. } | Answer { .. } | Respond { .. }) => {
             let job = match &action {
-                Pass { job } | Start { job } | Lost { job } | Answer { job, .. } => job,
+                Pass { job }
+                | Start { job }
+                | Lost { job }
+                | Answer { job, .. }
+                | Respond { job, .. } => job,
                 _ => unreachable!(),
             };
             let (id,old,prior,path,rev):(String,String,Option<String>,String,String)=tx.query_row("SELECT review,state,answer,path,input_sha FROM jobs JOIN job_inputs USING(job) JOIN reviews ON review=id WHERE job=?",[job],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+            if let Respond { text, .. } | Answer { text, .. } = &action {
+                valid(text)?;
+            }
+            let mut old = old;
+            if old == "ready" && matches!(action, Start { .. } | Respond { .. }) {
+                enabled(&tx, &id)?;
+                delivery::available(&tx, job)?;
+                workspace::verify(Path::new(&path), &rev)?;
+                ensure!(
+                    tx.execute(
+                        "UPDATE reviews SET remaining=remaining-1 WHERE id=? AND remaining>0",
+                        [&id]
+                    )? == 1,
+                    "budget exhausted"
+                );
+                if matches!(action, Respond { .. }) {
+                    event(&tx, &id, "reserved", Some(job), "owner")?;
+                    old = "reserved".into();
+                }
+            }
             let mut answer = None;
             let next = match &action {
                 Pass { .. } => {
-                    enabled(&tx, &id)?;
-                    ensure!(old == "ready", "only unstarted turns may pass");
+                    if old == "uncertain" {
+                        ensure!(
+                            recheck::recipient(&tx, job)?.flatten().is_some()
+                                && tx.prepare("SELECT 1 FROM local_workers WHERE job=? AND status='finished'")?.exists([job])?,
+                            "Only an uncertain recheck whose fresh client has ended can pass."
+                        );
+                    } else {
+                        enabled(&tx, &id)?;
+                        ensure!(old == "ready", "Only a ready turn can pass.");
+                    }
                     tx.execute("INSERT INTO omissions VALUES(?,'passed')", [job])?;
                     queue::withdraw(&tx, &id)?;
                     "done"
                 }
-                Start { .. } if old == "ready" => {
-                    enabled(&tx, &id)?;
-                    workspace::verify(Path::new(&path), &rev)?;
-                    ensure!(
-                        tx.execute(
-                            "UPDATE reviews SET remaining=remaining-1 WHERE id=? AND remaining>0",
-                            [&id]
-                        )? == 1,
-                        "budget exhausted"
-                    );
-                    "reserved"
-                }
+                Start { .. } if old == "ready" => "reserved",
                 Start { .. } => return Ok(json!({"job":job,"state":old,"new":false})),
                 Lost { .. } => {
                     ensure!(
@@ -1939,10 +2215,10 @@ fn apply_room(
                         event(&tx, &id, "timed_out", Some(job), "adapter")?;
                     }
                     tx.execute("UPDATE reviews SET paused=1 WHERE id=?", [&id])?;
+                    queue::withdraw(&tx, &id)?;
                     "uncertain"
                 }
-                Answer { text, .. } => {
-                    valid(text)?;
+                Answer { text, .. } | Respond { text, .. } => {
                     if old == "done" && prior.as_ref() == Some(text) {
                         return Ok(json!({"job":job,"state":old,"new":false}));
                     }
@@ -1964,6 +2240,14 @@ fn apply_room(
                             )?,
                             "native turn still active"
                         );
+                    } else {
+                        ensure!(
+                            !tx.prepare(
+                                "SELECT 1 FROM local_workers WHERE job=? AND status!='finished'"
+                            )?
+                            .exists([job])?,
+                            "Wait for the client to end. For an unknown client, verify it ended and run gladsheim recover {job} --ended."
+                        );
                     }
                     answer = Some(text);
                     "done"
@@ -1974,13 +2258,13 @@ fn apply_room(
                 "UPDATE jobs SET state=?,answer=? WHERE job=?",
                 params![next, answer, job],
             )?;
-            if let Some(text) = answer {
-                mention::deliver(&tx, &id, job, text)?;
-            }
             if next == "done" {
                 tx.execute("UPDATE jobs SET state='ready' WHERE state='waiting' AND job=(SELECT n.job FROM round_turns t JOIN round_turns n ON t.first_job=n.first_job AND n.position=t.position+1 WHERE t.job=?)",[job])?;
             }
-            let delivery_state = if next == "done" && old == "uncertain" {
+            let withdrawn = old == "uncertain" && matches!(action, Pass { .. });
+            let delivery_state = if withdrawn {
+                "cancelled"
+            } else if next == "done" && old == "uncertain" {
                 "manual_recovery"
             } else {
                 next
@@ -1989,6 +2273,26 @@ fn apply_room(
                 "UPDATE deliveries SET state=? WHERE job=?",
                 params![delivery_state, job],
             )?;
+            let mut result = json!({"job":job,"state":next,"new":true});
+            if withdrawn {
+                result["automatic_retry"] = json!(false);
+                event(
+                    &tx,
+                    &id,
+                    "recheck withdrawn without retry",
+                    Some(job),
+                    "owner",
+                )?;
+            }
+            if let Some(text) = answer {
+                if worker {
+                    tx.execute(
+                        "UPDATE local_workers SET status='finished' WHERE job=?",
+                        [job],
+                    )?;
+                }
+                result["asked"] = json!(mention::deliver(&tx, &id, job, text)?);
+            }
             event(
                 &tx,
                 &id,
@@ -2000,55 +2304,82 @@ fn apply_room(
                 Some(job),
                 if worker { "adapter" } else { "owner" },
             )?;
-            json!({"job":job,"state":next,"new":true})
+            result
         }
-        Name { id, seat, label } => {
-            let label = label.trim();
-            valid(label)?;
+        Name { .. } | Names { .. } => {
+            let (id, mut labels) = match cmd {
+                Name { id, seat, label } => (id, [(seat, label)].into()),
+                Names { id, labels } => (id, labels),
+                _ => unreachable!(),
+            };
+            let people = participants::list(&tx, &id)?;
             ensure!(
-                label.chars().count() <= 24
-                    && !label.chars().any(char::is_control)
-                    && !label.eq_ignore_ascii_case("all"),
-                "choose a name of up to 24 characters"
-            );
-            // A name may repeat the own seat letter, never another seat or name.
-            let taken: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM participants WHERE review=?1 AND seat<>?2
-                 AND (lower(label)=lower(?3) OR seat=lower(?3)))",
-                params![id, seat, label],
-                |r| r.get(0),
-            )?;
-            ensure!(!taken, "supply distinct participant names");
-            ensure!(
-                tx.execute(
-                    "UPDATE participants SET label=? WHERE review=? AND seat=?",
-                    params![label, id, seat]
-                )? == 1,
+                labels
+                    .keys()
+                    .all(|seat| people.iter().any(|p| p["seat"] == *seat)),
                 "unknown participant"
             );
+            for label in labels.values_mut() {
+                *label = label.trim().to_owned();
+                ensure!(
+                    label.chars().count() <= 24,
+                    "choose a name of up to 24 characters"
+                );
+            }
+            let roster = people
+                .iter()
+                .map(|p| {
+                    labels
+                        .get(p["seat"].as_str().unwrap())
+                        .map_or_else(|| p["label"].as_str().unwrap(), String::as_str)
+                })
+                .collect::<Vec<_>>();
+            validate_names(&roster)?;
+            for (seat, label) in labels {
+                tx.execute(
+                    "UPDATE participants SET label=? WHERE review=? AND seat=?",
+                    params![label, id, seat],
+                )?;
+            }
             event(&tx, &id, "name", None, "owner")?;
             state(&tx, &id)?
         }
         Delete { id } => erase::room(&tx, &id)?,
-        Exchanges { id, count } => {
-            ensure!(count <= 8, "choose 0 to 8");
-            ensure!(
-                tx.query_row(
-                    "SELECT phase IN ('open','blind') FROM reviews WHERE id=?",
-                    [&id],
-                    |r| r.get::<_, bool>(0)
-                )?,
-                "review closed"
-            );
-            event(&tx, &id, &format!("exchanges {count}"), None, "owner")?;
-            state(&tx, &id)?
-        }
+        Stopped { session } => mention::stopped(&tx, &session)?,
         Report { id, seat, text } => mention::report(&tx, &id, &seat, &text)?,
         Hear { id, seat } => {
             participants::hear(&id, &seat);
-            state(&tx, &id)?
+            let mut view = state(&tx, &id)?;
+            if let Some(jobs) = view["jobs"].as_array_mut() {
+                jobs.retain(|j| {
+                    if j["seat"] == seat && j["state"] == "ready" {
+                        return delivery::available(&tx, j["job"].as_str().unwrap()).is_ok();
+                    }
+                    j["shared"] == true || j["seat"] == seat
+                });
+            }
+            view["recipients"] = json!(mention::recipients(&tx, &id)?);
+            view
         }
-        Seat { id, seat, release } => {
+        Seat {
+            id,
+            seat,
+            release,
+            session,
+        } => {
+            let session = session.filter(|s| !s.is_empty());
+            ensure!(
+                session
+                    .as_ref()
+                    .is_none_or(|s| s.len() <= 128
+                        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
+                "invalid session ID"
+            );
+            if !release {
+                ensure!(!tx.prepare("SELECT 1 FROM jobs JOIN reassessments USING(job)
+                    WHERE jobs.review=? AND seat=? AND state!='done' AND json_type(body,'$.profile') IS NOT NULL")?
+                    .exists(params![id,seat])?, "Finish the recheck before taking this seat.");
+            }
             // A session that died keeps its seat until `seat --release`; whether one
             // listens right now is participants::hear.
             // The number is the seat's last finished turn: what the session answers after
@@ -2056,39 +2387,69 @@ fn apply_room(
             ensure!(
                 tx.execute(
                     "UPDATE participants SET owner=CASE WHEN ?3 THEN 'local-owner' ELSE 'session:'||
-                     (SELECT coalesce(max(rowid),0) FROM jobs WHERE review=?1 AND seat=?2 AND state='done') END
+                     (SELECT coalesce(max(rowid),0) FROM jobs WHERE review=?1 AND seat=?2 AND state='done')||?4 END
                      WHERE review=?1 AND seat=?2",
-                    params![id, seat, release]
+                    params![
+                        id,
+                        seat,
+                        release,
+                        session.map(|s| format!(":{s}")).unwrap_or_default()
+                    ]
                 )? == 1,
                 "unknown participant"
             );
-            event(&tx, &id, "seat", None, "owner")?;
+            event(&tx, &id, &format!("seat {seat}"), None, "owner")?;
             state(&tx, &id)?
         }
         SetOrder { id, order } => {
             discussion::switch(&tx, &id, order)?;
             state(&tx, &id)?
         }
-        Extend { id, turns, hours } => {
-            ensure!(
-                (0..=100).contains(&turns)
-                    && (0..=720).contains(&hours)
-                    && (turns > 0 || hours > 0),
-                "add turns or hours"
-            );
-            ensure!(tx.execute("UPDATE reviews SET remaining=remaining+?2,
+        Extend { .. } | Exchanges { .. } | Limits { .. } => {
+            let (id, turns, hours, exchanges) = match cmd {
+                Extend { id, turns, hours } => (id, turns, hours, None),
+                Exchanges { id, count } => (id, 0, 0, Some(count)),
+                Limits {
+                    id,
+                    turns,
+                    hours,
+                    exchanges,
+                } => (id, turns, hours, exchanges),
+                _ => unreachable!(),
+            };
+            if let Some(count) = exchanges {
+                ensure!(count <= 8, "choose 0 to 8");
+                ensure!(
+                    tx.query_row(
+                        "SELECT phase IN ('open','blind') FROM reviews WHERE id=?",
+                        [&id],
+                        |r| r.get::<_, bool>(0)
+                    )?,
+                    "review closed"
+                );
+                event(&tx, &id, &format!("exchanges {count}"), None, "owner")?;
+            }
+            if exchanges.is_none() || turns != 0 || hours != 0 {
+                ensure!(
+                    (0..=100).contains(&turns)
+                        && (0..=720).contains(&hours)
+                        && (turns > 0 || hours > 0),
+                    "add turns or hours"
+                );
+                ensure!(tx.execute("UPDATE reviews SET remaining=remaining+?2,
                 deadline=CASE WHEN ?3=0 THEN deadline ELSE max(deadline,unixepoch())+?3*3600 END
                 WHERE id=?1 AND phase IN ('open','blind') AND remaining+?2<=100
                 AND max(deadline,unixepoch())+?3*3600<=unixepoch()+2592000
                 AND NOT EXISTS(SELECT 1 FROM jobs WHERE review=?1 AND state NOT IN ('ready','waiting','done'))",
                 params![id,turns,hours])?==1,"only idle, unfinished rooms can be extended (max 100 remaining turns and 30 days)");
-            event(
-                &tx,
-                &id,
-                &format!("extend +{turns} turns +{hours} hours"),
-                None,
-                "owner",
-            )?;
+                event(
+                    &tx,
+                    &id,
+                    &format!("extend +{turns} turns +{hours} hours"),
+                    None,
+                    "owner",
+                )?;
+            }
             state(&tx, &id)?
         }
         action @ (Interrupt { .. }
@@ -2174,7 +2535,7 @@ fn apply_room(
                     )?;
                     ensure!(
                         !unresolved,
-                        "resolve lost job with a verified answer or stop"
+                        "Resolve the uncertain turn with a verified answer. For a fresh client recheck, use pass after the client ends."
                     );
                     tx.execute("UPDATE reviews SET paused=0 WHERE id=?", [id])?;
                     "resume"
@@ -2201,6 +2562,9 @@ fn apply_room(
                         )? == 1,
                         "paused"
                     );
+                    if discussion::purpose(&tx, id)? == "review" {
+                        points::collect(&tx, id)?;
+                    }
                     "reveal"
                 }
                 Discuss {
@@ -2216,10 +2580,11 @@ fn apply_room(
                         "reveal answers and finish the current round"
                     );
                     discussion::check_latest(&tx, id, after.as_deref())?;
-                    if let Some(expected) = guard {
+                    let series = guard.as_deref().and_then(|g| g.strip_prefix("series:"));
+                    if let Some(expected) = series.or(guard.as_deref()) {
                         let current = state(&tx, id)?;
                         ensure!(
-                            *expected == guide::guard(&current)?,
+                            expected == guide::guard(&current)?,
                             "Room or evidence changed."
                         );
                         ensure!(
@@ -2233,6 +2598,15 @@ fn apply_room(
                         None => discussion::standing(&tx, id)?.unwrap_or(Order::RoundRobin),
                     };
                     discussion::queue(&tx, id, question, order, None)?;
+                    if series.is_some() {
+                        let first: String = tx.query_row(
+                            "SELECT first_job FROM round_turns JOIN jobs USING(job)
+                             WHERE review=? ORDER BY jobs.rowid DESC LIMIT 1",
+                            [id],
+                            |r| r.get(0),
+                        )?;
+                        event(&tx, id, "approved series", Some(&first), "owner")?;
+                    }
                     "discuss"
                 }
                 Check {
@@ -2265,6 +2639,14 @@ fn apply_room(
                     voice::participant(&tx, id, seat)?;
                     if forseti::turn(question) {
                         forseti::open_seat(&tx, id, seat)?;
+                        if forseti::choices::is_step(question) && tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM events WHERE job=? AND kind='step stopped')",
+                            [after.as_deref()], |r| r.get::<_, bool>(0),
+                        )? {
+                            // Only a new request made after the stop can restart the steps.
+                            let context: Value = serde_json::from_str(question.lines().last().unwrap_or_default())?;
+                            ensure!(context["restart"] == true, "This decision step has stopped.");
+                        }
                     }
                     ensure!(
                         !(*shared_context && *criterion),
@@ -2360,6 +2742,7 @@ fn apply_room(
                         "revision": now["material"]["project_revision"],
                         "points": points,
                         "sources": sources,
+                        "unresolved": now["unresolved"],
                         "via": record.via.clone().unwrap_or_else(|| "terminal".into()),
                         "by": "owner",
                     }));

@@ -201,10 +201,12 @@ fn pin_and_opening_survive_restart() -> Result<()> {
     let blind = apply(
         &mut db,
         Action::New {
+            template: None,
             setup: None,
             question: "check".into(),
             repo: repo.clone(),
             revision: revision.clone(),
+            base: None,
             root: root.clone(),
             budget: 7,
             seconds: 3600,
@@ -219,6 +221,7 @@ fn pin_and_opening_survive_restart() -> Result<()> {
             question: "discuss".into(),
             repo,
             revision,
+            base: None,
             root,
             budget: 7,
             seconds: 3600,

@@ -111,6 +111,16 @@ def preview(bridge, root, view, op, text, say, post, signature):
     if not published(bridge, source):
         refuse("Nur bereits im Chat veröffentlichte Antworten können zitiert werden.")
         return
+    body = preview_text(bridge, view, pin)
+    if len(body) > 3800:
+        refuse("Absatz zu lang für die Vorschau. Bitte im Terminal auswählen.")
+        return
+    if not say(safe(body)):
+        raise Blocked("Missing quote preview")
+
+
+def preview_text(bridge, view, pin):
+    source = view["jobs"][pin["answer"] - 1]
     seat, question = pin["seat"], pin["question"]
     person = next(p for p in view["participants"] if p["seat"] == seat)
     role = (view.get("setup") or {}).get(seat) or person["label"]
@@ -131,20 +141,28 @@ def preview(bridge, root, view, op, text, say, post, signature):
         body += "\nWechsel mit `!glad original Rolle` oder `!glad argument Rolle`."
     if question:
         body += f"\nBisherige Frage mit `!glad ask` erneut stellen oder eine neue angeben.\n> {question.replace(chr(10), chr(10)+'> ')}"
-    if len(body) > 3800:
-        refuse("Absatz zu lang für die Vorschau. Bitte im Terminal auswählen.")
-        return
-    say(safe(body))
+    return body
 
 
-def request(bridge, root):
+def request(bridge, root, view, question):
     """The pinned paragraph, if the engine still holds it and its post is unchanged."""
     pin = bridge.call("cite", "show", "--thread", bridge.thread(root))
-    if pin.get("refused"):
+    if pin.get("refused") or pin["room"] != view["id"]:
         return None
     post, _, stamp = pin["origin"].partition(":")
     try:
         bridge.checked(root, post, stamp)
+        key = "notice-"+post
+        if not bridge.one("SELECT 1 FROM outbox WHERE id=?", key):
+            return None
+        # An existing intent only permits recovery of the exact preview.
+        body = safe(preview_text(bridge, view, pin))
+        receipt = bridge.send(root, key, body)
+        card = bridge.channel.get(receipt)
+        if (card.get("user_id") != bridge.channel.bot or card.get("root_id") != root
+                or card.get("message") != body or card.get("edit_at") or card.get("delete_at")
+                or not card.get("create_at") or question["create_at"] <= card["create_at"]):
+            return None
     except Blocked:
         return None
     return pin

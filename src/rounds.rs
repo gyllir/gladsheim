@@ -195,7 +195,7 @@ impl Plan {
                 Action::Send(Box::new(Submission {
                     mattermost: None,
                     message: Action::Discuss {
-                        guard: Some(guide::guard(&view)?),
+                        guard: Some(format!("series:{}", guide::guard(&view)?)),
                         id: self.id.clone(),
                         question: q.clone(),
                         after: Some(after),

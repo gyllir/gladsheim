@@ -251,6 +251,21 @@ pub fn edit(home: &Path, project: bool) -> Result<()> {
     let original = read_settings(&path)?;
     let seed = if project && original.is_none() {
         read_settings(&home.join("config.toml"))?
+            .map(|mut bytes| -> Result<_> {
+                // Keep comments and formatting, including multiline strings.
+                let fields: std::collections::BTreeMap<String, toml::Spanned<toml::Value>> =
+                    toml::from_str(std::str::from_utf8(&bytes)?)?;
+                if let Some(value) = fields.get("sources") {
+                    let span = value.span();
+                    let start = bytes[..span.start]
+                        .iter()
+                        .rposition(|b| *b == b'\n')
+                        .map_or(0, |i| i + 1);
+                    bytes.drain(start..span.end);
+                }
+                Ok(bytes)
+            })
+            .transpose()?
     } else {
         None
     };
@@ -287,7 +302,7 @@ pub fn edit(home: &Path, project: bool) -> Result<()> {
     if original.as_ref() == Some(&edited) || (original.is_none() && edited == template.as_bytes()) {
         return Ok(());
     }
-    presets::Config::parse(std::str::from_utf8(&edited)?)
+    presets::Config::parse_for(std::str::from_utf8(&edited)?, project)
         .context("invalid edits, original retained")?;
     ensure!(
         read_settings(&path)? == original,

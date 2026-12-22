@@ -42,6 +42,8 @@ commands only.
   discussion thread to pick up that topic without changing the channel's
   current topic. One follow-up can wait for an open round to finish.
   Pause or stop cancels that follow-up. Edits and deletions invalidate it.
+  If you edit or delete a question after the round starts, the bridge
+  withholds any replies it has yet to post. You can ask again once the round ends.
 - Use `!glad chat` with a question to start fresh. Use `!glad review` for
   independent answers. A plain message never reveals a blind review.
   A closed or exhausted topic needs an explicit new start.
@@ -104,6 +106,28 @@ a profile, check the draft in the terminal. Changes invalidate earlier
 approval cards. The final preview still describes two work roles.
 
 For an independent blind review stay in the proposal thread and use `!glad source NAME QUESTION`.
+To review a change, use `!glad source NAME --base BASE QUESTION`.
+For example, send `!glad source sample --base main What changed in the installer?`.
+The preview shows the full commit IDs for the base and the project revision.
+Approval covers both. Moving a branch after approval cannot change either commit.
+As in the terminal, the change starts at the last common commit.
+This needs local history. A single commit snapshot has none.
+`!glad project NAME --base BASE QUESTION` opens the same preview.
+
+For two independent checks, send
+`!glad source sample --template "Requirements and rules" Does this meet the plan?`.
+You can add `--base main` before the question. The same options work with
+`!glad project`. Quote template names that contain spaces.
+
+Check the template and both roles on the preview before approving.
+Seat A checks requirements against your question, attached sources and
+specification, issue or plan files. Seat B quotes written project rules
+with their paths. Unwritten design concerns stay ordinary text.
+Use `!glad reveal` to see the findings as numbered points. A missing
+specification or missing written rules get a point too. The decision lists
+unresolved points. If the roles or guide change, use `!glad refresh`
+and approve the new preview.
+
 The equivalent CLI for an ordered Git discussion is
 `gladsheim project-chat --repo PATH --revision SHA --order d20 -- QUESTION`.
 Upgrade the bridge, CLI and engine together before using project discussions.
@@ -123,7 +147,7 @@ full commit ID. Example (replace the sample ID with a real commit) —
 
 Use !glad project sample Check the installer as a new message. This
 authorizes both configured reviewers to read their own checkout, including
-local history. The channel cannot supply arbitrary paths or URLs. A source
+local history. The project must already be on the list. A source
 change requires an updated pin. With no projects configured only text is
 available. If preparation fails, the private thread can show the hostname,
 workspace path and free space. Correct the problem and reply with !glad retry.
@@ -142,6 +166,11 @@ A bridge crash or an interrupted worker requires separate recovery.
 
 The engine keeps one list of repositories for the channel, the terminal and
 the CLI. A change in one place shows up in the others within 30 seconds.
+Use an HTTPS or SSH remote for `!glad repo add`. The bridge refuses local
+paths and `file://` URLs before asking Git for the branch or commit.
+It checks the URL again when you approve a saved preview. The 15-minute
+timeout for Git operations still applies while a change of readers holds
+channel posts.
 
 | Message | Result |
 |---|---|
@@ -153,7 +182,20 @@ the CLI. A change in one place shows up in the others within 30 seconds.
 | `!glad repo remove NAME` | Shows whether a copy Gladsheim created will be deleted, then ✅ confirms. A checkout you registered yourself is never changed or deleted. |
 | `!glad repos` | Lists every repository with branch, effective commit and pin. |
 
-After you accepted work in the terminal, its thread takes two more messages:
+After a passing review, send `!glad work accept` in the original assignment
+thread. The bridge posts the diff from the approved base to the reviewed
+commit in up to four code blocks. If it needs more space, you get the file
+list and the number of omitted lines. Read the full diff under **8** in the
+terminal. The card still allows acceptance.
+
+Check the commit, base, files and line counts, project test, reviewer verdict,
+end of the review and limits on the card. Only the owner's ✅ on the latest
+unchanged card within ten minutes accepts that revision. Editing the request
+also voids the card. The engine checks the revision again. Nothing is pushed
+or merged. Use `!glad work stop` to decline. After a lost reply, check
+`!glad work`. The bridge never retries acceptance.
+
+After you accept in the thread or terminal, the thread takes two more messages.
 
 | Message | Result |
 |---|---|
@@ -179,7 +221,10 @@ Projects declared in `room.json` remain read-only in the picker.
 Keep credentials out of URLs. For private repositories the service user
 needs Git access in its service environment, including access to the SSH
 agent if used. Clones and updates run in the background with a 15-minute
-limit. [Updating a source](../../docs/surface-parity.md#updating-code-and-integrating-work)
+limit. After a bridge restart, the bridge keeps the output until it can
+verify that the process has ended. If it cannot identify the process,
+it leaves the operation pending and sends no stop signal.
+[Updating a source](../../docs/surface-parity.md#updating-code-and-integrating-work)
 keeps the commits of existing discussions intact.
 
 A GitHub link for a new repository, including a pull request, issue or file
@@ -286,6 +331,12 @@ number of steps. Status follows the engine on a roughly three-second poll.
 Short jobs may finish between polls. The service needs permission to edit
 its own posts and manage its own reactions. If a status update fails,
 answers can still arrive. Use `!glad status` for a fresh snapshot.
+The bridge names empty answers, timeouts and sign-in failures when known.
+A tool error adds a warning to the published answer. It can limit the
+review. The bridge never retries the turn automatically.
+The status post and each answer show the Git revision supplied to that turn.
+A recheck can use a different commit. An excerpt alone is marked
+“nur die Aussage, keine Git-Kopie”.
 
 The progress post and `!glad status` show provider warnings for the current
 round, including a reported reset in UTC. A warning allows an answer to
@@ -297,7 +348,9 @@ entire notice. The bridge receives no account balance in these notices.
 Send the following as **thread replies**. With conversation enabled, you
 can also send them in the channel for the current topic. Attachments,
 webhooks and edited messages do not start turns. The command prefix is literal.
-The pilot's messages are in German.
+If the owner attaches a file to a `!glad` command, the bridge replies once
+in the thread. It takes no file and starts nothing. Plain messages with
+files get no reply. The pilot's messages are in German.
 
 | Thread reply | Result |
 |---|---|
@@ -306,6 +359,8 @@ The pilot's messages are in German.
 | `!glad d20 What happens exactly at the boundary?` | Roll for speaking order. The second participant sees the first answer. |
 | `!glad order round-robin`, `!glad order together` or `!glad order d20` | Short and German forms also work: `rr`, `rotate`, `dice`, `reihum`, `gleichzeitig`, `w20`. Set the order for every later question to the group, here and in the terminal, until you change it. `!glad order` and `!glad status` show it. `!glad d20 Question` stays a one-off. |
 | `!glad a Check the example` or `!glad b Check the example` | Ask one participant. The reply is shared history. |
+| `!glad add Zero is valid.` | In the thread only. Add to every fresh client currently working in this room. No new turn. |
+| `!glad add B Check Windows too.` | Send the addition only to seat B. A single letter from A to H at the start always names a seat, so don't begin a text for everyone with the word “A”. |
 | `!glad correct Consider Windows too.` | Save a correction in this thread. No model call. Replaces the previous draft and cancels any queued automatic follow-up. |
 | `!glad next` or `!glad w20` | Send that draft to both participants once the room is ready. Use the normal order or roll for order. |
 | `!glad discard` | Drop the correction without removing the original chat message. |
@@ -313,6 +368,19 @@ The pilot's messages are in German.
 | `!glad status` | Inspect the phase, active participants, pause state, turns, draft and gaps in posted answers. |
 | `!glad pause` or `!glad resume` | Control new starts. A running request may finish. Resuming alone sends no question. |
 | `!glad stop` | Close this thread. Calls already sent might keep running. |
+
+An addition waits for each client's confirmation. The progress post shows
+which clients took it in and which were too late. Nothing is retried.
+After the round you can send missed text with `!glad next Text`.
+Ordinary messages keep their usual behavior. Only the owner's unchanged
+command counts. Check `!glad status` after an uncertain reply.
+
+In a blind review, omit the seat to reach all active reviewers.
+A targeted addition stays out of the other reviewers' prompts until
+reveal. Channel members can still read your post. Later participants see
+confirmed additions with the question in shared history. For a running
+session or a manual turn, ask in the next round. For assignments and checks
+tied to approved material, prepare a new correction or check.
 
 Use `!glad w20 Question` as a short form of `!glad d20 Question`.
 The progress post shows the rolls and actual speaking order. A draft belongs
@@ -430,10 +498,20 @@ run the rollout script. It is only available in the source tree.
 
     scripts/rollout.sh
 
-It builds the checkout, stops the bridge, waits up to 15 minutes until the
-engine is idle, keeps the previous programs and both databases under
-`~/.local/state/gladsheim-rollouts/`, installs and restarts. A failed
-start restores the previous state. With `--detach` it runs as its own user
+It builds the checkout, stops the bridge and waits up to 15 minutes for
+the engine to become idle. With both units stopped, it saves the programs
+and checks SQLite backups of both databases under
+`~/.local/state/gladsheim-rollouts/`. The new engine opens each room on a
+copy of the backup with native work disabled. If this fails, the previous
+services restart. Otherwise the script installs the new engine and the
+bridge files from the commit.
+
+The engine service can start approved turns immediately. If either service
+fails its checks, keep the new programs and both databases. The bridge
+stays stopped. Check the [rollout
+recovery steps](../../docs/update.md#recover-from-a-failed-rollout).
+
+With `--detach` the script runs as its own user
 unit, so a turn inside the engine can ask for the rollout and end before
 the engine restarts. Clients that wait with `turn --follow` keep waiting.
 
@@ -446,8 +524,13 @@ threads, newest first. `!glad inbox 2` checks the next page. If a thread
 cannot be verified, the page reports an incomplete result. A point that
 was deferred stays on the list. Refresh the list after deciding.
 
-The overview shows only thread links, times, point references and status.
-It never requests a global list from the engine. Resolve points in their
+The overview shows thread links, times, point references and status.
+Both lists include open Forseti questions and assignments that need the owner.
+Each entry shows its age. Open the thread and use `!glad step`
+or `!glad work` for details.
+Everyone in the channel can also read up to 160 characters of each listed
+point or Forseti question from its thread.
+The bridge never requests a global list from the engine. Resolve points in their
 original threads. These commands do not call a model.
 
 - `!glad waiting` shows the current open and deferred points. Review changed
@@ -455,16 +538,23 @@ original threads. These commands do not call a model.
   uses its current version, for example `!glad confirm P2v2 | Tested on Windows`.
   P2 by itself always means the first assessment. If the evidence changes
   after the list appears, the bridge shows the current list and records
-  no verdict. Changes to requirements and new checks start on the host.
+  no verdict.
+- `!glad recheck P2 B kriterium Windows` asks seat B to check just P2.
+  Use `!glad recheck P2 frisch B kriterium Windows` for an independent fresh
+  client with B's profile. A finding starts from its original answer and
+  commit. Check the preview and repeat the command with the code shown.
+  The point keeps its number and earlier assessments.
 - `!glad defer P1 | Missing upgrade test | Does Windows require elevation?`
-  keeps P1 open. Use `confirm` or `reject` in place of `defer` to settle it.
+  keeps P1 open. Use `confirm` or `reject` in place of `defer` to settle it, or `fixed`
+  once the room reviews a descendant of the commit where the point was reported.
 - `!glad decide Document setup | INSTALL.md line 2 | Windows upgrades still open`
   closes the conversation. The last field is optional. Include the evidence
   in the second field. The checked revision comes from the room.
 - `!glad weiter Question` in a decided thread previews a follow-up
   conversation: your question, the decision with its recorded evidence,
   objection and follow-up, the recipients and the answer limit. Nothing has
-  started. `!glad weiter ja` opens a new thread, linked both ways, and starts
+  started. Send `!glad weiter ja` after the latest preview appears. The
+  preview must stay unchanged. Approval opens a thread linked both ways and starts
   its first round. `!glad weiter nein` cancels. `!glad weiter` alone lists the
   linked threads. The decided thread stays unchanged. Only decisions recorded
   with `!glad decide` in this channel can be continued here; the approval code
@@ -509,7 +599,8 @@ original threads. These commands do not call a model.
   one summary or `!glad step start fresh B` for the next question. B
   selects a model profile for one turn. The client sees the shared
   discussion. Decision steps also receive the room's selected source
-  snapshots. A session, notebook and vote stay with their owner.
+  snapshots. Both turns run without a Git working copy, even in a Git room.
+  A session, notebook and vote stay with their owner.
   `!glad step 2` continues a step with that profile. A step opened on
   the desktop with a profile outside the thread must be answered there.
   If a start is uncertain, check `!glad status`. `!glad unrequest`
@@ -518,10 +609,13 @@ original threads. These commands do not call a model.
   `!glad step start B` or `!glad step start B Your question`. B names only the
   next question you can decide, with options and a recommendation, or the one
   missing fact. Answer with `!glad step 1`, `!glad step ok`, a short text of
-  your own, or `!glad step unknown` for a fact you do not have. `!glad step`
-  alone shows the open step again. `!glad step stop` ends the steps and sends
-  nothing; `!glad stop` would stop the whole thread. Each step spends one of
-  the thread's remaining turns. An entry that fits no open step sends nothing.
+  your own, or `!glad step unknown` for a fact you do not have.
+  A number outside the offered options spends no turn. `!glad step`
+  alone shows the open step again. `!glad step stop` closes the step in
+  the terminal and the thread. It sends nothing and costs no turn. Use
+  `!glad step start B` to begin again. `!glad stop` stops the whole room.
+  Each step spends one of the room's remaining turns. An entry that fits no
+  open step sends nothing.
   [More on steps, limits and errors](../../README.md#decide-step-by-step).
 
 ### Choose participants
@@ -557,7 +651,10 @@ group version, checkout, commit and recipients again.
 In that thread use `!glad quote Betrieb 2.1` to preview the first paragraph
 of answer 2. `!glad quote Betrieb` picks the first paragraph of the latest
 answer. A seat letter works if two roles have the same name. The preview
-shows the exact text, speaker and audience. No turn is spent on previews.
+shows the exact text, participant and audience. The selection takes effect
+only for questions posted after the preview. If delivery is uncertain,
+the bridge checks for one exact copy of the preview. Until it finds one,
+a plain reply starts no turn. No turn is spent on previews.
 Use `!glad ask What is your evidence?`, or simply write the question as a
 reply in conversation mode. Only Betrieb answers. Everyone in the group and
 the private channel can see the exchange. Use `!glad cancel` to discard the
@@ -568,6 +665,9 @@ the preview. The selected profile checks the excerpt in a new client without
 the role or the participant's session. Everyone in the thread sees the result.
 A request to a participant who holds the seat can draw on their own session.
 A regular native quote check includes the seat's role brief.
+For `!glad recheck`, the preview names the fresh client. Release the
+seat first if a running session holds it. Changing the profile requires
+a new approval.
 In a code review, use `!glad original Betrieb` to preview a check against
 the pinned checkout. Use `!glad argument Betrieb` to switch back. These
 checks use fresh sessions without unrelated attachments or room history.
@@ -613,7 +713,9 @@ message in the thread then gives the session a turn. No fresh client starts for 
 status card names such a seat `Sitzung`. It reads "wartet auf die Sitzung"
 while the session waits for its turn with `gladsheim turn`, and "nicht
 verbunden, antwortet nach dem Wiederverbinden" while nobody does. The turn
-stays open for the session. No fresh client takes over.
+stays open for the session. Direct questions and quote checks need no
+fresh client for that seat. In an ordered round the engine starts the
+next free seat after the session answers.
 
 This indicator measures recent polling. While a session writes a reply to
 a one-shot `turn`, it can appear disconnected. See [what the session flags mean](../../README.md#seat-a-running-agent-session)
@@ -668,10 +770,10 @@ It never automatically retries an ambiguous post. Check the thread before
 taking any manual action. This also applies to individual parts of long replies.
 
 [Upgrade the engine, clients and bridge together](../../docs/update.md).
-Check for protocol 18 and engine schema 15 with `gladsheim compatibility`.
+Check for protocol 22 and engine schema 16 with `gladsheim compatibility`.
 Stop the bridge, let outstanding work finish and stop the engine. Preserve
-the engine home and the separate `bridge.db` before restarting. For rollback
-use the previous programs with their matching backups. Upgrading alone
+the engine home and the separate `bridge.db` before restarting. Use matching
+backups for a rollback only before the new engine can start work. Upgrading alone
 does not publish room history.
 
 ## One settings file for the terminal and chat
@@ -717,11 +819,23 @@ their choices across restarts.
   the protected access file, then restart the bridge and verify access.
 - Check `journalctl --user -u gladsheim-mattermost` and the engine view after
   interruptions. The local bridge.db records incoming IDs and outbound
-  intents. A missing receipt is ambiguous. Check the thread and engine before
-  retrying. An interrupted or blocked command may require a new message.
+  intents. The bridge looks for an exact match when a round notice loses
+  its receipt. It never posts a second copy. A missing notice does not
+  block reveal. Check the thread and engine before retrying.
+  An interrupted or blocked command may require a new message.
   Avoid replaying an old database. There is no guaranteed delivery.
-- A gap of 100 or more posts holds polling for inspection. Model commands
-  and queued questions older than two minutes are refused. Keep both host clocks synchronized.
+- The bridge reads the backlog in pages, oldest first. It saves its place
+  and skips handled posts. If a channel or post check fails before the
+  command takes effect, the bridge can retry within two minutes of the post.
+  It checks the original message and room again. For controls such as
+  `!glad stop` and `!glad pause`, it records the engine's last turn when
+  it first sees the command. If the turn is unknown or has changed, send
+  the command again. This includes rounds started in the terminal.
+  The bridge never repeats a start after an uncertain reply.
+  It refuses model commands older than two minutes when it first reads them.
+  A question accepted in time can wait longer than two minutes. The bridge
+  checks the post again and sends it when the running round finishes.
+  Keep both host clocks synchronized.
   Stop intake with `systemctl --user disable --now gladsheim-mattermost`.
   Inspect active jobs before stopping the separate engine.
 - Working files, command arguments, provider histories and chat data can
@@ -763,8 +877,8 @@ This thread cannot send questions, change the review or start models.
 After losing a connection, compare the checkpoint with the terminal
 before taking any further action. A chat delivery can lag behind the engine.
 
-Use `!glad waiting` inside a linked thread for open and deferred points in
-that conversation. `!glad flag P1 environment | Need a runner` records the
+Use `!glad waiting` inside a linked thread for open and deferred points,
+Forseti questions and assignments that need you. `!glad flag P1 environment | Need a runner` records the
 reason and identifies the responsible role. Other categories are `criterion`,
 `scope` and `defect`. This leaves the verdict open and triggers no job.
 Reasons can appear in `!glad why`. Keep private details out of this record.
@@ -780,8 +894,11 @@ readers the service now accepts.
 - Only the owner's posts and reactions count. A reader's `!glad` command, ✅
   or plain message starts and approves nothing.
 - Any change of members holds the service ("Channel or audience changed")
-  until the owner sends `!glad readers` again. This also catches a member
-  added by an administrator.
+  until the owner sends `!glad readers` again. This includes changes made
+  by an administrator or while the bridge was offline. The bridge checks
+  the owner's post and thread before accepting the new readers.
+  If that check fails, send `!glad readers` again. The bridge never retries
+  this command on its own.
 - Platform administrators remain trusted, and a reader can copy a post.
 
 Letting other people ask or steer an agent is outside Gladsheim; see

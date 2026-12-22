@@ -110,8 +110,8 @@ behavior. Claude is limited to Read with strict MCP configuration. Codex
 uses a read-only sandbox and no interactive approvals. Configured hooks,
 provider settings and external connectors can still have side effects.
 Disable external connectors in a dedicated test profile. Unexpected control
-requests halt the attempt. The local reviewer process stops after ten minutes
-or at the review deadline, whichever comes first. The separate Claude
+requests halt the attempt. A fresh client stops at the room or assignment
+deadline or after 30 minutes without an event. The separate Claude
 sign-in check has a ten-second limit. Local termination does not establish
 remote cancellation. Native session continuation, enforcement
 of tool hooks, complete usage reporting and true pause remain unverified.
@@ -376,11 +376,16 @@ post-claim crash tests keep that turn charged and uncertain.
 ## Local worker lifecycle
 
 `trace` and `recover` expose `local_worker` separately from delivery.
-An active worker may still be shutting down after a stop. A finished
-worker has dropped its local adapter. After an engine crash an active
-worker becomes unknown on recovery. Older or manual runs can have no
-worker record. Neither a finished worker nor a stopped review proves
-that detached helpers or a remote model stopped.
+An active worker may still be shutting down after a stop. The engine
+records the answer and finishes the worker in one transaction. On restart
+only a stored answer from the fresh client with completed delivery lets the
+engine mark its worker finished. Other active workers become unknown.
+A manual answer must wait until the worker has finished.
+The owner can confirm that an unknown client process is gone with
+`gladsheim recover JOB --ended`. This records the confirmation and leaves
+delivery unchanged. Older or manual runs can have no worker record.
+Detached helpers and remote models may keep running after a worker
+finishes or a review stops.
 
 ## Windows 11 Pro 26H2, build 26300.9457
 

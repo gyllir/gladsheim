@@ -71,7 +71,7 @@ fn load(home: &Path) -> Result<Vec<Entry>> {
 }
 
 pub(super) fn choose(home: &Path, current: Option<&str>, color: bool) -> Result<Option<String>> {
-    open(&mut Search::default(), home, current, color)
+    open(&mut Search::default(), home, current, color, true)
 }
 
 #[derive(Default)]
@@ -130,6 +130,7 @@ pub(super) fn open(
     home: &Path,
     current: Option<&str>,
     color: bool,
+    owner: bool,
 ) -> Result<Option<String>> {
     let mut entries = load(home)?;
     let mut selected = 0usize;
@@ -270,7 +271,11 @@ pub(super) fn open(
             x,
             height.saturating_sub(2),
             width,
-            "Enter open   F2 rename   F3 favorite   F4 archive   Del delete   F5 full text   Esc back",
+            if owner {
+                "Enter open   F2 rename   F3 favorite   F4 archive   Del delete   F5 full text   Esc back"
+            } else {
+                "Read only   Enter open   F5 full text   Esc back"
+            },
             ACCENT,
         );
         let mut out = io::stdout().lock();
@@ -320,7 +325,7 @@ pub(super) fn open(
                 full = Some(matches(home, &query)?);
                 selected = 0;
             }
-            KeyCode::F(n @ 2..=4) if !hits.is_empty() => {
+            KeyCode::F(n @ 2..=4) if owner && !hits.is_empty() => {
                 let row = &hits[selected].row;
                 let id = field(&row["id"]).to_owned();
                 let title = if n == 2 {
@@ -348,7 +353,7 @@ pub(super) fn open(
                 entries = load(home)?;
                 restore = Some(id);
             }
-            KeyCode::Delete if !hits.is_empty() => {
+            KeyCode::Delete if owner && !hits.is_empty() => {
                 let row = &hits[selected].row;
                 if room::confirm_delete(row)? {
                     let id = field(&row["id"]).to_owned();

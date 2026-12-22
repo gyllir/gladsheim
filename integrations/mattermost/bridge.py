@@ -1,6 +1,7 @@
 """Private one-owner Mattermost pilot. The local engine owns every turn."""
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -19,11 +20,43 @@ import sources
 import steps
 import fresh
 import successor
-from transport import Blocked, Channel, identifier
+from transport import Blocked, Channel, InvalidPost, identifier
+
+
+TOOL_WARNING = "Ein Werkzeug ist fehlgeschlagen. Die Prüfung kann dadurch unvollständig sein."
 
 
 def now():
     return int(time.time()*1000)
+
+
+def since(seconds):
+    for unit, size in (("Tagen", 86400), ("h", 3600)):
+        if seconds >= 2 * size:
+            return f"vor {seconds // size} {unit}"
+    return f"vor {seconds // 60} min"
+
+
+ORDER = {"draft": "Entwurf", "held": "angehalten", "paused": "pausiert",
+         "uncertain": "Ausgang unklar", "complete": "fertig, wartet auf Abnahme"}
+
+
+ADDITION = {"waiting": "wartet auf Bestätigung", "taken in": "aufgenommen", "too late": "zu spät"}
+
+
+def additions(jobs, selected=None):
+    lines = []
+    for job in jobs:
+        for entry in job.get("additions", []):
+            if selected is not None and entry["seq"] not in selected:
+                continue
+            line = f"{addressing.name(job)} · Ergänzung {entry['seq']} · {ADDITION[entry['state']]}"
+            if entry["state"] == "too late":
+                if entry.get("text"):
+                    line += " · " + addressing.safe(entry["text"])[:120]
+                line += " · Nach der Runde als Frage mit `!glad next Text` senden."
+            lines.append(line)
+    return "\n".join(lines)
 
 
 def digest(value):
@@ -131,6 +164,7 @@ class Bridge:
         self.channel = channel
         self.desktop_home = None
         self.last = {}
+        self.addition_posts = {}
         self.call = call
         self.desktop = config.get("desktop", True)
         if not isinstance(self.desktop, bool):
@@ -189,10 +223,12 @@ class Bridge:
             CREATE TABLE IF NOT EXISTS preparation(root TEXT PRIMARY KEY,stamp TEXT,request TEXT);
             CREATE TABLE IF NOT EXISTS cursor(scope TEXT PRIMARY KEY,ts INTEGER);
             CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS received(id TEXT PRIMARY KEY,stamp TEXT,created INTEGER,room TEXT,last_job TEXT);
             CREATE TABLE IF NOT EXISTS rooms(root TEXT PRIMARY KEY,room TEXT UNIQUE,stamp TEXT);
             CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY,root TEXT UNIQUE,
                 stamp TEXT,jobs TEXT,stage TEXT);
             CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,receipt TEXT);
+            CREATE TABLE IF NOT EXISTS notices(id TEXT PRIMARY KEY,root TEXT,msg TEXT,stamp TEXT,body TEXT,tries INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS conversation(singleton INTEGER PRIMARY KEY,since INTEGER);
             CREATE TABLE IF NOT EXISTS links(root TEXT PRIMARY KEY,topic TEXT,stamp TEXT);
             CREATE VIEW IF NOT EXISTS threads AS
@@ -393,10 +429,15 @@ class Bridge:
             WHERE room NOT IN (SELECT room FROM desktop_origins)
         """).fetchall()
         for room, root, stamp in rows:
-            if self.call("show",room).get("mattermost")!=self.scope:
-                print("Missing room binding. Open the original conversation before sharing.",file=sys.stderr)
-                continue
-            self.call("bind-chat", room, self.scope)
+            try:
+                if self.call("show", room).get("mattermost") != self.scope:
+                    print("Missing room binding. Open the original conversation before sharing.",file=sys.stderr)
+                    continue
+                self.call("bind-chat", room, self.scope)
+            except Blocked as error:
+                if "room was deleted" in getattr(error, "detail", ""):
+                    continue
+                raise
             self.db.execute("INSERT INTO desktop_origins VALUES(?,?,?)", (room,root,stamp))
 
     def publish_desktop(self):
@@ -423,8 +464,13 @@ class Bridge:
                     index = view["jobs"].index(entry)+1
                     answer = steps.published(self, room, entry) or entry["answer"]
                     report = entry.get("asked_by") == entry["seat"]
-                    text = (f"**{seat} meldet**\n{answer}" if report else
-                            f"**Am Rechner** · Antwort {index} · {question}\n\n**{seat}**\n{answer}")
+                    material = self.turn_material(self.launched(view), entry)
+                    text = (f"**{seat} meldet**{material}\n{answer}" if report else
+                            f"**Am Rechner** · Antwort {index} · {question}\n\n**{seat}**{material}\n{answer}")
+                    if entry.get("additions"):
+                        text += "\n" + additions([entry])
+                    if entry.get("tool_issue"):
+                        text = TOOL_WARNING + "\n" + text
                     if entry.get("limits"):
                         text = addressing.limit_text(entry["limits"]) + "\n" + text
                     text = text.replace("@","@\u200b").replace("![","! [")
@@ -459,9 +505,40 @@ class Bridge:
         source = launch.get("source") or "Raum"
         choice = dict(launch, source={"successor":"Weiterberatung"}.get(source,source),
                       pair=[p or "Sitzung" for p in launch["pair"]])
-        if launch.get("project"):
-            choice["checkout"] = f"{launch['project']['name']} · {launch['project']['revision'][:12]} · {choice['source']}"
+        project = launch.get("project") or {}
+        choice["revision"] = (view.get("material") or {}).get("project_revision", project.get("revision"))
+        # A recheck has its own turn. A later recheck moves its input into the point's history.
+        inputs = {}
+        for point in view.get("points", []):
+            if point.get("material") and point.get("check_job"):
+                inputs[point["check_job"]] = point["input_revision"] if point["material"] == "original" else None
+            for old in point.get("past", []):
+                if old.get("check_job"):
+                    inputs[old["check_job"]] = old["basis"]["commit"]
+        choice["inputs"] = inputs
         return choice
+
+    @staticmethod
+    def turn_material(choice, job):
+        kind = (job.get("voice") or {}).get("kind")
+        if kind == "moderation":
+            return " · gemeinsamer Verlauf, keine Git-Kopie"
+        if kind == "step":
+            return " · gemeinsamer Verlauf und freigegebene Quellen, keine Git-Kopie"
+        revision = choice["revision"]
+        point = job.get("point") or {}
+        if point.get("material"):
+            revision = point["input_revision"] if point["material"] == "original" else None
+        elif job["job"] in choice["inputs"]:
+            revision = choice["inputs"][job["job"]]
+        elif job.get("reassessment"):
+            return " · Grundlage unbekannt"
+        elif not revision:
+            return ""
+        if not revision:
+            return " · nur die Aussage, keine Git-Kopie"
+        name = (choice.get("project") or {}).get("name")
+        return " · Git · " + (name + " · " if name else "") + revision[:12]
 
     @staticmethod
     def describe(choice):
@@ -533,35 +610,38 @@ class Bridge:
                              + " `!glad w20 Frage` würfelt die Reihenfolge aus. `!glad a Frage` fragt nur A.")
                 steps.append(fresh.HELP)
             elif phase == "decided" and revision:
-                steps.append("Beschlossen. Im Thread mit `!glad work Codex implementiert, Claude prüft` einen Entwurf öffnen.")
+                steps.append("Beschlossen. Im Thread mit `!glad work Codex implementiert, Claude prüft` einen Entwurf öffnen. "
+                             "Nach der Prüfung mit `!glad work accept` abnehmen oder mit `!glad work stop` ablehnen.")
             elif phase:
                 steps.append("Mit `!glad status` den Stand prüfen.")
+            if phase in ("blind", "open") and not view.get("paused"):
+                steps.append("Laufende Antworten im Thread ergänzen mit `!glad add Text` oder `!glad add B Text`.")
             if phase == "decided":
                 steps.append("Nach dem Beschluss: " + successor.USAGE)
         steps.append("Neues Textgespräch im Kanal mit `!glad chat Frage`. Auch `!glad solo Frage`, `!glad brainstorm Thema` und `!glad groups`.")
         if self.projects:
             steps.append("Über Code sprechen mit `!glad repos`, ✅ und deiner Frage. "
-                         "Unabhängig prüfen mit `!glad source NAME Frage`.")
+                         "Unabhängig prüfen mit `!glad source NAME Frage`, nur eine Änderung mit `!glad source NAME --base main Frage`. "
+                         'Anforderungen und Projektregeln getrennt prüfen mit `!glad source NAME --template "Requirements and rules" Frage`.')
         else:
             steps.append("Kein Git-Projekt freigegeben.")
         steps.append("`!glad context` zeigt die Quellen. `!glad help all` zeigt weitere Befehle.")
         return "\n".join(steps)
 
     def send(self, root, key, text):
-        # Record intent before network I/O. A lost acknowledgement needs
-        # operator reconciliation, never an automatic second publication.
+        # Record intent before network I/O. Only recover an exact match.
         if self.db.execute("INSERT OR IGNORE INTO outbox VALUES(?,NULL)", (key,)).rowcount:
             receipt = self.channel.reply(root, text, key)
-            self.db.execute("UPDATE outbox SET receipt=? WHERE id=?", (receipt, key))
-        if not self.one("SELECT receipt FROM outbox WHERE id=?", key):
-            raise Blocked("Delivery uncertain")
-        return self.one("SELECT receipt FROM outbox WHERE id=?", key)
+        else:
+            receipt = self.one("SELECT receipt FROM outbox WHERE id=?", key)
+            if receipt:
+                return receipt
+            receipt = self.channel.recover(root, key, text)
+        self.db.execute("UPDATE outbox SET receipt=? WHERE id=?", (receipt, key))
+        return receipt
 
     def publish_answer(self,root,room,job,key,body):
         self.db.execute("INSERT OR IGNORE INTO sent_answers VALUES(?,?,?,?)",(room,root,job,key))
-        if self.db.execute("SELECT 1 FROM outbox WHERE id=? AND receipt IS NULL",(key,)).fetchone():
-            receipt=self.channel.recover(root,key,body)
-            self.db.execute("UPDATE outbox SET receipt=? WHERE id=?", (receipt,key))
         self.send(root,key,body)
 
     def publication_status(self,root,room,view):
@@ -592,21 +672,22 @@ class Bridge:
         self.checked(root,msg,stamp)
         return draft["text"]
 
-    def checked(self, root, post_id, stamp):
-        self.channel.check()
+    def checked(self, root, post_id, stamp, readers=None):
+        self.channel.check(readers)
         post = self.channel.get(post_id)
-        if (signature(post) != stamp or (post["user_id"] != self.channel.owner
+        if (signature(post) != stamp or post.get("props", {}).get("from_webhook")
+                or (post["user_id"] != self.channel.owner
                 and not (post_id==root and self.desktop_origin(post)))
                 or (post.get("root_id") or post_id) != root):
-            raise Blocked("Changed source")
+            raise InvalidPost("Changed source")
         first = self.channel.get(root) if root != post_id else post
         original = self.one("SELECT stamp FROM active_threads WHERE root=?", root)
         topic = self.one("SELECT topic FROM links WHERE root=?", root)
         if topic and signature(self.channel.get(topic)) != self.one("SELECT stamp FROM rooms WHERE root=?", topic):
-            raise Blocked("Changed topic")
+            raise InvalidPost("Changed topic")
         if ((first["user_id"] != self.channel.owner and not self.desktop_origin(first)) or first.get("root_id")
                 or (original and original != signature(first))):
-            raise Blocked("Changed thread")
+            raise InvalidPost("Changed thread")
 
     @staticmethod
     def seated(choice, view):
@@ -649,7 +730,10 @@ class Bridge:
                          }.get(profile, "startet …")
             profile = profile.split()[0] if profile.startswith("Sitzung") else profile
             role = " · "+addressing.safe(j["role"]) if j.get("role") else ""
-            lines.append(f"{icon} **{addressing.name(j)}**{role} · `{profile}` · {label}")
+            material = self.turn_material(choice, j)
+            lines.append(f"{icon} **{addressing.name(j)}**{role} · `{profile}`{material} · {label}")
+            if j.get("additions"):
+                lines.append(additions([j]))
             if j.get("limits"):
                 lines.append(addressing.limit_text(j["limits"]))
         title = "Unabhängige Bewertungen" if stage == "blind" else " → ".join(
@@ -661,11 +745,11 @@ class Bridge:
             order=summary.split("   ·   ",1)[0].replace("Round robin","Reihum").replace("D20","W20")
             title=order+" · "+title
         if not end and any(j["state"]!="done" for j in jobs):
-            lines.append("Korrektur als Entwurf mit `!glad correct Text`. "
-                         "Kein neuer Auftrag. Schon gesendete Fragen bleiben unverändert.")
+            lines.append("Zusatz mit `!glad add Text` oder nur für B mit `!glad add B Text`. "
+                         "Korrektur als Entwurf mit `!glad correct Text`.")
             if stage!="blind" and not paused:
                 lines.append("Nur diese Runde abbrechen mit `!glad interrupt`. Verbrauchte Antworten bleiben gezählt.")
-        title += " · " + choice.get("checkout",choice["source"])
+        title += " · " + choice["source"]
         return "**"+title+"**\n"+"\n".join(lines), active
 
     def update(self, msg, root, stamp, body, active):
@@ -683,28 +767,114 @@ class Bridge:
             print("Progress unavailable. Check channel and service permissions.", file=sys.stderr)
             return False
 
+    def handled(self, msg):
+        # All inbox IDs from older bridges count as handled too.
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("DELETE FROM received WHERE id=?", (msg,))
+            return self.db.execute("INSERT OR IGNORE INTO inbox VALUES(?)", (msg,)).rowcount
+
     def incoming(self, p, *, deferred=False):
         text = p.get("message", "").strip()
         if (p.get("user_id") != self.channel.owner or p.get("channel_id") != self.channel.channel
-                or p.get("type") or p.get("file_ids") or p.get("edit_at") or p.get("delete_at")
+                or p.get("type") or p.get("edit_at") or p.get("delete_at")
                 or p.get("props", {}).get("from_webhook") or not text):
             return
         plain = text.split()[:1] != ["!glad"]
-        if plain and (not self.conversation or p["create_at"] <= self.since
+        if plain and (p.get("file_ids") or not self.conversation or p["create_at"] <= self.since
                       or text.startswith(("!glad", "/"))):
             return
         msg = identifier(p["id"])
         root = identifier(p.get("root_id") or msg)
-        if not deferred and not self.db.execute("INSERT OR IGNORE INTO inbox VALUES(?)", (msg,)).rowcount:
-            return
+        words = text.split(None, 2)
+        op = words[1].lower() if len(words) >= 2 else "help"
+        question = words[2].strip() if len(words) > 2 else ""
+        if op == "w20":
+            op = "d20"
+        follow_ups = ("next", "d20", "mention", *addressing.SEATS, "link", "source", "context",
+                      "status", "order", "pause", "resume", "stop", "reveal", "waiting", "why",
+                      "work", "fix", "correct", "guide", "recheck")
+        retry_job = None
+        readers = not p.get("file_ids") and text.split() == ["!glad", "readers"]
+        control = not plain and op in ("add", "pause", "resume", "stop", "interrupt", "reveal", "unrequest", "step", "order")
+        if not deferred:
+            if self.one("SELECT 1 FROM inbox WHERE id=?", msg):
+                return
+            follow = self.conversation and msg == root and (plain or op in follow_ups or op.startswith("@"))
+            topic = projects.current_topic(self) if follow else root
+            # A channel post goes to the conversation, not to a Git review in its thread.
+            target = self.one(f"SELECT room FROM {'rooms' if follow else 'active_threads'} WHERE root=?", topic)
+            saved = self.db.execute("SELECT stamp,room,last_job FROM received WHERE id=?", (msg,)).fetchone()
+            if saved and (saved[0] != signature(p) or saved[1] != target):
+                raise InvalidPost("Message or room changed")
+            last = None if control else self.one(
+                "SELECT json_extract(jobs,'$[#-1]') FROM pending JOIN active_threads USING(root) WHERE room=?", target)
+            if saved:
+                if last and last != saved[2]:
+                    raise InvalidPost("Round changed")
+                retry_job = saved[2]
+            elif not readers:
+                self.db.execute("INSERT INTO received VALUES(?,?,?,?,?)",
+                                (msg, signature(p), p["create_at"], target, last))
+                # A desktop round may have no pending post. A crash during lookup leaves
+                # the command unbound, so a retry cannot pick up a newer round.
+                if control and target:
+                    try:
+                        jobs = self.call("show", target)["jobs"]
+                        retry_job = jobs[-1].get("job") if jobs else None
+                    except (Blocked, OSError, ValueError, subprocess.SubprocessError):
+                        pass
+                    self.db.execute("UPDATE received SET last_job=? WHERE id=?", (retry_job, msg))
+            if control and target and not retry_job:
+                self.handled(msg)
+                self.send(root, "notice-"+msg, "Runde unbekannt. Bitte den Befehl erneut senden.")
+                return
 
-        if text.split() == ["!glad", "readers"] and -30000 <= now()-p["create_at"] <= 120000:
-            # The owner changed the members in Mattermost and accepts the channel as it is now.
-            found = self.channel.members()
-            self.db.execute("DELETE FROM readers")
-            self.db.executemany("INSERT INTO readers VALUES(?)", [(i,) for i in found])
+        found = None
+        if readers:
+            # A second check would approve a different set of readers.
+            if deferred or not self.handled(msg):
+                return
+            try:
+                if saved or not -30000 <= now()-p["create_at"] <= 120000:
+                    raise Blocked("Expired reader approval")
+                found = self.channel.members()
+                self.checked(root, msg, signature(p), found)
+            except InvalidPost:
+                raise
+            except (Blocked, OSError, ValueError):
+                print("Reader check failed. Send !glad readers again.", file=sys.stderr)
+                # This one-time notice contains no room data. Check the same audience again.
+                self.channel.reply(root, "Prüfung fehlgeschlagen. Bitte `!glad readers` erneut senden.",
+                                   "notice-"+msg, readers=found)
+                return
+        else:
+            self.checked(root, msg, signature(p))
+        accepting = not plain and op == "work" and question.lower() == "accept"
+        order = None
+        if not deferred and not readers:
+            # A status read may be retried. Consume the command before the first diff post.
+            if (accepting and msg != root and target and not p.get("file_ids")
+                    and -30000 <= now()-p["create_at"] <= 120000):
+                order = self.call("work", target, "status")
+            # Commit before the first change, even if its reply never arrives.
+            if not self.handled(msg):
+                return
+            if saved and not -30000 <= now()-p["create_at"] <= 120000:
+                return
+        if p.get("file_ids"):
+            self.send(root, "notice-"+msg, "Dateien nimmt Gladsheim nicht an. Nichts gestartet.")
+            return
+        if found is not None:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                self.db.execute("DELETE FROM readers")
+                self.db.executemany("INSERT INTO readers VALUES(?)", [(i,) for i in found])
+                self.db.commit()
+            except Exception:
+                self.db.rollback()
+                raise
             self.channel.readers = found
-        self.checked(root, msg, signature(p))
 
         def say(body):
             if deferred:
@@ -713,11 +883,6 @@ class Bridge:
             else:
                 return self.send(root, "notice-"+msg, body)
 
-        words = text.split(None, 2)
-        op = words[1].lower() if len(words) >= 2 else "help"
-        question = words[2].strip() if len(words) > 2 else ""
-        if op=="w20":
-            op="d20"
         if not plain and op == "readers":
             names = ", ".join(addressing.safe("@"+self.channel.api("/users/"+i)["username"])
                               for i in sorted(self.channel.readers)[:20])
@@ -731,6 +896,13 @@ class Bridge:
                 say("Anfrage veraltet. Im Thread mit !glad status aktualisieren.")
                 return
             self.mobile(p,root,"text" if plain else op,question,say)
+            return
+        if accepting:
+            if not -30000 <= now()-p["create_at"] <= 120000:
+                say("Anfrage veraltet. Bitte `!glad work accept` erneut senden.")
+                return
+            room = self.one("SELECT room FROM active_threads WHERE root=?",root)
+            assignment.request(self,room,root,p,op,question,signature,say,order)
             return
         heard = self.call("intent", "--", text if plain else question) if text != "!glad" else {}
         if plain and heard["why"]:
@@ -772,7 +944,7 @@ class Bridge:
         # A renewal carries a specific question. Until approved, a follow-up
         # must not silently go to the previous (possibly text-only) topic.
         info = op in ("help","context","status") and not question
-        if not deferred and self.conversation and (info or op in ("next","d20","cancel","a","b","mention","work","fix")):
+        if not deferred and self.conversation and (info or op in ("next","d20","cancel",*addressing.SEATS,"mention","work","fix")):
             pending = projects.renewal(self, None if msg == root else root)
             if pending:
                 origin, ticket = pending
@@ -788,7 +960,7 @@ class Bridge:
                 if ticket.get("attach") and ticket.get("ready") and projects.selection_current(self,ticket):
                     say(projects.pending_notice(self,ticket))
                     return
-        if not deferred and op in ("next","d20","cancel","a","b","mention"):
+        if not deferred and op in ("next","d20","cancel",*addressing.SEATS,"mention"):
             selection = projects.channel_selection(self) if self.conversation and msg == root else None
             if self.conversation and msg == root and op in ("next","d20") and question:
                 expired = projects.expired_choice(self,selection)
@@ -874,10 +1046,13 @@ class Bridge:
                 # The engine decides which projects may be changed (gladsheim source allow).
                 writable = sorted(n for n, v in getattr(self, "source_views", {}).items() if v.get("work"))
                 work_help = ("Im Git-Review zeigt !glad work einen Auftrag. "
+                             "Nach der Prüfung im selben Thread mit `!glad work accept` den Diff ansehen und "
+                             "mit ✅ auf der Karte abnehmen oder mit `!glad work stop` ablehnen. "
                              + ("Änderungen beauftragen: " + ", ".join(writable) + ". " if writable else
                                 "Kein Projekt für Änderungen freigegeben, Aufträge bleiben Probeläufe. "
                                 "Betreiber: `gladsheim source allow NAME --profile ...`. "))
-                hint += "Projekt vorschauen mit `!glad source NAME Frage`. Verfügbar: " + ", ".join(self.projects) + ". "
+                hint += "Projekt vorschauen mit `!glad source NAME Frage`, eine Änderung mit `--base main` vor der Frage. Verfügbar: " + ", ".join(self.projects) + ". "
+                hint += 'Anforderungen und Projektregeln getrennt prüfen mit `--template "Requirements and rules"` vor der Frage. '
             else:
                 hint += ("Hier sind Textgespräche und Textreviews verfügbar. Kein Git-Projekt freigegeben. "
                          "Für ein Code-Review muss der Betreiber eine Kopie und einen Commit einrichten. "
@@ -887,6 +1062,7 @@ class Bridge:
                 "Bei solo erhält nur A deinen Text. !glad repos für freigegebene Projekte, !glad context für Quellen und !glad defaults für Profile.\n"
                 "Im Thread: `!glad reveal`, `!glad next Frage`, `!glad d20 Frage`, `!glad order reihum` (oder gleichzeitig, w20; englisch together, round-robin, d20) für die Reihenfolge aller weiteren Fragen, "
                 "`!glad a Frage`, `!glad b Frage`, `!glad status`, `!glad pause`, `!glad resume`, `!glad stop`. "
+                "Laufende Antworten ergänzen mit `!glad add Text` oder `!glad add B Text`. Für später mit `!glad correct Text` vormerken. "
                 "Gespeicherte Gruppen mit `!glad groups`. Absatz prüfen mit `!glad quote Rolle 2.1`. "
                 "Mitlesende nach einer Mitgliederänderung mit !glad readers bestätigen. Alle Threads mit !glad inbox, hier !glad waiting. Mit !glad defer P1 | Grund vertagen. !glad decide Beschluss | Beleg schließt das Thema. !glad why zeigt den Verlauf. Nach einem Beschluss: " + successor.USAGE + " !glad guide Vorlage zeigt den nächsten Vorlagenschritt mit Anlass und Folgen. "
                 "!glad recheck P2 kriterium Windows prüft nur diese Aussage erneut, ebenso mit frage oder material. "
@@ -900,9 +1076,7 @@ class Bridge:
             return
         # The newest *topic* stays current. Replies in older threads never
         # change that choice. Each channel follow-up gets its own reply thread.
-        if (self.conversation and msg == root and not deferred
-                and op in ("next", "d20", "mention", *addressing.SEATS, "link", "source", "context", "status", "order", "pause", "resume", "stop", "reveal",
-                           "waiting", "why", "work", "fix", "correct", "guide", "recheck")):
+        if self.conversation and msg == root and not deferred and op in follow_ups:
             topic = projects.current_topic(self)
             if topic:
                 self.db.execute("INSERT INTO links VALUES(?,?,?)", (msg, topic, signature(p)))
@@ -910,6 +1084,41 @@ class Bridge:
             elif plain and op == "next":
                 op = "chat"
         room = self.one("SELECT room FROM active_threads WHERE root=?", root)
+        if op == "add":
+            parts = question.split(None, 1)
+            seat = []
+            if parts and re.fullmatch("[a-hA-H]", parts[0]):
+                seat = ["--seat", parts[0].lower()]
+                question = parts[1] if len(parts) == 2 else ""
+            if not room or msg == root or not question or len(question.encode()) > 8192:
+                say("Im Thread `!glad add Text` oder `!glad add B Text` mit bis zu 8192 UTF-8-Bytes senden.")
+                return
+            self.checked(root, msg, signature(p))
+            try:
+                view = self.call("--send-id", "mm-"+msg, "add", room, "--after", retry_job, *seat, "--", question)
+            except (Blocked, OSError, ValueError, subprocess.SubprocessError) as error:
+                detail = getattr(error, "detail", "")
+                reasons = {
+                    "This room is paused": "Der Raum ist pausiert. Zuerst mit `!glad resume` fortsetzen.",
+                    "This room is closed": "Der Raum ist geschlossen. Mit `!glad chat Frage` ein neues Gespräch beginnen.",
+                    "Time is up": "Die Zeit ist abgelaufen. Im Terminal verlängern und die Frage neu stellen.",
+                    "A running session": "Eine laufende Sitzung hält diesen Platz. In der nächsten Runde gezielt fragen.",
+                    "An assignment": "Für diesen Auftrag gilt der freigegebene Text. Danach eine Korrektur vorbereiten.",
+                    "This is a manual turn": "Diese Antwort entsteht manuell. Als nächste Frage mit `!glad next Text` senden.",
+                    "This check": "Für diese Prüfung gilt der freigegebene Text. Eine neue Prüfung vorbereiten.",
+                    "No fresh client": "Kein frisch gestarteter Client arbeitet gerade. Als nächste Frage mit `!glad next Text` senden.",
+                    "Conversation changed": "Die Runde hat gewechselt. Mit `!glad status` prüfen.",
+                }
+                say(next((body for key, body in reasons.items() if key in detail),
+                         "Ergänzung unbestätigt. Mit `!glad status` prüfen. Kein automatischer Neuversand."))
+                return
+            selected = view.get("added", [])
+            body = additions(view["jobs"], selected)
+            say(body or "Schon erhalten. Mit `!glad status` prüfen.")
+            if body:
+                self.last[msg] = body
+                self.addition_posts[msg] = (room, root, signature(p), selected)
+            return
         if op in ("work","fix","adjust","drop"):
             if (not self.projects and op in ("work", "fix") and question
                     and question not in ("pause", "resume", "stop")):
@@ -948,9 +1157,10 @@ class Bridge:
             self.checked(root,msg,signature(p))
             say(body)
             return
-        if op == "project" and msg==root and question:
-            project = self.projects.get(question.split()[0],{})
-            if "github_snapshot" in project:
+        if op == "project" and question:
+            parts = question.split()
+            project = self.projects.get(parts[0],{})
+            if parts[1:2] in (["--base"], ["--template"]) or (msg == root and "github_snapshot" in project):
                 op = "source"
         if op in ("link","source","pick","start","refresh","cancel","back"):
             approved=projects.prepare(self,p,root,room,op,question,say,signature)
@@ -1006,6 +1216,9 @@ class Bridge:
         busy = self.one("SELECT id FROM pending JOIN active_threads USING(root) WHERE room=?", room)
         if room:
             view = self.call("show", room)
+            if retry_job and (not view["jobs"] or view["jobs"][-1]["job"] != retry_job):
+                say("Die Runde hat inzwischen gewechselt. Nichts gesendet. `!glad status` zeigt den Stand.")
+                return
             choice = self.launched(view)
             profiles = choice["pair"]
             can = view["can"]
@@ -1033,7 +1246,7 @@ class Bridge:
             if op == "recheck":
                 self.recheck(p, root, msg, room, profiles, question, busy, say)
                 return
-            if op in ("decide","why","confirm","reject","defer"):
+            if op in ("decide","why","confirm","reject","defer","fixed"):
                 self.finding(op,question,view,root,msg,signature(p),busy,say)
                 return
             if op in ("weiter","continue"):
@@ -1088,6 +1301,8 @@ class Bridge:
                     if [j["job"] for j in jobs] == json.loads(ids):
                         details = "\n" + self.activity(self.seated(choice, view), jobs, stage, view.get("paused"))[0]
                         shown = True
+                if not shown and (record := additions(view["jobs"])):
+                    details += "\n" + record
                 if not shown and view.get("current_limits"):
                     details += "\n" + addressing.limit_text(view["current_limits"])
                 checkpoint = self.checkpoint(self.call("progress",room))
@@ -1099,8 +1314,8 @@ class Bridge:
                 except Blocked:
                     details+="\nKorrektur fehlt oder gehört zum vorherigen Stand. Mit !glad correct Text aktualisieren."
                 revision = (view.get("material") or {}).get("project_revision")
-                if revision:
-                    details += "\n" + (choice.get("checkout") or "Git · " + revision[:12])
+                if revision and not shown:
+                    details += "\nGit · " + revision[:12]
                 if can["edit"] == "ok" and view["phase"] == "open" and view.get("first"):
                     details += "\nReihenfolge · " + standing(view)
                 say(checkpoint+"\n"+self.describe(choice)+details+"\n"+build())
@@ -1197,9 +1412,9 @@ class Bridge:
                 return
             count = 1
             if op == "ask":
-                pin = addressing.request(self,root)
+                pin = addressing.request(self, root, view, p)
                 if not pin:
-                    say("Zitat fehlt oder ist veraltet. Bitte erneut mit !glad quote Rolle auswählen.")
+                    say("Zitat fehlt, ist veraltet oder war noch nicht bestätigt. Bitte erneut mit !glad quote Rolle auswählen.")
                     return
                 question = question or pin["question"]
                 action = ["check",room,pin["source"],pin["seat"],"--paragraph",str(pin["paragraph"]),
@@ -1363,7 +1578,12 @@ class Bridge:
         opts.extend(["--launch",json.dumps(label,sort_keys=True)])
         if self.desktop:
             opts.extend(["--channel-origin",self.scope])
+        template = choice.get("template")
+        if template:
+            opts.extend(["--guide", template["name"]+"="+template["sha256"]])
         args=["--send-id","mm-"+ticket["preview"],*opts,*opening,"--repo",path,
+              *(["--template",template["name"]] if template else []),
+              *(["--base",pin["base"]] if "base" in pin else []),
               "--revision",pin["revision"],"--budget",str(choice["turns"]),
               "--seconds",str(choice["hours"]*3600),"--",question]
         try:
@@ -1406,7 +1626,9 @@ class Bridge:
         return f"mm:{self.scope}:{root}"
 
     def quoted(self, root):
-        return self.call("cite","show","--thread",self.thread(root)).get("refused") != "none"
+        pin = self.call("cite", "show", "--thread", self.thread(root))
+        # An uncertain preview must never turn a question into a group round.
+        return pin.get("refused") != "none"
 
     def links(self, text):
         return self.call("intent","--",text)["links"]
@@ -1488,20 +1710,41 @@ class Bridge:
         ready = [j for j in jobs if j["state"] == "done"]
         if not failed and not finished and (stage == "blind" or not ready):
             return
-        if failed or stage == "blind":
-            self.checked(root, msg, stamp)
+
+        def check_source():
+            try:
+                self.checked(root, msg, stamp)
+            except InvalidPost:
+                if failed or finished:
+                    self.last.pop(msg, None)
+                    self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
+                raise
+
         limits = [dict(n, seat=addressing.name(job))
                   for job in jobs for n in job.get("limits", [])]
         if failed:
             note = {"start_unknown": "Zustellung unklar. Bitte lokal prüfen. Mit `!glad unrequest` zurückziehen. Kein automatischer Neustart.",
                     "withdrawn": "Einzelanfrage zurückgezogen. Kein automatischer Neustart."}.get(
                 view["round"]["reason"], "Runde unvollständig. Bitte lokal prüfen. Kein automatischer Neustart.")
+            problems = []
+            for job in jobs:
+                reason = {"empty": "Der Client hat leer geantwortet.",
+                          "timeout": "Der Client hat nicht mehr reagiert."}.get(job.get("failure"))
+                if not reason and job.get("login_required"):
+                    reason = "Der Client braucht eine neue Anmeldung."
+                if reason:
+                    problems.append(f"{addressing.name(job)} · {reason}")
+            if problems:
+                if view["round"]["reason"] == "incomplete":
+                    note = "Bitte lokal prüfen. Kein automatischer Neustart."
+                note = "\n".join(problems + [note])
             if limits:
                 note = addressing.limit_text(limits) + "\n" + note
-            self.send(root, "failed-"+msg, note)
+            key = "failed-"+msg
         elif stage == "blind":
             fallback = addressing.limit_text(limits) + "\n" if limits and not visible else ""
-            self.send(root, "ready-"+msg, fallback + "Bewertung abgeschlossen. Mit `!glad reveal` gemeinsam aufdecken."
+            key = "ready-"+msg
+            note = (fallback + "Bewertung abgeschlossen. Mit `!glad reveal` gemeinsam aufdecken."
                       + (" Mit !glad back zurück zur Diskussion." if self.one("SELECT room FROM review_threads WHERE root=?",root) else ""))
         else:
             if view["phase"] != "open" or not all(j.get("answer") for j in ready):
@@ -1512,14 +1755,16 @@ class Bridge:
                          choice["pair"][addressing.SEATS.index(j["seat"])])
                 label = label.split()[0] if label.startswith("Sitzung") else label
                 body = steps.published(self, room, j) or addressing.safe(j["answer"]) + self.forseti_note(room, j)
+                if j.get("tool_issue"):
+                    body = TOOL_WARNING + "\n\n" + body
                 index = view["jobs"].index(j)+1
                 role = " · "+addressing.safe(j["role"]) if j.get("role") else ""
                 for i in range(0, len(body), 3500):
                     key = f"{msg}-{j['job']}-{i}"
                     if self.one("SELECT receipt FROM outbox WHERE id=?", key):
                         continue
-                    self.checked(root, msg, stamp)
-                    checkout = " · " + choice["checkout"] if choice.get("checkout") else ""
+                    check_source()
+                    checkout = self.turn_material(choice, j)
                     fallback = ""
                     if not visible and not i and j.get("limits"):
                         fallback = addressing.limit_text(j["limits"]) + "\n"
@@ -1527,7 +1772,12 @@ class Bridge:
                               f"**{seat}**{role} · `{label}`{checkout} · Antwort {index}\n\n"+fallback+body[i:i+3500])
         if failed or finished:
             self.last.pop(msg, None)
-            self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
+            # A missing notice receipt must never keep a finished round busy.
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                if failed or stage == "blind":
+                    self.db.execute("INSERT INTO notices(id,root,msg,stamp,body) VALUES(?,?,?,?,?)", (key, root, msg, stamp, note))
+                self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
 
     def pending_threads(self,page):
         # Only consult rooms with a live channel binding. Ordinary channel
@@ -1566,6 +1816,13 @@ class Bridge:
             # Own points first; returned ones follow, marked, with their occasion too.
             ordered = items + [i for i in every if i.get("with","me")!="me"]
             for item in ordered[:8]:
+                age = since(item.get("age",0))
+                if item.get("kind") == "assignment":
+                    points.append(f"  Auftrag · {ORDER.get(item['status'],item['status'])} · {age}")
+                    continue
+                if item.get("kind") == "forseti":
+                    points.append(f"  Forseti · {age} · " + addressing.safe(item["question"])[:160])
+                    continue
                 ref = f"P{item['number']}"
                 if item.get("with","me") != "me":
                     ref += " [" + {"operator":"Betrieb","implementer":"Umsetzung"}.get(item["with"],"anderswo") + "]"
@@ -1576,7 +1833,7 @@ class Bridge:
                 if not item["ready"]:
                     ref += " (wartet)"
                 question = addressing.safe(item.get("question") or "").replace("\n", " ")[:160]
-                points.append(f"  {ref}" + (f" · {question}" if question else ""))
+                points.append(f"  {ref}" + (f" · {question}" if question else "") + f" · {age}")
             if len(ordered)>8:
                 points.append(f"  +{len(ordered)-8} weitere")
             lines.append(f"[Thread vom {when}]({link})"
@@ -1592,7 +1849,7 @@ class Bridge:
             lines.append("Zurück mit !glad inbox")
         return (f"**Wartet auf mich · Seite {page}**\n" + "\n".join(lines)
                 + "\nIm jeweiligen Thread: !glad waiting zeigt Optionen und Folgen, !glad why die Belege, "
-                  "dann !glad confirm, !glad reject oder !glad defer.")
+                  "dann !glad confirm, !glad reject, !glad defer oder !glad fixed.")
 
     def point_guard(self,root,room,point):
         guard = self.one(
@@ -1605,13 +1862,15 @@ class Bridge:
     def recheck(self, p, root, msg, room, profiles, text, busy, say):
         """Check one claim again after a changed question, criterion or material.
         Preview first; an unchanged claim starts no model."""
-        m = re.fullmatch(r"[pP]([1-9]\d{0,5})\s+(frage|kriterium|material|commit)\s+(.+?)(?:\s+jetzt\s+([0-9a-f]{10}))?",
+        m = re.fullmatch(r"[pP]([1-9]\d{0,5})\s+(?:((?:frisch )?[a-hA-H])\s+)?(frage|kriterium|material|commit)\s+(.+?)(?:\s+jetzt\s+([0-9a-f]{10}))?",
                          text.strip(), re.S)
         if not m:
             say("Beispiel `!glad recheck P2 kriterium Windows`. Ebenso mit `frage`, `material` "
-                "oder `commit SHA` im Projektgespräch.")
+                "oder `commit SHA` im Projektgespräch. "
+                "`P2 B` fragt Platz B, `P2 frisch B` einen frischen Client mit dem Profil von B.")
             return
-        number, field, value, code = m[1], m[2], m[3].strip(), m[4]
+        number, target, field, value, code = m.groups()
+        value = value.strip()
         if field == "commit":
             # Only the released project of this conversation, at a commit it holds.
             project = self.projects.get((self.call("show",room)["launch"].get("project") or {}).get("name"))
@@ -1622,37 +1881,58 @@ class Bridge:
         else:
             flag = {"frage": "--question", "kriterium": "--criterion", "material": "--material"}[field]
             cmd = ["recheck", room, number, flag, value]
+        if target:
+            seat = target[-1].lower()
+            index = addressing.SEATS.index(seat)
+            if index >= len(profiles):
+                say("Diesen Platz gibt es hier nicht.")
+                return
+            cmd += ["--independent", "--client", profiles[index]] if target.startswith("frisch ") else ["--seat", seat]
         try:
             preview = self.call(*cmd)
+            if "--client" in cmd:
+                profile = cmd[-1]
+            elif preview["turns"]:
+                profile = profiles[addressing.SEATS.index(preview["reviewer"])]
+                cmd += ["--client", profile]
+                preview = self.call(*cmd)
         except Blocked as error:
+            if "Choose who checks" in (getattr(error, "detail", "") or ""):
+                say(f"Wer soll P{number} prüfen? `!glad recheck P{number} B {field} …` fragt Platz B, "
+                    f"`P{number} frisch B` einen frischen Client mit dem Profil von B.")
+                return
             say(addressing.safe("Keine erneute Prüfung: " + (getattr(error, "detail", "") or "Punkt und Gesprächsstand prüfen.")[:300]))
             return
         if not preview["turns"]:
             say(f"P{number} · Frage, Kriterium und Material unverändert. Kein Modellstart.")
             return
+        reviewer = "einen frischen Client" if preview.get("independent") else preview["reviewer"].upper()
         if code != preview["approve"][:10]:
             labels = {"question": "Frage", "criterion": "Kriterium", "material": "Material", "commit": "Commit"}
             lines = [f"**P{number} erneut prüfen?** Aussage: {(preview.get('excerpt') or '')[:300]}"]
+            if preview["proposed"].get("commit") and "commit" not in preview["changed"]:
+                lines.append("Commit · " + preview["proposed"]["commit"])
+            lines.append(f"Frischer Client · {profile}")
             lines += [f"- {labels[k]}: {preview['previous'].get(k) or '—'} → {preview['proposed'].get(k) or '—'}"
                       for k in preview["changed"]]
-            lines.append(f"Prüft nur {preview['reviewer'].upper()} · {preview['turns']} neuer Auftrag · übrig {preview['remaining']}. "
+            lines.append(f"Prüft nur {reviewer} · {preview['turns']} neuer Auftrag · übrig {preview['remaining']}. "
                          f"Das bisherige Urteil v{preview['previous_version']} ({preview['previous_status']}) bleibt im Verlauf.")
             if code:
                 lines.append("Stand hat sich seit der Vorschau geändert.")
-            lines.append(f"Senden mit `!glad recheck P{number} {field} {value} jetzt {preview['approve'][:10]}`.")
+            who = target + " " if target else ""
+            lines.append(f"Senden mit `!glad recheck P{number} {who}{field} {value} jetzt {preview['approve'][:10]}`.")
             say(addressing.safe("\n".join(lines)))
             return
         if busy:
             say("Die Runde läuft. Danach erneut senden.")
             return
         self.checked(root, msg, signature(p))
-        profile = profiles[addressing.SEATS.index(preview["reviewer"])]
         try:
-            self.call("--send-id", "mm-" + msg, "--profile", profile, *cmd, "--approve", preview["approve"])
+            sent = self.call("--send-id", "mm-" + msg, *cmd, "--approve", preview["approve"])
         except Blocked as error:
             say(addressing.safe("Nicht gestartet: " + (getattr(error, "detail", "") or "lokalen Stand prüfen.")[:300]))
             return
-        self.started(p, root, self.call("show", room), 1, say)
+        self.started(p, root, sent, 1, say)
 
     def follow(self, p, root, msg, view, op, text, busy, say):
         """`!glad adopt` starts the conversation Forseti planned, `!glad clarify` answers
@@ -1759,18 +2039,26 @@ class Bridge:
             self.send(root,"points-"+msg,note+"Keine offenen Punkte in diesem Gespräch.")
             return
         note += ("Belege mit !glad why prüfen. Optionen: !glad confirm (Aussage gilt, Punkt geschlossen), "
-                 "!glad reject (Aussage verworfen, Punkt geschlossen), !glad defer (bleibt offen mit Grund, später erneut).")
+                 "!glad reject (Aussage verworfen, Punkt geschlossen), !glad defer (bleibt offen mit Grund, später erneut), !glad fixed (an einem neueren Commit behoben).")
         labels = {"criterion":"Kriterium","material":"Material","question":"Frage","commit":"Git-Stand"}
         for start in range(0,len(items),16):
             rows = items[start:start+16]
             lines = [note]
             shown = []
             for item in rows:
+                age = since(item.get("age",0))
+                if item.get("kind") == "assignment":
+                    step = assignment.next_step({"state":"complete"}) if item["status"]=="complete" else "`!glad work`"
+                    lines.append(f"Auftrag · {ORDER.get(item['status'],item['status'])} · {age} · {step}")
+                    continue
+                if item.get("kind") == "forseti":
+                    lines.append(f"Forseti · {age} · `!glad step` · " + addressing.safe(item["question"])[:200])
+                    continue
                 n,v = item["number"],item["version"]
                 ref = f"P{n}" if v == 1 else f"P{n}v{v}"
                 state = "vertagt" if item["status"]=="deferred" else "offen"
                 changed = ", ".join(labels.get(x,"Grundlage") for x in item.get("changes",[]))
-                line = f"{ref} · {state}"
+                line = f"{ref} · {state} · {age}"
                 if item.get("withdrawn"):
                     line += " · Prüfung zurückgezogen"
                 if item.get("question"):
@@ -1817,7 +2105,7 @@ class Bridge:
                 if not point:
                     say("Bitte eine Punktnummer angeben, zum Beispiel P1.")
                     return
-                verdict = {"defer":"deferred","confirm":"confirmed","reject":"rejected"}[op]
+                verdict = {"defer":"deferred","confirm":"confirmed","reject":"rejected","fixed":"fixed"}[op]
                 try:
                     guard = self.point_guard(root,room,point)
                 except Blocked:
@@ -1838,6 +2126,8 @@ class Bridge:
         if op == "defer":
             self.point_card(root,room,msg,stamp)
         report = addressing.safe(self.call("why",room))
+        report = re.sub(r"(?m)^Owner addition · Turn (\d+) · ([A-H]) · (waiting|taken in|too late)$",
+                        lambda m: f"Ergänzung · Antwort {m[1]} · {m[2]} · {ADDITION[m[3]]}", report)
         if op != "why":
             report = "Gespeichert. Verlauf mit `!glad why` anzeigen.\n\n"+report
         for i in range(0,len(report),3500):
@@ -1878,28 +2168,45 @@ class Bridge:
         self.db.execute("ALTER TABLE choices RENAME TO choices_taken")
 
     def tick(self):
+        sources.poll(self)
         if time.time() - self.sources_checked > 30:
             self.sources_checked = time.time()
-            if sources.refresh(self):
-                self.write_catalog()
+            sources.refresh(self)
         self.hand_over()
         before = self.one("SELECT ts FROM cursor")
-        posts = self.channel.recent(before)
-        for p in posts:
-            if p["create_at"] < before:
-                continue
+        waiting = {msg:(created, stamp) for msg, created, stamp in
+                   self.db.execute("SELECT id,created,stamp FROM received ORDER BY created,id")}
+        posts = ((p["id"], p) for p in self.channel.recent(before)
+                 if p["create_at"] >= before and p["id"] not in waiting)
+        retries = ((msg, None) for msg in waiting)
+        for msg, p in itertools.chain(retries, posts):
             try:
+                if p is None:
+                    created, stamp = waiting[msg]
+                    if not -30000 <= now()-created <= 120000:
+                        self.handled(msg)
+                        continue
+                    p = self.channel.get(msg)
+                    if signature(p) != stamp:
+                        raise InvalidPost("Changed source")
                 self.incoming(p)
-            except Blocked as error:
-                if "room was deleted" in getattr(error, "detail", ""):
+            except InvalidPost:
+                self.handled(msg)
+            except (Blocked, OSError, ValueError) as error:
+                if p and "room was deleted" in getattr(error, "detail", ""):
                     # A late reply neither revives the room nor moves to another one.
                     msg = identifier(p["id"])
                     self.send(identifier(p.get("root_id") or msg), "notice-"+msg,
                               "Dieser Raum wurde gelöscht. Deine Nachricht wurde nicht gesendet.")
-                    continue
-                print("Command blocked. Check source, audience and engine.", file=sys.stderr)
-        if posts:
-            self.db.execute("UPDATE cursor SET ts=max(ts,?)", (posts[-1]["create_at"],))
+                else:
+                    print("Command blocked. Check source, audience and engine.", file=sys.stderr)
+            if msg not in waiting and p["create_at"] > before:
+                before = p["create_at"]
+                self.db.execute("UPDATE cursor SET ts=?", (before,))
+        try:
+            self.channel.check()
+        except Blocked:
+            return
         self.export_desktop()
         projects.reactions(self,signature)
         sources.reactions(self)
@@ -1907,11 +2214,40 @@ class Bridge:
         if self.desktop:
             self.link_desktop()
             self.publish_desktop()
+        # A turn started at the terminal may have no round card in this thread.
+        for msg, (room, root, stamp, selected) in list(self.addition_posts.items()):
+            try:
+                if self.one("SELECT room FROM active_threads WHERE root=?", root) != room:
+                    raise InvalidPost("Room changed")
+                jobs = self.call("show", room)["jobs"]
+                body = additions(jobs, selected)
+                if body:
+                    self.update(msg, root, stamp, body, set())
+                if any(a["seq"] in selected and a["state"] == "waiting"
+                       for j in jobs for a in j.get("additions", [])):
+                    continue
+            except (Blocked, OSError, ValueError, subprocess.SubprocessError):
+                print("Addition status unavailable. Check the room.", file=sys.stderr)
+            del self.addition_posts[msg]
+            self.last.pop(msg, None)
         for args in self.db.execute("SELECT * FROM pending").fetchall():
             try:
                 self.deliver(*args)
             except Blocked:
                 print("Delivery held. Check source, audience and local state.", file=sys.stderr)
+        for key, root, msg, stamp, body, tries in self.db.execute("SELECT * FROM notices").fetchall():
+            try:
+                self.checked(root, msg, stamp)
+                self.send(root, key, body)
+            except InvalidPost:
+                pass
+            except (Blocked, OSError, ValueError):
+                print("Round notice unconfirmed. Check the thread.", file=sys.stderr)
+                # About a minute. `!glad status` shows the round without the notice.
+                if tries < 20:
+                    self.db.execute("UPDATE notices SET tries=tries+1 WHERE id=?", (key,))
+                    continue
+            self.db.execute("DELETE FROM notices WHERE id=?", (key,))
         # Also after a restart, and once participants have answered each other.
         for (room,) in self.db.execute("""SELECT room FROM queued WHERE room NOT IN
                 (SELECT room FROM active_threads JOIN pending USING(root))""").fetchall():
@@ -1955,7 +2291,8 @@ def main():
     config = json.loads(args.config.read_text())
     channel = Channel(config, args.credential)
     bridge = Bridge(channel, config, args.state)
-    channel.check()
+    # Poll for reader approval after a membership change. A feed still needs approval.
+    channel.check(None if args.follow else channel.members())
     if args.follow:
         code, summary, preview = bridge.offer(args.follow,args.with_reply)
         print("Read-only for 24 hours · private channel",channel.channel)

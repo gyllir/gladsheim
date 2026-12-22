@@ -153,9 +153,8 @@ pub(super) fn thread(home: &Path) -> Result<Option<Source>> {
     let view = call(home, Action::Show { id })?;
     Ok(Some(transcript(&view)?))
 }
-use gladsheim_core::channel::published;
 pub(super) fn transcript(view: &Value) -> Result<Source> {
-    let mut text: String = published(view)?.into_iter().map(|(_, text)| text).collect();
+    let mut text = gladsheim_core::channel::transcript(view)?;
     if let Some(d) = view["decision"].as_str() {
         text += &format!("Decision\n{d}\n");
     }
@@ -175,10 +174,16 @@ mod tests {
             {"seat":"b","question":"PRIVATE","answer":"PRIVATE"},
             {"seat":"b","room_reply":false,"question":"PRIVATE","answer":"PRIVATE"},
             {"seat":"a","room_reply":true,"question":"what changed?","answer":"new idea"},
-            {"seat":"b","discussion":{"first":true},"question":"why","answer":"three"}]});
+            {"seat":"b","discussion":{"first":true},"question":"why","answer":"three"},
+            {"seat":"a","room_reply":true,"point":{"material":"argument"},"answer":"PRIVATE"},
+            {"seat":"a","room_reply":true,"point":{"material":"original"},"answer":"PRIVATE"},
+            {"seat":"check1","room_reply":true,"voice":{"kind":"check"},"answer":"PRIVATE"},
+            {"seat":"a","room_reply":true,"reassessment":true,"answer":"PRIVATE"},
+            {"seat":"a","room_reply":true,"point":{"number":4},"answer":"ordinary check"}]});
         assert!(transcript(&v).is_err());
         v["phase"] = json!("open");
         let t = transcript(&v)?;
+        assert!(t.text.contains("ordinary check"));
         assert!(t.text.contains("three") && !t.text.contains("PRIVATE"));
         assert!(t.text.contains("You to A\nwhat changed?") && t.text.contains("new idea"));
         assert_eq!(excerpt(t, "2-2")?.text, "hello\n");

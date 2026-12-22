@@ -390,8 +390,11 @@ gladsheim room --enable-native
 | Review changed evidence | [**=** Compare revisions](#compare-evidence) |
 | Save an open question without deciding | [**y** Draft ADR](#draft-a-decision-from-selected-points) |
 
-**7** lists open and deferred points across active conversations in creation
-order. Select one to read its source and evidence. Esc goes straight back.
+**7** lists open and deferred points, open Forseti decision steps and
+assignments that need you. Each entry shows its age. Assignments
+include drafts, pauses, holds, uncertain starts and completed reviews awaiting
+acceptance, even after a room decision. Select a room and press **!** for
+Forseti or **8** for the assignment. Select a point to read its source and evidence. Esc goes straight back.
 Enter offers options and explains the effect before you choose. Deferring
 keeps the item visible. Confirming or rejecting removes that one point.
 You can also record a request against the current assessment. Repeated
@@ -407,7 +410,7 @@ Use `environment` for the operator, `criterion` for the requester,
 `scope` to request separate work and `defect` for an implementer with
 evidence. The CLI returns up to 25 rooms per page. Pass `--after NEXT`
 while `next` is present. Use `waiting ID` to stay in one room. Scripts
-can pass `--guard HASH` from an item to `flag` or `resolve` to reject a
+can pass `--guard HASH` from a point to `flag` or `resolve` to reject a
 stale decision. The owner room does this automatically. Use `why` for
 the short record and **y** to draft a separate ADR from selected claims.
 Recorded reasons are part of the evidence available in a linked thread.
@@ -420,11 +423,13 @@ reading position when you select the thread again. Use / for a new search.
 Press F5 after typing to include published replies and decisions. Editing the
 query returns to quick filtering. `gladsheim search TEXT` prints matching IDs.
 Tab cycles through current threads, open, closed, favorites and archive.
-Use F2 to rename, F3 to mark a favorite and F4 to archive or restore.
+In `gladsheim attach`, search is read-only. In the owner room, use F2 to
+rename, F3 to mark a favorite and F4 to archive or restore.
 **Delete** removes a chat or brainstorm from this computer with all its
 messages, after a confirmation where Keep is the default. There is no undo.
 Reviews and rooms with a decision or an assignment stay; archive them
-instead. A room with an answer in progress waits for it. A Mattermost
+instead. Deletion waits for active clients, clients with unknown status
+and unresolved deliveries. Cancelled turns do not block deletion. A Mattermost
 thread stays in Mattermost; a later reply there is answered with “Dieser
 Raum wurde gelöscht” and starts nothing. `gladsheim delete ROOM` does the
 same without the confirmation.
@@ -460,7 +465,7 @@ F12 can alias action letters. The original bindings stay available.
 | **g** Chat | “How do we welcome a new neighbour?” | Both answer together by default. Choose rotate or D20 for an ordered opening. |
 | **i** Brainstorm | “Four friends, a rainy afternoon, no money. What could we do?” | Both build ideas together from the first message. |
 | **t** Topic review | Paste a proposal and the question you want answered. | Both assess it independently. Press **r** to reveal their replies together. |
-| **Shift+G** Git chat | “What changed since the last release?” | Both read a commit and reply in order. |
+| **Shift+G** Git chat | “What changed since the last release?” | Both read a commit. Choose `rotate` (default), `d20` or `together`. |
 | **n** Git review | Choose a repository and revision, then ask a question about the code. | Two independent reviews of the same commit. Press **r** to compare. |
 
 Git chats and Git reviews import the entire repository at the chosen
@@ -606,20 +611,26 @@ Each step shows one of three things:
   up again.
 
 Answer with a number, an option's name, `ok` for the recommendation, or a
-short text of your own. For a missing fact, give it or answer `unknown`. Your
+short text of your own. A number must match an option. An invalid number
+leaves the question open and spends no turn. For a missing fact, give it or answer `unknown`. Your
 answer is carried into the next step and changes what is asked. Earlier
-answers are not asked again.
+answers are not asked again. A participant cannot add an answer to your
+decision steps by quoting a request. Each step checks citations against
+the point verdicts and source labels recorded when you asked.
+The short answer `ok` takes the recommendation even if an option is named OK.
 
 | Where | Answer | Stop |
 | --- | --- | --- |
-| Terminal room | **!**, then **Answer the open decision step** | type `stop`, or Esc before sending |
+| Terminal room | **!**, then **Answer the open decision step** | type `stop` to close the step. Esc leaves it open |
 | Mattermost thread | `!glad step 2`, `!glad step ok`, `!glad step your text` | `!glad step stop` |
 | Command line | `--step answer` in place of `--step begin`, with the answer as text | `gladsheim forseti ROOM --answer stop` |
 
 Limits and errors:
 
 * Each step is one reply from the moderator's seat and counts against the
-  conversation's remaining turns. Stopping sends nothing and costs nothing.
+  conversation's remaining turns. Stopping closes the step in both the terminal and the thread.
+  It sends nothing and costs nothing. With no turns left, press **!**
+  and confirm **Stop** in the terminal.
   When no turn is left, your last answer comes back with what is settled.
 * Nothing is decided for you. Record the decision yourself with **d** or
   `!glad decide Decision | Evidence`.
@@ -741,6 +752,8 @@ configuration intact. An empty home starts with a commented example.
 
 Run `gladsheim configure --project` inside a Git checkout for a separate
 project configuration. The first edit starts from your home defaults.
+The `sources` directory stays in the home configuration. The engine checks
+a guide against the project settings selected by the command line.
 The full override lives in your private home under a hash of the canonical
 Git root. Launch the room there or in a subdirectory. Moving the project
 changes the key. A checked-in configuration cannot set your profiles.
@@ -764,7 +777,7 @@ The low-level `new`, `topic` and `chat` CLI commands keep their own flags
 and never start native clients merely because profiles exist.
 
 There is no required setup file. The built-in templates are
-[Architecture, Idea workshop and Challenge a proposal](src/presets.toml).
+[Architecture, Idea workshop, Challenge a proposal and Requirements and rules](src/presets.toml).
 For your own roles, questions and optional defaults, adapt
 [examples/config.toml](examples/config.toml) in your Gladsheim home as
 `config.toml`. This is `$GLADSHEIM_HOME` if set, otherwise
@@ -787,7 +800,8 @@ guide = ["Which assumption should I test with the first user?"]
 ```
 
 Templates combine named roles and up to ten optional questions.
-Use distinct names for custom roles and templates. Reopen the composer
+Use distinct names for your own roles and templates. A `[[roles]]` or
+`[[templates]]` entry with a built-in name replaces that entry. Reopen the composer
 to pick up changes. Existing conversations keep their saved roles and
 questions until you select a new setup. The TUI reads configuration
 from the owner's home only. The CLI continues to accept explicit profiles.
@@ -893,9 +907,12 @@ Windows, **Enter** opens the full form and **F2** sends. By default,
 participants answer chat and brainstorm follow-ups simultaneously.
 For sequential replies, press **Esc** then **Shift+O** to select round
 robin or D20. Type `@name` to ask one participant with the shared history.
-The frame names the addressee. **@** in the command keys
-lists the participants and puts the chosen name into the field. The history stays visible while you write. **PgUp** and
-**PgDn** scroll it, and at the end it follows new answers.
+One turn left is enough to ask one participant. The frame names the
+participant and shows the Mattermost thread as the destination if the room
+is shared. **@** in the command keys lists the participants and inserts the
+chosen seat letter in place of any existing address. The history stays
+visible while you write. **PgUp** and **PgDn** scroll it, and at the end
+it follows new answers.
 
 **Esc** switches to the command keys and **m** returns to the input field.
 
@@ -913,11 +930,16 @@ list opens the form with your text and sends nothing. In the room, Ctrl or
 Alt with a letter is never a command key, so Ctrl+P cannot pause.
 
 **F2** opens the full form with the typed text, for profiles, roles and
-[F6](#limit-what-you-share). On Windows 11, and with
+[F6](#limit-what-you-share). **Esc** keeps the edited text in the input
+field. If the draft changes the room settings or profiles, **Enter** opens
+the form again so you can review them before sending. **Ctrl-D** in the
+form discards the draft in both places. On Windows 11, and with
 `GLADSHEIM_UNFRAMED_INPUT=1`, **Enter** opens that form and **F2** sends,
 because a pasted line ending arrives there as Enter. If the engine stops while
 a room is open, the window says so, tries again every second and keeps
-what you typed. **Shift+N** renames participants (up to 24 characters). Names replace
+what you typed. **Shift+N** saves all names at once, so you can swap two
+names. Use distinct names of up to 24 characters. Avoid `all`, another
+participant's seat letter and trailing colons or commas. Names replace
 the seat letters in the history and work in `@name`. Set
 `GLADSHEIM_ROOM_INPUT=commands` to open conversations with the command keys
 active. Reviews are unchanged: **m** opens the form and keeps the speaking order.
@@ -937,10 +959,13 @@ gladsheim second "Can a job start at zero remaining turns?" --client codex --app
 The first call is a preview and sends nothing. The second sends exactly
 what the preview showed and waits for the answer. Repeating it after a
 lost connection asks nobody twice. While it waits it prints the other
-agent's current step on stderr. If the code no longer fits by then, look
+agent's current step on stderr. It reports empty answers, timeouts and
+sign-in failures when the client identifies them. A tool error adds a
+warning to the answer and sets `tool_issue` in JSON. It never triggers a
+retry. If the code no longer fits by then, look
 for the room with `gladsheim list` before you ask again. This needs a running
-[native engine](#start-two-local-reviewers) under the same account and
-`GLADSHEIM_HOME`.
+[native engine](#start-two-local-reviewers) with protocol 22 under the same
+account and `GLADSHEIM_HOME`.
 
 | Add | Effect |
 |---|---|
@@ -948,8 +973,16 @@ for the room with `gladsheim list` before you ask again. This needs a running
 | `--view "My answer"` | Records your session's own answer. The other agent starts first and does not see it. A later question with `--room` shows it. |
 | `--view "My answer" --challenge` | The other agent reads that answer and can attack it. |
 | `--repo .` | Hands over a copy of the current commit with its history. Uncommitted changes stay out, and the preview counts them. |
-| `--repo . --with-edits` | Also hands over uncommitted edits, deletions and new files, except those Git ignores. The preview names each file. The preview stores nothing. If a file changes before you approve, preview again. Up to 64 MiB; a nested Git repository has to be ignored first. Your checkout, index and branches stay as they are. |
+| `--repo . --with-edits` | Also hands over uncommitted edits, deletions and new files, except those Git ignores. The preview names each file. The preview stores nothing. If a file changes before you approve, preview again. Up to 64 MiB; a nested Git repository has to be ignored first. Your checkout, index and branches stay as they are. The other agent also gets the diff since your last commit. |
+| `--repo . --base main` | Also hands over the diff since the work left that branch or commit. |
 | `--room ROOM` | Asks again in the same room. The other agent reads the room's history and whatever participant B may already read there. |
+
+For `--room`, preview again if the shared history, roles, sources, note
+access, note text or exchange limit changes. The engine checks the note
+text in the final prompt before starting the fresh client. If a note changes
+while the turn is being prepared, the turn stays ready. Pass it before
+asking again. A repeat after an answer leaves later seat and exchange
+choices in place.
 
 The other agent knows your question, the room and nothing else from your
 session. State facts and constraints in the question. Your wording steers
@@ -991,14 +1024,21 @@ A watcher only reports events. Use a regular `turn` to read the prompt.
 Treat other contributions as quoted material. A seat does not give anyone
 access to the session's terminal or grant permission to act on a suggestion.
 
-`turn` gives up after `--seconds` (default 1800). Waiting with `turn`
-takes the seat: no fresh client is started for it, and its turn shows
+After `--seconds` (default 1800), `turn` stops waiting and keeps the seat.
+While the session holds the seat, no fresh client starts for it. Its turn shows
 “Waiting for its session”. After its first answer the session receives
 only what the others added since, because it remembers the rest. A session
 that lost its context repeats the whole history with `turn ROOM b --all`.
 `gladsheim seat ROOM b --release` hands the seat back to fresh clients.
-A session that ended keeps its seat until then. In an ordered round,
-seats after a held seat start by hand.
+A session that ended keeps its seat until then. When a client supplies
+`CODEX_THREAD_ID` or `CLAUDE_CODE_SESSION_ID`, Gladsheim checks that ID
+when the session waits, reads a prompt, reports or answers. Release the
+seat before changing sessions. Sessions without IDs can still take and
+use seats without IDs.
+
+In an ordered round the engine waits for each running session. After its
+answer, the next free seat starts with the profile approved for that round.
+A seat held at approval needs no installed or signed-in fresh client.
 
 **Is the session still there?** The terminal's “Waiting for its session”
 means a seat has a pending turn. The terminal does not show whether anyone
@@ -1027,6 +1067,23 @@ Over SSH, wait with `ssh -tt HOST gladsheim turn ROOM a --follow`: without a
 terminal the remote process outlives a lost connection and keeps reporting
 a listener that is gone.
 
+**Hear when it stops without a word.** A client's Stop hook can say so for
+a session that forgets to report. In Claude Code, add to `settings.json`:
+
+```json
+{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "gladsheim stopped || true"}]}]}}
+```
+
+If the session holds a seat in a room linked to Mattermost and has said
+nothing there since its previous turn ended, the thread gets one “Ended its
+turn without a report.” It proves only that: background work may still run.
+Nothing is posted while the session polls with `turn`, and nothing twice in
+a row. The first turn that ends after taking the seat does not count. `seat`
+and `turn` recognize Claude Code and Codex session IDs. If Gladsheim runs
+on another host, name the session with `gladsheim seat ROOM a --session ID`.
+Set the same ID in the client environment on that host for later commands.
+Use `ssh HOST gladsheim stopped || true` as the hook command.
+
 A seated session answers from what it already knows. For independent
 opinions start fresh clients with a review instead.
 
@@ -1038,12 +1095,77 @@ limited per message from you, 2 by default, for the whole room. Set 0 to 8
 with `gladsheim exchanges ROOM 0` or under `[l] Limits`. A question past
 the limit stays in the answer and the room says that it got no turn. Your
 next message opens new turns and never waits for a question nobody has
-started. With native start enabled, a seat that fresh clients answer
-starts on its own with its last profile. A watcher on `turn --follow`
-gets a `note` line for what others address to its seat without a turn,
-and keeps waiting while the engine restarts. A seat also answers to the
-name of the client that last answered for it, so `@Codex` reaches seat B
-of a new chat.
+started. A participant's question waits for the seat's earlier turns, even
+when a running session holds the seat. A fresh client uses the last profile
+that answered successfully for that seat in this room. If the start fails,
+start the turn by hand.
+A running session that takes the seat before the handoff answers it instead.
+A watcher on `turn --follow` gets a `note` line for what others address
+to its seat without a turn. It keeps waiting while the engine restarts.
+A seat also answers to the name of its last successful client. For example,
+`@Codex` reaches seat B after Codex answers for it.
+
+### Review a change
+
+Name the base and the reviewers get the changed files and the diff along
+with the checkout. Claude has no shell in a review and could not ask Git for it.
+
+```sh
+gladsheim new "Can this lose data?" --repo . --base main
+```
+
+The diff starts where the work left `main`. Up to 100 kB of it go into the
+prompt, whole files only; the rest is named and can be read in the checkout.
+In the terminal write `main..HEAD` as the revision. **F6** shows the resolved
+base and revision. If both commits have the same file tree, Gladsheim
+refuses the empty diff before starting a turn.
+
+To check requirements and project rules separately, press **n**, then
+**F4** and **t**. Choose **Requirements and rules**. After reveal, press
+**h** to discuss unchecked points with the guide. From the CLI use
+
+```sh
+gladsheim new "Does this meet the plan in docs/plan.md?" --repo . --base main --template "Requirements and rules"
+```
+
+`--template NAME` uses the selected project's settings or the home defaults.
+The template must assign one role per seat. This one fits the default pair.
+In Mattermost use [the project preview](integrations/mattermost/README.md)
+with `!glad source NAME --template "Requirements and rules" Question`.
+
+* **A · Requirements** names the specification in your question, attached
+  sources or checkout. Each finding quotes a requirement and says what is
+  missing, wrong or not asked for.
+* **B · Project rules** lists the files read and quotes the written rule
+  and path for each finding. A design concern without a rule stays ordinary
+  text marked “Design judgement”.
+
+If either seat finds no specification or no written rules for its check,
+it reports one medium finding and says what would settle it. Reveal gives
+the gap a point number. A decision lists it while it remains unresolved.
+
+In every independent Git review the reviewers write each defect as a
+paragraph starting with `FINDING high path:line`. Use high, medium or low.
+Omit the location when none applies. Revealing the review turns
+these paragraphs into [points](#revisit-a-single-claim) with a number, which
+you confirm, reject or defer. Two reviewers can report the same defect; it
+then has two numbers. After the fix:
+
+```sh
+gladsheim revise "$REVIEW" --revision HEAD
+gladsheim resolve "$NEW_REVIEW" 1 fixed "Covered by the restart test"
+```
+
+The new review keeps the previous roles. Earlier attachments stay behind.
+It takes over every point that is still open, deferred or a
+confirmed finding, shows its reviewers what changed since the last version
+and asks them about each number. Use `revise --point N` to carry only that
+point into the new review. For a finding, the earlier assessment contains
+only its paragraph. For `fixed`, the reviewed commit must
+descend from the commit where the point was reported. If a rebase makes
+that impossible to verify, use `deferred` to leave the point open.
+A decision names what is still unresolved and keeps that list in its record.
+It does not stop you from deciding.
 
 ### Move from review to discussion
 
@@ -1111,7 +1233,9 @@ Review the room, input sources, recipients, questions and maximum turns.
 Repeat the command with the returned --approve HASH to run the sequence once.
 The client waits between rounds. Leave it open. Pause the room to prevent
 new starts. An incomplete delivery or another incoming turn stops the plan.
-At most ten questions can be authorized. The owner still makes the decision.
+At most ten questions can be authorized. During an approved series,
+questions from participants stay in their answers and get no extra turns.
+The owner still makes the decision.
 
 Press **!** to ask an existing participant to moderate one turn as Forseti.
 Choose the speaker and optionally type a focus. The brief itself is fixed
@@ -1162,12 +1286,36 @@ lines of at least 24 characters. These are reading aids. A repeated statement
 does not establish agreement.
 Selecting a question opens an editable draft if a round is available. Ctrl-D discards it. Use the displayed key to send.
 
-While someone is replying in an open discussion, **+** saves a correction
-in this terminal. The running clients already have their prompts. Even if
-a reply arrives while you type, saving a draft never calls a model. After
-the round use **m** to review the text, recipients and next turn, then
-use the displayed send key. Leaving the terminal discards the draft. **p** pauses new
-starts and lets the active reply finish.
+### Add to a running turn
+
+While a fresh client is working, press **+** and type the addition.
+**F5** sends it to every fresh client working in this room. Use **Tab**
+to enter one seat first if only that participant needs it. In a blind
+review, leave the seat blank to keep all active reviewers equally informed.
+A participant who has yet to start gets no live addition.
+
+```sh
+gladsheim add ROOM "Zero is a valid input."
+gladsheim add ROOM "Check the empty list too." --seat B
+```
+
+This opens no turn and costs no turn. Each turn shows **waiting** until
+the client confirms **taken in** or the addition is **too late**. Nothing
+is sent again. The terminal keeps late text as a draft. After the round,
+use **m** to check the recipients and send it as a new question if needed.
+In the Mattermost thread use `!glad add Text` or `!glad add B Text`.
+
+The room, history, export and `why` show the status per turn. In a blind
+review the text stays hidden until reveal. Later participants who read a
+turn in the shared history also get its confirmed additions. Running
+sessions and manual turns cannot take live additions. Ask in the next
+round. For an assignment or a check tied to approved material, prepare
+a new correction or check with the updated text.
+
+To save a correction for the next round without sending it, press **+**
+and use **Enter** in the message field (**F2** on Windows). This keeps
+a local draft even if a reply arrives while you type. Leaving the terminal
+discards the draft. **p** pauses new starts and lets the active reply finish.
 
 In an open discussion **x** interrupts the current round after confirmation.
 Outstanding replies become missing. Spent turns stay spent. Late answers are
@@ -1184,6 +1332,13 @@ examples/config.toml for a branching guide. Loops are rejected.
 After a cross-check, press **j**. Select the claim, then confirm, reject
 or defer it with your evidence. The thread stays open.
 
+You can also recheck a finding under its original point number. Start
+from the quoted paragraph and its commit. Choose a seat or an independent
+fresh client. For example, preview `gladsheim recheck ID 2 --seat b
+--criterion Windows`. For a check without any seat, use `--independent
+--client PROFILE` instead of `--seat b`. A point last checked by an
+independent client also needs a new choice.
+
 Suppose Linux installation was checked as P1 and you now need to assess
 Windows for P2. Select P2 and **Recheck only this claim**. Add Windows
 as a criterion. The preview names the reviewer, shows the old and new
@@ -1199,13 +1354,23 @@ Only P2 reopens. P1 keeps its verdict. Use **Inspect source and replies**
 to see earlier versions. A missing answer can be deferred. Resolving the
 point requires evidence. In the CLI preview with
 `gladsheim recheck ID 2 --criterion Windows`. Repeat the command with
-`--approve HASH` to queue a turn. A changed assessment invalidates the
-approval. Unchanged inputs return zero turns without an approval token.
+`--approve HASH` to queue a manual turn. For a fresh client, add
+`--client provider:model:effort` to both commands. Put `--send-id ID`
+before `recheck` on approval to start it immediately. Only that profile
+can answer the turn. Release a running session's seat before a recheck.
+Changing the assessment or profile invalidates approval. Unchanged
+inputs return zero turns without an approval token.
 
-For a two-person
-Git review, choose **Review at a new revision** to supersede the old
-review. Check the repository and revision before saving. This queues two
-independent opinions on the selected text and question. Prior verdicts
+If delivery to that seat is uncertain, check `gladsheim trace JOB`. Wait
+for the client to end. For an unknown client, verify that it ended and run
+`gladsheim recover JOB --ended`. Then use `gladsheim pass JOB` to withdraw
+the recheck. The turn stays charged. No client starts. Resume the room
+explicitly.
+
+For a Git
+review, choose **Review at a new revision** to supersede the old
+review. Check the repository and revision before saving. This queues an
+independent opinion from each reviewer on the selected text and question. Prior verdicts
 stay in the record and the point starts open. Press **s** to start queued
 turns on a native engine. The export after **d** shows both assessments.
 
@@ -1295,10 +1460,12 @@ or spending a turn. Already delivered prompts remain unchanged.
 ### Leave, return or extend
 
 The room defaults to 20 turns and 24 hours. Each started answer uses
-one turn, including uncertain deliveries. Each native process has a
-ten-minute limit and remains subject to the thread deadline. **l** adds
-turns or hours to an idle, unfinished thread, even after expiry. This
-never starts a model. Limits are 100 remaining turns and 30 days ahead.
+one turn, including uncertain deliveries. A fresh client stops at the room
+or assignment deadline. It also times out after 30 minutes without an event.
+Each event resets that timer. **l** adds turns or hours to an idle,
+unfinished room, even after expiry. This never starts a model.
+Limits are 100 remaining turns and 30 days ahead.
+The form saves all limits together. If any value fails, all limits stay as they were.
 **p** pauses new starts and **u** resumes. Work in progress may finish.
 
 Press **q** then **k** to keep an active thread and leave. **b** returns to
@@ -1340,7 +1507,9 @@ and you do not copy it, its objection or its source by hand.
 On the command line `gladsheim continue ROOM "Question" --recorded` prints the
 preview and a code. Repeat the command with `--approve CODE` to open the room,
 or with `--cancel`. `gladsheim linked ROOM` lists the decision a room continues
-from and its follow-ups.
+from and its follow-ups. The new working copies use `--root`, then
+`GLADSHEIM_WORK`, then the system temporary directory. The command line
+resolves relative paths where you run it.
 
 What to expect:
 
@@ -1375,8 +1544,10 @@ from the index or a new search takes you to the first unread answer.
 Returning to an existing search keeps your place. Use **F9** to jump
 to the last answer you marked read. **Shift+L** also works if you have reassigned F9. **]** moves to the next reply.
 
-Press **,** to catch up on new replies and unresolved points. Enter saves
-the reading position through the last reply in that preview. Esc leaves
+Press **,** to catch up on new replies and unresolved points. Replies appear
+in the order they arrive. A late reply stays unread even if its turn comes
+earlier in the room. Enter saves the reading position through the last
+reply in that preview. Esc leaves
 the bookmark alone. Quitting with **q** at the bottom of an open thread
 also saves the position. Replies arriving during the exit dialog still
 count as new. Browsing the thread list leaves reading positions alone.
@@ -1403,9 +1574,10 @@ commands `new` and `topic` keep their defaults of four turns and one hour.
 Use `--budget` and `--seconds` to change them. Use `challenge --shared-context`
 for a room mention. A plain CLI `challenge` keeps the original question
 and excludes prior answers unless quoted. It also keeps the new exchange
-out of subsequent room prompts. Both kinds appear in the owner's view
-and detailed decision export. Only the shared exchange appears in the
-reader copy.
+out of subsequent room prompts. Notes and questions in that answer reach
+no other seat, including running sessions using `turn --follow`.
+Both kinds appear in the owner's view and detailed decision export.
+Only the shared exchange appears in the reader copy.
 
 ## Run your first council
 
@@ -1559,9 +1731,14 @@ starting seat. D20 chooses it by rolling. In either sequential mode, the
 second job stays locked until the first answer is recorded. With
 `--order together` both can answer immediately. In manual mode use
 `prompt`, `start` and `answer` in the displayed order. Inspect `show` after
-an interruption. If the second job is ready, resume the review if paused
-and start just that seat.
-The engine never restores an automatic second start after a restart.
+an interruption. If the first working copy fails its check, fix it and
+retry `pair`. The second seat has no automatic start from that attempt.
+Resuming a paused room continues approved turns in that room only.
+Check `show` again before starting a turn by hand.
+
+The engine keeps the approved order and profiles across restarts. It checks
+the pause, stop, deadline and turns left before each start. A restart can
+continue from a recorded answer. It never repeats a claimed start.
 
 ### Continue one reviewer's session
 
@@ -1598,10 +1775,19 @@ and matching room profiles. The verbs propose the assignment.
 Check the direction before approving. To request a direct fix, prefix the
 instruction with **+** in the terminal or use `!glad fix` in the thread.
 If several decisions apply, choose only the reference, e.g. `reference p2`.
+A point reference records the assessment version and a fingerprint of its
+question, criterion, additional text and commit. The assignment includes the
+claim, criterion and evidence. Additional text stays in the room. A new
+assessment invalidates the draft. If the point and room commits differ,
+the preview shows both. Choose a full commit as the base before approval.
+The point commit needs a clean working copy in this room.
+Use `gladsheim work REVIEW set base SHA` or `!glad adjust base SHA`.
+Gladsheim checks project permissions for that commit.
+
 The terminal collects missing values in one form. Use **F2** for Claude or **F3** for Codex in a profile field. A saved draft survives leaving the room. Press **8** again or use `!glad work`.
 
 * Edit a single field with **Esc** at the preview or `!glad adjust fixes 0`.
-  Use `writer`, `reviewer`, `reference`, `criteria`, `scope`, `tests`,
+  Use `writer`, `reviewer`, `reference`, `base`, `criteria`, `scope`, `tests`,
   `fixes`, `budget` or `minutes`. In an eight-person review, for example,
   choose `writer H` and `reviewer C`. The letters A–H always refer to seats.
   In Mattermost use `!glad adjust writer H` in the same thread. Check the
@@ -1653,7 +1839,9 @@ still overrides the project permission for every project in that home.
 The writer works in a new private Git clone without remote: Claude with
 Read, Edit, Write, Glob and Grep and no shell, Codex in its
 `workspace-write` sandbox, which must report no network access and no
-writable roots outside the clone. It must not commit. Gladsheim then
+writable roots outside the clone. It must not commit. The writer returns
+one nonempty summary or a question for the owner. A question or an invalid
+reply stops the assignment before the commit and project test. On success Gladsheim
 removes ignored build output, checks that the clone's Git settings
 (config, info, hooks, HEAD) are unchanged, stages all changes and refuses
 files in dot directories, agent instruction files (`CLAUDE.md`,
@@ -1678,9 +1866,12 @@ says *unsandboxed*. Ignored files the writer left behind are removed before the
 commit and named in the record (`dropped_ignored`). Build output is
 removed afterwards; a test that changes tracked files
 stops the work, and stopping the work or its deadline ends a running
-test. The reviewer gets a separate read-only checkout at that exact
-commit, the diff, criteria, test summary and output tail. A failing test
-is reported to the reviewer. No automated push or adoption occurs. A
+test. A failed or timed-out project test holds the assignment before
+review. Inspect the output tail with **8** or `gladsheim work REVIEW status`.
+Stop the attempt and plan again. After the tests pass, the reviewer gets
+a separate read-only checkout at that exact commit, the diff, criteria,
+test summary and output tail. Acceptance checks the recorded test result
+for that commit again. No automated push or adoption occurs. A
 project is matched by its commit: a mirror that contains the same commit
 counts as the same project.
 
@@ -1690,7 +1881,9 @@ Closing the TUI leaves the engine running. Open the same room and press
 effect before the next handover. Stopping cannot recall a remote request.
 A missing receipt requires investigation. Inspect the retained checkout
 under `implementations/` using the path in `gladsheim work REVIEW status`.
-Copy it separately when moving a home. A cancelled job keeps its files.
+Copy it separately when moving a home. A cancelled assignment keeps its
+registered working copies. The engine refuses shutdown until the active
+step finishes.
 
 ### Correct and review again
 
@@ -1707,6 +1900,14 @@ Open **8**, read the results and press **Enter** for controls. After a
 passing review, type **accept** to record acceptance in this home, or
 **stop** to decline. The checkout must still match the approved commit.
 The source repository stays untouched. In chat, inspect with `!glad work`.
+
+In the original assignment thread, send `!glad work accept`. Read the diff
+from the approved base to the reviewed commit. Check the files, line counts,
+project test, reviewer verdict and limits on the card. If the diff needs
+more than four posts, the card lists the files and the number of omitted
+lines. Read the full diff under **8** in the terminal. You can still accept
+with ✅ on the latest card within ten minutes. Use `!glad work stop` to decline.
+
 Final acceptance is local to the owner. For the CLI use
 `gladsheim work REVIEW accept REVISION STAMP` with the reviewed revision
 and current mandate from `status`. Use `gladsheim work REVIEW history`
@@ -1736,11 +1937,14 @@ review. Details: [Git handover](docs/git-handover.md).
   for stable event IDs, review positions, timestamps, job references and
   the initiating role. Roles label the local code path. They do not prove
   human identity. Older events have version 0 and an unknown actor.
-  Questions, answers and tool payloads stay out of this view.
+  An addition shows its turn, current state and text after reveal.
+  Original questions, answers and tool payloads stay out of this view.
 
 - `pause REVIEW` prevents new starts. A running turn may finish.
   `resume REVIEW` cannot clear uncertainty.
 - `lost JOB` marks a reservation uncertain and pauses the review.
+  A pause after a delivery failure drops any waiting question.
+  Resuming the room does not restore it.
   `recover JOB --mode manual` shows the review, commit, remaining budget
   and up to twelve recent job events in order. It omits prompt text,
   answers and session identifiers. Times are Unix seconds. The default native
@@ -1751,11 +1955,22 @@ review. Details: [Git handover](docs/git-handover.md).
 - On restart the local engine releases a queued turn only if the worker
   never claimed it and no session was recorded. The review stays paused.
   Inspect it before resuming. Claimed turns keep their budget charge.
+  On restart the engine can mark a worker finished only if it stored the
+  fresh client's answer and completed delivery. An interrupted turn with
+  no answer leaves an active worker unknown. If `local_worker` is `unknown`,
+  first verify that the client process has ended. The owner can
+  then run `gladsheim recover JOB --ended`. This records the confirmation
+  in the event log and marks the client as finished. It leaves delivery
+  unchanged and never resends anything.
 - Verify the original job, commit and transcript before entering a late
   answer with `gladsheim answer JOB - < checked.txt`. A running native
   turn rejects manual answers. After an interruption the export labels
-  a manual recovery. Resume explicitly or stop the review.
-  `stop REVIEW` closes the review. The native worker attempts to terminate
+  a manual recovery. For an unknown client, confirm its end with
+  `recover JOB --ended` before entering an answer. Resume explicitly or
+  stop the review.
+  `stop REVIEW` closes the review. The engine checks for a stop before
+  completing the request to the client. If Codex confirms a start late,
+  the engine asks it to interrupt that turn. It attempts to terminate
   the process group on Unix and the direct child on Windows. Detached
   helpers and remote activity may survive.
 - `new --checkpoints off|manual|agent|automatic|hybrid` controls progress
@@ -1826,6 +2041,8 @@ These three commands preview changes. Repeat only the intended operation with
 idle engine, the original private home and a matching full copy. By default
 it waits 90 days since the review's last event. Purge verifies the independent
 copy again and can remove only the unchanged quarantine after another 30 days.
+Quarantine stays on the same file system as the working copy. You can
+retry a failed move with the same rescue receipt.
 Set `--days` independently on each command. Neither command deletes the rescue.
 Retain the rescue, receipts and quarantine separately from offline home backups.
 The operating system can evict temporary files earlier. Move important work
@@ -1836,9 +2053,10 @@ out of temporary storage promptly.
 The OS account is the trust boundary. Job scope limits cooperative clients.
 Another process running as the same user can bypass that scope and read
 the SQLite file. Private first answers are hidden in the ordinary interface.
-There is no sandbox or guarantee of independent model memory. Git clones
-contain local history and exclude working tree changes. Use repositories you
-trust. The pilot declines trees with submodule entries or Git LFS filter
+There is no sandbox or guarantee of independent model memory. Each Git
+working copy receives only the selected commit and its history. Local edits
+stay out unless you select a snapshot that includes them. Use repositories
+you trust. The pilot declines trees with submodule entries or Git LFS filter
 declarations because it cannot supply those dependencies.
 
 State lives under GLADSHEIM_HOME (default ~/.gladsheim on Unix) in plaintext.
@@ -1887,7 +2105,8 @@ This step sends no model request and never imports the rest of the thread.
 The pilot reports `trusted` isolation. Set GLADSHEIM_MIN_ISOLATION on the
 engine or client to require a minimum. Any value other than `trusted`
 (including `restricted` and `isolated`) blocks new work before cloning
-or launching. Existing reviews remain available for inspection and stop.
+or launching. This includes opening a follow-up room and starting queued
+assignments. Existing reviews remain available for inspection and stop.
 This local setting assumes a cooperative owner.
 
 ## Keep decisions and maintain a local home
@@ -1925,8 +2144,9 @@ Select a grant to change or remove it. In the CLI repeat the grant with
 effort, job scope and checkout. Check-only excerpts do not get notebook
 access. The engine reads the ceiling from the owner's home configuration.
 Choose a fresh session after changing rights. A new group gets no grants.
-Linking the room to Mattermost disables prior grants. Check **6** and
-grant access again only where needed. On upgrade, an already linked room
+Changing the session ID on a seat or linking the room to Mattermost
+disables prior grants. Check **6** and grant access again only where needed.
+On upgrade, an already linked room or a room with an identified session
 also requires fresh grants. An old proposal stays rejectable, but it can
 no longer be approved. A fresh turn is required to use new rights.
 Do not paste confidential material into a shared reply. Revocation cannot
@@ -1945,7 +2165,9 @@ provider. Point checks of a selected excerpt get no note. A started client
 hands in a change only as a block with this turn's marker at the end of its
 answer; quoted or unmarked blocks are ordinary text, a broken block saves
 nothing. If the note changed after the client read it, append and write
-become a proposal for owner review, so your edit is never overwritten.
+become a proposal for owner review. The engine handles changes to each
+note one at a time. If two clients read the same version, the second
+change goes to the owner for review.
 Grants do not unlock shell tools inside a read-only model client or isolate
 processes that already have direct OS access. Use a private, trusted exchange
 directory with a single writer. A check before replacement catches intervening
@@ -1992,8 +2214,8 @@ After reveal, gladsheim usage ID shows provider-reported counters. Null
 means unavailable. Codex session totals may overlap after a resume. A
 reported USD amount is a provider estimate, not a subscription balance.
 
-Use knowledge digest ID digest.md for a short extractive summary. Each
-published excerpt links to the originating job. The decision field stays
+Use knowledge digest ID digest.md for a short summary of shared turns.
+Private answers stay out. Each excerpt links to its turn. The decision field stays
 empty until a human decides. Read the preview before repeating with
 --approve HASH. The summary creates no model calls.
 
@@ -2011,10 +2233,11 @@ Missing worktrees, links and special files can prevent a complete backup.
 Run gladsheim restore-home DIRECTORY SHA256 PARENT on the same platform.
 Set GLADSHEIM_HOME to the returned new directory, inspect provider settings
 and external paths, then start the engine. Unfinished rooms and queued assignments start paused. Chat deliveries
-awaiting publication are held. Verify authority and grant note access again.
+awaiting publication are held. Fresh clients start new sessions in the
+restored home. Verify authority and grant note access again.
 No previous home is overwritten. Verify with show ID before resuming.
 
-This build uses protocol 18 and database schema 15. Check the installed
+This build uses protocol 22 and database schema 16. Check the installed
 binary with `gladsheim compatibility`. Follow the
 [upgrade and rollback guide](docs/update.md) before starting a new
 engine. It migrates older
@@ -2033,8 +2256,9 @@ gladsheim retire --days 90. Only clean direct child checkouts of closed
 rooms qualify. Repeat with --approve HASH to move those directories into
 quarantine and detach them from future backups. Room history is retained.
 Keep a backup first. Inspect the quarantine before manually deleting files.
-If interrupted, return moved directories to their original paths before
-retrying. No timer removes checkouts.
+After an interruption, the next engine start or offline backup returns
+working copies whose move did not commit. Leave `pending-moves.json` in
+place for recovery. No timer removes working copies.
 
 Use `gladsheim doctor --paths` locally to locate settings, history and the default work directory for this account. Omit `--paths` before sharing diagnostics. Use `gladsheim --json doctor` in scripts.
 

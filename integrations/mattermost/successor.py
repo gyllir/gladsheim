@@ -28,7 +28,7 @@ def setup(db):
 
     # Older approvals have no source proof. Never confirm them after upgrade.
     columns = {r[1] for r in db.execute("PRAGMA table_info(continuations)")}
-    for name in ("source", "stamp"):
+    for name in ("source", "stamp", "preview"):
         if name not in columns:
             db.execute(f"ALTER TABLE continuations ADD COLUMN {name} TEXT")
 
@@ -117,13 +117,15 @@ def preview(bridge, root, msg, room, view, choice, question, say, stamp):
         cancel(bridge, root, room, view)
         say(refusal)
         return
-    bridge.db.execute("INSERT OR REPLACE INTO continuations VALUES(?,?,?,?,?,?,?)",
-                      (root, room, json.dumps(args), shown["code"], question, msg, stamp))
-    say(body)
+    bridge.db.execute("DELETE FROM continuations WHERE root=?", (root,))
+    receipt = say(body)
+    if receipt:
+        bridge.db.execute("INSERT INTO continuations VALUES(?,?,?,?,?,?,?,?)",
+                          (root, room, json.dumps(args), shown["code"], question, msg, stamp, body))
 
 
 def confirm(bridge, p, root, msg, room, view, choice, say, signature):
-    row = bridge.db.execute("SELECT args,code,question,source,stamp FROM continuations WHERE root=? AND room=?",
+    row = bridge.db.execute("SELECT args,code,question,source,stamp,preview FROM continuations WHERE root=? AND room=?",
                             (root, room)).fetchone()
     if not row:
         say("Keine offene Vorschau. Mit `!glad weiter Frage` beginnen. Nichts gestartet.")
@@ -133,6 +135,14 @@ def confirm(bridge, p, root, msg, room, view, choice, say, signature):
         if not row[3] or not row[4] or args[2:4] != ["--channel-origin", bridge.scope]:
             raise Blocked("Expired preview")
         bridge.checked(root, row[3], row[4])
+        receipt = bridge.one("SELECT receipt FROM outbox WHERE id=?", "notice-"+row[3])
+        if not receipt or not row[5]:
+            raise Blocked("Missing preview")
+        card = bridge.channel.get(receipt)
+        if (card.get("user_id") != bridge.channel.bot or card.get("root_id") != root
+                or card.get("edit_at") or card.get("delete_at") or card.get("message") != row[5]
+                or not card.get("create_at") or p["create_at"] <= card["create_at"]):
+            raise Blocked("Invalid preview")
     except Blocked:
         cancel(bridge, root, room, view)
         say("Vorschau nicht mehr gültig. Bitte die Frage mit `!glad weiter Frage` neu stellen. Nichts gestartet.")

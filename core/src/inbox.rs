@@ -143,10 +143,20 @@ fn changes(point: &Value) -> Vec<&'static str> {
 
 pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<Value> {
     // Bound the projection even on owners' homes with a long running history.
-    let mut rooms=db.prepare("SELECT r.rowid,id FROM reviews r WHERE phase='open'
-        AND (?1 IS NULL OR id=?1) AND r.rowid>?2 AND
-        (EXISTS(SELECT 1 FROM points WHERE review=id) OR EXISTS(SELECT 1 FROM carried_points WHERE review=id))
-        ORDER BY r.rowid LIMIT 26")?;
+    let mut rooms = db.prepare(
+        "SELECT r.rowid,id,w.state,max(0,unixepoch()-w.changed),r.question,r.phase
+        FROM reviews r LEFT JOIN work_orders w ON w.rowid=(
+            SELECT rowid FROM work_orders WHERE review=r.id ORDER BY rowid DESC LIMIT 1)
+            AND w.state IN ('draft','held','paused','uncertain','complete')
+        WHERE (?1 IS NULL OR id=?1) AND r.rowid>?2 AND
+        (r.phase='open' OR (r.phase='decided' AND w.ticket IS NOT NULL))
+        ORDER BY r.rowid LIMIT 26",
+    )?;
+    let mut age = db.prepare(
+        "SELECT max(0,unixepoch()-coalesce(max(at),unixepoch()))
+        FROM events WHERE review=?1 AND (kind IN ('created','reveal','partial reveal',?3)
+        OR (job=?2 AND kind IN ('done','manual_recovery','pass','voice withdrawn')))",
+    )?;
     let mut rows = rooms.query(params![id, after])?;
     let mut items = Vec::new();
     let mut last = 0;
@@ -154,9 +164,31 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
         let Some(row) = rows.next()? else { break };
         last = row.get(0)?;
         let room: String = row.get(1)?;
+        let title = short(&json!(row.get::<_, String>(4)?));
+        if let Some(status) = row.get::<_, Option<String>>(2)? {
+            items.push(
+                json!({"id":room,"room":title,"kind":"assignment","with":"me",
+                "status":status,"age":row.get::<_,i64>(3)?}),
+            );
+        }
+        if row.get::<_, String>(5)? != "open" {
+            continue;
+        }
         let view = state(db, &room)?;
         let jobs = view["jobs"].as_array().context("missing replies")?;
         let ready = view["paused"] == false && jobs.iter().all(|j| j["state"] == "done");
+        if jobs.last().is_some_and(|job| job["forseti"] == "step")
+            && let Ok(step) = forseti::choices::read(&view, None)
+            && step["open"] == true
+            && step["question"].is_string()
+        {
+            let seconds: i64 = age
+                .query_row(params![room, step["job"].as_str(), None::<String>], |r| {
+                    r.get(0)
+                })?;
+            items.push(json!({"id":room,"room":title,"kind":"forseti","with":"me",
+                "status":step["kind"],"question":short(&step["question"]),"age":seconds}));
+        }
         for p in view["points"].as_array().into_iter().flatten() {
             if !matches!(p["status"].as_str(), Some("open" | "deferred")) {
                 continue;
@@ -186,8 +218,16 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
                 .as_array()
                 .and_then(|d| d.last())
                 .map(|d| short(&d["evidence"]));
+            let seconds: i64 = age.query_row(
+                params![
+                    room,
+                    p["check_job"].as_str(),
+                    format!("P{} deferred", p["number"])
+                ],
+                |r| r.get(0),
+            )?;
             items.push(
-                json!({"id":room,"room":short(&view["question"]),"number":p["number"],
+                json!({"id":room,"room":title,"number":p["number"],"kind":"point","age":seconds,
                 "status":p["status"],"version":p["version"],"question":short(&p["question"]),
                 "claim":short(&p["excerpt"]),"routes":routes,"reason":reason,"ready":ready,
                 "withdrawn":p["withdrawn"]==true,

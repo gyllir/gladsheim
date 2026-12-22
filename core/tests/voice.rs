@@ -199,10 +199,104 @@ fn held_room(home: &std::path::Path, db: &mut Connection, count: usize) -> Resul
                 id: id.clone(),
                 seat: seat.to_string(),
                 release: false,
+                session: None,
             },
         )?;
     }
     Ok(id)
+}
+
+#[test]
+fn recheck_keeps_its_approved_fresh_client() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut db = open(&home.path().join("test.db"))?;
+    let id = held_room(home.path(), &mut db, 2)?;
+    let source = key(&show(&mut db, &id)?["jobs"][1]);
+    let checked = apply(
+        &mut db,
+        Check {
+            id: id.clone(),
+            seat: "a".into(),
+            source,
+            question: "Evidence?".into(),
+            paragraph: None,
+            material: Some(MaterialChoice::Argument),
+            after: None,
+        },
+    )?;
+    by_hand(&mut db, &key(last(&checked)), "Unclear")?;
+    let seat = |release| Seat {
+        id: id.clone(),
+        seat: "a".into(),
+        release,
+        session: None,
+    };
+    apply(&mut db, seat(true))?;
+    let mut req = recheck::Request {
+        id: id.clone(),
+        number: 1,
+        question: None,
+        criterion: Some("Restart".into()),
+        material: None,
+        repo: None,
+        revision: None,
+        seat: None,
+        independent: false,
+        client: Some(CODEX.into()),
+        approve: None,
+    };
+    let preview = apply(&mut db, Recheck(Box::new(req.clone())))?;
+    req.approve = Some(preview["approve"].as_str().unwrap().into());
+    apply(&mut db, seat(false))?;
+    assert!(apply(&mut db, Recheck(Box::new(req.clone()))).is_err());
+    apply(&mut db, seat(true))?;
+    let job = key(last(&apply(&mut db, Recheck(Box::new(req.clone())))?));
+    assert!(apply(&mut db, seat(false)).is_err());
+    assert!(by_hand(&mut db, &job, "old context").is_err());
+    assert!(reserve(&mut db, &job, CLAUDE).is_err());
+    start(&mut db, &job, CODEX)?;
+    complete_native(&mut db, job, "Verified".into())?;
+
+    req.criterion = Some("Timeout".into());
+    req.approve = None;
+    let preview = apply(&mut db, Recheck(Box::new(req.clone())))?;
+    req.approve = Some(preview["approve"].as_str().unwrap().into());
+    let job = key(last(&apply(&mut db, Recheck(Box::new(req)))?));
+    let client = start(&mut db, &job, CODEX)?;
+    let remaining = show(&mut db, &id)?["remaining"].clone();
+    delivery::recover(&mut db)?;
+    let pass = || Pass { job: job.clone() };
+    assert!(apply(&mut db, pass()).is_err());
+    apply(&mut db, ConfirmEnded { job: job.clone() })?;
+    assert!(
+        apply(
+            &mut db,
+            Answer {
+                job: job.clone(),
+                text: "manual".into()
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(apply(&mut db, pass())?["automatic_retry"], false);
+    let view = apply(&mut db, Resume { id })?;
+    assert_eq!(last(&view)["omission"], "passed");
+    assert_eq!(view["remaining"], remaining);
+    assert_eq!(view["points"][0]["withdrawn"], true);
+    delivery::recover(&mut db)?;
+    let trace = apply(&mut db, Trace { job: job.clone() })?;
+    assert_eq!(trace["delivery"], "cancelled");
+    assert_eq!(trace["state"], "done");
+    assert!(
+        trace["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "recheck withdrawn without retry")
+    );
+    assert!(start(&mut db, &job, CODEX).is_err());
+    assert_eq!(client.calls, 1);
+    Ok(())
 }
 
 #[test]
@@ -280,6 +374,7 @@ fn forseti_moderates_rooms_whose_seats_are_all_held() -> Result<()> {
             id: id.clone(),
             seat: "forseti1".into(),
             release: false,
+            session: None,
         };
         assert!(apply(&mut db, take).is_err());
         assert!(reserve(&mut db, &job, "claude:fixture:high").is_err());
@@ -290,7 +385,9 @@ fn forseti_moderates_rooms_whose_seats_are_all_held() -> Result<()> {
         };
         let ticket = delivery::prepare(&db, &job, &manual)?;
         assert!(delivery::reserve(&mut db, &ticket).is_err());
-        assert!(gladsheim_core::mention::startable(&db)?.is_empty());
+        assert!(
+            gladsheim_core::mention::startable(&db, &json!({"job":job, "asked":[job]}))?.is_empty()
+        );
         assert_eq!(show(&mut db, &id)?, view);
 
         // The delivered request is the previewed one, in a folder of its own.
@@ -319,6 +416,16 @@ fn forseti_moderates_rooms_whose_seats_are_all_held() -> Result<()> {
         // The reply asks Ada for a turn. A voice hands out none.
         assert_eq!(view["jobs"].as_array().unwrap().len(), turns + 1);
         assert_eq!(view["participants"], before["participants"]);
+        // Neither the upgrade nor a database already upgraded may add a seat for a voice.
+        db.pragma_update(None, "user_version", 0)?;
+        db = open(&home.path().join("test.db"))?;
+        assert_eq!(show(&mut db, &id)?["participants"], before["participants"]);
+        db.execute(
+            "INSERT INTO participants VALUES(?,'forseti1','extra','Extra','local-owner')",
+            [&id],
+        )?;
+        db = open(&home.path().join("test.db"))?;
+        assert_eq!(show(&mut db, &id)?["participants"], before["participants"]);
         // The summary cites seats only. The voice is no voter and never silent.
         let Review::Summary {
             agreement, silent, ..
@@ -601,10 +708,12 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
     let view = apply(
         &mut db,
         New {
+            template: None,
             setup: Some(Box::new(setup)),
             question: "Is the claim right?".into(),
             repo,
             revision: "HEAD".into(),
+            base: None,
             root: Some(home.path().to_owned()),
             budget: 12,
             seconds: 3600,
@@ -649,6 +758,7 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
                 id: id.clone(),
                 seat: seat.into(),
                 release: false,
+                session: None,
             },
         )?;
     }
@@ -772,9 +882,12 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
     assert_eq!(last(&view)["answer"], "Confirmed.\n\n@Ada? Agree?");
 
     // The owner judges the point. A new assessment is a new commission.
-    let again = recheck::Request {
+    let mut again = recheck::Request {
         id: id.clone(),
         number: 1,
+        seat: None,
+        independent: false,
+        client: None,
         question: Some("And the tests?".into()),
         criterion: None,
         material: None,
@@ -782,7 +895,7 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
         revision: None,
         approve: None,
     };
-    let error = apply(&mut db, Recheck(Box::new(again))).unwrap_err();
+    let error = apply(&mut db, Recheck(Box::new(again.clone()))).unwrap_err();
     assert!(error.to_string().contains("independent"));
     apply(
         &mut db,
@@ -816,6 +929,28 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
     start(&mut db, &job, CODEX)?;
     complete_native(&mut db, job, "Plausible.".into())?;
 
+    again.independent = true;
+    again.client = Some(CLAUDE.into());
+    let preview = apply(&mut db, Recheck(Box::new(again.clone())))?;
+    again.approve = Some(preview["approve"].as_str().unwrap().into());
+    let submission = |profile: &str| Submission {
+        mattermost: None,
+        token: "again".into(),
+        message: Recheck(Box::new(again.clone())),
+        profiles: vec![profile.into()],
+        resume: None,
+        label: Default::default(),
+    };
+    assert!(submission(CODEX).accept(&mut db).is_err());
+    let (view, _) = submission(CLAUDE).accept(&mut db)?;
+    let job = key(last(&view));
+    assert_eq!(view["points"][0]["version"], 2);
+    assert_eq!(view["points"][0]["check_job"], job);
+    assert_eq!(last(&view)["voice"]["profile"], CLAUDE);
+    assert!(reserve(&mut db, &job, CODEX).is_err());
+    start(&mut db, &job, CLAUDE)?;
+    complete_native(&mut db, job, "Tests missing.".into())?;
+
     // The sessions' next question reads both results under their own names.
     let view = apply(&mut db, ask("b", MaterialChoice::Argument))?;
     let turn = last(&view);
@@ -836,7 +971,7 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
             after: None,
         },
     )?;
-    assert_eq!(round["jobs"].as_array().unwrap().len(), 8);
+    assert_eq!(round["jobs"].as_array().unwrap().len(), 9);
     let turn = apply(
         &mut db,
         Prompt {

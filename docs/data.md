@@ -37,7 +37,7 @@ setup needs no inbound webhook and exposes no engine port to channel users.
 |---|---|
 | Type a question locally | The engine stores it in the owner's home. A fresh client receives the prompt, selected context and access to its working copy. A client may send material it reads to its provider. |
 | Ask two running sessions | Each retrieves a job with `turn` and submits an answer with `reply`. The room receives their contributions. Their earlier private conversations and tool sessions stay separate unless they quote them. |
-| Let a session report by itself | `report` adds its text to the room. In a linked room it is posted to the thread and mentions you. |
+| Let a session report by itself | `report` adds its text to the room. In a linked room it is posted to the thread and mentions you. A Stop hook with `stopped` hands over the session ID; Gladsheim keeps it with the seat and posts a fixed sentence. |
 | Watch a client work | The room and the linked thread show the file or command of the current step. A command can contain what the client searches for. Gladsheim keeps it in memory only. The thread's status post shows it while the turn runs; Mattermost may keep earlier versions of an edited post. In a blind review only the number of steps and the time since the last one are shown. |
 | Request an independent review | The first reviewers do not receive each other's answers. The engine holds replies locally before reveal. The owner and anyone with access to the underlying data remain trusted. |
 | Continue a discussion | In a simultaneous round, participants see the earlier shared history. In an ordered round, later speakers also see earlier replies in that round. A directed question can still be shared with the room. |
@@ -95,7 +95,8 @@ flowchart TD
 
 A Git question starts at a resolved commit. Uncommitted edits stay in the
 original checkout. `second --repo DIR --with-edits` hands them over on
-request, as a commit without a branch in your repository. Files Git ignores
+request, as a commit without a branch in your repository. With a base the
+diff since then is part of the prompt. Files Git ignores
 stay out; read the list in the preview for anything else that is private. History in the copy can expose older files, including
 deleted ones. Use a trusted repository whose history you can disclose.
 A text question can use a generated brief without importing the project.
@@ -113,7 +114,8 @@ revision. A decision record alone cannot prove that anything was deployed.
 copies the decision and the selected supporting material into a separate
 room. A commit reference carries no files. The engine links the rooms
 through `successors` and the send receipt. It records labels and hashes
-of the carried items. Use `gladsheim linked ROOM` to find related rooms and
+of the carried items. The retention inventory lists both directions for
+follow-ups and revised reviews. Use `gladsheim linked ROOM` to find related rooms and
 inspect each when tracing copies. Expiring the original cannot clear text copied to another
 room. A terminal follow-up stays local until shared. In Mattermost the
 preview itself is already visible to the channel, even if you cancel.
@@ -226,9 +228,9 @@ managed service account if the organization must control the settings.
 
 | Category | Content cleared |
 |---|---|
-| Conversation | Opening and follow-up text, answers, participant labels, title, role instructions, local notes and the original work request |
+| Conversation | Opening and follow-up text, answers, participant labels, title, role instructions including commissioned roles, local notes and the original work request |
 | Decision | Decision text, ownership and acceptance details, point verdicts, objections, accepted revision marker and structured implementation instructions |
-| Evidence | Supporting text, excerpts, attached sources, check history, provider limit notices, recorded usage and session references, note grants and proposed changes, assignment findings and registered Git copies including implementation commits |
+| Evidence | Supporting text, excerpts, saved citations including expired ones, attached sources, check history, provider limit notices, recorded usage, session references including seat ownership, note grants and proposed changes, assignment findings and registered Git copies including implementation commits |
 
 Retention class follows the stored field. A quote in a retained decision,
 a task derived from a message or the text in a retained Git snapshot can

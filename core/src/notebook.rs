@@ -16,11 +16,13 @@ pub fn scope(
         [id],|r|r.get(0)).optional()?;
     // Preserve existing, purely local grants. An older fingerprint never
     // certifies access from a room that has been linked to a channel.
+    // Include the session ID. Polling does not change the audience.
+    let people = participants::roster(db, id)?;
     let mut fields = vec![
         json!(canonical_root),
         json!(read),
         json!(write),
-        json!(participants::list(db, id)?),
+        json!(people),
         json!(settings),
     ];
     if let Some(origin) = dispatch::origin(db, id)? {
@@ -51,13 +53,21 @@ mod tests {
             before,
             format!("{:x}", Sha256::digest(serde_json::to_vec(&old)?))
         );
+        db.execute(
+            "UPDATE participants SET owner='session:reader' WHERE review='other'",
+            [],
+        )?;
+        let idle = digest("other")?;
+        assert_ne!(other, idle);
+        participants::hear("other", "a");
+        assert_eq!(idle, digest("other")?);
         let destination = "a".repeat(64);
         assert!(dispatch::link_origin(&db, "one", &destination).is_err());
         assert_eq!(before, digest("one")?);
         dispatch::bind(&db, "one", &destination)?;
         let linked = digest("one")?;
         assert_ne!(before, linked);
-        assert_eq!(other, digest("other")?);
+        assert_eq!(idle, digest("other")?);
         assert!(dispatch::bind(&db, "one", &"b".repeat(64)).is_err());
         assert_eq!(linked, digest("one")?);
         assert_ne!(linked, scope(&db, "one", root, true, true)?);
@@ -66,6 +76,17 @@ mod tests {
             [],
         )?;
         assert_ne!(linked, digest("one")?);
+        db.execute(
+            "UPDATE participants SET owner='session:0:first' WHERE review='other'",
+            [],
+        )?;
+        let first = digest("other")?;
+        assert_eq!(participants::list(&db, "other")?[0]["owner"], "session:0");
+        db.execute(
+            "UPDATE participants SET owner='session:0:second' WHERE review='other'",
+            [],
+        )?;
+        assert_ne!(first, digest("other")?);
         Ok(())
     }
 }

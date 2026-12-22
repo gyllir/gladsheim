@@ -315,7 +315,7 @@ fn fitting<'a>(work: &Accepted, entries: &'a [Entry]) -> Vec<&'a Entry> {
     let base = format!("{}^{{commit}}", work.base);
     entries
         .iter()
-        .filter(|e| !e.managed && e.path.is_dir())
+        .filter(|e| !e.managed && check_root(&e.path).is_ok())
         .filter(|e| workspace::git(&e.path, &["cat-file", "-e", &base]).is_ok())
         .collect()
 }
@@ -331,7 +331,11 @@ fn local<'a>(entries: &'a [Entry], name: &str) -> Result<&'a Entry> {
         "{} is Gladsheim's copy of a remote and only mirrors it. Register your own checkout with gladsheim source local and choose that",
         entry.name
     );
-    let dir = &entry.path;
+    check_root(&entry.path)?;
+    Ok(entry)
+}
+
+fn check_root(dir: &Path) -> Result<()> {
     ensure!(
         dir.canonicalize()
             .ok()
@@ -340,7 +344,7 @@ fn local<'a>(entries: &'a [Entry], name: &str) -> Result<&'a Entry> {
         "{} is no longer the root of a Git checkout. Register it again",
         dir.display()
     );
-    Ok(entry)
+    Ok(())
 }
 
 /// What the owner approves: every fact the decision rests on, and the code that binds them.
@@ -692,7 +696,8 @@ fn scratch(target: &Path, checkout: &Path, hex: usize) -> Result<tempfile::TempD
 /// only if it does not exist; HEAD, index and files of the checkout are not touched.
 fn create(work: &Accepted, target: &Entry, plan: &Plan) -> Result<()> {
     let dir = &target.path;
-    let from = work.checkout.to_str().context("non UTF-8 checkout path")?;
+    check_root(dir)?;
+    let from = workspace::git_source(&work.checkout)?;
     let refused = || {
         format!(
             "Could not write to {}. Check access to its Git folder. Nothing was changed",
@@ -805,7 +810,7 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
                     "push",
                     &format!("--force-with-lease={full}:"),
                     remote,
-                    &format!("{full}:{full}"),
+                    &format!("{revision}:{full}"),
                 ]),
             ));
             let slug = url.as_deref().and_then(sources::github_slug);
@@ -868,6 +873,16 @@ fn quote(word: &str) -> String {
         return word.into();
     }
     format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn adoption_uses_a_local_drive() {
+    assert_eq!(
+        workspace::git_source(Path::new(r"\\?\C:\work")).unwrap(),
+        r"C:\work"
+    );
+    assert!(workspace::git_source(Path::new(r"\\server\work")).is_err());
 }
 
 #[cfg(all(test, unix))]
@@ -945,6 +960,7 @@ mod tests {
                 question: "discuss".into(),
                 repo: project.clone(),
                 revision: base.clone(),
+                base: None,
                 root: Some(root.join("rooms")),
                 budget: 7,
                 seconds: 3600,
@@ -1583,7 +1599,7 @@ mod tests {
                 "push",
                 "--force-with-lease=refs/heads/topic:",
                 "origin",
-                "refs/heads/topic:refs/heads/topic"
+                format!("{}:refs/heads/topic", w.revision)
             ])
         );
         let pr = &commands[3];
@@ -1663,11 +1679,26 @@ mod tests {
                 .success()
         };
         let argv = &disk["commands"][2]["argv"];
+        sh(&p, &["update-ref", "refs/heads/topic", &w.base]);
         assert!(push(argv));
         assert_eq!(sh(&bare, &["rev-parse", "refs/heads/topic"]), w.revision);
         sh(&bare, &["update-ref", "refs/heads/topic", &w.base]);
         assert!(!push(argv), "not even a fast-forward of an existing branch");
         assert_eq!(sh(&bare, &["rev-parse", "refs/heads/topic"]), w.base);
+        Ok(())
+    }
+
+    #[test]
+    fn a_parent_repository_cannot_receive_the_branch() -> Result<()> {
+        let w = World::accepted();
+        let work = accepted(&w.db, &w.room, None)?;
+        let entries = sources::list(&w.db)?;
+        let target = &entries[0];
+        let plan = plan(&work, target, &work.revision, "topic", None)?;
+        fs::rename(w.project.join(".git"), w.root.join(".git"))?;
+        assert!(fitting(&work, &entries).is_empty());
+        assert!(create(&work, target, &plan).is_err());
+        assert!(workspace::resolve_commit(&w.root, "topic").is_err());
         Ok(())
     }
 

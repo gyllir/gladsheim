@@ -194,13 +194,21 @@ pub(super) fn guidance(view: &Value, native: bool) -> (&'static str, &'static st
             "Review paused",
             "Press u to allow new starts. A reviewer already working can still finish.",
         ),
+        '+' => (
+            "Add to a running turn",
+            "Press + then F5 to send to running fresh clients. Tab selects a seat. No turn used.",
+        ),
         'x' if view["paused"] == false && view["phase"] == "open" => (
             "Mid-round correction",
-            "Use + for a draft. Pause prevents new starts. Interrupt drops outstanding replies and pauses the room.",
+            "Use + for a draft or press F5 in the form to send now. Pause prevents new starts. Interrupt drops outstanding replies and pauses the room.",
         ),
         'x' => (
             "Delivery uncertain",
             "Check the affected turn before retrying. Use the recovery command shown in the thread.",
+        ),
+        '@' if view["can"]["ask"] == "budget" => (
+            "Ask one participant",
+            "Use @name for one turn. Press l to add enough turns for everyone.",
         ),
         '@' if view["remaining"].as_u64().unwrap_or(0) >= 2
             && matches!(field(&view["purpose"]), "chat" | "brainstorm") =>

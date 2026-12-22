@@ -80,6 +80,7 @@ fn five_voices_one_moderation_turn_and_the_owner_decides() -> Result<()> {
         id: id.clone(),
         seat: seat.into(),
         release,
+        session: None,
     };
     let held = apply(&mut db, seated("c", false))?;
     assert!(forseti::moderation(&held, "c", None).is_err());

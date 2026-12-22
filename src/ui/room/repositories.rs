@@ -22,6 +22,39 @@ pub(super) fn remember(home: &Path, path: &str) -> Result<()> {
     Ok(())
 }
 
+// A managed source may have moved since the catalog was loaded.
+// Use the same entry for the label, the details and the selected checkout.
+fn pin<'a>(spec: &'a Value, source: Option<&'a Entry>) -> Result<(&'a str, &'a str)> {
+    let (path, rev) = match source {
+        Some(e) => (
+            e.path.to_str().context("non UTF-8 repository")?,
+            e.revision(),
+        ),
+        None => (field(&spec["path"]), field(&spec["revision"])),
+    };
+    ensure!(
+        Path::new(path).is_absolute()
+            && matches!(rev.len(), 40 | 64)
+            && rev.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid Mattermost project pin"
+    );
+    Ok((path, rev))
+}
+
+#[test]
+fn selected_pin_matches_the_displayed_source() {
+    let path = env::temp_dir();
+    let spec = json!({"path": path.join("old"), "revision": "a".repeat(40)});
+    let entry: Entry = serde_json::from_value(json!({
+        "name":"project", "path":path, "managed":false, "head":"b".repeat(40), "pinned":"c".repeat(40)
+    })).unwrap();
+    let (selected, revision) = pin(&spec, Some(&entry)).unwrap();
+    assert_eq!(Path::new(selected), entry.path);
+    assert_eq!(revision, entry.revision());
+    assert!(detail(&entry).contains(revision));
+    assert!(label(&entry).contains(&revision[..12]));
+}
+
 pub(super) fn choose(home: &Path, automatic: bool) -> Result<Option<(String, String)>> {
     let mut entries = Vec::new();
     let mut public = std::collections::BTreeMap::new();
@@ -30,15 +63,9 @@ pub(super) fn choose(home: &Path, automatic: bool) -> Result<Option<(String, Str
     let managed = crate::channel::sources(home);
     if let Some(projects) = data["projects"].as_object() {
         for (name, spec) in projects {
-            let path = field(&spec["path"]);
-            let rev = field(&spec["revision"]);
-            ensure!(
-                Path::new(path).is_absolute()
-                    && matches!(rev.len(), 40 | 64)
-                    && rev.bytes().all(|b| b.is_ascii_hexdigit()),
-                "Invalid Mattermost project pin"
-            );
-            if let Some(e) = managed.iter().find(|e| &e.name == name) {
+            let source = managed.iter().find(|e| &e.name == name);
+            let (path, rev) = pin(spec, source)?;
+            if let Some(e) = source {
                 labels.push((label(e), detail(e)));
                 entries.push((path.to_owned(), rev.to_owned()));
                 continue;

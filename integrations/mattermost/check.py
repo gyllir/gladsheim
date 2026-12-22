@@ -12,7 +12,7 @@ import time
 
 from bridge import Blocked, PreparationFailed, engine, now
 import bridge as bridge_module
-from transport import Channel, identifier
+from transport import Channel, InvalidPost, identifier
 
 
 def approve(body):
@@ -52,7 +52,7 @@ class Wire:
         if key in self.cards:
             return self.cards[key]
         if key not in self.posts or self.posts[key].get("delete_at"):
-            raise Blocked("Post unavailable")
+            raise InvalidPost("Post unavailable")
         return self.posts[key]
 
     def recover(self, root, key, text):
@@ -63,8 +63,9 @@ class Wire:
     def recent(self, since):
         return list(self.posts.values())
 
-    def check(self):
-        if not self.allowed:
+    def check(self, readers=None):
+        if not self.allowed or (hasattr(self, "members") and self.members() != (
+                self.readers if readers is None else readers)):
             raise Blocked()
 
     def start_thread(self, body, key):
@@ -73,8 +74,8 @@ class Wire:
         self.posts[post].update(user_id=self.bot,props={"gladsheim_receipt":key})
         return post
 
-    def reply(self, root, body, key):
-        self.check()
+    def reply(self, root, body, key, *, readers=None):
+        self.check(readers)
         self.cards[key]=dict(id=key,root_id=root,user_id=self.bot,channel_id=self.channel,message=body,create_at=now())
         self.positions[key] = len(self.out)
         self.out.append((root, body))
@@ -129,6 +130,9 @@ def proposal(call, pair, args):
     spec, scope = json.loads(value("--source")), value("--scope")
     facts = dict(config=bridge_module.digest(spec), request=bridge_module.digest(request),
                  choice=dict(pair=pair, source="home", turns=12, hours=24))
+    template = value("--template") if args[1] == "preview" else json.loads(value("--pin"))["choice"].get("template", {}).get("name")
+    if template:
+        facts["choice"]["template"] = call("offer-template", template)
     snapshot = "github_snapshot" in spec
     if args[1] == "preview":
         pin = dict(facts, valid=600, renewable=86400, revision=public_head(spec["github"])
@@ -138,9 +142,11 @@ def proposal(call, pair, args):
             pin.update(acquire=plan["approval"], download=plan["download"], host=plan["host"])
         else:
             call("offer-commit", pin["revision"])
+            if value("--base"):
+                pin["base"] = call("offer-commit", value("--base"))["revision"]
         old = json.loads(value("--before") or "null")
         if old:
-            pin["changed"] = [k for k in ("revision", "request", "choice") if old[k] != pin[k]]
+            pin["changed"] = [k for k in ("revision", "base", "request", "choice") if old.get(k) != pin.get(k)]
         return dict(pin, code=Ledger().grant(scope, json.dumps(facts, sort_keys=True), replace=True))
     pin = json.loads(value("--pin"))
     if any(pin[k] != v for k, v in facts.items()):
@@ -251,8 +257,10 @@ class Test(unittest.TestCase):
             requests.append(args[1])
             if args[1]=="9":  # returned to the operator: listed, marked, not counted as mine
                 return dict(items=[dict(number=4,version=1,status="open",ready=True,
-                                        question="needs a test system",**{"with":"operator"})])
-            return dict(items=[dict(number=1,version=2,status="deferred",ready=True,
+                                        question="needs a test system".ljust(160, ".")+"private tail",**{"with":"operator"})])
+            return dict(items=[dict(kind="assignment",status="complete",age=15),
+                               dict(kind="forseti",question="Which file?",age=80),
+                               dict(number=1,version=2,status="deferred",ready=True,
                                    question="private question",claim="private claim",reason="private reason")])
         b=Bridge(wire,dict(desktop=False,profiles=["claude:fixture:low","codex:fixture:low"]),":memory:",local)
         self.addCleanup(b.db.close)
@@ -268,6 +276,8 @@ class Test(unittest.TestCase):
         current=b.pending_threads(1)
         self.assertEqual(requests,["9","8","7","4","3","2"])
         # The occasion is shown (owner decision 18.12.), claim and reason stay in the thread.
+        self.assertIn("Auftrag · fertig, wartet auf Abnahme · vor 0 min",current)
+        self.assertIn("Forseti · vor 1 min · Which file?",current)
         self.assertIn("P1v2 vertagt · private question",current)
         self.assertNotIn("private claim",current)
         self.assertNotIn("private reason",current)
@@ -276,7 +286,8 @@ class Test(unittest.TestCase):
         self.assertIn("!glad inbox 2",current)
         self.assertEqual(current.count("P1v2 vertagt"),5)
         self.assertIn("1 bei Betrieb oder Umsetzung",current)
-        self.assertIn("P4 [Betrieb] · needs a test system",current)
+        self.assertIn("P4 [Betrieb] · "+"needs a test system".ljust(160, "."),current)
+        self.assertNotIn("private tail",current)
         requests.clear()
         self.assertIn(roots[0],b.pending_threads(2))
         self.assertEqual(requests,["1","0"])
@@ -390,6 +401,8 @@ class Test(unittest.TestCase):
             self.assertFalse(inventory_question("Welche Repos sind hier freigegeben und weshalb?"))
             post("Not approved",key)
             self.assertIn("Zuerst",wire.out[-1][1])
+            post("!glad c Question", key)
+            self.assertIn("Zum Start", wire.out[-1][1])
             approve_repo(key)
             self.assertIn("ausgewählt",wire.out[-1][1])
             self.assertFalse(launches)
@@ -440,7 +453,7 @@ class Test(unittest.TestCase):
         for word in ("abgelaufen","W20","What changed overnight?","demo","✅"):
             self.assertIn(word,wire.out[-1][1])
         for text,thread in [("!glad status",""),("!glad help",""),("!glad context",message),
-                            ("Noch ein Gedanke zum Build",""),("!glad a Check again",message)]:
+                            ("Noch ein Gedanke zum Build",""),("!glad a Check again",message), ("!glad h Check again","")]:
             wire.post(text,thread)
             b.tick()
             self.assertIn("wartet auf Freigabe",wire.out[-1][1])
@@ -862,6 +875,77 @@ class Test(unittest.TestCase):
                 self.assertEqual(len(sent),3)
                 b.db.close()
 
+    def test_review_base(self):
+        wire = Wire()
+        base, tip = "a"*40, "b"*40
+        cfg = dict(desktop=False, projects=dict(sample=dict(path=str(Path.cwd()), revision=tip)))
+        starts = []
+        def local(*args):
+            if args[0] == "offer-commit":
+                return dict(revision=base if args[1] == "main" else tip)
+            if args[0] == "--send-id":
+                starts.append(args)
+            return dict(id="room", phase="blind", jobs=[dict(job="turn", seat="a", state="reserved")])
+        b = Bridge(wire, cfg, ":memory:", local)
+        self.addCleanup(b.db.close)
+        root = wire.post("Question")
+        wire.post("!glad source sample --base main What changed?", root)
+        b.tick()
+        card = wire.out[-1][1]
+        self.assertIn(base, card)
+        self.assertIn(tip, card)
+        self.assertFalse(starts)
+        wire.post(approve(card), root)
+        b.tick()
+        args, = starts
+        self.assertEqual(args[args.index("--base")+1], base)
+        self.assertEqual(args[-1], "What changed?")
+
+    def test_review_template(self):
+        wire = Wire()
+        cfg = dict(desktop=False, projects=dict(sample=dict(path=str(Path.cwd()), revision="b"*40)))
+        starts = []
+        name = "Requirements and rules"
+        digest = "1"*64
+        def local(*args):
+            if args[0] == "offer-template":
+                if args[1] != name:
+                    raise Blocked()
+                return dict(name=name, a="Requirements", b="Project rules", sha256=digest)
+            if args[0] == "offer-commit":
+                return dict(revision="a"*40)
+            if args[0] == "--send-id":
+                starts.append(args)
+            return dict(id="room", phase="blind", jobs=[dict(job="turn",seat="a",state="reserved")])
+        b = Bridge(wire, cfg, ":memory:", local)
+        self.addCleanup(b.db.close)
+        def send(text, root=""):
+            wire.post(text, root)
+            b.tick()
+            return wire.out[-1][1]
+        for bad in ('"Unclosed', 'Unknown', 'Architecture --template Other', ''):
+            self.assertIn("Vorlage", send("!glad source sample --template "+bad))
+        card = send(f'!glad source sample --base main --template "{name}"')
+        self.assertIn("Prüfe diesen Commit.", card)
+        self.assertIn("Vorlage · Requirements and rules", card)
+        root = wire.post(f'!glad project sample --template "{name}" --base main What changed?')
+        b.tick()
+        card = wire.out[-1][1]
+        self.assertIn("Vorlage · Requirements and rules · A Requirements · B Project rules", card)
+        self.assertIn("Frage\n> What changed?", card)
+        digest = "2"*64
+        self.assertIn("geändert", send(approve(card), root))
+        updated = send("!glad refresh", root)
+        self.assertIn("Vorlage", updated)
+        self.assertIn("passt nicht", send(approve(card), root))
+        self.assertFalse(starts)
+        send(approve(updated), root)
+        args, = starts
+        self.assertEqual(args[args.index("--template")+1], name)
+        self.assertEqual(args[args.index("--guide")+1], name+"="+digest)
+        self.assertEqual(args[args.index("--base")+1], "a"*40)
+        self.assertEqual(args[-1], "What changed?")
+
     def test_late_approval(self):
         wire=Wire()
         cfg=dict(desktop=False,profiles=["claude:fixture:low","codex:fixture:low"],
@@ -941,11 +1025,285 @@ class Test(unittest.TestCase):
         wire.posts[wire.post("!glad readers")]["user_id"] = reader
         b.tick()
         self.assertEqual((set(wire.readers), wire.out), (set(), []))
+        foreign = wire.post("Other thread")
+        wire.posts[foreign]["user_id"] = reader
+        wire.post("!glad readers", foreign)
+        b.tick()
+        self.assertFalse(wire.readers)
+        self.assertFalse(b.one("SELECT count(*) FROM readers"))
+        msg = wire.post("!glad readers")
+        original = dict(wire.get(msg))
+        wire.posts[msg]["edit_at"] = 1
+        self.assertRaises(InvalidPost, b.incoming, original)
+        self.assertFalse(wire.readers)
+        self.assertFalse(b.one("SELECT count(*) FROM readers"))
         wire.post("!glad readers")
         b.tick()
         self.assertEqual(wire.readers, {reader})
         self.assertEqual(b.db.execute("SELECT id FROM readers").fetchall(), [(reader,)])
         self.assertIn("Mitlesende im Kanal: 1 (@\u200bben)", wire.out[-1][1])
+
+    def test_failed_reader_check_needs_new_command(self):
+        wire = Wire()
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: None)
+        self.addCleanup(b.db.close)
+        wire.members = lambda: {"y"*26}
+        wire.api = lambda path: dict(username="reader")
+        msg = wire.post("!glad readers")
+        with patch.object(wire, "get", side_effect=Blocked):
+            b.tick()
+        self.assertIn("erneut senden", wire.out[-1][1])
+        self.assertFalse(b.one("SELECT 1 FROM received WHERE id=?", msg))
+        wire.members = lambda: {"y"*26, "x"*26}
+        b.tick()
+        self.assertFalse(wire.readers)
+        wire.post("!glad readers")
+        b.tick()
+        self.assertEqual(wire.readers, wire.members())
+
+    def test_reader_change_on_restart(self):
+        wire = Wire()
+        reader = "x"*26
+        wire.members = lambda: {reader}
+        wire.api = lambda path: dict(username="reader")
+        config = dict(shared_defaults=True, desktop=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path/"config").write_text(json.dumps(config))
+            argv = ["bridge", str(path/"config"), str(path/"state"), "credential"]
+            def poll():
+                wire.post("!glad chat blocked")
+                wire.post("!glad readers")
+                return list(wire.posts.values())
+            wire.recent = lambda since: poll()
+            with patch("sys.argv", argv), patch("bridge.Channel", return_value=wire), \
+                    patch("sources.refresh"), patch("bridge.time.sleep", side_effect=KeyboardInterrupt):
+                self.assertRaises(KeyboardInterrupt, bridge_module.main)
+            self.assertEqual(wire.readers, {reader})
+            self.assertEqual(len(wire.out), 1)
+            self.assertIn("Mitlesende", wire.out[0][1])
+
+    def test_turn_material(self):
+        wire = Wire()
+        old, new = "a"*40, "b"*40
+        jobs = [dict(job="quote", seat="a", state="done", answer="Excerpt",
+                     point=dict(material="argument", input_revision="c"*40)),
+                dict(job="again", seat="b", state="done", answer="Change", reassessment=True)]
+        view = dict(id="room", jobs=jobs, phase="open",
+                    launch=dict(pair=["a","b"], source="home", project=dict(name="sample", revision=old)),
+                    points=[dict(check_job="again", material="original", input_revision=new)])
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: view)
+        self.addCleanup(b.db.close)
+        wire.post("!glad chat Question")
+        b.tick()
+        progress, excerpt, change = [body for _, body in wire.out]
+        self.assertNotIn(old[:12], str(wire.out))
+        self.assertNotIn("c"*12, str(wire.out))
+        for body in (progress, excerpt):
+            self.assertIn("nur die Aussage, keine Git-Kopie", body)
+        for body in (progress, change):
+            self.assertIn(new[:12], body)
+        view["points"] = [dict(check_job="later", material="argument", input_revision=None,
+                               past=[dict(check_job="again", basis=dict(commit=new))])]
+        self.assertIn(new[:12], b.turn_material(b.launched(view), jobs[1]))
+
+    def test_independent_forseti_material(self):
+        choice = dict(revision="a"*40, inputs={})
+        for kind in ("moderation", "step"):
+            text = Bridge.turn_material(choice, dict(job="turn", voice=dict(kind=kind)))
+            self.assertIn("gemeinsamer Verlauf", text)
+            self.assertIn("keine Git-Kopie", text)
+            self.assertNotIn("a"*12, text)
+            self.assertEqual("Quellen" in text, kind == "step")
+
+    def test_retry_before_start(self):
+        wire = Wire()
+        starts = []
+        def call(*args):
+            if args[0] == "--send-id":
+                starts.append(args[1])
+                raise TimeoutError("Lost start reply")
+            self.fail(args)
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp)/"bridge"
+            cfg = dict(desktop=False)
+            b = Bridge(wire, cfg, db, call)
+            wire.allowed = False
+            expired = wire.post("!glad chat Too late")
+            wire.posts[expired]["create_at"] -= 60000
+            b.db.execute("UPDATE cursor SET ts=?", (wire.posts[expired]["create_at"],))
+            msg = wire.post("!glad chat Start once")
+            edited = wire.post("!glad chat Keep original")
+            wire.posts[wire.post("Unrelated")]["create_at"] += 1000
+            b.tick()
+            self.assertFalse(starts)
+            b.db.close()
+            wire.allowed = True
+            wire.posts[edited]["message"] = "!glad chat Changed"
+            b = Bridge(wire, cfg, db, call)
+            self.addCleanup(b.db.close)
+            with patch("bridge.now", return_value=now()+65000):
+                b.tick()
+                b.db.execute("UPDATE cursor SET ts=0")
+                b.tick()
+            self.assertEqual(starts, ["mm-"+msg])
+            self.assertFalse(b.one("SELECT count(*) FROM received"))
+
+    def test_controls_after_reconnect(self):
+        for op in ("pause", "stop"):
+            for changed in (False, True):
+                with self.subTest(op=op, changed=changed):
+                    wire = Wire()
+                    controls = []
+                    jobs = [dict(job="first", seat="a", state="reserved")]
+                    def call(*args):
+                        if args[0] == op:
+                            controls.append(args)
+                        return dict(id="room", jobs=jobs)
+                    b = Bridge(wire, dict(desktop=False, conversation=True), ":memory:", call)
+                    self.addCleanup(b.db.close)
+                    root = wire.post("!glad chat First")
+                    b.tick()
+                    wire.allowed = False
+                    wire.post("!glad "+op, root if op == "stop" else "")
+                    b.tick()
+                    if changed:
+                        jobs.append(dict(job="next", seat="b", state="reserved"))
+                    wire.allowed = True
+                    b.tick()
+                    b.tick()
+                    self.assertEqual(controls, [] if changed else [(op, "room")])
+
+    def test_stop_without_pending(self):
+        wire = Wire()
+        jobs = [dict(job="first", seat="a", state="done", answer="Done")]
+        stopped = []
+        def call(*args):
+            if args[0] == "stop":
+                stopped.append(args)
+            return dict(id="room", jobs=jobs)
+        b = Bridge(wire, dict(desktop=False), ":memory:", call)
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad chat First")
+        b.tick()
+        self.assertFalse(b.one("SELECT 1 FROM pending"))
+        wire.allowed = False
+        msg = wire.post("!glad stop", root)
+        b.tick()
+        self.assertEqual(b.one("SELECT last_job FROM received WHERE id=?", msg), "first")
+        jobs.append(dict(job="desktop", seat="b", state="reserved"))
+        wire.allowed = True
+        b.tick()
+        self.assertFalse(stopped)
+        self.assertIn("Runde hat inzwischen gewechselt", wire.out[-1][1])
+        wire.post("!glad stop", root)
+        with patch.object(b, "call", side_effect=Blocked):
+            b.tick()
+        self.assertIn("Runde unbekannt", wire.out[-1][1])
+        b.tick()
+        self.assertFalse(stopped)
+
+    def test_channel_stop_beside_a_review(self):
+        wire = Wire()
+        stopped = []
+        def call(*args):
+            if args[0] == "stop":
+                stopped.append(args[1])
+            room = args[1] if args[0] in ("show", "stop") else "talk"
+            return dict(id=room, jobs=[dict(job=room+"-turn", seat="a", state="done", answer="Done")])
+        b = Bridge(wire, dict(desktop=False, conversation=True), ":memory:", call)
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad chat First")
+        b.tick()
+        b.db.execute("INSERT INTO review_threads VALUES(?,?)", (root, "review"))
+        wire.post("!glad stop")
+        b.tick()
+        self.assertEqual(stopped, ["talk"])
+        wire.post("!glad stop", root)
+        b.tick()
+        self.assertEqual(stopped, ["talk", "review"])
+
+    def test_round_notice_receipt(self):
+        for failed in (False, True):
+            with self.subTest(failed=failed):
+                wire = Wire()
+                jobs = [dict(job="a", seat="a", state="uncertain" if failed else "done", answer="Hidden")]
+                view = dict(id="room", jobs=jobs, phase="blind")
+                def call(*args):
+                    if args[0] == "reveal":
+                        view["phase"] = "open"
+                    return view
+                b = Bridge(wire, dict(desktop=False), ":memory:", call)
+                self.addCleanup(b.db.close)
+                root = wire.post("!glad review Check")
+                key = ("failed-" if failed else "ready-")+root
+                def lose(target, body, receipt):
+                    post = Wire.reply(wire, target, body, receipt)
+                    if receipt == key:
+                        raise TimeoutError("Lost receipt")
+                    return post
+                wire.reply = lose
+                b.tick()
+                self.assertFalse(b.one("SELECT count(*) FROM pending"))
+                self.assertNotIn("Hidden", str(wire.out))
+                if not failed:
+                    wire.post("!glad reveal", root)
+                    with patch.object(wire, "recover", side_effect=Blocked()):
+                        b.tick()
+                    self.assertEqual(view["phase"], "open")
+                b.tick()
+                self.assertEqual(b.one("SELECT receipt FROM outbox WHERE id=?", key), key)
+                self.assertEqual(wire.out.count(wire.out[wire.positions[key]]), 1)
+
+    def test_backlog(self):
+        from urllib.parse import parse_qs, urlsplit
+        wire = Wire()
+        wire.route = "/channels/"+wire.channel
+        wire.recent = lambda since: Channel.recent(wire, since)
+        start = now()
+        for i in range(215):
+            wire.posts[wire.post("!glad" if i%10 == 0 else "Other")]["create_at"] = start + i//3
+        ids = list(wire.posts)
+        def api(url):
+            query = parse_qs(urlsplit(url).query)
+            page = int(query.get("page", ["0"])[0])
+            rows = ids[::-1]
+            if "after" in query:
+                stamp = wire.get(query["after"][0])["create_at"]
+                if start < stamp < start+50 and not interrupted:
+                    interrupted.append(stamp)
+                    raise Blocked("Disconnected")
+                rows = [key for key in ids if wire.get(key)["create_at"] > stamp]
+            page_ids = rows[page*100:page*100+100]
+            return dict(order=page_ids, posts={key:wire.get(key) for key in reversed(page_ids)},
+                        has_next=len(rows) > (page+1)*100)
+        interrupted = []
+        wire.api = api
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp)/"bridge"
+            b = Bridge(wire, dict(desktop=False), db)
+            b.db.execute("UPDATE cursor SET ts=?", (start,))
+            self.assertRaises(Blocked, b.tick)
+            self.assertGreater(b.one("SELECT ts FROM cursor"), start)
+            b.db.close()
+            b = Bridge(wire, dict(desktop=False), db)
+            self.addCleanup(b.db.close)
+            b.tick()
+            b.tick()
+            self.assertEqual([root for root, _ in wire.out], ids[::10])
+            self.assertEqual(b.one("SELECT ts FROM cursor"), wire.get(ids[-1])["create_at"])
+
+    def test_attached_command(self):
+        wire = Wire()
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: self.fail(args))
+        self.addCleanup(b.db.close)
+        root = wire.post("Question")
+        for extra in ({}, dict(user_id=wire.bot), dict(edit_at=now()), dict(props={"from_webhook":True})):
+            msg = wire.post("!glad next Check the log", root)
+            wire.posts[msg].update(file_ids=["private"], **extra)
+        b.tick()
+        b.tick()
+        self.assertEqual(wire.out, [(root, "Dateien nimmt Gladsheim nicht an. Nichts gestartet.")])
 
     def test_lost_receipt(self):
         wire = Wire()
@@ -986,6 +1344,300 @@ class Test(unittest.TestCase):
         self.assertEqual(wire.out[0][1].count("fertig"), 2)
         self.assertIn("Second reply", wire.out[-1][1])
         self.assertTrue(all(r == root for r, _ in wire.out))
+
+    def test_turn_diagnostics(self):
+        for fields, expected in [({"failure":"empty"},"leer geantwortet"), ({"failure":"timeout"},"nicht mehr reagiert"),
+                                 ({"login_required":True},"neue Anmeldung"), ({"tool_issue":True},"unvollständig")]:
+            wire=Wire()
+            job=dict(job="1", seat="b", state="reserved", **fields)
+            view=dict(id="room", jobs=[job], phase="open")
+            b=Bridge(wire, dict(desktop=False,profiles=["a","b"]), ":memory:", lambda *args: view)
+            self.addCleanup(b.db.close)
+            wire.post("!glad chat order")
+            b.tick()
+            if "tool_issue" in fields:
+                job.update(state="done",answer="Answer kept")
+            else:
+                job.update(state="uncertain")
+            b.tick()
+            b.tick()
+            self.assertEqual(len(wire.out),2)
+            self.assertIn(expected,wire.out[-1][1])
+            if "tool_issue" in fields:
+                self.assertIn("Answer kept",wire.out[-1][1])
+
+    def test_invalid_follow_up_releases_room(self):
+        from bridge import signature
+        wire = Wire()
+        jobs = [dict(job="turn", seat="a", state="done", answer="Held reply")]
+        b = Bridge(wire, dict(desktop=False, profiles=["a","b"]), ":memory:",
+                   lambda *args: dict(id="room", jobs=jobs))
+        self.addCleanup(b.db.close)
+        root = wire.post("Room")
+        b.bind(root, "room", signature(wire.get(root)), False)
+        for change in ("edit_at", "delete_at"):
+            msg = wire.post("Question", root)
+            b.track(wire.get(msg), root, jobs, "publish")
+            with patch.object(wire, "get", side_effect=Blocked("Temporary outage")):
+                b.tick()
+            self.assertEqual(b.one("SELECT id FROM pending"), msg)
+            wire.posts[msg][change] = 1
+            b.tick()
+            self.assertFalse(b.one("SELECT count(*) FROM pending"))
+        self.assertFalse(wire.out)
+
+    def test_recheck_tracks_returned_turn(self):
+        from bridge import signature
+        wire = Wire()
+        root = wire.post("Review")
+        msg = wire.post("!glad recheck P1 kriterium Test jetzt 0123456789", root)
+        def local(*args):
+            if args[0] == "recheck":
+                return dict(approve="0123456789ab", reviewer="a", turns=1)
+            if "--approve" in args:
+                self.assertEqual(args[args.index("--client")+1],"a")
+            return dict(jobs=[dict(job="report" if args[0]=="show" else "check", seat="a", state="ready")])
+        b = Bridge(wire, dict(desktop=False, profiles=["a","b"]), ":memory:", local)
+        self.addCleanup(b.db.close)
+        b.bind(root, "room", signature(wire.get(root)), False)
+        b.recheck(wire.get(msg), root, msg, "room", ["a","b"], "P1 kriterium Test jetzt 0123456789",
+                  False, lambda body: None)
+        self.assertEqual(json.loads(b.one("SELECT jobs FROM pending")), ["check"])
+
+    def test_recheck_finding_target(self):
+        wire = Wire()
+        calls = []
+        def local(*args):
+            calls.append(args)
+            free = "--independent" in args
+            return dict(approve="0123456789ab",reviewer="independent" if free else "b",independent=free,turns=1,
+                        previous={},proposed={"commit":"abc"},changed=[],remaining=3,
+                        previous_version=1,previous_status="open")
+        b = Bridge(wire, dict(desktop=False, profiles=["a","b"]), ":memory:", local)
+        self.addCleanup(b.db.close)
+        for target,flag in [("B","--seat"),("frisch B","--client")]:
+            replies = []
+            text = f"P1 {target} kriterium Windows"
+            b.recheck({}, "", "", "room", ["a","b"], text, False, replies.append)
+            self.assertIn(flag,calls[-1])
+            self.assertEqual("--independent" in calls[-1],target!="B")
+            self.assertEqual(calls[-1][-2:],("--client","b"))
+            self.assertIn(text,replies[0])
+            self.assertIn("abc",replies[0])
+
+    def test_assignment_acceptance(self):
+        import assignment
+        from bridge import signature
+        wire=Wire()
+        root=wire.post("Review")
+        elsewhere=wire.post("Same room")
+        plan=dict(ticket="t",transport="native",base="a"*40,reviewer="claude:fixture:low",
+                  budget=4,minutes=30,fixes=1)
+        result=dict(reviewed="b"*40,history=[dict(tests="passed: cargo test"),
+                    dict(verdict="pass",finding="x"*900+" Ende @here ```")])
+        delta="+ä @channel `````\n"+"+漢字\n"*3000
+        diff=dict(text=delta,lines=len(delta.splitlines()),files=[dict(path="Größe",added=3001,removed=2)])
+        order=dict(state="complete",plan=plan,result=result,stamp="original",diff=diff,
+                   limits=[dict(provider="claude",step=2,status="warning",window="five_hour")])
+        actions=[]
+        def local(*args):
+            if args==("work","room","status"):
+                return order
+            actions.append(args)
+            return dict(state="accepted" if args[2]=="accept" else "queued")
+        b=Bridge(wire,dict(desktop=False),":memory:",local)
+        self.addCleanup(b.db.close)
+        b.db.execute("INSERT INTO rooms VALUES(?,?,?)",(root,"room",signature(wire.get(root))))
+        b.db.execute("INSERT INTO links VALUES(?,?,?)",(elsewhere,root,signature(wire.get(elsewhere))))
+        b.db.execute("INSERT INTO work_threads VALUES('room',?,'t')",(root,))
+        def send(thread=root):
+            msg=wire.post("!glad work accept",thread)
+            b.incoming(wire.get(msg))
+            return msg,"work-"+msg
+        def vote(key):
+            wire.votes[key]=now()
+            assignment.reactions(b,signature)
+
+        for state,hint in (("draft","Entwurf"),("paused","resume"),("running","pause"),
+                           ("rehearsed","Probelauf"),("accepted","adopt")):
+            order["state"]=state
+            send()
+            self.assertIn(hint,wire.out[-1][1])
+        order["state"]="complete"
+        send(elsewhere)
+        self.assertIn("ursprünglichen Thread",wire.out[-1][1])
+        send("")
+        self.assertIn("ursprünglichen Thread",wire.out[-1][1])
+        self.assertFalse(b.one("SELECT 1 FROM work_cards"))
+        self.assertFalse(actions)
+        self.assertIn("!glad work accept",assignment.next_step(order))
+        self.assertIn("!glad work stop",assignment.next_step(order))
+
+        before=len(wire.out)
+        msg,first=send()
+        blocks=wire.out[before:-1]
+        self.assertEqual(len(blocks),4)
+        for thread,body in blocks:
+            self.assertEqual(thread,root)
+            self.assertTrue(body.startswith("```diff\n") and body.endswith("\n```"))
+            self.assertEqual(body.count("```"),2)
+            self.assertNotIn("@channel",body)
+        self.assertEqual("".join(body[8:-4] for _,body in blocks).replace("\u200b",""),delta)
+        body=wire.get(first)["message"]
+        for item in (plan["base"],result["reviewed"],"Größe","+3001","−2","cargo test","bestanden",
+                     "Ende","Vorwarnung","10 Minuten","Kein Push oder Merge"):
+            self.assertIn(item,body)
+        self.assertNotIn("@here",body)
+        vote("diff-"+msg+"-0")
+        diff.update(text="+ü\n"*6000,lines=6000)
+        before=len(wire.out)
+        _,second=send()
+        self.assertEqual(len(wire.out),before+1)
+        for item in ("6000 Zeilen","nicht vollständig","Terminal","8","Größe","✅"):
+            self.assertIn(item,wire.get(second)["message"])
+        vote(first)
+        self.assertFalse(actions)
+        # A later status must never supply a different stamp or commit.
+        order["stamp"]="new"
+        result["reviewed"]="c"*40
+        vote(second)
+        vote(second)
+        self.assertEqual(actions,[("work","room","accept","b"*40,"original")])
+        self.assertIn("!glad work adopt",wire.out[-1][1])
+
+        for change in ("command","card","expiry","room","thread","grant"):
+            msg,key=send()
+            if change=="command":
+                wire.posts[msg]["message"]="!glad work"
+            elif change=="card":
+                wire.cards[key]["message"]+="!"
+            elif change=="expiry":
+                b.db.execute("UPDATE work_cards SET created=0")
+            elif change=="thread":
+                wire.cards[key]["root_id"]=elsewhere
+            elif change=="grant":
+                b.approvals.withdraw("mm:work:room")
+            else:
+                b.db.execute("UPDATE rooms SET room='other' WHERE root=?",(root,))
+            vote(key)
+            self.assertEqual(len(actions),1)
+            b.db.execute("UPDATE rooms SET room='room' WHERE root=?",(root,))
+
+        for reason,hint in (("checkout changed since review","Arbeitskopie"),
+                            ("policy changed","Berechtigung"),
+                            ("only the current reviewed revision can be accepted","Revision"),
+                            ("The project test must pass","Projekttest"),
+                            ("room, decision or approved scope changed","Beschluss")):
+            _,key=send()
+            error=Blocked()
+            error.detail=reason
+            with patch.object(b,"call",side_effect=error) as refused:
+                vote(key)
+                vote(key)
+                refused.assert_called_once_with("work","room","accept","c"*40,"new")
+            self.assertIn(hint,wire.out[-1][1])
+            self.assertIn("nichts geändert",wire.out[-1][1])
+
+        # A start card can only approve the draft, even with a complete status.
+        msg=wire.post("!glad work",root)
+        assignment.card(b,"room",root,wire.get(msg),signature,"Entwurf","start")
+        vote("work-"+msg)
+        self.assertEqual(actions[-1],("work","room","approve","start"))
+
+        msg=wire.post("!glad work accept",root)
+        with patch.object(b,"call",side_effect=TimeoutError()):
+            with self.assertRaises(TimeoutError):
+                b.incoming(wire.get(msg))
+        self.assertTrue(b.one("SELECT 1 FROM received WHERE id=?",msg))
+        diff.update(text="+ok\n",lines=1)
+        reply=wire.reply
+        def lose_card(thread,body,key):
+            if key=="work-"+msg:
+                raise TimeoutError()
+            return reply(thread,body,key)
+        with patch.object(wire,"reply",side_effect=lose_card):
+            with self.assertRaises(TimeoutError):
+                b.incoming(wire.get(msg))
+        b.incoming(wire.get(msg))
+        self.assertFalse(b.one("SELECT 1 FROM work_cards"))
+        _,key=send()
+        with patch.object(b,"call",side_effect=TimeoutError()) as lost:
+            with self.assertRaises(TimeoutError):
+                vote(key)
+            vote(key)
+            lost.assert_called_once_with("work","room","accept","c"*40,"new")
+
+    def test_missing_assignment(self):
+        import assignment
+        wire = Wire()
+        root = wire.post("Review")
+        def local(*args):
+            self.assertEqual(args, ("work", "room", "status"))
+            return dict(state="none")
+        b = Bridge(wire, dict(desktop=False, profiles=["a","b"]), ":memory:", local)
+        self.addCleanup(b.db.close)
+        for action in ("stop", "pause", "resume", "accept"):
+            post = wire.get(wire.post("!glad work "+action, root))
+            replies = []
+            assignment.request(b, "room", root, post, "work", action, bridge_module.signature, replies.append)
+            self.assertIn("Kein Auftrag", replies[0])
+
+    def test_quote_requires_receipt(self):
+        import addressing
+        wire = Wire()
+        root = wire.post("Room")
+        post = wire.get(wire.post("!glad quote A 1.1", root))
+        b = Bridge(wire, dict(desktop=False, profiles=["a","b"]), ":memory:", lambda *args: None)
+        self.addCleanup(b.db.close)
+        view = dict(id="room", participants=[dict(seat="a", label="A")],
+                    jobs=[dict(answer="Answer", seat="a", delivery_status="sent")])
+        pin = dict(room="room", seat="a", answer=1, question="", paragraph=1, of=1, excerpt="Answer",
+                   material="argument", profile="example", origin=post["id"]+":"+bridge_module.signature(post))
+        key = "notice-"+post["id"]
+        def lose(*args):
+            Wire.reply(wire, *args)
+            raise TimeoutError("Lost receipt")
+        with patch.object(b, "call", return_value=pin) as call:
+            with patch.object(wire, "reply", side_effect=lose), self.assertRaises(TimeoutError):
+                addressing.preview(b, root, view, "quote", "A 1.1",
+                                   lambda body: b.send(root, key, body), post, bridge_module.signature)
+            self.assertFalse(any(args[:2] == ("cite","drop") for args, _ in call.call_args_list))
+            self.assertTrue(b.quoted(root))
+            later = dict(create_at=wire.cards[key]["create_at"]+1)
+            with patch.object(wire, "recover", side_effect=Blocked):
+                self.assertIsNone(addressing.request(b, root, view, later))
+            self.assertIs(addressing.request(b, root, view, later), pin)
+            self.assertEqual(b.one("SELECT receipt FROM outbox WHERE id=?", key), key)
+            self.assertEqual(len(wire.out), 1)
+
+    def test_question_must_follow_quote(self):
+        wire = Wire()
+        view = dict(id="room", jobs=[dict(job="turn", state="done", answer="Answer",
+                                         seat="a", delivery_status="sent")])
+        def call(*args):
+            self.assertEqual(args[0], "show")
+            return view
+        b = Bridge(wire, dict(desktop=False, conversation=True), ":memory:", call)
+        self.addCleanup(b.db.close)
+        root = wire.post("Room")
+        b.handled(root)
+        b.bind(root, "room", bridge_module.signature(wire.get(root)), False)
+        b.since = 0
+        reach = b.call
+        for offset in (1, 0, None):
+            post = wire.get(wire.post("!glad quote A 1.1", root))
+            question = wire.get(wire.post("Question", root))
+            pin = dict(room="room", seat="a", answer=1, question="", paragraph=1, of=1, excerpt="Answer",
+                       material="argument", profile="example", source="turn", after="turn",
+                       origin=post["id"]+":"+bridge_module.signature(post))
+            def reply(*args):
+                receipt = Wire.reply(wire, *args)
+                wire.cards[receipt]["create_at"] = None if offset is None else question["create_at"] + offset
+                return receipt
+            with patch.object(b, "call", side_effect=lambda *a: pin if a[0] == "cite" else reach(*a)), \
+                    patch.object(wire, "reply", side_effect=reply):
+                b.tick()
+            self.assertIn("Bitte erneut mit !glad quote", wire.out[-1][1])
 
     def test_mobile_draft(self):
         wire=Wire()
@@ -1089,6 +1741,63 @@ class Test(unittest.TestCase):
         self.assertIn("**Am Rechner**",wire.out[-1][1])
         self.assertNotIn("@owner",wire.out[-1][1])
 
+    def test_running_additions(self):
+        wire = Wire()
+        jobs = [dict(job=s,seat=s,state="reserved",native=dict(state="started"),additions=[]) for s in "ab"]
+        view = dict(id="room",jobs=jobs,phase="open")
+        sends = []
+        def call(*args):
+            if args[0] == "--send-id" and args[2] == "add":
+                sends.append(args)
+                if args[-1] == "unclear":
+                    raise Blocked()
+                if args[-1] == "paused":
+                    error = Blocked()
+                    error.detail = "This room is paused. Resume it before adding text."
+                    raise error
+                added = []
+                for job in jobs:
+                    if "--seat" in args and job["seat"] != args[args.index("--seat")+1]:
+                        continue
+                    seq = 2*len(sends)+len(added)
+                    added.append(seq)
+                    job["additions"].append(dict(seq=seq,state="waiting",text=args[-1]))
+                return dict(view,added=added)
+            return view
+        b = Bridge(wire,dict(desktop=False),":memory:",call)
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad chat Thema")
+        b.tick()
+        for change in (dict(user_id="other"),dict(edit_at=now()),dict(props=dict(from_webhook=True))):
+            wire.posts[wire.post("!glad add Text",root)].update(change)
+        wire.post("!glad add Text")
+        wire.post("!glad add B",root)
+        b.tick()
+        self.assertFalse(sends)
+        msg = wire.post("!glad add B Ergänze das",root)
+        b.tick()
+        self.assertEqual(sends,[("--send-id","mm-"+msg,"add","room","--after","b","--seat","b","--","Ergänze das")])
+        self.assertIn("wartet auf Bestätigung",wire.out[-1][1])
+        jobs[1]["additions"][0]["state"] = "taken in"
+        wire.post("!glad add Für beide",root)
+        b.tick()
+        self.assertNotIn("--seat",sends[-1])
+        self.assertIn("aufgenommen",wire.updates[-1][0])
+        self.assertIn("aufgenommen",wire.out[wire.positions["notice-"+msg]][1])
+        jobs[0]["additions"][0]["state"] = "too late"
+        b.tick()
+        self.assertIn("zu spät · Für beide",wire.updates[-1][0])
+        self.assertIn("!glad next",wire.updates[-1][0])
+        wire.post("!glad add paused",root)
+        b.tick()
+        self.assertIn("!glad resume",wire.out[-1][1])
+        wire.post("!glad add unclear",root)
+        b.tick()
+        self.assertIn("unbestätigt",wire.out[-1][1])
+        b.db.execute("UPDATE cursor SET ts=0")
+        b.tick()
+        self.assertEqual(len(sends),4)
+
     def test_blind_progress(self):
         wire = Wire()
         jobs = [dict(job=s, seat=s, state="reserved", native=dict(state="started")) for s in "ab"]
@@ -1169,7 +1878,8 @@ class Test(unittest.TestCase):
             self.assertIn("Rückfrage", wire.out[-1][1])
             b.db.close()
             b = Bridge(wire, cfg, path, call)
-            finish(room)
+            with patch("bridge.now", return_value=now()+180000):
+                finish(room)
             self.assertEqual(calls[-1], (room, "queued"))
             finish(room)
             wire.post("!glad chat different")
@@ -1244,6 +1954,26 @@ class Test(unittest.TestCase):
             self.assertEqual(len(calls), 3)
             b.db.close()
 
+    def test_desktop_skips_deleted_room(self):
+        wire = Wire()
+        config = dict(desktop=False, profiles=["a","b"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"state"
+            b = Bridge(wire, config, path)
+            for name in ("gone", "current"):
+                root = wire.post(name)
+                b.bind(root, name, bridge_module.signature(wire.get(root)), False)
+            b.db.close()
+            def local(*args):
+                if args == ("show", "gone"):
+                    error = Blocked()
+                    error.detail = "This room was deleted."
+                    raise error
+                return dict(mattermost=b.scope)
+            b = Bridge(wire, dict(config, desktop=True), path, local)
+            self.assertEqual(b.db.execute("SELECT room FROM desktop_origins").fetchall(), [("current",)])
+            b.db.close()
+
     def test_conversation_intake(self):
         wire = Wire()
         cfg = {"profiles":["a","b"], "conversation":"false"}
@@ -1299,8 +2029,8 @@ case " $* " in
         echo "size-pack: 0"
         exit 0
     fi;;
- *" clone "*)
-    echo clone >> "$dir/clones"
+ *" fetch "*)
+    echo fetch >> "$dir/clones"
     if [ "$mode" = quota ] && [ "$(wc -l < "$dir/clones")" -eq 2 ]; then
         echo 'private-origin: Disk quota exceeded' >&2
         exit 1
@@ -1558,6 +2288,8 @@ exec """ + shlex.quote(git) + ' "$@"\n')
         wire.allowed = False
         wire.post("!glad chat forbidden")
         b.tick()
+        # Within two minutes it would still be sent, see test_retry_before_start.
+        b.db.execute("UPDATE received SET created=created-180000")
         wire.allowed = True
         b.tick()
         self.assertEqual(len(engine("list")),2)
@@ -1790,7 +2522,22 @@ exec """ + shlex.quote(git) + ' "$@"\n')
                     # Before acceptance there is no card, and no assignment starts from the words.
                     self.assertIn("Erst nach der Abnahme",send("!glad work adopt")[1])
                     self.assertEqual(run("work",room,"status")["state"],"complete")
-                    run("work",room,"accept",revision,draft["stamp"])
+                    msg,card=send("!glad work accept")
+                    self.assertIn(revision,card)
+                    self.assertIn("+new text",wire.out[-2][1])
+                    path=Path(status["result"]["checkout"])/"example"
+                    path.write_text("changed")
+                    wire.votes["work-"+msg]=now()
+                    b.tick()
+                    self.assertIn("Arbeitskopie",wire.out[-1][1])
+                    self.assertEqual(run("work",room,"status")["state"],"complete")
+                    path.write_text("new text\n")
+                    msg,card=send("!glad work accept")
+                    wire.votes["work-"+msg]=now()
+                    b.tick()
+                    self.assertIn("!glad work adopt",wire.out[-1][1])
+                    self.assertEqual(run("work",room,"history")[0]["accepted"],revision)
+                    self.assertFalse(made())
                     summary=run("adopt","branch",room)["preview"]["summary"]
                     # The card carries the core's preview word for word.
                     msg,card=send("!glad work adopt")
@@ -1838,6 +2585,54 @@ exec """ + shlex.quote(git) + ' "$@"\n')
                 finally:
                     proc.terminate()
 
+    def test_inventory_updates_catalog(self):
+        wire = Wire()
+        config = dict(desktop=True, profiles=["a","b"], url="https://chat.invalid", channel=wire.channel)
+        with tempfile.TemporaryDirectory() as tmp:
+            b = Bridge(wire, config, ":memory:", lambda *args: None)
+            self.addCleanup(b.db.close)
+            bridge_module.write_catalog(Path(tmp), b, config)
+            source = dict(name="new", path=tmp, revision="a"*40, remote=None, pinned=None,
+                          head="a"*40, branch="main", newer=False)
+            with patch("sources.run", return_value=(dict(sources=[source]), None)):
+                b.incoming(wire.get(wire.post("!glad repos")))
+            self.assertIn("new", b.projects)
+            self.assertTrue(b.current_catalog())
+
+    def test_local_source_refused_before_lookup(self):
+        import sources
+        for path in ("/repo", "file:///repo", "../origin.git", "C:/repo"):
+            with patch("sources.run") as run:
+                sources.command(None, "root", "add local "+path, lambda message: None, None)
+                run.assert_not_called()
+
+    def test_saved_local_source_refused(self):
+        import sources
+        wire = Wire()
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: None)
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad repo add local file:///repo")
+        post = wire.reply(root, "Vorschau", "card")
+        sources.remember(b, post, root, ["add", "local", "file:///repo", "--approve", "code"])
+        wire.votes[post] = now()
+        with patch("sources.start") as start:
+            sources.reactions(b)
+            start.assert_not_called()
+        self.assertIn("HTTPS- oder SSH-Adressen", wire.out[-1][1])
+
+    def test_download_timeout_while_readers_changed(self):
+        wire = Wire()
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: None)
+        self.addCleanup(b.db.close)
+        b.db.execute("INSERT INTO source_jobs VALUES(?,?,?,?,0,0,'token','source')",
+                     ("job", "root", '["add","x"]', 42))
+        wire.members = lambda: {"x"*26}
+        with patch("sources.running", return_value=True), patch("sources.stop", return_value=True) as stop:
+            b.tick()
+            stop.assert_called_once_with(b, "job", 42, "token")
+        self.assertFalse(wire.out)
+        self.assertEqual(b.one("SELECT done FROM source_jobs"), 0)
+
     def test_source_process_after_restart(self):
         import sources as src
         from types import SimpleNamespace
@@ -1845,13 +2640,41 @@ exec """ + shlex.quote(git) + ' "$@"\n')
         bridge = SimpleNamespace()
         pid = os.getpid()
         token = src.ident(pid)
-        self.assertFalse(src.running(bridge, "job", pid, ""))
+        self.assertIsNone(src.running(bridge, "job", pid, ""))
         self.assertFalse(src.running(bridge, "job", pid, "stale"))
         if Path("/proc/self/stat").is_file():
             self.assertTrue(token)
             self.assertTrue(src.running(bridge, "job", pid, token))
         with patch.object(src, "ident", return_value=""):
-            self.assertFalse(src.running(bridge, "job", pid, "old"))
+            self.assertIsNone(src.running(bridge, "job", pid, "old"))
+        with patch("sys.platform", "darwin"), patch("os.kill"), \
+                patch("subprocess.check_output", return_value="S Tue Dec 1 11:00:00 2026"):
+            self.assertTrue(src.running(bridge, "job", pid, "Tue Dec 1 11:00:00 2026"))
+
+    def test_unknown_download_survives_poll_and_cancel(self):
+        import sources
+        with tempfile.TemporaryDirectory() as tmp:
+            b = Bridge(Wire(), dict(desktop=False, profiles=["a","b"]), Path(tmp)/"state")
+            self.addCleanup(b.db.close)
+            b.db.execute("INSERT INTO source_jobs VALUES(?,?,?,?,0,0,'','source')",
+                         ("job", "root", '["add","x"]', os.getpid()))
+            out = sources.jobs_dir(b)/"job.json"
+            out.write_text("{")
+            with patch("sources.ident", return_value=""), patch("os.killpg", create=True) as kill:
+                sources.poll(b)
+                sources.cancel(b, "root")
+                kill.assert_not_called()
+            self.assertEqual(out.read_text(), "{")
+            self.assertEqual(b.one("SELECT done FROM source_jobs"), 0)
+
+    def test_windows_download_cancel(self):
+        import sources
+        from types import SimpleNamespace
+        with patch("sys.platform", "win32"), patch("sources.ident", side_effect=["start", None]), \
+                patch("subprocess.run") as run, patch("os.killpg", create=True) as kill:
+            self.assertTrue(sources.stop(SimpleNamespace(), "job", 42, "start"))
+            self.assertEqual(run.call_args.args[0], ["taskkill", "/PID", "42", "/T", "/F"])
+            kill.assert_not_called()
 
     def test_repo_management(self):
         """AP41: add a remote, update, pin, unpin and remove from the channel."""
@@ -1872,9 +2695,11 @@ exec """ + shlex.quote(git) + ' "$@"\n')
             git("init","-q","--bare","-b","trunk",str(bare),cwd=root)
             git("init","-q","-b","trunk")
             first=commit("one")
+            git("config", "--file", str(root/".gitconfig"), "url."+bare.as_uri()+".insteadOf",
+                "https://git.invalid/origin.git")
             wire=Wire()
             cfg=dict(desktop=False,profiles=["claude:fixture:low","codex:fixture:low"])
-            env=dict(GLADSHEIM_HOME=str(root/"home"),GLADSHEIM_WORK=tmp)
+            env=dict(GLADSHEIM_HOME=str(root/"home"),GLADSHEIM_WORK=tmp, HOME=tmp)
             with patch.dict(os.environ,env),sp.Popen([os.environ.get("GLADSHEIM_BIN","gladsheim"),"engine"],cwd=tmp) as proc:
                 try:
                     for _ in range(100):
@@ -1907,7 +2732,7 @@ exec """ + shlex.quote(git) + ' "$@"\n')
                         key=wire.post(text)
                         b.tick()
                         return key,settle()
-                    url="file://"+str(bare)
+                    url="https://git.invalid/origin.git"
                     msg,card=send("!glad repo add gl "+url)
                     self.assertIn("Neue Quelle prüfen",card)
                     self.assertIn(first,card)
@@ -1993,6 +2818,10 @@ exec """ + shlex.quote(git) + ' "$@"\n')
 
     def test_link_becomes_source(self):
         """AP04: an unknown GitHub link in the conversation is offered as a source."""
+        # A local folder stands in for GitHub here.
+        local=patch("sources.REMOTE",re.compile(".+"))
+        local.start()
+        self.addCleanup(local.stop)
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             work=root/"work"

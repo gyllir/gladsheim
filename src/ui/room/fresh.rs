@@ -112,6 +112,7 @@ pub(super) fn write(
         Ask::Step => Task::Step { focus },
         Ask::Answer(_) => {
             if let choices::Move::Stop(summary) = choices::reply(view, &question)? {
+                crate::decide::stop(home, view)?;
                 return Ok(Some((id, choices::stopped(&summary))));
             }
             Task::Answer { answer: question }

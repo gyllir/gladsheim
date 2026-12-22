@@ -37,7 +37,7 @@ def command(bridge, post, root, view, choice, op, question, say, signature):
     """Return False for the existing seat-based paths."""
     words = question.split(None, 3)
     if op == "fresh":
-        pin = addressing.request(bridge, root)
+        pin = addressing.request(bridge, root, view, post)
         if not pin:
             say("Bitte erst mit `!glad quote B 1.1` Profil und Absatz auswählen. Nichts gesendet.")
             return True
