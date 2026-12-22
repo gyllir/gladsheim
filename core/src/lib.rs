@@ -56,7 +56,8 @@ mod usage;
 pub mod voice;
 pub mod workspace;
 pub use workspace::{
-    git_text, repository_root, rescue_status, resolve_commit, verify as verify_checkout,
+    git_text, local_edits, repository_root, rescue_status, resolve_commit,
+    verify as verify_checkout,
 };
 #[derive(Debug, Clone, Copy, clap::ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

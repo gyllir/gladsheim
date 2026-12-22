@@ -1,0 +1,399 @@
+//! A second opinion while a session keeps working: one command opens the room,
+//! gives the session its seat, asks one other agent and waits for its answer.
+//! The preview sends nothing. Its code covers exactly what it showed.
+use crate::{call, presets, provider_limits, request, rounds, run_request, settings};
+use anyhow::{Context, Result, bail, ensure};
+use gladsheim_core::{Action, Order, approvals, send::Submission};
+use serde_json::{Value, json};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+const SCOPE: &str = "second";
+
+#[derive(clap::Args)]
+pub struct Request {
+    /// The question for the other agent. Pass a dash to read from stdin.
+    pub question: String,
+    /// Ask again in this room. The other agent reads its history.
+    #[arg(long, value_name = "ROOM", conflicts_with_all = ["repo", "view"])]
+    room: Option<String>,
+    /// Who answers: provider:model:effort, or a provider from your defaults.
+    /// Without it, the profile of participant B.
+    #[arg(long)]
+    client: Option<String>,
+    /// Your own answer for the record. The other agent starts first and does not see it.
+    #[arg(long, allow_hyphen_values = true)]
+    view: Option<String>,
+    /// Let the other agent read your answer and challenge it.
+    #[arg(long, requires = "view")]
+    challenge: bool,
+    /// Hand over a copy of the current commit of this checkout, with its history.
+    #[arg(long, value_name = "DIR")]
+    repo: Option<PathBuf>,
+    /// Send exactly what the preview with this code showed.
+    #[arg(long, value_name = "CODE")]
+    approve: Option<String>,
+    /// Stop waiting after this many seconds. The answer still arrives in the room.
+    #[arg(long, default_value_t = 540)]
+    seconds: u32,
+}
+
+/// A bare provider picks the profile the defaults hold for it.
+fn client(home: &Path, req: &Request, repo: Option<&Path>, view: Option<&Value>) -> Result<String> {
+    if let Some(spec) = req.client.as_deref().filter(|c| c.contains(':')) {
+        run_request("", spec, None)?;
+        return Ok(spec.into());
+    }
+    if let (None, Some(view)) = (&req.client, view) {
+        return view["launch"]["pair"][1]
+            .as_str()
+            .map(String::from)
+            .context("Name the other agent with --client provider:model:effort");
+    }
+    let project = repo.map(|r| settings::project_for(home, r)).transpose()?;
+    let profiles = presets::Config::load_for(home, project)?.choices().profiles;
+    match &req.client {
+        None => profiles.get("b").cloned(),
+        Some(name) => profiles
+            .values()
+            .find(|p| p.split(':').next() == Some(name))
+            .cloned(),
+    }
+    .context("No such profile in gladsheim defaults. Use --client provider:model:effort")
+}
+
+fn approval(home: &Path, op: approvals::Op) -> Result<Value> {
+    call(home, Action::Approval { op })
+}
+
+/// The first turn of this seat, after `after` if given. Later turns are not ours.
+fn turn<'a>(view: &'a Value, seat: &str, after: Option<&str>) -> Result<&'a Value> {
+    let jobs = view["jobs"].as_array().context("missing jobs")?;
+    let from = match after {
+        Some(after) => jobs.iter().position(|j| j["job"] == after).map(|i| i + 1),
+        None => Some(0),
+    };
+    from.and_then(|i| jobs[i..].iter().find(|j| j["seat"] == seat))
+        .context("missing turn")
+}
+
+fn check(what: &str, text: &str) -> Result<()> {
+    ensure!(
+        !text.trim().is_empty() && text.len() <= 65536,
+        "{what}: expected 1..65536 bytes of text"
+    );
+    Ok(())
+}
+
+pub fn run(home: &Path, req: Request) -> Result<Value> {
+    check("question", &req.question)?;
+    if let Some(view) = &req.view {
+        check("--view", view)?;
+    }
+    let repo = req
+        .repo
+        .as_deref()
+        .map(gladsheim_core::repository_root)
+        .transpose()?;
+    let revision = repo
+        .as_deref()
+        .map(|r| gladsheim_core::resolve_commit(r, "HEAD"))
+        .transpose()?;
+    ensure!(
+        request(home, Action::LastProfiles)?.1,
+        "This engine starts no models. Finish its work, then run gladsheim shutdown and gladsheim engine --enable-native"
+    );
+    let view = match &req.room {
+        Some(id) => Some(call(home, Action::Show { id: id.clone() })?),
+        None => None,
+    };
+    if let Some(view) = &view {
+        let b = view["participants"]
+            .as_array()
+            .and_then(|all| all.iter().find(|p| p["seat"] == "b"))
+            .context("This room has no participant B to ask")?;
+        ensure!(
+            b["session"] != true,
+            "A running session holds seat B here. Ask it with gladsheim challenge ROOM b QUESTION --shared-context"
+        );
+    }
+    let spec = client(home, &req, repo.as_deref(), view.as_ref())?;
+    // In a room the code also names the last turn that was shown.
+    let (code, after) = match req.approve.as_deref().map(|c| c.split_once(':')) {
+        Some(Some((code, after))) => (Some(code.to_owned()), Some(after.to_owned())),
+        Some(None) => (req.approve.clone(), None),
+        None => {
+            let jobs = view.as_ref().and_then(|v| v["jobs"].as_array());
+            let last = jobs.and_then(|j| j.last()).and_then(|j| j["job"].as_str());
+            (None, last.map(String::from))
+        }
+    };
+    let binding = rounds::digest(&json!([
+        req.question,
+        req.room,
+        after,
+        spec,
+        req.view,
+        req.challenge,
+        repo,
+        revision
+    ]))?;
+    let Some(code) = code else {
+        if let Some(view) = &view {
+            let can = view["can"]["ask_one"].as_str().unwrap_or("closed");
+            ensure!(can == "ok", "This room takes no question now: {can}");
+        }
+        call(
+            home,
+            Action::CheckClients {
+                a: spec.clone(),
+                b: spec.clone(),
+            },
+        )?;
+        let grant = approvals::Op::Grant {
+            scope: SCOPE.into(),
+            binding,
+            ttl: 600,
+            replace: false,
+        };
+        let grant = approval(home, grant)?;
+        let code = grant["code"].as_str().context("missing code")?;
+        let room = view.map(|v| {
+            json!({"id":v["id"],"turns":v["jobs"].as_array().map_or(0, Vec::len),
+                "channel":v["mattermost"].is_string(),"exchanges":v["exchanges"],
+                "sources":v["material"]["shared_sources"],
+                "revision":v["material"]["project_revision"]})
+        });
+        return Ok(
+            json!({"sent":false,"client":spec,"question":req.question,"room":room,
+            "view":req.view,"view_sent":req.challenge,"repo":repo,"revision":revision,
+            "local_edits":repo.as_deref().map(gladsheim_core::local_edits).transpose()?,
+            "code":after.map_or(code.to_owned(), |a| format!("{code}:{a}"))}),
+        );
+    };
+    // A repeated call after a lost reply finds the same room by its send ID.
+    let redeem = |again| approvals::Op::Redeem {
+        code: code.clone(),
+        scope: SCOPE.into(),
+        binding: binding.clone(),
+        check: false,
+        again,
+    };
+    if let Err(first) = approval(home, redeem(false))
+        && approval(home, redeem(true)).is_err()
+    {
+        ensure!(
+            !first.to_string().contains("already used"),
+            "This code was used before, so the question may have been sent. Do not ask again. Find the room with gladsheim list"
+        );
+        return Err(first.context("Nothing sent. Preview again"));
+    }
+    let root = env::var_os("GLADSHEIM_WORK")
+        .map(std::path::absolute)
+        .transpose()?;
+    let (budget, seconds) = (20, 86400);
+    let question = req.question.clone();
+    let message = match (&req.room, repo, revision) {
+        (Some(id), ..) => Action::Challenge {
+            id: id.clone(),
+            seat: "b".into(),
+            question,
+            criterion: false,
+            shared_context: true,
+            after: after.clone(),
+        },
+        (None, Some(repo), Some(revision)) => Action::ProjectChat {
+            setup: None,
+            question,
+            repo,
+            revision,
+            order: Order::Together,
+            root,
+            budget,
+            seconds,
+        },
+        _ => Action::Chat {
+            advice: false,
+            members: vec![],
+            setup: None,
+            question,
+            brainstorm: false,
+            order: Order::Together,
+            root,
+            budget,
+            seconds,
+        },
+    };
+    let opened = call(
+        home,
+        Action::Send(Box::new(Submission {
+            mattermost: None,
+            token: format!("second-{code}"),
+            message,
+            // A new room starts nobody by itself: the session takes its seat first.
+            profiles: req.room.iter().map(|_| spec.clone()).collect(),
+            resume: None,
+            label: Default::default(),
+        })),
+    )?;
+    let id = opened["id"].as_str().context("missing room")?.to_owned();
+    let show = || call(home, Action::Show { id: id.clone() });
+    let job = turn(&opened, "b", after.as_deref())?["job"].clone();
+    let job = job.as_str().context("missing job")?;
+    if req.room.is_none() {
+        open(home, &req, &id, job, &spec)
+            .with_context(|| format!("Room {id} is open. Check it with gladsheim show {id}"))?;
+    }
+    let begun = Instant::now();
+    loop {
+        let view = show()?;
+        let turn = turn(&view, "b", after.as_deref())?;
+        let mut out = json!({"sent":true,"room":id,"job":job,"client":spec,"state":turn["state"]});
+        match turn["state"].as_str() {
+            Some("done") if turn["answer"].is_string() => {
+                out["answer"] = turn["answer"].clone();
+                return Ok(out);
+            }
+            Some("done") => bail!("The turn ended without an answer. See gladsheim show {id}"),
+            Some("uncertain") => {
+                provider_limits::report(&view["current_limits"]);
+                bail!(
+                    "It is unknown whether the question arrived. Do not send it again. See gladsheim recover {job}"
+                )
+            }
+            Some("ready") => bail!(
+                "Saved in room {id}, but the other agent did not start. Start turn {job} with gladsheim run or withdraw it with gladsheim pass. {}",
+                opened["notice"].as_str().unwrap_or_default()
+            ),
+            _ if begun.elapsed() >= Duration::from_secs(req.seconds.into()) => return Ok(out),
+            _ => std::thread::sleep(Duration::from_secs(1)),
+        }
+    }
+}
+
+/// Seat the session, start the other agent and record the session's own answer.
+/// Every step looks first, so a repeated call continues where the last one broke off.
+fn open(home: &Path, req: &Request, id: &str, job: &str, spec: &str) -> Result<()> {
+    let show = || call(home, Action::Show { id: id.into() });
+    let begun = show()?;
+    if turn(&begun, "b", None)?["state"] == "uncertain" {
+        return Ok(());
+    }
+    if begun["participants"][0]["session"] != true {
+        // One question, one answer: nobody gives the other a further turn.
+        call(
+            home,
+            Action::Exchanges {
+                id: id.into(),
+                count: 0,
+            },
+        )?;
+        call(
+            home,
+            Action::Seat {
+                id: id.into(),
+                seat: "a".into(),
+                release: false,
+            },
+        )?;
+    }
+    let start = || -> Result<()> {
+        let view = show()?;
+        if turn(&view, "b", None)?["state"] != "ready" {
+            return Ok(());
+        }
+        ensure!(
+            req.challenge || !turn(&view, "a", None)?["answer"].is_string(),
+            "The other agent did not start. It would read your answer now, so it was not asked"
+        );
+        call(home, run_request(job, spec, None)?)?;
+        Ok(())
+    };
+    // The other agent reads what is in the room when it starts.
+    if !req.challenge {
+        start()?;
+    }
+    let own = turn(&show()?, "a", None)?.clone();
+    if own["state"] != "done" {
+        let mine = own["job"].as_str().context("missing job")?.to_owned();
+        if let Some(text) = req.view.clone() {
+            call(home, Action::Start { job: mine.clone() })?;
+            call(home, Action::Answer { job: mine, text })?;
+        } else {
+            call(home, Action::Pass { job: mine })?;
+        }
+    }
+    if req.challenge {
+        start()?;
+    }
+    Ok(())
+}
+
+/// The same result as text for a person or a session reading along.
+pub fn text(out: &Value) -> String {
+    let s = |k: &str| out[k].as_str().unwrap_or_default();
+    if out["sent"] == true {
+        let room = s("room");
+        return match out["answer"].as_str() {
+            Some(answer) => format!(
+                "{} answered in room {room}\n\n{answer}\n\nAsk again: gladsheim second --room {room} \"QUESTION\"",
+                s("client")
+            ),
+            None => format!(
+                "{} is still answering in room {room}.\nLater: gladsheim wait {room}, then gladsheim show {room}",
+                s("client")
+            ),
+        };
+    }
+    let mut lines = vec![
+        "Preview. Nothing sent yet.".into(),
+        format!("\nTo: {}\nQuestion:\n{}\n", s("client"), s("question")),
+    ];
+    let room = &out["room"];
+    if room.is_object() {
+        lines.push(format!(
+            "Goes along: what participant B may read in room {}: its history ({} turns), {} attached sources, B's role and the notes you granted B.",
+            room["id"].as_str().unwrap_or_default(), room["turns"], room["sources"]
+        ));
+        if let Some(revision) = room["revision"].as_str() {
+            lines.push(format!(
+                "Also the room's copy of the project at {revision}."
+            ));
+        }
+        if room["exchanges"] != 0 {
+            lines.push(format!(
+                "Participants may give each other up to {} further turns here.",
+                room["exchanges"]
+            ));
+        }
+        if room["channel"] == true {
+            lines.push(
+                "This room is shared with Mattermost. Question and answer are not posted there."
+                    .into(),
+            );
+        }
+    }
+    if out["revision"].is_string() {
+        lines.push(format!(
+            "Goes along: a copy of {} at {} with its history. Uncommitted files stay out: {}.",
+            s("repo"),
+            s("revision"),
+            out["local_edits"]
+        ));
+    }
+    if let Some(view) = out["view"].as_str() {
+        lines.push(if out["view_sent"] == true {
+            format!("Goes along, to be challenged. Your answer:\n{view}")
+        } else {
+            format!("Added after the other agent has started. Your answer:\n{view}")
+        });
+    }
+    lines.push(format!(
+        "\nTo send, repeat the command with --approve {} within 10 minutes.",
+        s("code")
+    ));
+    lines.join("\n")
+}

@@ -1703,26 +1703,96 @@ class Pilot(unittest.TestCase):
         self.assertEqual(len(calls.read_text().splitlines()),2)
 
     def test_second_opinion_while_working(self):
-        # README, first way: the running session keeps seat A, a fresh client answers for B.
+        # One command: preview, then room, seat, other agent, own answer and its reply.
+        ask=("second","lineup-receipt: may zero start a job?")
+        self.assertIn("starts no models",self.exec(*ask).stderr)
         calls=self.launch_fixture_pair()
-        i=self.ok("chat","May zero start a job?","--order","together")["id"]
-        self.ok("seat",i,"a")
-        b=self.ok("show",i)["jobs"][1]["job"]
-        # Started first, B gets the question alone. An answer given before would be in its prompt.
-        self.assertNotIn("my own view",self.ok("prompt",i,"b")["prompt"])
-        self.ok("run",b,"codex","--model","fixture","--effort","low")
-        self.ok("reply",self.ok("turn",i,"a","--seconds","5")["job"],"my own view")
-        for _ in range(100):
-            if self.ok("show",i)["jobs"][1]["state"]=="done":break
-            time.sleep(.1)
-        # Later only B is asked. The session is left alone until it is addressed.
-        self.ok("--send-id","later","--profile","codex:fixture:low","challenge",i,"b","And now?","--shared-context")
-        for _ in range(100):
-            jobs=self.ok("show",i)["jobs"]
-            if jobs[-1]["state"]=="done":break
-            time.sleep(.1)
-        self.assertEqual([(j["seat"],j["state"]) for j in jobs],[("a","done"),("b","done"),("b","done")])
-        self.assertEqual(len(calls.read_text().splitlines()),2)
+        (self.home/"config.toml").write_text('[profiles]\na="claude:fixture:low"\nb="codex:fixture:low"\n')
+        read=lambda job:(self.root/(job+".receipt")).read_text()
+        shown=self.ok(*ask,"--view","my own view")
+        self.assertEqual((shown["sent"],shown["client"],shown["view_sent"]),(False,"codex:fixture:low",False))
+        self.assertEqual(self.ok("list"),[])
+        # The code covers the text, the recipient and the answer that was shown.
+        for other in (("second","Another question","--view","my own view"),(*ask,"--view","other"),ask,
+                      (*ask,"--view","my own view","--challenge"),(*ask,"--view","my own view","--client","claude")):
+            self.reject(*other,"--approve",shown["code"])
+        self.assertEqual(self.ok("list"),[])
+        first=shown["code"]
+        done=self.ok(*ask,"--view","my own view","--approve",first)
+        self.assertIn("Codex",done["answer"])
+        self.assertNotIn("my own view",read(done["job"]))
+        view=self.ok("show",done["room"])
+        self.assertEqual([(j["seat"],j["state"]) for j in view["jobs"]],[("a","done"),("b","done")])
+        self.assertEqual(view["jobs"][0]["answer"],"my own view")
+        self.assertTrue(view["participants"][0]["session"])
+        # A lost reply is read again. Nobody is asked twice.
+        self.assertEqual(self.ok(*ask,"--view","my own view","--approve",shown["code"]),done)
+        self.assertEqual(len(calls.read_text().splitlines()),1)
+        # Asking again goes to the same agent, with the room's history.
+        again=("second","And now?","--room",done["room"])
+        shown=self.ok(*again)
+        self.assertEqual((shown["client"],shown["room"]["turns"],shown["room"]["exchanges"]),("codex:fixture:low",2,0))
+        self.reject(*again,"--approve",shown["code"].split(":")[0])
+        more=self.ok(*again,"--approve",shown["code"])
+        self.assertEqual((more["room"],len(self.ok("show",done["room"])["jobs"])),(done["room"],3))
+        self.assertIn("my own view",read(more["job"]))
+        self.assertEqual(self.ok(*again,"--approve",shown["code"]),more)
+        # The first code still finds its own answer, not the later one.
+        self.assertEqual(self.ok(*ask,"--view","my own view","--approve",first),done)
+        self.reject(*again,"--approve",shown["code"].split(":")[0]+":"+more["job"])
+        # What came in after the preview was not shown, so nothing is sent.
+        stale=self.ok(*again)["code"]
+        self.ok("--send-id","between","--profile","codex:fixture:low","challenge",done["room"],"b","Between","--shared-context")
+        self.ok("wait",done["room"],"--seconds","8")
+        self.assertIn("Conversation changed",self.exec(*again,"--approve",stale).stderr)
+        # A session on seat B is never asked through a client.
+        self.ok("seat",done["room"],"b")
+        self.assertIn("running session holds seat B",self.exec(*again).stderr)
+        # Neither text is empty, and a name in the own answer gives nobody a turn.
+        self.reject("second","Question","--view"," ")
+        self.reject("second"," ")
+        named=("second","lineup-receipt: named?","--view","@b? your turn")
+        done=self.ok(*named,"--approve",self.ok(*named)["code"])
+        self.assertEqual(len(self.ok("show",done["room"])["jobs"]),2)
+        # Broken off right after the room was opened: the same call carries on.
+        cut=("second","Broken off?","--view","- my own view")
+        code=self.ok(*cut)["code"]
+        i=self.ok("--send-id","second-"+code,"chat","Broken off?","--order","together")["id"]
+        done=self.ok(*cut,"--approve",code)
+        self.assertEqual((done["room"],[j["state"] for j in self.ok("show",i)["jobs"]]),(i,["done","done"]))
+        # Never started, but the own answer is in the room: the other agent would read it.
+        code=self.ok(*cut)["code"]
+        jobs=self.ok("--send-id","second-"+code,"chat","Broken off?","--order","together")["jobs"]
+        self.ok("reply",jobs[0]["job"],"my own view")
+        count=len(calls.read_text().splitlines())
+        self.assertIn("was not asked",self.exec(*cut,"--approve",code).stderr)
+        self.assertEqual(len(calls.read_text().splitlines()),count)
+        # A code used before a new commit never leads to a second question.
+        coded=("second","About the code?","--repo",".")
+        code=self.ok(*coded)["code"]
+        self.ok(*coded,"--approve",code)
+        sp.run(["git","commit","-q","--allow-empty","-m","next"],cwd=self.repo,check=True)
+        self.assertIn("Do not ask again",self.exec(*coded,"--approve",code).stderr)
+        self.sha=sp.check_output(["git","rev-parse","HEAD"],cwd=self.repo,text=True).strip()
+        # On request the other agent reads the answer it should challenge, and a commit.
+        (self.repo/"draft").write_text("not committed")
+        ask+=("--view","my own view","--challenge","--client","claude","--repo",".")
+        shown=self.ok(*ask)
+        self.assertEqual((shown["client"],shown["revision"]),("claude:fixture:low",self.sha))
+        self.assertGreater(shown["local_edits"],0)
+        done=self.ok(*ask,"--approve",shown["code"])
+        self.assertIn("my own view",read(done["job"]))
+        self.assertEqual(self.ok("show",done["room"])["revision"],self.sha)
+        # Without an own answer the session's turn is passed.
+        shown=self.ok("second","Just you?")
+        done=self.ok("second","Just you?","--approve",shown["code"])
+        self.assertIsNone(self.ok("show",done["room"])["jobs"][0]["answer"])
+        plain=sp.run([BIN,"second","Plain?","--view","mine"],env=self.env,text=True,capture_output=True,timeout=10).stdout
+        self.assertIn("Nothing sent yet",plain)
+        self.assertIn("Added after the other agent has started",plain)
+        self.env["GLADSHEIM_JOB"]=done["job"]
+        self.reject("second","From inside a job")
+        del self.env["GLADSHEIM_JOB"]
 
     def test_seated_session(self):
         # A seat held by a running session gets no fresh client and, after its

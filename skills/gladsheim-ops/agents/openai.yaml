@@ -1,4 +1,4 @@
 interface:
   display_name: "Operate Gladsheim"
-  short_description: "Set up and troubleshoot local Gladsheim rooms"
+  short_description: "Get a second opinion or troubleshoot local Gladsheim rooms"
   default_prompt: "Use $gladsheim-ops to check my local Gladsheim installation."

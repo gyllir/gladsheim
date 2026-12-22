@@ -21,6 +21,7 @@ mod offer;
 mod presets;
 mod provider_limits;
 mod rounds;
+mod second;
 mod send;
 mod settings;
 mod storage;
@@ -193,6 +194,9 @@ enum Cmd {
         #[arg(long)]
         approve: Option<String>,
     },
+    /// Ask another agent for a second opinion while your session keeps working.
+    /// Shows a preview first. Repeat with --approve to send and wait for the answer.
+    Second(second::Request),
     /// Propose a project for a conversation and check its approval. No model starts.
     Offer {
         #[command(subcommand)]
@@ -1350,6 +1354,21 @@ fn run() -> Result<()> {
             let mut data = json!(plan);
             data["defaults"] = json!(config.choices());
             print_value(data, args.json)
+        }
+        Cmd::Second(mut req) => {
+            ensure!(
+                env::var_os("GLADSHEIM_JOB").is_none(),
+                "requires owner context"
+            );
+            if req.question == "-" {
+                piped(&mut req.question)?;
+            }
+            let data = second::run(&home, req).inspect_err(|err| report_problem(err, args.json))?;
+            if args.json {
+                return print_value(data, true);
+            }
+            println!("{}", clean(&second::text(&data).replace('\t', "    ")));
+            Ok(())
         }
         Cmd::Offer { op } => {
             ensure!(

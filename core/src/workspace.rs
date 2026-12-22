@@ -22,6 +22,16 @@ pub fn git_text(repo: &Path, revision: &str, path: &str) -> Result<(String, Stri
     ensure!(size <= 2_097_152, "Choose a file up to 2 MiB");
     Ok((sha, raw_git(repo, &["cat-file", "blob", &object])?))
 }
+/// Files a copy of the current commit would lack or show in an older state.
+pub fn local_edits(dir: &Path) -> Result<usize> {
+    let args = [
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+    ];
+    Ok(git(dir, &args)?.lines().count())
+}
 fn local_git(dir: &Path) -> Result<Command> {
     ensure!(dir.is_dir(), "expected local repository");
     let mut cmd = Command::new("git");

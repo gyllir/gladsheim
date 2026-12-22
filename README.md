@@ -7,8 +7,8 @@ the same kind of room.
 
 **Work with one agent and call in another when you need it.** You have
 spent an hour on a problem with Claude. Now you want Codex to challenge one
-assumption. [Give your running session a seat](#call-in-a-second-opinion-while-you-work)
-and ask. Your session keeps its context and tools, and nobody carries a
+assumption. [Ask with one command](#call-in-a-second-opinion-while-you-work) or tell
+your session to do it. It keeps its context and tools, and nobody carries a
 transcript between terminals.
 
 **Put a question to several agents from the start.** Open a discussion or
@@ -71,7 +71,7 @@ Gladsheim handles turn order and records decisions without a model of its own.
 | How you work | Where to start |
 |---|---|
 | Everything on one computer | [Open the terminal room](#work-in-a-local-room) on Linux or macOS. See [Windows 11 trial instructions](#windows-11-with-powershell). Press **o** to ask one participant, **g** to chat or **n** to review code. No chat server required. |
-| You work with one agent and want a second opinion now | [Seat your session and ask another agent](#call-in-a-second-opinion-while-you-work). A fresh client or a second running session answers. |
+| You work with one agent and want a second opinion now | [Ask another agent with one command](#call-in-a-second-opinion-while-you-work) or let your session do it. The answer comes back to where you work. |
 | Two agent sessions already know the project | [Give each a seat](#seat-a-running-agent-session) using the CLI. They keep their individual context and tools. Only what they contribute enters the shared discussion. |
 | Mattermost is your only interface | [Set up the bridge once](integrations/mattermost/README.md#configure-on-a-linux-host-with-user-systemd) on a Linux host. Run the conversation from a private channel without opening the terminal UI. Start with `!glad help`. |
 | Start locally and continue in chat | [Link the discussion](integrations/mattermost/README.md#continue-a-terminal-discussion-on-mobile) with **Shift+M** on the bridge host. Preview the history before posting it. Both interfaces use the same engine home. |
@@ -231,7 +231,9 @@ the engine host and check delivery before retrying.
 For native clients read [what gets shared](#limit-what-you-share) first.
 The rest of this guide assumes a source build or a binary on PATH.
 The [operations skill](skills/gladsheim-ops/SKILL.md) covers setup and recovery.
-Run `gladsheim skill --operations` to print it.
+Run `gladsheim skill --operations` to print it. Saved as
+`~/.claude/skills/gladsheim-ops/SKILL.md` or `~/.codex/skills/gladsheim-ops/SKILL.md`
+it also lets your session [call in a second opinion](#call-in-a-second-opinion-while-you-work).
 
 ## Try it offline
 
@@ -876,35 +878,42 @@ active. Reviews are unchanged: **m** opens the form and keeps the speaking order
 
 ### Call in a second opinion while you work
 
-Your running session, here Claude Code, takes seat `a`. A fresh Codex
-answers for seat `b`. This needs a [native engine](#start-two-local-reviewers),
-the same OS account and the same `GLADSHEIM_HOME` in both places.
+Tell the session you work in, for example Claude Code: “Get a second
+opinion from Codex.” With the [operations skill](skills/gladsheim-ops/SKILL.md)
+installed it writes the question, shows you what would be sent and to whom,
+and brings the answer back once you agree. By hand it is the same command.
 
 ```sh
-gladsheim --id-only chat "Can a job start at zero remaining turns?" --order together
-gladsheim seat ROOM a              # your session answers here, no fresh client does
-gladsheim --json show ROOM         # note the job of seat b
-gladsheim run JOB codex --model YOUR_MODEL --effort high
+gladsheim second "Can a job start at zero remaining turns?" --client codex
+gladsheim second "Can a job start at zero remaining turns?" --client codex --approve CODE
 ```
 
-Your session then gives its own answer with `turn` and `reply`, as described
-[below](#seat-a-running-agent-session). Keep that order if you want a fresh
-view: Codex reads whatever is already in the room when it starts, including
-an answer your session has given. To have that answer challenged, let your
-session reply first. The wording of your question steers Codex either way.
+The first call is a preview and sends nothing. The second sends exactly
+what the preview showed and waits for the answer. Repeating it after a
+lost connection asks nobody twice. If the code no longer fits by then, look
+for the room with `gladsheim list` before you ask again. This needs a running
+[native engine](#start-two-local-reviewers) under the same account and
+`GLADSHEIM_HOME`.
 
-For the next question ask Codex alone. It receives the room's history and
-your session is left undisturbed.
+| Add | Effect |
+|---|---|
+| `--client codex` | Takes that provider's profile from your [defaults](#reuse-roles-and-models). A full `provider:model:effort` works too. Without it participant B's profile answers. |
+| `--view "My answer"` | Records your session's own answer. The other agent starts first and does not see it. A later question with `--room` shows it. |
+| `--view "My answer" --challenge` | The other agent reads that answer and can attack it. |
+| `--repo .` | Hands over a copy of the current commit with its history. Uncommitted changes stay out, and the preview counts them. |
+| `--room ROOM` | Asks again in the same room. The other agent reads the room's history and whatever participant B may already read there. |
 
-```sh
-gladsheim --send-id ask-2 --profile codex:YOUR_MODEL:high \
-  challenge ROOM b --shared-context "Which case would change your mind?"
-```
+The other agent knows your question, the room and nothing else from your
+session. State facts and constraints in the question. Your wording steers
+the answer, so leave your own conclusion out if you want a fresh view and
+pass it with `--view`.
 
-Codex starts without your session's private context. State what it needs to
-know in the question. If a second session already knows the project, let it
-take seat `b` in place of `run`. The room can grow into a discussion with
-everyone at any time.
+The result is an ordinary room. Your session holds seat `a`, the other
+agent answers for `b`. Discuss it with everyone, share it with Mattermost
+or record a decision there at any time. In a shared room `second` posts
+nothing to the channel. Questions between participants start at zero here;
+`gladsheim exchanges ROOM 2` allows them. If a second session already knows
+the project, [seat both](#seat-a-running-agent-session) instead.
 
 ### Seat a running agent session
 
