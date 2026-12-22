@@ -1785,6 +1785,13 @@ go along. Keep the handed-over files unchanged. Both participants see
 the earlier diff. The review, the diff under **8** and the branch you
 can adopt cover everything since the original HEAD.
 
+If this home has a Mattermost bridge, the preview tells you about a
+channel notice. While the room is local, the bridge mentions you with
+only the assignment state, the first eight characters of the room ID
+and where to look. Replies to that notice are ignored. Add `--quiet`
+to both calls to skip it. Changing the notice or its destination needs
+a new preview. Other local assignments stay silent.
+
 The second call opens one room with the task as its question. The default
 allows 30 minutes and one correction. Use `--minutes 1` through `240` and
 `--fixes 0` through `3`. Each writer and reviewer pair costs two calls.
@@ -1951,6 +1958,13 @@ under `implementations/` using the path in `gladsheim work REVIEW status`.
 Copy it separately when moving a home. A cancelled assignment keeps its
 registered working copies. The engine refuses shutdown until the active
 step finishes.
+
+In a linked room the bridge mentions you in the assignment thread when
+the assignment is complete, held or uncertain. This also applies to an
+assignment started with `gladsheim work`. The notice shows the short task,
+writer, required reviewers and verdicts, project test and next step.
+Use `!glad work` for details. Corrections in progress, pauses, acceptance
+and cancellation send no notice.
 
 ### Correct and review again
 

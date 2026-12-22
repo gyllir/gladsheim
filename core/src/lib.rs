@@ -851,6 +851,22 @@ pub fn open(path: &Path) -> Result<Connection> {
         CREATE TRIGGER IF NOT EXISTS end_additions AFTER UPDATE OF state ON jobs
         WHEN OLD.state='reserved' AND NEW.state!='reserved' BEGIN
             UPDATE additions SET state='too late' WHERE job=NEW.job AND state='waiting';
+        END;
+        CREATE TABLE IF NOT EXISTS work_dispatch(
+            ticket TEXT PRIMARY KEY REFERENCES work_orders(ticket) ON DELETE CASCADE,
+            notice TEXT UNIQUE NOT NULL, scope TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','sent','held','uncertain')));
+        -- Only new transitions can call the owner, including recovery after a crash.
+        CREATE TRIGGER IF NOT EXISTS work_notice AFTER UPDATE OF state ON work_orders
+        WHEN OLD.state<>NEW.state OR OLD.stamp<>NEW.stamp OR OLD.result IS NOT NEW.result BEGIN
+            UPDATE work_dispatch SET status='held' WHERE ticket=NEW.ticket AND status='queued';
+            INSERT INTO work_dispatch(ticket,notice,scope)
+            SELECT NEW.ticket,'work-'||lower(hex(randomblob(16))),destination FROM (
+                SELECT coalesce((SELECT scope FROM chat_origins WHERE review=NEW.review),
+                    CASE WHEN json_extract(NEW.plan,'$.delegated')=1
+                         THEN json_extract(NEW.plan,'$.notice_scope') END) AS destination)
+            WHERE NEW.state IN ('complete','held','uncertain') AND destination IS NOT NULL
+            ON CONFLICT(ticket) DO UPDATE SET notice=excluded.notice,scope=excluded.scope,status='queued';
         END;",
     )?;
     // A previous upgrade also copied one-time voices into the seat list.

@@ -68,11 +68,16 @@ fn notebook_files(db: &Connection, home: &Path, id: &str) -> Result<Vec<PathBuf>
 fn inventory(db: &Connection, home: &Path, id: &str) -> Result<Value> {
     let providers=list(db,id,"SELECT provider FROM native_runs JOIN jobs USING(job) WHERE review=?1
       UNION SELECT substr(profile,1,instr(profile,':')-1) FROM work_steps JOIN work_orders USING(ticket) WHERE review=?1")?;
-    let dispatch = list(
+    let mut dispatch = list(
         db,
         id,
         "SELECT j.job||' '||d.status FROM chat_dispatch d JOIN jobs j USING(job) WHERE review=? ORDER BY j.rowid",
     )?;
+    // Read-only inventory can run before the first engine start after an upgrade.
+    if db.table_exists(None, "work_dispatch")? {
+        dispatch.extend(list(db,id,
+            "SELECT d.notice||' '||d.status FROM work_dispatch d JOIN work_orders USING(ticket) WHERE review=? ORDER BY d.rowid")?);
+    }
     let related = list(
         db,
         id,

@@ -49,11 +49,35 @@ pub(super) fn pending(db: &Connection, scope: &str) -> Result<Value> {
         WHERE o.scope=? AND d.status='queued' AND (j.state='done' OR r.phase='stopped')
         ORDER BY j.rowid LIMIT 50",
     )?;
-    let jobs = q
+    let mut jobs = q
         .query_map([scope], |r| {
             Ok(json!({"room":r.get::<_,String>(0)?,"job":r.get::<_,String>(1)?}))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut q = db.prepare(
+        "SELECT w.review,d.notice,w.state,o.scope,w.plan,coalesce(w.result,'{}') FROM work_dispatch d
+         JOIN work_orders w USING(ticket) LEFT JOIN chat_origins o USING(review)
+         WHERE d.scope=? AND d.status='queued' AND w.changed>=unixepoch()-86400
+         AND (o.scope=d.scope OR (o.scope IS NULL AND json_extract(w.plan,'$.delegated')=1
+              AND json_extract(w.plan,'$.notice_scope')=d.scope))
+         ORDER BY w.changed LIMIT 50",
+    )?;
+    let mut rows = q.query([scope])?;
+    while let Some(row) = rows.next()? {
+        let room: String = row.get(0)?;
+        let notice: String = row.get(1)?;
+        let state: String = row.get(2)?;
+        let mut item = json!({"notice":notice,"state":state});
+        if row.get::<_, Option<String>>(3)?.is_some() {
+            let plan = serde_json::from_str(&row.get::<_, String>(4)?)?;
+            let result = serde_json::from_str(&row.get::<_, String>(5)?)?;
+            item["room"] = json!(room);
+            item["assignment"] = work::notice(&plan, &result);
+        } else {
+            item["local"] = json!(room.chars().take(8).collect::<String>());
+        }
+        jobs.push(item);
+    }
     Ok(json!(jobs))
 }
 pub(super) fn finish(db: &Connection, scope: &str, job: &str, status: &str) -> Result<Value> {
@@ -61,14 +85,25 @@ pub(super) fn finish(db: &Connection, scope: &str, job: &str, status: &str) -> R
         matches!(status, "sent" | "held" | "uncertain"),
         "unknown chat status"
     );
-    ensure!(
+    // Reserve a notice as uncertain before posting. Only a confirmed post can clear it.
+    let changed = if job.starts_with("work-") {
+        db.execute(
+            "UPDATE work_dispatch SET status=?1 WHERE notice=?2 AND scope=?3 AND
+             ((status='uncertain' AND ?1='sent') OR
+              (status='queued' AND ?1!='sent' AND EXISTS(
+                SELECT 1 FROM work_orders w LEFT JOIN chat_origins o USING(review)
+                WHERE w.ticket=work_dispatch.ticket AND changed>=unixepoch()-86400
+                AND (o.scope IS NULL OR o.scope=?3))))",
+            params![status, job, scope],
+        )?
+    } else {
         db.execute(
             "UPDATE chat_dispatch SET status=? WHERE job=? AND status='queued'
        AND EXISTS(SELECT 1 FROM jobs JOIN chat_origins USING(review) WHERE job=? AND scope=?)",
-            params![status, job, job, scope]
-        )? == 1,
-        "no pending delivery for this bridge"
-    );
+            params![status, job, job, scope],
+        )?
+    };
+    ensure!(changed == 1, "no pending delivery for this bridge");
     Ok(json!({"status":status}))
 }
 pub(super) fn annotate(

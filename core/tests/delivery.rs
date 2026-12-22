@@ -75,6 +75,91 @@ fn fixture() -> Result<(tempfile::TempDir, rusqlite::Connection, String, [String
     ))
 }
 #[test]
+fn assignment_notices_start_at_upgrade_and_follow_the_current_occasion() -> Result<()> {
+    use serde_json::json;
+    let (dir, db, room, _) = fixture()?;
+    let scope = "a".repeat(64);
+    let other = "b".repeat(64);
+    db.execute("INSERT INTO chat_origins VALUES(?,?)", [&room, &scope])?;
+    db.execute_batch("DROP TRIGGER work_notice; DROP TABLE work_dispatch;")?;
+    let plan = json!({"ticket":"t","task":"Check it","writer":"w","reviewer":"r"});
+    db.execute("INSERT INTO work_orders(ticket,review,state,plan,stamp,result) VALUES('t',?,'complete',?,'s','{}')",
+        [&room,&plan.to_string()])?;
+    drop(db);
+    let mut db = open(&dir.path().join("db"))?;
+    let queue = || ChatQueue {
+        scope: scope.clone(),
+    };
+    let receipt = |item: &serde_json::Value, scope: &str, status: &str| ChatReceipt {
+        scope: scope.into(),
+        job: item["notice"].as_str().unwrap().into(),
+        status: status.into(),
+    };
+    assert_eq!(apply(&mut db, queue())?, json!([]));
+    for state in [
+        "accepted",
+        "cancelled",
+        "paused",
+        "queued",
+        "running",
+        "queued",
+    ] {
+        db.execute("UPDATE work_orders SET state=?", [state])?;
+        assert_eq!(apply(&mut db, queue())?, json!([]));
+    }
+    db.execute(
+        "UPDATE work_orders SET state='held',changed=unixepoch()-86401",
+        [],
+    )?;
+    assert_eq!(apply(&mut db, queue())?, json!([]));
+    db.execute("UPDATE work_orders SET state='running'", [])?;
+    db.execute(
+        "UPDATE work_orders SET state='uncertain',changed=unixepoch()",
+        [],
+    )?;
+    let item = apply(&mut db, queue())?[0].clone();
+    assert_eq!(item["state"], "uncertain");
+    assert_eq!(item["assignment"]["task"], "Check it");
+    assert_eq!(
+        apply(
+            &mut db,
+            ChatQueue {
+                scope: other.clone()
+            }
+        )?,
+        json!([])
+    );
+    assert!(apply(&mut db, receipt(&item, &other, "uncertain")).is_err());
+    apply(&mut db, receipt(&item, &scope, "uncertain"))?;
+    assert!(apply(&mut db, receipt(&item, &scope, "uncertain")).is_err());
+    drop(db);
+    let mut db = open(&dir.path().join("db"))?;
+    assert_eq!(apply(&mut db, queue())?, json!([]));
+    db.execute("UPDATE work_orders SET state='queued',stamp='new'", [])?;
+    db.execute("UPDATE work_orders SET state='uncertain'", [])?;
+    let next = apply(&mut db, queue())?[0].clone();
+    assert_ne!(item["notice"], next["notice"]);
+    assert!(apply(&mut db, receipt(&item, &scope, "sent")).is_err());
+    apply(&mut db, receipt(&next, &scope, "held"))?;
+    assert_eq!(apply(&mut db, queue())?, json!([]));
+    db.execute("UPDATE work_orders SET state='complete'", [])?;
+    let done = apply(&mut db, queue())?[0].clone();
+    db.execute("UPDATE work_orders SET state='accepted'", [])?;
+    assert!(apply(&mut db, receipt(&done, &scope, "uncertain")).is_err());
+    assert_eq!(apply(&mut db, queue())?, json!([]));
+    db.execute("DELETE FROM chat_origins", [])?;
+    db.execute("UPDATE work_orders SET state='held'", [])?;
+    assert_eq!(apply(&mut db, queue())?, json!([]));
+    db.execute(
+        "UPDATE work_orders SET state='complete',plan=json_set(plan,'$.delegated',json('true'))",
+        [],
+    )?;
+    assert_eq!(apply(&mut db, queue())?, json!([]));
+    db.execute("DELETE FROM work_orders", [])?;
+    assert!(!db.prepare("SELECT 1 FROM work_dispatch")?.exists([])?);
+    Ok(())
+}
+#[test]
 fn competing_reservations() -> Result<()> {
     let (d, db, _, jobs) = fixture()?;
     db.execute("UPDATE reviews SET remaining=1", [])?;

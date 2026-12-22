@@ -5329,6 +5329,8 @@ esac
 
     def test_retention_work(self):
         args=self.implementation("correct",1,4)
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db, db:
+            db.execute("INSERT INTO chat_origins VALUES(?,?)",(self.work_id,"a"*64))
         self.ok(*args,"approve",self.stamp)
         result=self.wait_work("complete")
         ticket=self.ok(*args,"status")["plan"]["ticket"]
@@ -5337,6 +5339,7 @@ esac
         self.engine.wait(timeout=5)
         cmd=["retention",ticket,"--evidence-days","0"]
         preview=self.ok(*cmd)
+        self.assertTrue(preview["systems"]["chat_delivery"][0].endswith(" held"))
         self.assertEqual(len(preview["systems"]["steps"]),4)
         self.assertEqual(set(preview["systems"]["recorded_clients"]),{"codex","claude"})
         self.assertEqual(len(preview["checkouts"]),5)
@@ -5353,8 +5356,13 @@ esac
     def test_assignment_restore(self):
         import sqlite3
         args=self.implementation("correct",1,4)
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db, db:
+            db.execute("INSERT INTO chat_origins VALUES(?,?)",(self.work_id,"a"*64))
         self.ok(*args,"approve",self.stamp)
         result=self.wait_work("complete")
+        notice,=self.ok("chat-queue","a"*64)
+        self.assertEqual(notice["assignment"]["reviews"][0]["verdict"],"pass")
+        self.assertNotIn("finding",json.dumps(notice))
         rev=result["revision"]
         self.ok("shutdown")
         self.engine.wait(timeout=5)
@@ -5368,7 +5376,7 @@ esac
         self.home.rename(self.root/"previous")
         self.env["GLADSHEIM_HOME"]=str(self.root/"new-start")
         status=self.ok("restore-home",archive["directory"],archive["sha256"],self.root)
-        self.assertEqual((status["implementations"],status["chat_held"],status["note_grants_removed"]),(3,1,1))
+        self.assertEqual((status["implementations"],status["chat_held"],status["note_grants_removed"]),(3,2,1))
         restored=Path(status["home"])
         self.assertFalse((restored/"work-policy.json").exists())
         self.env["GLADSHEIM_HOME"]=str(restored)
@@ -5379,6 +5387,7 @@ esac
                 self.assertEqual(Path(path).parent,restored/"implementations")
                 self.assertTrue((Path(path)/".git").is_dir())
             self.assertEqual(db.execute("select status from chat_dispatch").fetchone()[0],"held")
+            self.assertEqual(db.execute("select status from work_dispatch").fetchone()[0],"held")
         self.launch()
         updated=self.ok(*args,"status")["result"]
         self.assertEqual(updated["revision"],rev)
@@ -5661,8 +5670,25 @@ esac
         def ask(task,*extra):
             return sp.run([BIN,"--json",*args,*extra],cwd=self.repo,env=self.env,input=task,
                           text=True,capture_output=True,timeout=12)
+        line="The Mattermost channel gets a notice without content when it needs you."
+        self.assertNotIn(line,json.loads(ask("Finish it").stdout)["data"]["summary"])
+        sys.path.insert(0,str(ROOT/"integrations/mattermost"))
+        self.addCleanup(sys.path.pop,0)
+        from check import Wire
+        from bridge import Bridge, write_catalog
+        wire=Wire()
+        wire.api=lambda path: dict(username="owner")
+        cfg=dict(shared_defaults=True,url="https://chat.invalid",channel=wire.channel)
+        b=Bridge(wire,cfg,self.root/"bridge.db",self.ok)
+        self.addCleanup(b.db.close)
+        write_catalog(self.home,b,cfg)
+        plain=sp.check_output([BIN,*args],input="Finish it",cwd=self.repo,env=self.env,text=True)
+        self.assertLess(plain.index(line),plain.index("--approve"))
+        quiet=json.loads(ask("Finish it","--quiet").stdout)["data"]
+        self.assertNotIn(line,quiet["summary"])
         shown=json.loads(ask("Finish it").stdout)["data"]
         approve=["--approve",shown["code"]]
+        self.assertIn("Preview again",ask("Finish it","--quiet",*approve).stderr)
         self.assertIn("Preview again",ask("Changed task",*approve).stderr)
         result=ask("Finish it",*approve)
         self.assertIn("Room",result.stderr)
@@ -5671,6 +5697,18 @@ esac
         self.assertIn("Who may approve",held["message"])
         self.assertIn("cancel",held["next"])
         self.assertNotIn(" accept ",held["next"])
+        self.assertEqual(self.ok("chat-queue","b"*64),[])
+        item,=self.ok("chat-queue",b.scope)
+        self.assertEqual(item,dict(notice=item["notice"],state="held",local=held["room"][:8]))
+        b.publish_desktop()
+        b.publish_desktop()
+        post,=wire.posts.values()
+        self.assertIn("@owner **Am Rechner übergebener Auftrag · angehalten**",post["message"])
+        self.assertNotIn("Finish it",post["message"])
+        self.assertEqual(self.ok("chat-queue",b.scope),[])
+        again=json.loads(ask("Finish it","--quiet","--approve",quiet["code"]).stdout)["data"]
+        self.assertEqual(again["state"],"held")
+        self.assertEqual(self.ok("chat-queue",b.scope),[])
 
     def test_auto_review(self):
         import sqlite3

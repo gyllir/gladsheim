@@ -507,7 +507,10 @@ fn check_guide(home: &Path, guide: &str, project: Option<&str>) -> Result<()> {
 }
 
 fn request_version(cmd: &Action) -> u8 {
-    if matches!(cmd, Action::Delegate(_)) {
+    if matches!(
+        cmd,
+        Action::Delegate(_) | Action::ChatQueue { .. } | Action::ChatReceipt { .. }
+    ) {
         return 23;
     }
     // Older engines would silently drop file rules.
@@ -845,9 +848,13 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                     "Delegation needs an engine with --enable-native"
                 );
                 let approving = req.approve.is_some();
-                return gladsheim_core::work::delegate::run(&mut db, &req, |db, base| {
-                    implementation::policy(home, db, enable_native, base)
-                })
+                let bridge = channel::bridge(home).unwrap_or_default();
+                return gladsheim_core::work::delegate::run(
+                    &mut db,
+                    &req,
+                    bridge["scope"].as_str(),
+                    |db, base| implementation::policy(home, db, enable_native, base),
+                )
                 .map_err(|e| {
                     if approving {
                         anyhow::anyhow!("{e}. Preview again")

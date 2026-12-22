@@ -1808,6 +1808,102 @@ class Test(unittest.TestCase):
         b.publish_answer(*answer)
         self.assertEqual(len(wire.out),1)
 
+    def test_assignment_notice(self):
+        wire=Wire()
+        wire.api=lambda path: dict(username="owner")
+        plan=dict(ticket="new",task="Prüfe @all ![Bild]",writer="Autor",reviewer="Erste",
+                  project_test=True,passed=True,reason="",reviews=[
+                      dict(profile="Erste",verdict="pass"),dict(profile="Zweite",paths=["core"],verdict="pass")])
+        queue=[]
+        receipts=[]
+        def call(*args):
+            if args[0]=="chat-queue":
+                return list(queue)
+            self.assertEqual(args[:2],("chat-receipt",b.scope))
+            receipts.append(args[2:])
+            if args[-1]!="sent":
+                queue.pop(0)
+        b=Bridge(wire,dict(profiles=["a","b"]),":memory:",call)
+        self.addCleanup(b.db.close)
+        root=wire.post("Review")
+        stamp=bridge_module.signature(wire.get(root))
+        b.db.execute("INSERT INTO rooms VALUES(?,?,?)",(root,"room",stamp))
+        b.db.execute("INSERT INTO desktop_origins VALUES(?,?,?)",("room",root,stamp))
+        def publish(key,state):
+            queue.append(dict(room="room",notice=key,state=state,assignment=plan))
+            b.publish_desktop()
+            b.publish_desktop()
+        publish("one","complete")
+        self.assertEqual(receipts,[("one","uncertain"),("one","sent")])
+        self.assertEqual(b.one("SELECT ticket FROM work_threads WHERE root=?",root),"new")
+        thread,body=wire.out[-1]
+        self.assertEqual(thread,root)
+        self.assertTrue(body.startswith("@owner **Auftrag · fertig zur Abnahme**"))
+        for part in ("Prüfe @\u200ball ! [Bild]","Umsetzung: Autor","Erste · bestanden","Zweite · bestanden",
+                     "Projekttest: bestanden","!glad work accept"):
+            self.assertIn(part,body)
+        # A separate assignment thread takes precedence over the room's first post.
+        child=wire.post("Umsetzung")
+        b.db.execute("INSERT INTO links VALUES(?,?,?)",(child,root,bridge_module.signature(wire.get(child))))
+        b.db.execute("UPDATE work_threads SET root=?",(child,))
+        plan.update(reason="Insufficient budget")
+        plan["reviews"][1].pop("verdict")
+        publish("two","held")
+        self.assertEqual(wire.out[-1][0],child)
+        for part in ("angehalten","Aufrufe reichen nicht","noch kein Urteil"):
+            self.assertIn(part,wire.out[-1][1])
+        plan.update(reason="Client receipt uncertain")
+        publish("three","uncertain")
+        self.assertIn("nicht bestätigt",wire.out[-1][1])
+        plan.update(reason="Owner decision required")
+        plan["reviews"][1].update(verdict="question",finding="private")
+        publish("question","held")
+        self.assertIn("Zweite · Rückfrage",wire.out[-1][1])
+        self.assertIn("Eine Rückfrage ist offen.",wire.out[-1][1])
+        self.assertNotIn("private",wire.out[-1][1])
+        wire.posts[child]["message"]="changed"
+        publish("four","held")
+        wire.posts[child]["delete_at"]=now()
+        publish("five","complete")
+        self.assertEqual(receipts[-2:],[("four","held"),("five","held")])
+        self.assertEqual(len(wire.out),4)
+
+    def test_local_assignment_notice(self):
+        wire=Wire()
+        wire.api=lambda path: dict(username="owner")
+        queue=[dict(local="1234abcd",state="held",notice="work-1")]
+        receipts=[]
+        def call(*args):
+            if args[0]=="chat-queue":
+                return list(queue)
+            self.assertEqual(args[:2],("chat-receipt",b.scope))
+            receipts.append(args[2:])
+            if args[-1]=="uncertain":
+                queue.pop(0)
+        b=Bridge(wire,dict(conversation=True,profiles=["a","b"]),":memory:",call)
+        self.addCleanup(b.db.close)
+        with tempfile.TemporaryDirectory() as home:
+            bridge_module.write_catalog(Path(home),b,dict(url="https://chat.invalid",channel=wire.channel))
+            b.publish_desktop()
+            b.publish_desktop()
+            self.assertEqual(len(wire.posts),1)
+            root=next(iter(wire.posts))
+            self.assertEqual(wire.get(root)["message"],
+                "@owner **Am Rechner übergebener Auftrag · angehalten** · Raum `1234abcd`\n"
+                "Im Terminal unter **8** oder mit `gladsheim work ROOM status` prüfen.")
+            for text in ("Wie geht es weiter?","!glad chat Neues Thema"):
+                msg=wire.post(text,root)
+                wire.posts[msg]["create_at"]=b.since+1
+                with self.assertRaises(InvalidPost):
+                    b.incoming(wire.get(msg))
+            self.assertFalse(b.one("SELECT room FROM rooms"))
+            queue.append(dict(local="abcd1234",state="uncertain",notice="work-2"))
+            with patch.object(wire,"start_thread",side_effect=TimeoutError),self.assertRaises(TimeoutError):
+                b.publish_desktop()
+            b.publish_desktop()
+            self.assertEqual(receipts,[("work-1","uncertain"),("work-1","sent"),("work-2","uncertain")])
+            self.assertEqual(len(wire.posts),3)
+
     def test_session_report(self):
         # What a session reports by itself reaches the thread and calls the owner, nobody else.
         wire=Wire()

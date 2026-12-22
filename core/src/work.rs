@@ -41,6 +41,7 @@ pub enum Command {
     /// List earlier assignments and decisions, without provider session identifiers.
     History,
     /// Show the plan, missing fields and the diff from the base to the reviewed commit.
+    /// A linked Mattermost thread calls you when the assignment is complete, held or uncertain.
     Status,
 }
 
@@ -956,6 +957,36 @@ fn summary(p: &Value) -> String {
     }
     lines.join("\n")
 }
+
+/// Only the latest attempt. Leave findings, code and test output in the room.
+pub(super) fn notice(plan: &Value, result: &Value) -> Value {
+    let history = result["history"].as_array().map_or(&[][..], Vec::as_slice);
+    let attempt = history
+        .iter()
+        .rposition(|h| h["role"] == "writer")
+        .map_or(&[][..], |i| &history[i..]);
+    let writer = attempt.first().unwrap_or(&Value::Null);
+    let mut required = writer["reviewers"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| reviewers(plan, Some("")));
+    for (review, record) in required.iter_mut().zip(attempt.iter().skip(1)) {
+        review["verdict"] = record["verdict"].clone();
+    }
+    let reason = text(&result["message"])
+        .split(['.', ':'])
+        .next()
+        .unwrap_or_default();
+    // For a point the excerpt and evidence follow the first line.
+    let task = crate::inbox::short(&plan["task"]);
+    let title = task.trim().lines().next().unwrap_or_default();
+    let title = title.split_once("```").map_or(title, |(before, _)| before);
+    json!({"ticket":plan["ticket"],"task":title,
+        "writer":plan["writer"],"reviewer":plan["reviewer"],"reviews":required,
+        "project_test":plan["policy"]["test"].as_array().is_some_and(|t| !t.is_empty()),
+        "passed":writer["tests_passed"],"reason":reason})
+}
+
 /// Older records have no pass flag. Only the built-in checks stopped on failure.
 pub fn tested(plan: &Value, writer: &Value, revision: &Value) -> bool {
     writer["role"] == "writer"
@@ -1513,6 +1544,18 @@ mod tests {
             .push(json!({"role":"reviewer","revision":"two","profile":"a","verdict":"pass"}));
         r["started"] = json!(5);
         assert_eq!(next(&plan, &r)?.unwrap()["profile"], "c");
+        plan["task"] = json!("Check it\nPrivate excerpt\nEvidence");
+        r["message"] = json!("Owner decision required. Private question");
+        let summary = notice(&plan, &r);
+        assert_eq!(summary["task"], "Check it");
+        assert_eq!(
+            summary["reviews"],
+            json!([
+            {"profile":"a","paths":[],"verdict":"pass"},{"profile":"c","paths":["other"]}])
+        );
+        assert_eq!(summary["passed"], true);
+        assert_eq!(summary["reason"], "Owner decision required");
+        assert!(!summary.to_string().contains("why"));
         r["history"]
             .as_array_mut()
             .unwrap()

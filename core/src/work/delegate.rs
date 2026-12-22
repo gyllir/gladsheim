@@ -35,6 +35,10 @@ pub struct Request {
     /// Stop waiting after this many seconds. The assignment continues.
     #[arg(long, default_value_t = 540)]
     pub seconds: u32,
+    /// Skip the content-free Mattermost notice while the room is local.
+    #[arg(long)]
+    #[serde(default)]
+    pub quiet: bool,
     /// Start the exact assignment shown in the preview. Never accept or adopt it.
     #[arg(long, value_name = "CODE")]
     pub approve: Option<String>,
@@ -100,6 +104,7 @@ fn redeem(code: &str, binding: &str, check: bool) -> approvals::Op {
 pub fn run(
     db: &mut Connection,
     req: &Request,
+    bridge: Option<&str>,
     policy: impl Fn(&Connection, &str) -> Result<Option<Value>>,
 ) -> Result<Value> {
     crate::valid(&req.task)?;
@@ -148,6 +153,12 @@ pub fn run(
     plan["task"] = json!(req.task);
     plan["reference"] = json!("direct");
     plan["delegated"] = json!(true);
+    if !req.quiet
+        && let Some(scope) =
+            bridge.filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        plan["notice_scope"] = json!(scope);
+    }
     plan["writer"] = json!(writer);
     plan["reviewer"] = json!(reviewer);
     plan["criteria"] = json!(req.criteria);
@@ -164,8 +175,13 @@ pub fn run(
         plan["review_base"] = json!(head);
     }
     validate_targets(&plan)?;
+    let mut description = summary(&plan);
+    if plan["notice_scope"].is_string() {
+        description
+            .push_str("\nThe Mattermost channel gets a notice without content when it needs you.");
+    }
     let mut preview = json!({"sent":false,"repo":repo,"revision":revision,"plan":plan,
-        "summary":summary(&plan),"edits":edits,"local_edits":workspace::local_edits(&repo)?});
+        "summary":description,"edits":edits,"local_edits":workspace::local_edits(&repo)?});
     let binding = digest(&preview)?;
     let Some(code) = req.approve.as_deref() else {
         let grant = approvals::apply(

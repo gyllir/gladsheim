@@ -119,7 +119,7 @@ pub(super) fn flag(
     )
 }
 
-fn short(s: &Value) -> String {
+pub(super) fn short(s: &Value) -> String {
     let t = s.as_str().unwrap_or_default();
     let mut line = t.chars().take(240).collect::<String>();
     if line.len() < t.len() {

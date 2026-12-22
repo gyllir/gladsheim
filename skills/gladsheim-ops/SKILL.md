@@ -81,7 +81,10 @@ das an Codex”. Never do this inside an assigned job.
    limits. Wait for a yes to this exact plan. Never grant work permission
    yourself. Do not edit the handed-over files while you wait or during the assignment.
 3. Repeat the same command with `--approve CODE`. After a lost reply repeat
-   it with the same code. A new preview needs a new yes.
+   it with the same code. A new preview needs a new yes. If the wait ends
+   first, give the owner the room ID and stop polling. If the preview showed
+   a configured Mattermost notice, tell them the channel will notify them
+   when the assignment needs them.
 4. Report the room, commit, test, verdict, finding and what you checked
    yourself. Name anything still open. The owner can inspect the whole diff
    under **8**. Never accept or adopt without the owner's explicit word.

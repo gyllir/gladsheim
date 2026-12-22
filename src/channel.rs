@@ -3,16 +3,20 @@ use super::*;
 /// Channel pins from the bridge plus the engine's sources. The engine wins on a
 /// name clash, so every client offers the same commit for the same name.
 pub fn catalog(home: &Path) -> Result<Value> {
-    let path = home.join("mattermost.json");
-    let mut data = match fs::read(&path) {
-        Ok(data) => serde_json::from_slice(&data).context("Cannot read Mattermost project list")?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Value::Null,
-        Err(e) => return Err(e.into()),
-    };
+    let mut data = bridge(home)?;
     for e in sources(home) {
         data["projects"][&e.name] = json!({"path":e.path,"revision":e.revision()});
     }
     Ok(data)
+}
+
+pub fn bridge(home: &Path) -> Result<Value> {
+    let path = home.join("mattermost.json");
+    Ok(match fs::read(&path) {
+        Ok(data) => serde_json::from_slice(&data).context("Cannot read Mattermost project list")?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Value::Null,
+        Err(e) => return Err(e.into()),
+    })
 }
 
 /// Empty when the engine is not running or predates sources.

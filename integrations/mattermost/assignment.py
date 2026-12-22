@@ -122,6 +122,49 @@ def judgment(plan, review):
     return safe(f"Urteil von {profile} · {verdict} · Grund: {', '.join(reasons)}")
 
 
+def reason(message):
+    if message.startswith("Insufficient budget"):
+        return "Die verbleibenden Aufrufe reichen nicht für alle vorgeschriebenen Prüfungen."
+    if message.startswith("Correction or turn limit"):
+        return "Die Grenze für Korrekturen oder Aufrufe ist erreicht."
+    if message.startswith("Owner decision required"):
+        question=message.removeprefix("Owner decision required").lstrip(".: ").removesuffix(
+            ". Owner can inspect retained work or cancel and replan.")
+        return "Rückfrage: "+safe(question)[:500] if question else "Eine Rückfrage ist offen."
+    if message.startswith(("Project permissions changed","Authority expired")):
+        return "Die Freigabe ist nicht mehr gültig."
+    if message.startswith("Approved time elapsed"):
+        return "Die freigegebene Zeit ist abgelaufen."
+    if message.startswith("room, decision"):
+        return "Der Raum, der Beschluss oder der freigegebene Umfang hat sich geändert."
+    if message.startswith(("writer checkout changed","Writer checkout changed","The permitted checkout changed")):
+        return "Die Arbeitskopie hat sich geändert."
+    if message.startswith("The project test must pass"):
+        return "Der Projekttest muss bestanden sein."
+    if message.startswith(("Start or receipt uncertain","Client receipt uncertain")):
+        return "Der Start oder die Antwort wurde nicht bestätigt."
+    if message.startswith(("Missing structured response","Missing independent verdict")):
+        return "Die erwartete Antwort fehlt."
+    return ""
+
+
+def notice(item):
+    state=item["state"]
+    status={"complete":"fertig zur Abnahme","held":"angehalten","uncertain":"Ausgang unklar"}[state]
+    if "local" in item:
+        return (f"**Am Rechner übergebener Auftrag · {status}** · Raum `{item['local']}`\n"
+                "Im Terminal unter **8** oder mit `gladsheim work ROOM status` prüfen.")
+    plan=item["assignment"]
+    lines=[f"**Auftrag · {status}**",safe(plan["task"]), "Umsetzung: "+safe(plan["writer"])]
+    lines.extend(judgment(plan,review) for review in plan["reviews"])
+    test={True:"bestanden",False:"nicht bestanden",None:"noch kein Ergebnis"}[plan["passed"]]
+    lines.append("Projekttest: "+(test if plan["project_test"] else "nicht eingerichtet · nur Diff-Prüfung"))
+    if state!="complete":
+        lines.append(reason(plan["reason"]) or "Der Auftrag konnte nicht sicher fortgesetzt werden.")
+    lines.extend(["Einzelheiten mit `!glad work`.",next_step(item)])
+    return "\n".join(lines)
+
+
 def assignment_text(order):
     plan=order["plan"]
     policy=plan.get("policy") or {}
@@ -295,15 +338,7 @@ def request(b, room, root, post, op, question, signature, say, order=None):
         lines=[title+" · "+state,next_step(order),notice]
         if "started" in result:
             lines.append(f"Bisherige Aufrufe: {result['started']}")
-        message=result.get("message","")
-        if message.startswith("Insufficient budget"):
-            lines.append("Die verbleibenden Aufrufe reichen nicht für alle vorgeschriebenen Prüfungen.")
-        elif message.startswith("Correction or turn limit"):
-            lines.append("Die Grenze für Korrekturen oder Aufrufe ist erreicht.")
-        elif message.startswith("Owner decision required"):
-            lines.append("Rückfrage: "+safe(message.partition(". ")[2])[:500])
-        elif message.startswith(("Project permissions changed","Authority expired")):
-            lines.append("Die Freigabe ist nicht mehr gültig.")
+        lines.append(reason(result.get("message","")))
         history=result.get("history",[])
         for item in history:
             if item["role"]=="writer":

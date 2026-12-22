@@ -190,6 +190,23 @@ criteria, scope and recipients in the share preview. In that thread use
 `!glad work` for the assignment. The acceptance card compares the reviewed
 commit with HEAD before the session's edits. It includes those edits too.
 
+While a delegated room stays local, the bridge mentions the owner in a new
+channel post when the assignment is complete, held or uncertain. The post
+gives only the state, the first eight characters of the room ID and where
+to look. Open the room and press **8** or run `gladsheim work ROOM status`
+with the full ID. Replies to the post are ignored. The delegate preview
+shows when to expect this notice. Use `--quiet` on both calls to skip it.
+Other local assignments send no notice.
+
+In a linked room the bridge mentions the owner in the assignment thread
+for the same three states. It shows the short task, writer, required
+reviewers and verdicts, project test, reason for a hold or uncertain
+outcome and the next step. Use `!glad work` for details. A correction
+that returns to the queue, a pause, acceptance or cancellation stays silent.
+Each new occasion gets at most one post. The bridge skips states reached
+before the upgrade or more than a day ago. A changed or deleted original
+holds the post. An uncertain delivery is never repeated.
+
 The owner can add up to eight `--review-files PATH=PROFILE` rules to
 `gladsheim source allow` on the engine host. For example,
 `--review-files core=codex:gpt-6.3-astra:high` requires that permitted

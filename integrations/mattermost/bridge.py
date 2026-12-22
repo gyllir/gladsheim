@@ -442,10 +442,47 @@ class Bridge:
                 raise
             self.db.execute("INSERT INTO desktop_origins VALUES(?,?,?)", (room,root,stamp))
 
+    def call_owner(self, text):
+        return f"@{self.channel.api('/users/'+self.channel.owner)['username']} {text}"
+
+    def publish_assignment(self, item):
+        key=item["notice"]
+        root=None
+        if "assignment" in item:
+            room,ticket=item["room"],item["assignment"]["ticket"]
+            root=self.one("SELECT root FROM work_threads WHERE room=? AND ticket=?",room,ticket)
+            if root:
+                stamp=self.one("SELECT stamp FROM active_threads WHERE root=? AND room=?",root,room)
+            else:
+                # An assignment started at the terminal has no thread of its own.
+                origin=self.db.execute("SELECT root,stamp FROM desktop_origins WHERE room=?",(room,)).fetchone()
+                root,stamp=origin or (None,None)
+            try:
+                if not stamp or self.one("SELECT room FROM active_threads WHERE root=?",root)!=room:
+                    raise Blocked("Thread changed")
+                self.checked(root,root,stamp)
+            except Blocked:
+                self.call("chat-receipt",self.scope,key,"held")
+                return
+        text=self.call_owner(assignment.notice(item))
+        # Claim this occasion before either post. A lost reply must never repeat it.
+        self.call("chat-receipt",self.scope,key,"uncertain")
+        if root:
+            self.db.execute("INSERT OR REPLACE INTO work_threads VALUES(?,?,?)",(room,root,ticket))
+            self.send(root,key,text)
+        else:
+            self.channel.start_thread(text,key)
+        self.call("chat-receipt",self.scope,key,"sent")
+
     def publish_desktop(self):
-        if not self.desktop or not self.one("SELECT 1 FROM desktop_origins LIMIT 1"):
+        if not self.desktop_home and not self.one("SELECT 1 FROM desktop_origins LIMIT 1"):
             return
         for item in self.call("chat-queue", self.scope):
+            if "notice" in item:
+                self.publish_assignment(item)
+                continue
+            if not self.desktop:
+                continue
             room, job = item["room"], item["job"]
             origin = self.db.execute("SELECT root,stamp FROM desktop_origins WHERE room=?", (room,)).fetchone()
             if not origin:
@@ -478,7 +515,7 @@ class Bridge:
                     text = text.replace("@","@\u200b").replace("![","! [")
                     if report:
                         # Nobody waits for a report, so it calls the owner. Only this name is live.
-                        text = f"@{self.channel.api('/users/'+self.channel.owner)['username']} {text}"
+                        text = self.call_owner(text)
                     for i in range(0,len(text),3500):
                         key = f"desktop-{job}-{i}"
                         self.checked(root,root,stamp)
@@ -1048,6 +1085,7 @@ class Bridge:
                 # The engine decides which projects may be changed (gladsheim source allow).
                 writable = sorted(n for n, v in getattr(self, "source_views", {}).items() if v.get("work"))
                 work_help = ("Im Git-Review zeigt !glad work einen Auftrag. "
+                             "Wenn er fertig oder angehalten ist oder der Ausgang unklar ist, wirst du im Thread erwähnt. "
                              "Nach der Prüfung im selben Thread mit `!glad work accept` den Diff ansehen und "
                              "mit ✅ auf der Karte abnehmen oder mit `!glad work stop` ablehnen. "
                              + ("Änderungen beauftragen: " + ", ".join(writable) + ". " if writable else
@@ -2215,7 +2253,7 @@ class Bridge:
         assignment.reactions(self,signature)
         if self.desktop:
             self.link_desktop()
-            self.publish_desktop()
+        self.publish_desktop()
         # A turn started at the terminal may have no round card in this thread.
         for msg, (room, root, stamp, selected) in list(self.addition_posts.items()):
             try:

@@ -52,11 +52,13 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
         minutes: 15,
         fixes: 1,
         seconds: 0,
+        quiet: false,
         approve: None,
         root: Some(root.clone()),
     };
-    let run =
-        |db: &mut Connection, req: &work::delegate::Request| work::delegate::run(db, req, policy);
+    let run = |db: &mut Connection, req: &work::delegate::Request| {
+        work::delegate::run(db, req, Some(&"f".repeat(64)), policy)
+    };
     assert!(
         run(&mut db, &req)
             .unwrap_err()
@@ -87,6 +89,20 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
     assert!(run(&mut db, &req).is_err());
     req.repo = repo.clone();
     let plain = run(&mut db, &req)?;
+    assert_eq!(plain["plan"]["notice_scope"], "f".repeat(64));
+    assert!(
+        plain["summary"]
+            .as_str()
+            .unwrap()
+            .contains("notice without content")
+    );
+    req.quiet = true;
+    let quiet = run(&mut db, &req)?;
+    assert!(quiet["plan"]["notice_scope"].is_null());
+    req.quiet = false;
+    req.approve = Some(quiet["code"].as_str().unwrap().into());
+    assert!(run(&mut db, &req).is_err());
+    req.approve = None;
     assert_eq!(plain["revision"], head);
     assert_eq!(plain["local_edits"], 2);
     req.with_edits = true;
@@ -97,6 +113,8 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
     assert_eq!(git(&repo, &["count-objects", "-v"]), objects);
     assert_eq!(apply(&mut db, Action::List)?, json!([]));
     req.approve = Some(shown["code"].as_str().unwrap().into());
+    assert!(work::delegate::run(&mut db, &req, Some(&"a".repeat(64)), policy).is_err());
+    assert!(work::delegate::run(&mut db, &req, None, policy).is_err());
     fs::write(repo.join("new"), "changed\n")?;
     assert!(run(&mut db, &req).is_err());
     fs::write(repo.join("new"), "unfinished\n")?;
@@ -160,6 +178,29 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
     )?;
     let status = work::apply(&db, &id, work::Command::Status, None)?;
     assert_eq!(status["diff"]["text"], writer["diff"]);
+    let scope = "f".repeat(64);
+    let queued = apply(
+        &mut db,
+        Action::ChatQueue {
+            scope: scope.clone(),
+        },
+    )?;
+    let notice = queued[0]["notice"].as_str().unwrap();
+    assert_eq!(
+        queued,
+        json!([{"local":&id[..8],"state":"complete","notice":notice}])
+    );
+    for state in ["uncertain", "sent"] {
+        apply(
+            &mut db,
+            Action::ChatReceipt {
+                scope: scope.clone(),
+                job: notice.into(),
+                status: state.into(),
+            },
+        )?;
+    }
+    assert_eq!(apply(&mut db, Action::ChatQueue { scope })?, json!([]));
     for line in ["-original", "+session", "+unfinished", "+writer"] {
         assert!(writer["diff"].as_str().unwrap().contains(line));
     }

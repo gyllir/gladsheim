@@ -161,6 +161,9 @@ pub fn restore(source: &Path, receipt: &str, parent: &Path) -> Result<Value> {
     let held = tx.execute(
         "UPDATE chat_dispatch SET status='held' WHERE status='queued'",
         [],
+    )? + tx.execute(
+        "UPDATE work_dispatch SET status='held' WHERE status='queued'",
+        [],
     )?;
     let grants = tx.execute("DELETE FROM note_grants", [])?;
     tx.execute("DELETE FROM note_sessions", [])?;
