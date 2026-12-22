@@ -754,6 +754,21 @@ before proposing features.” While writing, open **F4** (or **Ctrl-O**).
    number to inspect it and Delete to drop it from future prompts. Earlier
    replies keep their original role labels.
 
+For a public GitHub issue or pull request, press **u** in **F4**. Enter
+`https://github.com/OWNER/REPO/issues/N` or `https://github.com/OWNER/REPO/pull/N`.
+Gladsheim uses `curl` to read the public API without signing in. Check the
+snapshot time and the quoted text before attaching it. The snapshot includes
+the title, state, author, body and dated comments in order. A pull request
+also lists changed files and line counts. Use the checkout for the diff.
+Gladsheim reads up to three pages of 100 files and comments each. It cuts
+at a line boundary and reports omissions. Paste private material yourself
+only if you want to share it.
+
+In [Mattermost](integrations/mattermost/README.md#bring-text-into-a-room),
+use `!glad issue URL QUESTION` or `!glad source NAME --issue URL QUESTION`.
+Attach up to four text files to your question. At the start they become
+room sources. Later they go with one message only.
+
 **h** offers a moderator question to the group. With no guide
 selected, choose a sequence first. Edit the question and send it, or press
 Esc to leave it untouched. Free messages do not advance the guide. Inside
@@ -1079,6 +1094,7 @@ account and `GLADSHEIM_HOME`.
 | Add | Effect |
 |---|---|
 | `--client codex` | Takes that provider's profile from your [defaults](#reuse-roles-and-models). A full `provider:model:effort` works too. Without it participant B's profile answers. |
+| `--issue URL` | Quote a public GitHub issue or pull request in a new room. Repeat the same URLs with `--approve CODE`. The engine keeps the preview snapshot and sends it without fetching again. |
 | `--view "My answer"` | Records your session's own answer. The other agent starts first and does not see it. A later question with `--room` shows it. |
 | `--view "My answer" --challenge` | The other agent reads that answer and can attack it. |
 | `--repo .` | Hands over a copy of the current commit with its history. Uncommitted changes stay out, and the preview counts them. |
@@ -1222,7 +1238,12 @@ with the checkout. Claude has no shell in a review and could not ask Git for it.
 
 ```sh
 gladsheim new "Can this lose data?" --repo . --base main
+gladsheim new "Does this fix the crash?" --repo . --issue https://github.com/owner/repo/issues/12
 ```
+
+Repeat `--issue URL` for more [quoted sources](#bring-an-existing-project-into-the-conversation).
+They share the room limit of eight sources and 64 KiB. The link gives
+no access to the repository and does not change the selected revision.
 
 Add `--test` to run the project test once before the review. This needs
 native clients. In the terminal press **n**, **F4**, then **x**. Check

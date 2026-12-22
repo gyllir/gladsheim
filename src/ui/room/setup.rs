@@ -738,7 +738,7 @@ impl Editor<'_> {
                 x,
                 13,
                 w,
-                "[i] Private session   [f] File / vault note  [g] Git file  [r] Thread  [e] Excerpt  [d] Decision",
+                "[u] GitHub issue / PR  [i] Private session  [f] File / note  [g] Git file  [r] Thread  [e] Excerpt  [d] Decision",
                 ACCENT,
             );
             let cols = if h < 27 { 2 } else { 1 };
@@ -906,6 +906,19 @@ impl Editor<'_> {
                     candidate.sources.push(source);
                     candidate.validate()?;
                     *s = candidate;
+                }
+            }
+            'u' => {
+                if let Some(urls) = form(
+                    "Public GitHub issue or pull request",
+                    "Fetch a quoted snapshot without signing in.",
+                    &[("GitHub URL", String::new())],
+                )? {
+                    let mut candidate = s.clone();
+                    gladsheim_core::sources::attach_issues(&mut candidate, &urls)?;
+                    if preview(candidate.sources.last().unwrap(), false)? {
+                        *s = candidate;
+                    }
                 }
             }
             'd' | 'r' | 'e' | 'g' | 'f' => {

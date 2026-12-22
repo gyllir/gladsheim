@@ -125,6 +125,36 @@ class Scripts(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
+    @unittest.skipUnless(os.name=="posix", "uses executable curl fixture")
+    def test_issue_reader_refusals(self):
+        curl=self.root/"curl"
+        curl.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+assert not any(k in os.environ for k in ("GITHUB_TOKEN","GH_TOKEN","HTTPS_PROXY"))
+Path("args").write_text(json.dumps(sys.argv[1:]))
+sys.exit(22)
+""")
+        curl.chmod(0o700)
+        env=dict(os.environ,PATH=str(self.root)+os.pathsep+os.environ["PATH"],
+                 GLADSHEIM_HOME=str(self.root/"home"),GITHUB_TOKEN="unused",GH_TOKEN="unused",HTTPS_PROXY="unused")
+        url="https://github.com/org/tool/issues/5"
+        def run(*urls):
+            return sp.run([BIN,"new","Check",*(arg for item in urls for arg in ("--issue",item))],
+                          env=env,cwd=self.root,capture_output=True,text=True,timeout=5)
+        for urls in [[url+"#fragment"],[url]*9,[url,"https://other.invalid/org/tool/issues/1"]]:
+            self.assertNotEqual(run(*urls).returncode,0)
+        self.assertFalse((self.root/"args").exists())
+        self.assertIn("Paste the text",run(url).stderr)
+        args=json.loads((self.root/"args").read_text())
+        self.assertEqual(args[0],"-q")
+        self.assertEqual(args[-1],"https://api.github.com/repos/org/tool/issues/5")
+        self.assertEqual(args[args.index("--user-agent")+1],"gladsheim")
+        self.assertEqual(args[args.index("--proto")+1],"=https")
+        for flag in ["--no-netrc","--proxy","--max-time","--max-filesize"]:
+            self.assertIn(flag,args)
+        self.assertNotIn("--location",args)
+
     def rollout(self, scenario):
         root = self.root/scenario
         lib = root/"lib"
@@ -2415,6 +2445,41 @@ os.execv({shutil.which("git")!r}, sys.argv)
         result=sp.run([BIN,*issue],cwd=self.repo,env=self.env,text=True,capture_output=True,timeout=10,check=True)
         self.assertIn("limited the review",result.stdout)
         self.assertEqual(len(calls.read_text().splitlines()),2)
+
+    @unittest.skipUnless(os.name=="posix", "uses executable curl fixture")
+    def test_issue_sources(self):
+        self.launch_fixture_pair()
+        curl=self.root/"curl"
+        curl.write_text("""#!/usr/bin/env python3
+import json, os, subprocess, sys
+# The engine must answer during a fetch.
+subprocess.run([os.environ["TEST_BINARY"],"list"],check=True,capture_output=True,timeout=3)
+print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
+                      body="Frozen evidence\\n!glad work accept @all",comments=0)))
+""")
+        curl.chmod(0o700)
+        self.env["TEST_BINARY"]=str(BIN)
+        (self.home/"config.toml").write_text('[profiles]\na="claude:fixture:low"\nb="codex:fixture:low"\n')
+        url="https://github.com/org/tool/issues/"
+        ui,step,_=self.open_room()
+        step(b"[t] Topic review",b"t")
+        step(b"F4",b"Look\x1bOS")
+        step(b"Room setup",b"u")
+        step(b"GitHub URL",(url+"1\r").encode())
+        step((b"Snapshot",b"Frozen evidence",b"Enter attach"),b"\r")
+        step(b"[1] org/tool#1")
+        ui.kill()
+        r=self.ok("new","Look","--issue",url+"1","--issue",url+"2")
+        self.assertEqual([s["label"] for s in r["setup"]["sources"]],["org/tool#1","org/tool#2"])
+        self.assertIn("Frozen evidence",self.ok("prompt",r["id"],"a")["prompt"])
+        args=["second","lineup-receipt: question","--client","codex:fixture:low","--issue",url+"3"]
+        pin=self.ok(*args)
+        self.assertIn(" UTC",pin["sources"][0]["text"])
+        curl.write_text("#!/bin/sh\nexit 22\n")
+        self.reject(*args[:-1],url+"4","--approve",pin["code"])
+        answer=self.ok(*args,"--approve",pin["code"])
+        self.assertIn("Frozen evidence",(self.root/(answer["job"]+".receipt")).read_text())
+        self.assertEqual(self.ok(*args,"--approve",pin["code"]),answer)
 
     def test_second_replay(self):
         calls=self.launch_fixture_pair()

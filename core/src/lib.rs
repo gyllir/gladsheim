@@ -226,6 +226,9 @@ pub enum Action {
     /// Create an independent review of a local Git commit.
     /// Reviewers report findings and end with CHECKED and NOT CHECKED lines.
     /// Reveal marks missing places in the commit and earlier rejections at the same path and line.
+    #[command(
+        after_help = "Use --issue URL to quote a public GitHub issue or pull request. Repeat for more sources."
+    )]
     New {
         /// Apply roles, a guide and optional criteria. "Diagnosis" and "Requirements and rules" fit two seats.
         #[arg(long, value_name = "NAME")]
@@ -938,6 +941,11 @@ pub fn open(path: &Path) -> Result<Connection> {
         "CREATE TABLE IF NOT EXISTS rejected_context(
         review TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE, body TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS point_history ON point_decisions(review,num);
+        CREATE TABLE IF NOT EXISTS source_previews(
+            code TEXT PRIMARY KEY REFERENCES approvals(code) ON DELETE CASCADE,
+            review TEXT REFERENCES reviews(id) ON DELETE CASCADE, body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS turn_sources(
+            job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE, body TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS review_tests(
         review TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE, result TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS round_profiles(
@@ -1467,6 +1475,16 @@ fn markdown(view: &Value, reader: bool) -> String {
                 );
             }
         }
+        if !reader && let Some(sources) = job["sources"].as_array() {
+            out += "Sources for this message only\n\n";
+            for s in sources {
+                out += &format!(
+                    "{}    SHA256 {}\n",
+                    block(&s["label"]),
+                    s["sha256"].as_str().unwrap()
+                );
+            }
+        }
         if reader && job["point"].is_object() {
             out += &format!(
                 "Question about P{}\n\n{}",
@@ -1664,6 +1682,7 @@ fn apply_room(
     session: Option<&str>,
 ) -> Result<Value> {
     use Action::*;
+    let mut receipt = receipt;
     // Keep the synthetic source alive until both private checkouts exist.
     let mut advice_only = false;
     let mut purpose = "review";
@@ -3204,6 +3223,10 @@ fn apply_room(
             event(&tx, id, kind, None, "owner")?;
             if matches!(kind, "interrupt" | "pause" | "stop") {
                 delivery::cancel_unclaimed_test(&tx, id)?;
+            }
+            // The first view of an answer must already name this message's files.
+            if let Some(send) = receipt.take() {
+                send.save(&tx, id)?;
             }
             state(&tx, id)?
         }

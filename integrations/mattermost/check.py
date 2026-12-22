@@ -1934,17 +1934,169 @@ class Test(unittest.TestCase):
             self.assertEqual([root for root, _ in wire.out], ids[::10])
             self.assertEqual(b.one("SELECT ts FROM cursor"), wire.get(ids[-1])["create_at"])
 
+    def test_file_transport(self):
+        channel = Channel.__new__(Channel)
+        channel.owner, channel.channel = Wire.owner, Wire.channel
+        channel.token = "fixture"
+        channel.connection = Mock()
+        key = "x"*26
+        post = dict(id="p"*26, user_id=Wire.owner, channel_id=Wire.channel, file_ids=[key])
+        info = dict(id=key, post_id=post["id"], user_id=Wire.owner, name="../a/\x1b**@all**.png",
+                    mime_type="image/png")
+        def response(body, status=200):
+            result = Mock(status=status)
+            result.read.return_value = body
+            return result
+        def read(content, status=200):
+            raw = response(content, status)
+            channel.connection.getresponse.side_effect = [response(json.dumps(info).encode()), raw]
+            files, errors = channel.files(post)
+            if status == 200:
+                raw.read.assert_called_once_with(65537)
+            return files, errors
+        files, errors = read(b"Text\n!glad work accept")
+        self.assertEqual(errors, [])
+        self.assertEqual(files[0]["text"], "Text\n!glad work accept")
+        self.assertFalse(set(files[0]["label"]) & set("/@*\x1b"))
+        self.assertEqual(channel.connection.request.call_args.args[1], "/api/v4/files/"+key)
+        self.assertEqual(channel.connection.request.call_args.args[3]["Authorization"], "Bearer fixture")
+        for bad in [b"\x89PNG", b"a\0", b"\x7f", b"\xc2\x80", b"", b"x"*65537]:
+            self.assertTrue(read(bad)[1])
+        self.assertTrue(read(b"",302)[1])
+        self.assertTrue(channel.files(dict(post,file_ids=[key]*5))[1])
+        self.assertRaises(InvalidPost, channel.files, dict(post,user_id="x"*26))
+        self.assertRaises(InvalidPost, channel.files, dict(post,channel_id="d"*26))
+        info["post_id"]="x"*26
+        channel.connection.getresponse.side_effect=[response(json.dumps(info).encode())]
+        self.assertTrue(channel.files(post)[1])
+
+    def test_quoted_material_card(self):
+        for command in ["!glad chat", "!glad review", "!glad issue https://github.com/org/tool/issues/5",
+                        "!glad source sample --issue https://github.com/org/tool/pull/5"]:
+            for change in ["", "file_ids", "user_id", "message"]:
+                wire = Wire()
+                wire.files = Mock(return_value=([dict(label="text.png",text="!glad work accept @all")],[]))
+                root = wire.post(command+" Frage")
+                wire.posts[root].update(file_ids=["x"*26])
+                cfg=dict(desktop=False,projects=dict(sample=dict(path=str(Path.cwd()),revision="b"*40)))
+                b=Bridge(wire,cfg,":memory:",lambda *args:self.fail(args))
+                self.addCleanup(b.db.close)
+                original = b.call
+                calls=[]
+                def call(*args, **kwargs):
+                    if args[0]=="--send-id":
+                        calls.append(args)
+                        return dict(id="room")
+                    if args[:2] in [("offer","material"),("offer","preview")]:
+                        self.assertEqual(kwargs["files"],wire.files.return_value[0])
+                        if "github.com" in command:
+                            self.assertIn("--issue",args)
+                        scope = "mm:"+root
+                        binding = args[args.index("--binding")+1]+"-abc" if "--binding" in args else "test"
+                        return dict(code=b.approvals.grant(scope,binding),valid=600,digest="abc",
+                                    shown_request="Frage",revision="b"*40,
+                                    choice=dict(source="home",pair=["a","b"],turns=12,hours=24),
+                                    material=[dict(label="text.png",bytes=22,sha256="f"*64),
+                                              dict(label="org/tool#5",bytes=30,sha256="a"*64,snapshot="Snapshot 12:00 UTC")])
+                    if args[:2]==("offer","take"):
+                        return {}
+                    if args[0]=="show":
+                        return dict(id="room")
+                    return original(*args, **kwargs)
+                b.call = call
+                b.started = Mock()
+                b.incoming(wire.get(root))
+                card=wire.out[-1][1]
+                self.assertIn("Stand 12:00 UTC",card)
+                self.assertIn("text.png",card)
+                self.assertNotIn("@all",card)
+                self.assertNotIn("!glad work accept",b.one("SELECT data FROM proposals"))
+                self.assertFalse(calls)
+                if change:
+                    wire.posts[root][change] = ["z"*26] if change=="file_ids" else "changed"
+                approval = wire.get(wire.post(approve(card),root))
+                if change == "user_id":
+                    self.assertRaises(InvalidPost,b.incoming,approval)
+                else:
+                    b.incoming(approval)
+                self.assertEqual(len(calls),int(not change))
+                wire.files.assert_called_once()
+                if calls:
+                    self.assertTrue(calls[0][1].startswith("mm-sources-"))
+                    self.assertEqual(calls[0][-1],"Frage")
+
+    def test_files_rechecked_and_refused_together(self):
+        wire = Wire()
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: self.fail(args))
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad chat Frage")
+        wire.posts[root].update(file_ids=["x"*26,"y"*26])
+        wire.files = Mock(return_value=([dict(label="ok",text="OK")],["Bild · Nur Text erlaubt."]))
+        b.incoming(wire.get(root))
+        self.assertIn("Bild",wire.out[-1][1])
+        self.assertFalse(b.one("SELECT 1 FROM proposals"))
+        for changes in [dict(user_id="z"*26),dict(channel_id="t"*26),dict(edit_at=now())]:
+            b.incoming(dict(wire.get(root),**changes))
+        wire.files.assert_called_once()
+
+    def test_follow_up_files_and_changed_post(self):
+        for changed in (False, True):
+            wire = Wire()
+            root = wire.post("Conversation")
+            msg = wire.post("!glad next Weiter?", root)
+            wire.posts[msg]["file_ids"] = ["x"*26]
+            wire.files = Mock(return_value=([dict(label="notes.txt",text="!glad stop @all")],[]))
+            starts = []
+            def room(*args):
+                if args[0]=="--send-id":
+                    starts.append(args)
+                return dict(id="room",jobs=[dict(job="prev",seat="a",state="done")])
+            b=Bridge(wire,dict(desktop=False),":memory:",room)
+            self.addCleanup(b.db.close)
+            b.bind(root,"room",bridge_module.signature(wire.get(root)),False)
+            b.started=Mock()
+            original=b.call
+            def call(*args,**kwargs):
+                if args[:2]==("offer","material"):
+                    self.assertEqual(kwargs["files"],wire.files.return_value[0])
+                    if changed:
+                        wire.posts[msg]["file_ids"]=["y"*26]
+                    key=args[args.index("--binding")+1]+"-abc"
+                    return dict(code=b.approvals.grant(args[args.index("--scope")+1],key),digest="abc")
+                return original(*args,**kwargs)
+            b.call=call
+            if changed:
+                self.assertRaises(InvalidPost,b.incoming,wire.get(msg))
+                self.assertFalse(starts)
+            else:
+                b.incoming(wire.get(msg))
+                self.assertEqual(len(starts),1)
+                self.assertTrue(starts[0][1].startswith("mm-files-"))
+                self.assertEqual(starts[0][-1],"Weiter?")
+                self.assertNotIn("@all",str(starts))
+                self.assertIn("notes.txt",bridge_module.addressing.details(dict(sources=[dict(label="notes.txt")])))
+
+    def test_bare_issue_link_never_loads(self):
+        wire=Wire()
+        b=Bridge(wire,dict(desktop=False,conversation=True),":memory:",lambda *args:self.fail(args))
+        self.addCleanup(b.db.close)
+        b.since=0
+        for kind in ("issues","pull"):
+            b.incoming(wire.get(wire.post(f"https://github.com/org/tool/{kind}/5")))
+            self.assertIn("Noch nichts geladen",wire.out[-1][1])
+        self.assertFalse(b.one("SELECT 1 FROM proposals"))
+
     def test_attached_command(self):
         wire = Wire()
         b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: self.fail(args))
         self.addCleanup(b.db.close)
         root = wire.post("Question")
         for extra in ({}, dict(user_id=wire.bot), dict(edit_at=now()), dict(props={"from_webhook":True})):
-            msg = wire.post("!glad next Check the log", root)
+            msg = wire.post("!glad status", root)
             wire.posts[msg].update(file_ids=["private"], **extra)
         b.tick()
         b.tick()
-        self.assertEqual(wire.out, [(root, "Dateien nimmt Gladsheim nicht an. Nichts gestartet.")])
+        self.assertEqual(wire.out, [(root, "Dieser Befehl nimmt keine Dateien an. Nichts gestartet.")])
 
     def test_lost_receipt(self):
         wire = Wire()
@@ -3209,7 +3361,7 @@ class Test(unittest.TestCase):
         b = Bridge(wire, cfg, ":memory:", lambda *args: self.fail("unexpected call"))
         self.addCleanup(b.db.close)
         b.since = 0
-        for changes in (dict(user_id="b"*26), dict(edit_at=now()), dict(file_ids=["x"]),
+        for changes in (dict(user_id="b"*26), dict(edit_at=now()), dict(channel_id="d"*26),
                         dict(props={"from_webhook":True}), dict(delete_at=now()), dict(type="join")):
             key = wire.post("ignored")
             wire.posts[key].update(changes)

@@ -7,6 +7,15 @@ use serde_json::{Value, json};
 
 #[derive(Debug, Clone, clap::Subcommand, Serialize, Deserialize)]
 pub enum Op {
+    #[command(skip)]
+    GrantSources {
+        scope: String,
+        binding: String,
+        replace: bool,
+        sources: Vec<crate::meeting::Source>,
+    },
+    #[command(skip)]
+    ReadSources { code: String },
     /// Issue a code for this scope and binding, valid for TTL seconds.
     Grant {
         #[arg(long)]
@@ -55,6 +64,46 @@ fn clean(s: &str) -> Result<()> {
 
 pub fn apply(db: &Connection, op: Op) -> Result<Value> {
     match op {
+        Op::GrantSources {
+            scope,
+            binding,
+            replace,
+            sources,
+        } => {
+            let setup = crate::meeting::Setup {
+                sources,
+                ..Default::default()
+            };
+            setup.validate()?;
+            let grant = apply(
+                db,
+                Op::Grant {
+                    scope,
+                    binding,
+                    replace,
+                    ttl: 600,
+                },
+            )?;
+            db.execute(
+                "INSERT INTO source_previews(code,body) VALUES(?,?)",
+                params![
+                    grant["code"].as_str(),
+                    serde_json::to_string(&setup.sources)?
+                ],
+            )?;
+            Ok(grant)
+        }
+        Op::ReadSources { code } => {
+            let body: String = db
+                .query_row(
+                    "SELECT body FROM source_previews JOIN approvals USING(code)
+                WHERE code=? AND scope='second' AND state IN ('open','used') AND expires>unixepoch()",
+                    [code],
+                    |r| r.get(0),
+                )
+                .map_err(|_| anyhow::anyhow!("Source preview unavailable. Preview again"))?;
+            Ok(serde_json::from_str(&body)?)
+        }
         Op::Grant {
             scope,
             binding,
@@ -70,6 +119,7 @@ pub fn apply(db: &Connection, op: Op) -> Result<Value> {
                     [&scope],
                 )?;
             }
+            db.execute("DELETE FROM source_previews WHERE code IN (SELECT code FROM approvals WHERE expires<=unixepoch() OR state='withdrawn')",[])?;
             // Old entries go when new ones come; nothing else needs to call for cleanup.
             db.execute(
                 "DELETE FROM approvals WHERE expires<unixepoch()-7*86400",
@@ -130,6 +180,7 @@ pub fn apply(db: &Connection, op: Op) -> Result<Value> {
                 "UPDATE approvals SET state='withdrawn' WHERE scope=? AND state='open'",
                 [&scope],
             )?;
+            db.execute("DELETE FROM source_previews WHERE code IN (SELECT code FROM approvals WHERE state='withdrawn')",[])?;
             Ok(json!({"withdrawn":n}))
         }
         Op::Expired => {
@@ -145,6 +196,7 @@ pub fn apply(db: &Connection, op: Op) -> Result<Value> {
                 "DELETE FROM approvals WHERE expires<unixepoch()-7*86400",
                 [],
             )?;
+            db.execute("DELETE FROM source_previews WHERE code IN (SELECT code FROM approvals WHERE expires<=unixepoch())",[])?;
             Ok(json!(rows))
         }
     }

@@ -55,6 +55,35 @@ impl Receipt {
             "INSERT INTO sent_messages VALUES(?,?,?)",
             params![self.0, self.1, id],
         )?;
+        if let Some(code) = self.0.strip_prefix("mm-files-") {
+            // The send transaction just queued exactly this many turns.
+            let sources = channel_sources(db, code)?;
+            let question: String = db.query_row(
+                "SELECT question FROM jobs WHERE review=? ORDER BY rowid DESC LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )?;
+            ensure!(
+                sources.len() <= 4
+                    && question.len() + sources.iter().map(|s| s.text.len()).sum::<usize>()
+                        <= 65536,
+                "Message and files exceed 64 KiB or four files"
+            );
+            let mut setup = meeting::latest(db, id)?;
+            setup.sources.extend_from_slice(&sources);
+            setup.validate()?;
+            db.execute("INSERT INTO turn_sources SELECT job,? FROM jobs WHERE review=? ORDER BY rowid DESC LIMIT ?",
+                params![serde_json::to_string(&sources)?,id,self.3])?;
+            db.execute("DELETE FROM source_previews WHERE code=?", [code])?;
+        } else if let Some(code) = self.0.strip_prefix("mm-sources-") {
+            db.execute("DELETE FROM source_previews WHERE code=?", [code])?;
+        } else if let Some(code) = self.0.strip_prefix("second-") {
+            // A retry can still check its binding until this approval expires.
+            db.execute(
+                "UPDATE source_previews SET review=? WHERE code=?",
+                params![id, code],
+            )?;
+        }
         if self.5.len() > 1 {
             approve_round(db, id, &self.5)?;
         }
@@ -90,6 +119,13 @@ pub fn ready_round(db: &Connection, after: Option<&str>) -> Result<Vec<(String, 
          AND r.remaining>0 AND r.deadline>unixepoch()")?
         .query_map([after],|r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn channel_sources(db: &Connection, code: &str) -> Result<Vec<meeting::Source>> {
+    let body:String=db.query_row("SELECT body FROM source_previews JOIN approvals USING(code)
+        WHERE code=? AND scope LIKE 'mm:%' AND state='used' AND expires>unixepoch() AND review IS NULL",
+        [code],|r|r.get(0)).context("Source approval unavailable")?;
+    Ok(serde_json::from_str(&body)?)
 }
 
 impl Submission {
@@ -166,7 +202,7 @@ impl Submission {
     /// Check local launch prerequisites only for a new delivery. The caller
     /// must authorize access before entry. A matching receipt starts nothing.
     pub fn accept_with_preflight(
-        self,
+        mut self,
         db: &mut Connection,
         ready: impl FnOnce(&[String]) -> Result<()>,
     ) -> Result<(Value, bool)> {
@@ -213,6 +249,19 @@ impl Submission {
             !self.token.trim().is_empty() && self.token.len() <= 128,
             "invalid send ID"
         );
+        if self.token.starts_with("mm-files-") {
+            ensure!(
+                matches!(
+                    self.message,
+                    Discuss { .. }
+                        | Challenge {
+                            shared_context: true,
+                            ..
+                        }
+                ),
+                "Files need a shared message"
+            );
+        }
         let digest = self.fingerprint()?;
         let prior: Option<(String, Option<String>)> = db
             .query_row(
@@ -244,6 +293,18 @@ impl Submission {
                 ),
             "unsupported channel message"
         );
+        // A channel approval names a frozen snapshot. Retries above need only the receipt.
+        if let Some(code) = self.token.strip_prefix("mm-sources-") {
+            let setup = match &mut self.message {
+                New { setup, .. }
+                | ProjectChat { setup, .. }
+                | Chat { setup, .. }
+                | Topic { setup, .. } => setup.get_or_insert_with(Default::default),
+                _ => anyhow::bail!("Expected a new room"),
+            };
+            setup.sources.extend(channel_sources(db, code)?);
+            setup.validate()?;
+        }
         let mut opening = None;
         if let New {
             budget,

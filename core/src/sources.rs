@@ -858,6 +858,213 @@ pub fn github_slug(url: &str) -> Option<String> {
         .then(|| format!("{owner}/{repo}").to_lowercase())
 }
 
+fn issue_url(url: &str) -> Result<(String, bool, u64)> {
+    let invalid = "Use https://github.com/OWNER/REPO/issues/N or /pull/N";
+    let slug = github_slug(url).context(invalid)?;
+    let path = url.strip_prefix("https://github.com/").context(invalid)?;
+    let (repo, number) = path.rsplit_once('/').context(invalid)?;
+    let (name, kind) = repo.rsplit_once('/').context(invalid)?;
+    let n = number.parse::<u64>().ok().context(invalid)?;
+    ensure!(
+        name.eq_ignore_ascii_case(&slug)
+            && matches!(kind, "issues" | "pull")
+            && n > 0
+            && n.to_string() == number,
+        "{invalid}"
+    );
+    Ok((slug, kind == "pull", n))
+}
+
+// Run in the owner's process, outside the engine and its write transaction.
+fn github_json(path: &str) -> Result<Value> {
+    use std::{io::Read, process::Stdio};
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    let mut cmd = Command::new("curl");
+    for (name, _) in std::env::vars_os() {
+        let key = name.to_string_lossy().to_ascii_uppercase();
+        if key.ends_with("_PROXY")
+            || key.starts_with("GITHUB_")
+            || key.starts_with("GH_")
+            || key == "SSLKEYLOGFILE"
+        {
+            cmd.env_remove(name);
+        }
+    }
+    let mut child = cmd
+        .args([
+            "-q",
+            "--silent",
+            "--fail",
+            "--proto",
+            "=https",
+            "--max-redirs",
+            "0",
+            "--proxy",
+            "",
+            "--no-netrc",
+            "--connect-timeout",
+            "3",
+            "--max-time",
+            "8",
+            "--max-filesize",
+            &LIMIT.to_string(),
+            "--user-agent",
+            "gladsheim",
+            "--url",
+            &format!("https://api.github.com/repos/{path}"),
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut data = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .unwrap()
+        .take(LIMIT + 1)
+        .read_to_end(&mut data);
+    let status = child.wait()?;
+    ensure!(
+        read? <= LIMIT as usize && status.success(),
+        "GitHub request failed"
+    );
+    Ok(serde_json::from_slice(&data)?)
+}
+
+fn issue_text(
+    slug: &str,
+    pull: bool,
+    number: u64,
+    limit: usize,
+    get: impl Fn(&str) -> Result<Value>,
+) -> Result<meeting::Source> {
+    use std::fmt::Write;
+    let label = format!("{slug}#{number}");
+    let item = get(&format!(
+        "{slug}/{}/{number}",
+        if pull { "pulls" } else { "issues" }
+    ))?;
+    let field = |key: &str| item[key].as_str().context("Incomplete GitHub response");
+    let author = |v: &Value| v["user"]["login"].as_str().unwrap_or("unknown").to_owned();
+    let time: String = Connection::open_in_memory()?.query_row(
+        "SELECT strftime('%Y-%m-%d %H:%M:%S UTC','now')",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut text = format!(
+        "Snapshot {time}\n{} · {} · {}\n{}\n",
+        field("title")?,
+        if item["merged"] == true {
+            "merged"
+        } else {
+            field("state")?
+        },
+        author(&item),
+        item["body"].as_str().unwrap_or("")
+    );
+    let mut missing = 0;
+    let mut files_left = 0;
+    let mut comments_left = item["comments"].as_u64().context("Missing comment count")?;
+    if pull {
+        files_left = item["changed_files"]
+            .as_u64()
+            .context("Missing file count")?;
+        text += "Changed files\n";
+        // Bound both the number of pages and the bytes read per page.
+        for page in 1..=3 {
+            if files_left == 0 || text.len() >= limit {
+                break;
+            }
+            let list = get(&format!(
+                "{slug}/pulls/{number}/files?per_page=100&page={page}"
+            ))?;
+            let list = list.as_array().context("Missing files")?;
+            for file in list {
+                writeln!(
+                    text,
+                    "{} +{} -{}",
+                    file["filename"].as_str().context("Missing file name")?,
+                    file["additions"].as_u64().context("Missing line count")?,
+                    file["deletions"].as_u64().context("Missing line count")?
+                )?;
+                files_left = files_left.saturating_sub(1);
+            }
+            if list.len() < 100 {
+                break;
+            }
+        }
+    }
+    for page in 1..=3 {
+        if comments_left == 0 || text.len() >= limit {
+            break;
+        }
+        let list = get(&format!(
+            "{slug}/issues/{number}/comments?per_page=100&page={page}"
+        ))?;
+        let list = list.as_array().context("Missing comments")?;
+        for c in list {
+            if text.len() >= limit {
+                break;
+            }
+            writeln!(
+                text,
+                "\n{} · {}\n{}",
+                author(c),
+                c["created_at"].as_str().context("Missing date")?,
+                c["body"].as_str().context("Missing comment")?
+            )?;
+            comments_left = comments_left.saturating_sub(1);
+        }
+        if list.len() < 100 {
+            break;
+        }
+    }
+    while text.len() > limit || files_left > 0 || comments_left > 0 || missing > 0 {
+        let note = format!(
+            "[Omitted: {missing} characters, {comments_left} comments, {files_left} files]\n"
+        );
+        if text.len() + note.len() <= limit {
+            text += &note;
+            break;
+        }
+        let end = text
+            .strip_suffix('\n')
+            .and_then(|s| s.rfind('\n'))
+            .context("No space for snapshot")?
+            + 1;
+        missing += text[end..].chars().count() as u64;
+        text.truncate(end);
+    }
+    Ok(meeting::Source { label, text })
+}
+
+pub fn attach_issues(setup: &mut meeting::Setup, urls: &[String]) -> Result<()> {
+    ensure!(
+        std::env::var_os("GLADSHEIM_JOB").is_none(),
+        "Requires owner context"
+    );
+    ensure!(
+        setup.sources.len() + urls.len() <= 8,
+        "Use up to eight sources"
+    );
+    let items = urls
+        .iter()
+        .map(|u| issue_url(u))
+        .collect::<Result<Vec<_>>>()?;
+    for (i, (slug, pull, n)) in items.into_iter().enumerate() {
+        let left = 65536usize.saturating_sub(setup.sources.iter().map(|s| s.text.len()).sum());
+        let limit = left / (urls.len() - i);
+        ensure!(limit >= 128, "Not enough space for another source");
+        let source = issue_text(&slug, pull, n, limit, github_json).context(
+            "Cannot read this public GitHub item. It may be private or missing. Paste the text instead."
+        )?;
+        setup.sources.push(source);
+        setup.validate()?;
+    }
+    Ok(())
+}
+
 /// Distinct repositories linked in a text, in order of appearance.
 pub(crate) fn github_links(text: &str) -> Vec<String> {
     let mut found = Vec::new();
@@ -1436,6 +1643,70 @@ pub fn work_policy(sources: &Path, db: &Connection, base: &str) -> Result<Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_exact_public_issue_and_pull_urls() {
+        let base = "https://github.com/Org/Tool";
+        assert_eq!(
+            issue_url(&format!("{base}/pull/3")).unwrap(),
+            ("org/tool".into(), true, 3)
+        );
+        assert_eq!(
+            issue_url(&format!("{base}/issues/12")).unwrap(),
+            ("org/tool".into(), false, 12)
+        );
+        for url in [
+            "http://github.com/a/b/issues/1",
+            "https://github.com@other/a/b/issues/1",
+            "https://github.com/a/../issues/1",
+            "https://github.com/a/b/issues/1?x",
+            "https://github.com/a/b/pull/0",
+            "https://github.com/a/b/pull/1#note",
+            "https://github.com/a/b/tree/pull/1",
+            "https://github.com/a/b/pull/1/",
+            "https://github.com/a/b/issues/1 --config",
+        ] {
+            assert!(issue_url(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn pull_snapshot_quotes_comments_in_order_and_never_takes_a_patch() -> Result<()> {
+        let get = |path: &str| {
+            Ok(match path {
+                "org/tool/pulls/3" => {
+                    json!({"title":"Crash","state":"closed","merged":true,"body":"Details","user":{"login":"writer"},"comments":2,"changed_files":1})
+                }
+                "org/tool/pulls/3/files?per_page=100&page=1" => {
+                    json!([{"filename":"tools/a.rs","additions":4,"deletions":1,"patch":"PRIVATE"}])
+                }
+                "org/tool/issues/3/comments?per_page=100&page=1" => json!([
+                {"user":{"login":"reader"},"created_at":"2026-01-01","body":"First"},
+                {"user":{"login":"writer"},"created_at":"2026-01-02","body":"Second"}]),
+                _ => panic!("{path}"),
+            })
+        };
+        let s = issue_text("org/tool", true, 3, 65536, get)?;
+        assert_eq!(s.label, "org/tool#3");
+        assert!(s.text.contains("Crash · merged · writer\nDetails"));
+        assert!(s.text.contains("tools/a.rs +4 -1"));
+        assert!(!s.text.contains("PRIVATE"));
+        assert!(
+            s.text
+                .contains("reader · 2026-01-01\nFirst\n\nwriter · 2026-01-02\nSecond")
+        );
+        let cut = issue_text("org/tool", false, 4, 150, |_| {
+            Ok(json!({"title":"Title","state":"closed","comments":7,
+            "body":format!("Keep this line\n{}","ä".repeat(300))}))
+        })?;
+        assert!(
+            cut.text.len() <= 150
+                && cut
+                    .text
+                    .contains("Keep this line\n[Omitted: 301 characters, 7 comments")
+        );
+        Ok(())
+    }
 
     fn sh(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")

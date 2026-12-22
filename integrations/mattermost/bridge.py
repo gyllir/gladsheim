@@ -30,6 +30,7 @@ TALLY_HELP = "`!glad tally` zeigt Beiträge und Verbrauch je Profil für alle R�
 # One command per line. New commands get a line in their group, never another sentence.
 MANUAL = [
     ("Neu beginnen (im Kanal)", [
+        ("issue URL Frage", "öffentliches GitHub-Issue oder Pull Request als Quelle vor dem Start prüfen"),
         ("chat Frage", "A und B antworten nacheinander"),
         ("solo Frage", "nur A bekommt deinen Text"),
         ("brainstorm Thema", "Ideen sammeln"),
@@ -110,6 +111,7 @@ MANUAL_CODE = [
     ("Über Code sprechen", [
         ("repos", "freigegebene Projekte wählen"),
         ("group-review NAME Gruppe | Frage", "Projekt mit gespeicherter Gruppe prüfen"),
+        ("source NAME --issue URL Frage", "GitHub-Issue oder Pull Request im Review mitgeben"),
         ("source NAME Frage", "Projekt unabhängig prüfen"),
         ("source NAME --base main Frage", "Änderung seit `main` prüfen, Warnung vor möglichen Zugangsdaten beachten"),
         ("source NAME --test Frage", "vorher den freigegebenen Projekttest laufen lassen"),
@@ -188,6 +190,7 @@ def german_record(report):
         "See individual points. Overall dissent has not been recorded.": "Siehe einzelne Punkte. Kein übergreifender Einwand erfasst.",
         "Shared question": "Gemeinsame Frage", "Speaking order": "Reihenfolge", "Answer": "Antwort",
         "Follow-up question": "Rückfrage", "Current assessment": "Aktuelle Bewertung", "Perspective": "Rolle",
+        "Sources for this message only": "Quellen nur für diese Nachricht",
         "Room sources from this turn": "Quellen ab dieser Antwort", "Coverage": "Prüfumfang",
         "Unshared exchange omitted.": "Privater Austausch ausgelassen.",
         "No changes to the recorded fields.": "Keine Änderungen an den erfassten Angaben.",
@@ -363,12 +366,14 @@ def build():
         return ""
 
 
-def engine(*args, timeout=40):
+def engine(*args, timeout=40, files=None):
     env = dict(os.environ)
     env.pop("CREDENTIALS_DIRECTORY", None)
     if args[0] in ("adr", "export", "reading-copy"):
         args = ("--channel-report", *args)
-    process = subprocess.run([os.environ.get("GLADSHEIM_BIN", "gladsheim"), "--json", *args], env=env, stdin=subprocess.DEVNULL,
+    process = subprocess.run([os.environ.get("GLADSHEIM_BIN", "gladsheim"), "--json", *args], env=env,
+                             stdin=None if files else subprocess.DEVNULL,
+                             input=json.dumps(files, ensure_ascii=False).encode() if files else None,
                              capture_output=True, timeout=timeout)
     if process.returncode:
         try:
@@ -943,7 +948,8 @@ class Bridge:
                             ("work accept","fertige Arbeit ansehen und abnehmen"), *here]
             if not here:
                 here = [("status","Stand prüfen")]
-        fresh_start = [("chat Frage","neues Textgespräch im Kanal")]
+        fresh_start = [("chat Frage","neues Gespräch, auch mit bis zu vier Textdateien"),
+                       ("issue URL Frage","öffentliches GitHub-Issue oder Pull Request mitgeben")]
         if self.projects:
             fresh_start += [("repos","über Code sprechen"), ("source NAME Frage","Projekt unabhängig prüfen")]
         body = title + "\n" + manual(([("Hier weiter", here)] if here else []) + [("Neu beginnen", fresh_start)])
@@ -1170,12 +1176,13 @@ class Bridge:
 
     def incoming(self, p, *, deferred=False):
         text = p.get("message", "").strip()
+        attached = bool(p.get("file_ids"))
         if (p.get("user_id") != self.channel.owner or p.get("channel_id") != self.channel.channel
                 or p.get("type") or p.get("edit_at") or p.get("delete_at")
-                or p.get("props", {}).get("from_webhook") or not text):
+                or p.get("props", {}).get("from_webhook") or (not text and not attached)):
             return
         plain = text.split()[:1] != ["!glad"]
-        if plain and (p.get("file_ids") or not self.conversation or p["create_at"] <= self.since
+        if plain and (not self.conversation or p["create_at"] <= self.since
                       or text.startswith(("!glad", "/"))):
             return
         msg = identifier(p["id"])
@@ -1266,8 +1273,14 @@ class Bridge:
                 return
             if saved and not -30000 <= now()-p["create_at"] <= 120000:
                 return
-        if p.get("file_ids"):
-            self.send(root, "notice-"+msg, "Dateien nimmt Gladsheim nicht an. Nichts gestartet.")
+        if not text:
+            self.send(root, "notice-"+msg, "Bitte eine Frage mit Textdateien senden. Bilder bitte beschreiben.")
+            return
+        if attached and (self.one("SELECT 1 FROM mobile WHERE root=?",root) or
+                         not plain and not op.startswith("@") and op not in
+                         ("chat","issue","review","brainstorm","solo","group","group-review","project",
+                          "source","next","d20","mention",*addressing.SEATS)):
+            self.send(root, "notice-"+msg, "Dieser Befehl nimmt keine Dateien an. Nichts gestartet.")
             return
         if found is not None:
             self.db.execute("BEGIN IMMEDIATE")
@@ -1318,16 +1331,24 @@ class Bridge:
             assignment.request(self,room,root,p,op,question,signature,say,order)
             return
         heard = self.call("intent", "--", text if plain else question) if text != "!glad" else {}
-        if plain and heard["why"]:
+        issues = []
+        if not plain and op == "issue":
+            parts = question.split(None, 1)
+            if len(parts) != 2 or msg != root:
+                say("Bitte im Kanal senden: `!glad issue URL Frage`.")
+                return
+            issues = [parts[0]]
+            op, question = "chat", parts[1]
+        if plain and heard["why"] and not attached:
             reason = projects.explain(self, root, msg)
             if reason:
                 say(reason)
                 return
         if plain:
             op, question = "next", text
-            if msg != root and self.quoted(root):
+            if msg != root and self.quoted(root) and not attached:
                 op = "ask"
-            elif short and target:
+            elif short and target and not attached:
                 if saved:
                     jobs = self.call("show", target)["jobs"]
                 latest = jobs[-1]
@@ -1340,9 +1361,12 @@ class Bridge:
                         op = "step"
             # Reserve only simple visibility questions. Explicit model commands
             # always win, even for the same wording.
-            if heard["visibility"]:
+            if heard["visibility"] and not attached:
                 op, question = "context", ""
-            if heard["links"]:
+            if heard["links"] and not attached:
+                if re.fullmatch(r"https://github.com/[^/\s]+/[^/\s]+/(?:issues|pull)/[0-9]+", text):
+                    say("Mit `!glad issue URL Frage` als Quelle laden. Noch nichts geladen.")
+                    return
                 op,question="link",text
         elif ((op in ("stell", "stelle", "link") and heard["links"]) or op.startswith("https://github.com/")):
             op, question = "link", text
@@ -1354,7 +1378,7 @@ class Bridge:
         if (plain and text.startswith("@")) or (not plain and op.startswith("@")):
             op, question = "mention", text if plain else text.split(None, 1)[1]
         inventory = heard.get("inventory") and (plain and op == "next" or not plain and op == "chat")
-        if inventory or not plain and op == "repos":
+        if (inventory and not attached and not issues) or (not plain and op == "repos"):
             op, question = "context", ""
         # A waiting question was accepted in time and may outlast a long round.
         if not deferred and now()-p["create_at"] > 120000 or p["create_at"] > now()+30000:
@@ -1372,7 +1396,7 @@ class Bridge:
                 self.checked(root, msg, signature(p))
                 self.send(root, f"tally-{msg}-{index}", body)
             return
-        if plain and op=="next" and heard["intent"]:
+        if plain and op=="next" and not attached and heard["intent"]:
             op="work"
         # A renewal carries a specific question. Until approved, a follow-up
         # must not silently go to the previous (possibly text-only) topic.
@@ -1396,7 +1420,7 @@ class Bridge:
         if not deferred and op in ("next","d20","cancel",*addressing.SEATS,"mention"):
             selection = projects.channel_selection(self) if self.conversation and msg == root else None
             if self.conversation and msg == root and op in ("next","d20") and question:
-                expired = projects.expired_choice(self,selection)
+                expired = None if attached else projects.expired_choice(self,selection)
                 if expired:
                     previous, name = expired
                     projects.prepare(self,p,root,None,"renew-"+op,name,say,signature)
@@ -1411,6 +1435,9 @@ class Bridge:
                 if action == "choose":
                     say("Bitte zuerst die Nummer des Projekts wählen oder mit !glad cancel abbrechen.")
                     return
+                if attached and action != "next":
+                    say("Für Dateien bitte ein neues Gespräch oder Review mit der Frage starten.")
+                    return
                 if action != "next":
                     if op in (*addressing.SEATS,"mention"):
                         say("Zum Start des Projektgesprächs eine Frage an beide stellen. Danach kannst du Einzelne ansprechen.")
@@ -1419,7 +1446,7 @@ class Bridge:
                     if approved:
                         self.start_review(approved,parent,root,p,say,order="d20" if op=="d20" else "round-robin")
                     return
-        if plain and op == "next" and heard.get("closing") and not deferred:
+        if plain and op == "next" and not attached and heard.get("closing") and not deferred:
             # A thumbs up on "passt" must not look like approval of waiting work.
             if target and self.one("SELECT 1 FROM work_threads WHERE room=? AND root=?",target,root):
                 order = self.call("work",target,"status")
@@ -1435,7 +1462,7 @@ class Bridge:
                     except (Blocked, InvalidPost, OSError, ValueError):
                         pass
                 return
-        if plain and op == "next" and heard["usage"]:
+        if plain and op == "next" and not attached and heard["usage"]:
             topic = projects.current_topic(self) if msg == root else root
             active = self.one("SELECT room FROM active_threads WHERE root=?",topic)
             if not active or not self.call("show",active)["launch"].get("project"):
@@ -1492,7 +1519,7 @@ class Bridge:
             if self.conversation:
                 lines.append("Schreib einfach weiter. Im Kanal gilt das jüngste Thema, im Thread das jeweilige Gespräch. "
                              "Ein reines Danke startet keine Runde.")
-            lines.append("Nur Text, keine Dateien. Entscheidungen triffst immer du.")
+            lines.append("Bis zu vier UTF-8-Textdateien zur Frage, zusammen 64 KiB. Keine Bilder. Entscheidungen triffst immer du.")
             groups = list(MANUAL)
             if self.projects:
                 groups[1:1] = MANUAL_CODE
@@ -1594,7 +1621,7 @@ class Bridge:
         if op == "project" and question:
             parts = question.split()
             project = self.projects.get(parts[0],{})
-            if parts[1:2] in (["--base"], ["--template"], ["--criteria"], ["--test"]) or (msg == root and "github_snapshot" in project):
+            if attached or parts[1:2] in (["--base"], ["--template"], ["--criteria"], ["--test"], ["--issue"]) or (msg == root and "github_snapshot" in project):
                 op = "source"
         if op in ("link","source","pick","start","refresh","cancel","back"):
             approved=projects.prepare(self,p,root,room,op,question,say,signature)
@@ -2036,6 +2063,37 @@ class Bridge:
         if not room and self.desktop:
             opts.extend(["--channel-origin",self.scope])
         args = ["--send-id", "mm-"+source, *opts, *action, "--", *payload]
+        if attached or issues:
+            files, errors = self.channel.files(p) if attached else ([], [])
+            if errors:
+                say("\n".join(errors) + "\nNichts gesendet.")
+                return
+            if room and len(question.encode()) + sum(len(f["text"].encode()) for f in files) > 65536:
+                say("Frage und Dateien dürfen zusammen höchstens 64 KiB haben. Nichts gesendet.")
+                return
+            scope = "mm:message:" + msg if room else "mm:" + root
+            try:
+                pin = self.call("offer", "material", "--scope", scope, "--binding", digest(args),
+                                *(["--issue", issues[0]] if issues else []),
+                                *(["--files"] if files else []), "--", question, files=files)
+            except (Blocked, OSError, subprocess.SubprocessError):
+                say(projects.MATERIAL_ERROR)
+                return
+            self.checked(root, msg, source_stamp)
+            if not room:
+                # The question is still on the original post. Keep only the options.
+                ticket = dict(origin=msg, stamp=source_stamp, room=None, remote=False,
+                              args=args[2:-len(payload)], length=len(question), copies=len(payload), count=count)
+                mode = "Unabhängiges Review" if op in ("review", "project") else "Gespräch"
+                body = (addressing.secret_notice(pin) + projects.material_summary(pin)
+                        + mode + " · " + self.describe(choice) + "\nFrage · " + addressing.safe(pin.pop("shown_request")[:1500])
+                        + f"\nMit ✅ innerhalb von zehn Minuten oder `!glad start {pin['code']}` starten. "
+                          "Verwerfen mit `!glad cancel`.")
+                projects.card(self, root, ticket, pin, p, say, signature, body)
+                return
+            self.approvals.redeem(pin["code"], scope, digest(args)+"-"+pin["digest"])
+            self.checked(root, msg, source_stamp)
+            args[1] = "mm-files-" + pin["code"]
         if retry and digest(args) != retry[1]:
             say("Projektstand oder Empfänger geändert. Bitte einen neuen Auftrag erteilen.")
             return
@@ -2055,6 +2113,9 @@ class Bridge:
         except Blocked as error:
             if getattr(error, "detail", "") == assignment.CODEX_LOGIN:
                 say(assignment.CODEX_LOGIN)
+                return
+            if attached and "Room sources exceed" in getattr(error, "detail", ""):
+                say("Mit den bisherigen Quellen sind höchstens acht Quellen und 64 KiB erlaubt. Nichts gesendet.")
                 return
             repeat=re.search(r"Nothing changed since turn (\d+)",getattr(error,"detail",""))
             if op=="ask" and repeat:
@@ -2076,6 +2137,18 @@ class Bridge:
             # Whatever was sent, the quote belonged to the state before it.
             self.call("cite","drop","--thread",self.thread(root))
 
+    def start_material(self, ticket, original, root, p, say):
+        pin = ticket["pin"]
+        question = original["message"].strip()[-ticket["length"]:]
+        args = ["--send-id", "mm-"+ticket["origin"], *ticket["args"], *([question]*ticket["copies"])]
+        self.approvals.redeem(pin["code"], "mm:"+root, digest(args)+"-"+pin["digest"])
+        self.checked(root, ticket["origin"], ticket["stamp"])
+        self.checked(root, p["id"], signature(p))
+        args[1] = "mm-sources-" + pin["code"]
+        view = self.call(*args)
+        self.bind(root, view["id"], ticket["stamp"], False)
+        self.started(p, root, view, ticket["count"], say)
+
     def start_review(self,approved,parent,root,p,say,*,order="round-robin"):
         path,pin,question,ticket=approved
         choice=pin["choice"]
@@ -2094,7 +2167,8 @@ class Bridge:
         template = choice.get("template")
         if template:
             opts.extend(["--guide", template["name"]+"="+template["sha256"]])
-        args=["--send-id","mm-"+ticket["preview"],*opts,*opening,"--repo",path,
+        token = "mm-sources-"+pin["code"] if pin.get("material") else "mm-"+ticket["preview"]
+        args=["--send-id",token,*opts,*opening,"--repo",path,
               *(["--template",template["name"]] if template else []),
               *(["--criteria",ticket.get("criteria", choice["criteria"])] if choice.get("criteria") else []),
               *(["--test="+pin["test"]["stamp"]] if "test" in pin else []),

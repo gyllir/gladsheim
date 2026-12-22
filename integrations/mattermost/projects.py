@@ -216,16 +216,34 @@ def deadline(bridge, ticket, kind="valid"):
     return created + seconds*1000 if created and seconds else 0
 
 
-def preview(bridge, root, name, request, *, live, before, base=None, template=None, criteria=None, test=False):
+MATERIAL_ERROR = ("Quelle nicht verfügbar. Für öffentliche GitHub-Issues und Pull Requests den vollständigen "
+                  "Link prüfen. Bei privaten oder fehlenden Einträgen bitte den Text einfügen. "
+                  "Alle Quellen zusammen dürfen höchstens 64 KiB haben. Nichts gesendet.")
+
+
+def material_summary(pin):
+    lines = []
+    for item in pin.get("material", []):
+        when = item.get("snapshot", "").removeprefix("Snapshot ")
+        lines.append(f"Quelle · `{item['label']}` · {item['bytes']} Bytes"
+                     + (f" · Stand {when}" if when else "") + f" · SHA-256 `{item['sha256']}`\n")
+    return "".join(lines)
+
+
+def preview(bridge, root, name, request, *, live, before, base=None, template=None, criteria=None,
+            test=False, issues=(), files=None):
     """The engine resolves commit, recipients and limits and binds one approval to them."""
     pin = bridge.call("offer","preview","--scope","mm:"+root,
                       "--source",json.dumps(bridge.projects[name],sort_keys=True),
+                      *(arg for url in issues for arg in ("--issue",url)),
+                      *(["--files"] if files else []),
                       *(["--base",base] if base else []),
                       *(["--template",template] if template else []),
                       *(["--criteria",criteria] if criteria else []),
                       *(["--test"] if test else []),
                       *(["--live"] if live else []),
-                      *(["--before",json.dumps(before)] if before else []),"--",request)
+                      *(["--before",json.dumps(before)] if before else []),"--",request,
+                      **({"files":files} if files else {}))
     return dict(pin,name=name)
 
 
@@ -337,7 +355,13 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
     text = original["message"].strip()
     base = template = criteria = None
     test = False
-    if ticket.get("renewal"):
+    issues = []
+    if "args" in ticket:
+        if op != "start":
+            say("Bitte die Frage mit den Quellen neu senden.")
+            return
+        names, request = [None], text[-ticket["length"]:]
+    elif ticket.get("renewal"):
         names = [ticket["name"]] if ticket["name"] in bridge.projects else []
         request = re.sub(r"^!glad\s+(?:next|w20|d20)\s+", "", text, flags=re.I)
         if not request or len(request.encode())>8192 or request == "-":
@@ -363,7 +387,13 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         request = text.split(None, 3)[3] if len(text.split(None, 3)) == 4 else ""
         while request:
             fields = request.split(None, 2)
-            if fields[0] == "--test":
+            if fields[0] == "--issue":
+                if len(fields) != 3:
+                    say("Beispiel `!glad source NAME --issue URL Frage`.")
+                    return
+                issues.append(fields[1])
+                request = fields[2]
+            elif fields[0] == "--test":
                 test = True
                 request = request[len("--test"):].strip()
             elif fields[0] == "--base":
@@ -464,7 +494,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         except Blocked:
             say("Vorschau fehlt oder wurde geändert. Mit !glad refresh neu prüfen.")
             return
-        spec = bridge.projects.get(pin["name"])
+        spec = bridge.projects.get(pin.get("name"))
         destination = p.get("root_id") or p["id"]
         if destination != root and not (op == "use" and ticket.get("channel") and destination == p["id"]):
             raise Blocked("Wrong conversation for this selection")
@@ -477,12 +507,21 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
                           "(SELECT 1 FROM proposals WHERE root=? AND data=?)",
                           (ticket["preview"], root, saved)).rowcount:
             return
+        if "args" in ticket:
+            if not db.execute("DELETE FROM proposals WHERE root=? AND data=?", (root,saved)).rowcount:
+                return
+            try:
+                verify_posts(bridge,ticket,root,destination,p,row,vote,signature)
+                bridge.start_material(ticket,original,root,p,say)
+            except (Blocked,OSError,ValueError,subprocess.SubprocessError):
+                say("Start nicht bestätigt. Bitte vor einem neuen Versuch den Stand prüfen.")
+            return
         selecting = ticket.get("attach") and op == "start"
         try:
             refused = ("changed" if pin["name"] not in names else
                        take(bridge, root, pin, request, *(["--selected"] if ticket.get("ready") else []),
                             *(["--hold"] if selecting else [])))
-            if not refused and "acquire" in pin and not selecting:
+            if not refused and ("acquire" in pin or "material" in pin) and not selecting:
                 verify_posts(bridge,ticket,root,destination,p,row,vote,signature)
         except (Blocked,OSError,ValueError,subprocess.SubprocessError) as error:
             detail = error.describe() if hasattr(error,"describe") else "Quelle oder Freigabe nicht mehr bestätigt. Kein Modell gestartet."
@@ -552,11 +591,22 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             ticket.pop(key, None)
     previous=ticket.pop("pin", None)
     save()
+    files = []
+    if original.get("file_ids"):
+        files, errors = bridge.channel.files(original)
+        if errors:
+            say("\n".join(errors) + "\nNichts gesendet.")
+            return
+        bridge.checked(root,ticket["origin"],ticket["stamp"])
     try:
-        pin = preview(bridge, root, name, request, live=ticket["remote"], before=previous, base=base, template=template, criteria=criteria, test=test)
+        pin = preview(bridge, root, name, request, live=ticket["remote"], before=previous, base=base,
+                      template=template, criteria=criteria, test=test, issues=issues, files=files)
     except (Blocked, OSError, subprocess.SubprocessError) as error:
         if hasattr(error,"describe"):
             say(error.describe() + f" Mit !glad pick {names.index(name)+1} erneut prüfen.")
+            return
+        if issues or files:
+            say(MATERIAL_ERROR)
             return
         if test and "needs native clients" in getattr(error,"detail",""):
             say("Der Projekttest braucht native Clients. Die Engine mit `--enable-native` starten.")
@@ -646,7 +696,12 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
                 f"Mit ✅ starten beide im Kanal mit dieser Frage und je einer {copy}, "
                 f"ohne alten Chat. {history} "
                 f"10 Minuten gültig. Alternativ `!glad start {code}`. Abbrechen mit `!glad cancel`.")
-    body = addressing.secret_notice(pin) + body
+    body = addressing.secret_notice(pin) + material_summary(pin) + body
+    card(bridge, root, ticket, pin, p, say, signature, body, prefix)
+
+
+def card(bridge, root, ticket, pin, p, say, signature, body, prefix=""):
+    db, code = bridge.db, pin["code"]
     post=say(body)
     actual=bridge.channel.get(post)
     if (actual["root_id"]!=root or actual["user_id"]!=bridge.channel.bot or actual["message"]!=prefix+body
@@ -658,7 +713,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         pin=pin,
         trigger=p["id"],trigger_stamp=signature(p),
     )
-    save()
+    db.execute("INSERT OR REPLACE INTO proposals VALUES(?,?)", (root,json.dumps(ticket)))
 
 
 def reactions(bridge, signature):
@@ -679,7 +734,9 @@ def reactions(bridge, signature):
             if now > created + 1000*(current_ticket.get("pin") or {}).get("valid", 600):
                 db.execute("UPDATE previews SET consumed=1 WHERE post=?", (post,))
                 if current_ticket.get("preview")==post and not current_ticket.get("attach"):
-                    bridge.send(root,"expired-"+post,"Vorschau abgelaufen. Kein Start. Mit !glad refresh den Entwurf erneut prüfen.")
+                    hint = ("Frage mit Quellen neu senden." if "args" in current_ticket
+                            else "Mit !glad refresh den Entwurf erneut prüfen.")
+                    bridge.send(root,"expired-"+post,"Vorschau abgelaufen. Kein Start. "+hint)
                 continue
             at = bridge.channel.approval(post)
             if at is None:

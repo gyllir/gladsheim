@@ -42,6 +42,9 @@ static ENGINE_BUILD: std::sync::Mutex<String> = std::sync::Mutex::new(String::ne
 struct Args {
     #[arg(long, global = true)]
     json: bool,
+    /// Quote a public GitHub issue or pull request in new or second. Repeat for more sources.
+    #[arg(long, global = true, hide = true, value_name = "URL")]
+    issue: Vec<String>,
     /// Mask known secrets in an ADR or export for the channel. Include the warning.
     #[arg(long)]
     channel_report: bool,
@@ -219,6 +222,9 @@ enum Cmd {
     /// Ask another agent for a second opinion while your session keeps working.
     /// The preview warns about likely secrets. Only the supplied diff is checked in history.
     /// Shows a preview first. Repeat with --approve to send and wait for the answer.
+    #[command(
+        after_help = "Use --issue URL to quote a public GitHub issue or pull request in a new room. Repeat the URLs with --approve CODE."
+    )]
     Second(second::Request),
     /// Propose a project for a conversation and check its approval. No model starts.
     #[command(hide = true)]
@@ -1376,6 +1382,18 @@ fn piped(text: &mut String) -> Result<()> {
 
 fn run() -> Result<()> {
     let mut args = Args::parse();
+    ensure!(
+        args.issue.is_empty()
+            || matches!(
+                args.command,
+                Cmd::Action(Action::New { .. })
+                    | Cmd::Second(_)
+                    | Cmd::Offer {
+                        op: offer::Op::Preview { .. } | offer::Op::Material { .. }
+                    }
+            ),
+        "Use --issue with new or second"
+    );
     if args.advice_goal.is_some() || args.forseti || args.step.is_some() {
         ensure!(
             matches!(args.command, Cmd::Action(_))
@@ -1684,7 +1702,8 @@ fn run() -> Result<()> {
             if req.question == "-" {
                 piped(&mut req.question)?;
             }
-            let data = second::run(&home, req).inspect_err(|err| report_problem(err, args.json))?;
+            let data = second::run(&home, req, &args.issue)
+                .inspect_err(|err| report_problem(err, args.json))?;
             if args.json {
                 return print_value(data, true);
             }
@@ -1696,7 +1715,8 @@ fn run() -> Result<()> {
                 env::var_os("GLADSHEIM_JOB").is_none(),
                 "requires owner context"
             );
-            let data = offer::run(&home, op).inspect_err(|err| report_problem(err, args.json))?;
+            let data = offer::run(&home, op, &args.issue)
+                .inspect_err(|err| report_problem(err, args.json))?;
             print_value(data, args.json)
         }
         Cmd::Defaults {
@@ -2411,6 +2431,26 @@ fn run() -> Result<()> {
                 let groups = call(&home, Action::Lineups)?;
                 cmd = cmd.with_lineup(&groups, &version, &args.profile, &args.group_swap)?;
             }
+            let mut issue_scan = gladsheim_core::secrets::Scan::default();
+            if let Action::New { setup, .. } = &mut cmd
+                && !args.issue.is_empty()
+            {
+                let plan = setup.get_or_insert_with(Default::default);
+                gladsheim_core::sources::attach_issues(plan, &args.issue)?;
+                for s in &plan.sources {
+                    issue_scan.inspect(&s.label, &s.text);
+                    if !args.json {
+                        eprintln!(
+                            "{} · {}",
+                            s.label,
+                            s.text.lines().next().unwrap_or_default()
+                        );
+                    }
+                }
+                if !args.json {
+                    eprintln!("{}", issue_scan.notice());
+                }
+            }
             if let Some(guide) = &args.guide {
                 match &mut cmd {
                     Action::Discuss { guide: g, .. } => *g = Some(guide.clone()),
@@ -2468,13 +2508,16 @@ fn run() -> Result<()> {
                 _ => None,
             };
             let tally = matches!(cmd, Action::Tally { .. });
-            let data = call(&home, cmd).inspect_err(|err| {
+            let mut data = call(&home, cmd).inspect_err(|err| {
                 if args.json
                     && let Some(problem) = err.downcast_ref::<gladsheim_core::capacity::Problem>()
                 {
                     println!("{}", json!({"v":1,"workspace_problem":problem}));
                 }
             })?;
+            if !args.issue.is_empty() {
+                issue_scan.preview(&mut data);
+            }
             if setup_preview {
                 let mut data = data;
                 let mut scan = gladsheim_core::secrets::Scan::default();

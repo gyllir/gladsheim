@@ -259,7 +259,7 @@ fn shared_provider_requires_a_known_session() {
     assert!(!same_provider("codex:model:low", true, true));
 }
 
-pub fn run(home: &Path, req: Request) -> Result<Value> {
+pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
     check("question", &req.question)?;
     if let Some(view) = &req.view {
         check("--view", view)?;
@@ -370,10 +370,31 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         }
         _ => (None, None),
     };
+    ensure!(
+        issues.is_empty() || req.room.is_none(),
+        "Use --issue when opening a second opinion"
+    );
+    let mut setup = gladsheim_core::meeting::Setup::default();
+    if !issues.is_empty() {
+        if let Some(code) = &code {
+            setup.sources = serde_json::from_value(approval(
+                home,
+                approvals::Op::ReadSources { code: code.clone() },
+            )?)?;
+        } else {
+            gladsheim_core::sources::attach_issues(&mut setup, issues)?;
+        }
+    }
+    let mut shown_sources = Vec::new();
+    for s in &setup.sources {
+        let mut shown = s.summary();
+        shown["text"] = json!(scan.redact(&s.label, &s.text));
+        shown_sources.push(shown);
+    }
     let binding = if let Some(stamp) = &stamp {
         rounds::digest(&json!([req.question, req.room, after, spec, stamp]))?
     } else {
-        rounds::digest(&json!([
+        let mut facts = json!([
             req.question,
             req.room,
             after,
@@ -385,7 +406,14 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
             base,
             scan,
             test
-        ]))?
+        ]);
+        if !issues.is_empty() {
+            facts
+                .as_array_mut()
+                .unwrap()
+                .push(json!([issues, setup.sources]));
+        }
+        rounds::digest(&facts)?
     };
     let Some(code) = code else {
         if let Some(view) = &view {
@@ -399,11 +427,20 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
                 b: spec.clone(),
             },
         )?;
-        let grant = approvals::Op::Grant {
-            scope: SCOPE.into(),
-            binding,
-            ttl: 600,
-            replace: false,
+        let grant = if setup.sources.is_empty() {
+            approvals::Op::Grant {
+                scope: SCOPE.into(),
+                binding,
+                ttl: 600,
+                replace: false,
+            }
+        } else {
+            approvals::Op::GrantSources {
+                scope: SCOPE.into(),
+                binding,
+                replace: false,
+                sources: setup.sources,
+            }
         };
         let grant = approval(home, grant)?;
         let code = grant["code"].as_str().context("missing code")?;
@@ -414,7 +451,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
                 "revision":v["material"]["project_revision"]})
         });
         let mut preview = json!({"sent":false,"client":spec,"question":question,"room":room,"secrets":scan,"secret_notice":scan.notice(),
-            "view":shown_view,"view_sent":req.challenge,"repo":repo,"revision":revision,"base":base,
+            "sources":shown_sources,"view":shown_view,"view_sent":req.challenge,"repo":repo,"revision":revision,"base":base,
             "project_test":test,"edits":edits,"local_edits":repo.as_deref().map(gladsheim_core::local_edits).transpose()?,
             "code":after.zip(stamp).map_or(code.to_owned(), |(a, s)| format!("{code}:{a}:{s}"))});
         let known = |key| env::var(key).is_ok_and(|s| !s.trim().is_empty());
@@ -458,6 +495,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         .transpose()?;
     let (budget, seconds) = (20, 86400);
     let question = req.question.clone();
+    let setup = (!setup.sources.is_empty()).then(|| Box::new(setup));
     let message = match (&req.room, repo, revision) {
         (Some(id), ..) => Action::Challenge {
             id: id.clone(),
@@ -470,7 +508,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         (None, Some(repo), Some(revision)) => Action::ProjectChat {
             test: test.and_then(|t| t["stamp"].as_str().map(String::from)),
             test_sources: None,
-            setup: None,
+            setup,
             question,
             repo,
             revision,
@@ -483,7 +521,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         _ => Action::Chat {
             advice: false,
             members: vec![],
-            setup: None,
+            setup,
             question,
             brainstorm: false,
             order: Order::Together,
@@ -656,6 +694,14 @@ pub fn text(out: &Value) -> String {
     ];
     if let Some(warning) = out["warning"].as_str() {
         lines.push(warning.into());
+    }
+    for source in out["sources"].as_array().into_iter().flatten() {
+        lines.push(format!(
+            "Quoted source {} · SHA256 {}\n{}",
+            source["label"],
+            source["sha256"],
+            source["text"].as_str().unwrap_or_default()
+        ));
     }
     let room = &out["room"];
     if room.is_object() {

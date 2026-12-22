@@ -81,6 +81,8 @@ def coverage_text(item):
 
 def details(job):
     lines = [model_note(job)]
+    if job.get("sources"):
+        lines.append("Nur für diese Nachricht · " + ", ".join(s["label"] for s in job["sources"]))
     if (job.get("native") or {}).get("compacted"):
         lines.append("Sitzung komprimiert.")
     # The answer itself ends with its coverage. Only a missing one needs a word.

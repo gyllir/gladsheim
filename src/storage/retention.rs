@@ -211,6 +211,8 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
             "DELETE FROM review_sources WHERE review=?",
             "DELETE FROM review_tests WHERE review=?",
             "DELETE FROM rejected_context WHERE review=?",
+            "DELETE FROM source_previews WHERE review=?",
+            "DELETE FROM turn_sources WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "DELETE FROM citations WHERE room=?",
             "DELETE FROM counter_statements WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "UPDATE participants SET owner='local-owner' WHERE review=? AND owner LIKE 'session:%'",
@@ -260,6 +262,10 @@ fn review_tests_expire_with_evidence_and_acceptance_reasons_with_decisions() -> 
     let db = gladsheim_core::open(&dir.path().join("state.sqlite3"))?;
     db.execute_batch(
         r#"INSERT INTO reviews(id,question,revision,remaining,deadline) VALUES('r','q','abc',0,0);
+           INSERT INTO jobs(job,review) VALUES('j','r');
+           INSERT INTO turn_sources VALUES('j','[]');
+           INSERT INTO approvals(code,scope,binding,expires) VALUES('c','mm','hash',1);
+           INSERT INTO source_previews VALUES('c','r','[]');
            INSERT INTO review_tests VALUES('r','{"output":"test log"}');
            INSERT INTO work_orders(ticket,review,state,plan,stamp,result)
            VALUES('t','r','accepted','{}','s','{"accepted":"def","acceptance_reason":"covered","base_test":{"test_output":"log"},"history":[{"answer":"ok"}]}');"#,
@@ -272,6 +278,10 @@ fn review_tests_expire_with_evidence_and_acceptance_reasons_with_decisions() -> 
         )
     };
     scrub(&db, "r", &["evidence"])?;
+    assert!(
+        !db.prepare("SELECT 1 FROM turn_sources UNION SELECT 1 FROM source_previews")?
+            .exists([])?
+    );
     assert!(!db.prepare("SELECT 1 FROM review_tests")?.exists([])?);
     assert!(!db.prepare("SELECT 1 FROM work_orders WHERE result->'base_test' IS NOT NULL OR result->'history' IS NOT NULL")?.exists([])?);
     assert_eq!(reason()?.as_deref(), Some("covered"));

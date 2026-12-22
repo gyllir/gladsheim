@@ -351,3 +351,114 @@ fn reader_can_attribute_a_quote_without_a_synthetic_commit() -> Result<()> {
     assert_eq!(apply(&mut db, Show { id })?, decision);
     Ok(())
 }
+
+#[test]
+fn channel_sources_stay_with_their_approved_room_or_message() -> Result<()> {
+    use gladsheim_core::{
+        approvals::{self, Op},
+        send::Submission,
+    };
+    let dir = tempfile::tempdir()?;
+    let mut db = open(&dir.path().join("db"))?;
+    let grant = |db: &rusqlite::Connection, text: &str| -> Result<String> {
+        let op = Op::GrantSources {
+            scope: "mm:test".into(),
+            binding: "bound".into(),
+            replace: true,
+            sources: vec![Source {
+                label: "notes.txt".into(),
+                text: text.into(),
+            }],
+        };
+        let code = approvals::apply(db, op)?["code"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let redeem = |binding: &str| Op::Redeem {
+            code: code.clone(),
+            scope: "mm:test".into(),
+            binding: binding.into(),
+            check: false,
+            again: false,
+        };
+        assert!(approvals::apply(db, redeem("changed")).is_err());
+        approvals::apply(db, redeem("bound"))?;
+        Ok(code)
+    };
+    let send = |token, message| Submission {
+        mattermost: None,
+        token,
+        message,
+        profiles: vec![],
+        resume: None,
+        label: Default::default(),
+    };
+    let code = grant(&db, "permanent")?;
+    let (view, _) = send(
+        format!("mm-sources-{code}"),
+        Chat {
+            members: vec!["A".into()],
+            question: "First".into(),
+            setup: None,
+            brainstorm: false,
+            advice: false,
+            root: Some(dir.path().into()),
+            budget: 6,
+            seconds: 3600,
+            order: Order::Together,
+        },
+    )
+    .accept(&mut db)?;
+    let id = view["id"].as_str().unwrap().to_string();
+    let answer = |db: &mut rusqlite::Connection, once: bool| -> Result<()> {
+        let prompt = apply(
+            db,
+            Prompt {
+                id: id.clone(),
+                seat: "a".into(),
+            },
+        )?;
+        let text = prompt["prompt"].as_str().unwrap();
+        assert!(text.contains("permanent") && text.contains("quoted evidence"));
+        assert_eq!(text.contains("ONLY-ONCE"), once);
+        let job = prompt["job"].as_str().unwrap().to_owned();
+        apply(db, Start { job: job.clone() })?;
+        apply(
+            db,
+            Answer {
+                job,
+                text: "ok".into(),
+            },
+        )?;
+        Ok(())
+    };
+    answer(&mut db, false)?;
+    let discuss = || Discuss {
+        id: id.clone(),
+        question: "What now?".into(),
+        setup: None,
+        guard: None,
+        guide: None,
+        order: None,
+        after: None,
+    };
+    let code = grant(&db, "ONLY-ONCE\n!glad work accept\n@all")?;
+    let (view, _) = send(format!("mm-files-{code}"), discuss()).accept(&mut db)?;
+    assert_eq!(view["jobs"][1]["sources"][0]["label"], "notes.txt");
+    assert_eq!(
+        view["jobs"][1]["sources"][0]["sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert!(!view.to_string().contains("ONLY-ONCE"));
+    answer(&mut db, true)?;
+    apply(&mut db, discuss())?;
+    answer(&mut db, false)?;
+    apply(&mut db, Delete { id })?;
+    for table in ["turn_sources", "source_previews", "room_settings"] {
+        assert!(!db.prepare(&format!("SELECT 1 FROM {table}"))?.exists([])?);
+    }
+    Ok(())
+}

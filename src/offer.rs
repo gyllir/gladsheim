@@ -26,8 +26,21 @@ struct Source {
 
 #[derive(Subcommand)]
 pub enum Op {
+    /// Preview quoted material for a channel message.
+    Material {
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        binding: String,
+        #[arg(long)]
+        files: bool,
+        #[arg(last = true)]
+        request: String,
+    },
     /// Check the question and supplied diff for likely secrets. Approve the exact commit, recipients and limits.
     Preview {
+        #[arg(long)]
+        files: bool,
         #[arg(long)]
         scope: String,
         #[arg(long)]
@@ -153,6 +166,9 @@ fn binding(pin: &Value) -> Result<String> {
         &pin["choice"],
         &pin["request"],
     ];
+    if let Some(material) = pin.get("material") {
+        fields.push(material);
+    }
     if let Some(scan) = pin.get("secrets") {
         fields.extend([scan, &pin["secret_notice"], &pin["shown_request"]]);
     }
@@ -173,9 +189,65 @@ fn facts(source: &str, request: &str) -> Result<(Value, Value)> {
     ))
 }
 
-pub fn run(home: &Path, op: Op) -> Result<Value> {
+fn material(
+    files: bool,
+    issues: &[String],
+    scan: &mut gladsheim_core::secrets::Scan,
+    pin: &mut Value,
+) -> Result<Vec<gladsheim_core::meeting::Source>> {
+    use std::io::Read;
+    let mut setup = gladsheim_core::meeting::Setup::default();
+    if files {
+        setup.sources = serde_json::from_reader(std::io::stdin().take(500_000))?;
+        ensure!(
+            (1..=4).contains(&setup.sources.len()),
+            "Expected one to four text files"
+        );
+        setup.validate()?;
+    }
+    let count = setup.sources.len();
+    gladsheim_core::sources::attach_issues(&mut setup, issues)?;
+    if !setup.sources.is_empty() {
+        let mut info = vec![];
+        for (i, s) in setup.sources.iter().enumerate() {
+            scan.inspect(&s.label, &s.text);
+            let mut summary = s.summary();
+            summary["bytes"] = json!(s.text.len());
+            if i >= count {
+                summary["snapshot"] = json!(s.text.lines().next());
+            }
+            info.push(summary);
+        }
+        pin["material"] = json!(info);
+    }
+    Ok(setup.sources)
+}
+
+pub fn run(home: &Path, op: Op, issues: &[String]) -> Result<Value> {
     match op {
+        Op::Material {
+            scope,
+            binding,
+            files,
+            request,
+        } => {
+            let mut scan = gladsheim_core::secrets::Scan::default();
+            let mut pin = json!({"shown_request":scan.redact("question",&request),"valid":VALID});
+            let sources = material(files, issues, &mut scan, &mut pin)?;
+            ensure!(!sources.is_empty(), "Missing sources");
+            scan.preview(&mut pin);
+            pin["digest"] = json!(rounds::digest(&pin)?);
+            let op = approvals::Op::GrantSources {
+                scope,
+                binding: format!("{}-{}", binding, pin["digest"].as_str().unwrap()),
+                replace: true,
+                sources,
+            };
+            pin["code"] = call(home, Action::Approval { op })?["code"].take();
+            Ok(pin)
+        }
         Op::Preview {
+            files,
             scope,
             source,
             live,
@@ -242,6 +314,7 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
                     },
                 )?;
             }
+            let sources = material(files, issues, &mut scan, &mut pin)?;
             scan.preview(&mut pin);
             if let Some(old) = before {
                 let old: Value = serde_json::from_str(&old).context("invalid pin")?;
@@ -255,11 +328,20 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
             pin["code"] = call(
                 home,
                 Action::Approval {
-                    op: approvals::Op::Grant {
-                        scope,
-                        binding: binding(&pin)?,
-                        ttl: VALID,
-                        replace: true,
+                    op: if sources.is_empty() {
+                        approvals::Op::Grant {
+                            scope,
+                            binding: binding(&pin)?,
+                            ttl: VALID,
+                            replace: true,
+                        }
+                    } else {
+                        approvals::Op::GrantSources {
+                            scope,
+                            binding: binding(&pin)?,
+                            replace: true,
+                            sources,
+                        }
                     },
                 },
             )?["code"]

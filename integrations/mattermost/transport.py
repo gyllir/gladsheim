@@ -42,7 +42,7 @@ class Channel:
         self.desktop_origin = None
         self.route = f"/channels/{self.channel}"
 
-    def api(self, path, body=None, *, method=None):
+    def api(self, path, body=None, *, method=None, byte_limit=None):
         conn = self.connection
         try:
             headers = {"Authorization": "Bearer " + self.token, "Content-Type": "application/json"}
@@ -53,6 +53,13 @@ class Channel:
                 raise InvalidPost("Post removed")
             if response.status not in (200, 201):
                 raise Blocked(f"Mattermost HTTP {response.status}")
+            if byte_limit is not None:
+                raw = response.read(byte_limit + 1)
+                if isinstance(response.length, int) and response.length > 0 and len(raw) <= byte_limit:
+                    raise Blocked("Incomplete file")
+                if len(raw) > byte_limit:
+                    raise OverflowError
+                return raw
             raw = response.read(4*1024*1024 + 1)
             if len(raw) > 4*1024*1024:
                 raise Blocked("Response too large")
@@ -104,6 +111,44 @@ class Channel:
         if post["delete_at"]:
             raise InvalidPost("Post removed")
         return post
+
+    def files(self, post):
+        """Read only the owner's files on this post. Never follow a file URL."""
+        ids = post["file_ids"]
+        if (post.get("channel_id") != self.channel or post.get("user_id") != self.owner
+                or post.get("delete_at") or post.get("edit_at") or post.get("type")
+                or post.get("props", {}).get("from_webhook")):
+            raise InvalidPost("Wrong file owner or channel")
+        if not isinstance(ids, list) or len(ids) > 4:
+            return [], ["Höchstens vier Dateien pro Nachricht."]
+        files, errors = [], []
+        left = 65536
+        for index, key in enumerate(ids, 1):
+            label = f"Datei {index}"
+            try:
+                route = "/files/" + identifier(key)
+                info = self.api(route + "/info")
+                if (not isinstance(info, dict) or not isinstance(info.get("name"), str) or info.get("id") != key or info.get("post_id") != post["id"]
+                        or info.get("user_id") != self.owner or info.get("delete_at")):
+                    raise InvalidPost("Wrong attachment")
+                name = re.split(r"[/\\]", info["name"])[-1]
+                name = "".join(c for c in name if c.isprintable())
+                # A filename can contain mentions, links or Markdown delimiters.
+                name = "".join(c if c.isalnum() or c in ".- " else " " for c in name)
+                label = name.strip(" .-")[:48] or label
+                raw = self.api(route, byte_limit=left)
+                text = raw.decode("utf-8")
+                if not text.strip() or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", text):
+                    raise ValueError
+                left -= len(raw)
+                files.append(dict(label=label, text=text))
+            except OverflowError:
+                errors.append(f"{label} · Zusammen sind höchstens 64 KiB erlaubt.")
+            except ValueError:
+                errors.append(f"{label} · Nur UTF-8-Text ohne Steuerzeichen. Bilder bitte als Text beschreiben.")
+            except (Blocked, OSError):
+                errors.append(f"{label} · Datei oder Zugehörigkeit zum Beitrag nicht bestätigt.")
+        return files, errors
 
     def recent(self, since):
         # Channel pages start at the newest post. Find the first timestamp

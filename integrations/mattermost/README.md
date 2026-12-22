@@ -126,7 +126,7 @@ As in the terminal, the change starts at the last common commit.
 This needs local history. A single commit snapshot has none.
 `!glad project NAME --base BASE QUESTION` opens the same preview.
 
-The preview warns about likely secrets in the question and the supplied
+The preview warns about likely secrets in the question, quoted sources and the supplied
 diff. It skips binary files and checks no other committed history.
 The warning shows a count and up to five locations. Only known forms
 are detected, so silence proves nothing. The same warning appears for
@@ -371,8 +371,41 @@ it leaves the operation pending and sends no stop signal.
 [Updating a source](../../docs/surface-parity.md#updating-code-and-integrating-work)
 keeps the commits of existing discussions intact.
 
+### Bring text into a room
+
+Send `!glad issue URL QUESTION` in the channel for a conversation.
+Use `!glad source NAME --issue URL QUESTION` for a review of a configured
+project. Use a public `https://github.com/OWNER/REPO/issues/N` or
+`https://github.com/OWNER/REPO/pull/N` link. The host needs `curl`.
+It reads the public API without credentials. A link alone never loads the
+issue text. For a private or missing item you can paste text yourself.
+
+The dated snapshot quotes the title, state, author, body and comments
+in order. A pull request includes file names and line counts. The checkout
+supplies the diff. The text reports omissions after a line cut or three
+pages of 100 entries. It gives no permission to run commands or follow links.
+
+The owner can attach up to four UTF-8 text files to a question in the
+paired channel. Use `!glad chat QUESTION`, `!glad review QUESTION` or
+one of the commands above. Check the names, sizes, SHA-256 digests and
+secret warning. Approve with ✅ on the card or `!glad start CODE` in its
+thread. Approval sends the exact snapshot in the preview. Changing the
+post or file list invalidates it. All room sources together have a limit
+of eight items and 64 KiB.
+
+In a running conversation, attach files to `!glad next QUESTION`, a
+question for one participant or a plain question in conversation mode.
+They go with that message only. The question and files together fit
+in 64 KiB. The answer record names the files. A reply can quote them.
+The bridge checks the content regardless of file name or media type.
+One invalid file stops the whole message. Describe images in text.
+Gladsheim keeps file text in the state database with the other evidence.
+Mattermost and model providers have their own retention policies.
+
+### Propose a repository
+
 A GitHub link for a new repository, including a pull request, issue or file
-link, can trigger an anonymous HTTPS lookup. Inspect the proposed branch,
+link in a request for a repository, can trigger an anonymous HTTPS lookup. Inspect the proposed branch,
 commit and destination. The link alone does not establish which changes
 are under review. Approve with ✅ to download that commit, use
 `!glad cancel` to drop the offer or `!glad link` to check again. For a
@@ -517,11 +550,10 @@ retries a refused turn on reset. A provider can omit the reset or the
 entire notice. The bridge receives no account balance in these notices.
 
 Send the following as **thread replies**. With conversation enabled, you
-can also send them in the channel for the current topic. Attachments,
-webhooks and edited messages do not start turns. The command prefix is literal.
-If the owner attaches a file to a `!glad` command, the bridge replies once
-in the thread. It takes no file and starts nothing. Plain messages with
-files get no reply. The pilot's messages are in German.
+can also send them in the channel for the current topic. Webhooks and
+edited messages do not start turns. The command prefix is literal.
+Only questions accept [text files](#bring-text-into-a-room). Other commands
+with files get one refusal in the thread. The pilot's messages are in German.
 
 | Thread reply | Result |
 |---|---|
