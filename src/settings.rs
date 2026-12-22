@@ -253,10 +253,21 @@ pub fn edit(home: &Path, project: bool) -> Result<()> {
         read_settings(&home.join("config.toml"))?
             .map(|mut bytes| -> Result<_> {
                 // Keep comments and formatting, including multiline strings.
-                let fields: std::collections::BTreeMap<String, toml::Spanned<toml::Value>> =
-                    toml::from_str(std::str::from_utf8(&bytes)?)?;
-                if let Some(value) = fields.get("sources") {
-                    let span = value.span();
+                #[derive(serde::Deserialize)]
+                struct Seed {
+                    sources: Option<toml::Spanned<String>>,
+                    #[serde(default)]
+                    templates: Vec<std::collections::BTreeMap<String, toml::Spanned<toml::Value>>>,
+                }
+                let seed: Seed = toml::from_str(std::str::from_utf8(&bytes)?)?;
+                let mut spans: Vec<_> = seed
+                    .templates
+                    .iter()
+                    .filter_map(|t| t.get("criteria").map(|v| v.span()))
+                    .collect();
+                spans.extend(seed.sources.map(|v| v.span()));
+                spans.sort_by_key(|s| s.start);
+                for span in spans.into_iter().rev() {
                     let start = bytes[..span.start]
                         .iter()
                         .rposition(|b| *b == b'\n')

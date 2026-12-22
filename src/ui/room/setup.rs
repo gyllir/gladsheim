@@ -585,6 +585,9 @@ pub(super) fn summary(plan: &Setup, count: usize) -> String {
     if !plan.guide.is_empty() {
         s += &format!("   Guide {}/{}", plan.step, plan.guide.len());
     }
+    if let Some(criteria) = &plan.criteria {
+        s += &format!("   Criteria: {criteria}");
+    }
     if !plan.sources.is_empty() {
         s += &format!("   Shared {}", plan.sources.len());
     }
@@ -667,6 +670,16 @@ impl Editor<'_> {
                     MUTED,
                 );
             }
+            screen.put(
+                x,
+                11,
+                w,
+                &format!(
+                    "[k] Acceptance criteria   {}",
+                    self.plan.criteria.as_deref().unwrap_or("-")
+                ),
+                ACCENT,
+            );
             let guide = self
                 .plan
                 .guide
@@ -749,6 +762,16 @@ impl Editor<'_> {
         match c {
             's' | 'b' if self.count == 1 => return Ok(()),
             'c' if self.count < 3 => return Ok(()),
+            'k' => {
+                if let Some(values) = form(
+                    "Acceptance criteria",
+                    "What must pass?",
+                    &[("Criteria", s.criteria.clone().unwrap_or_default())],
+                )? {
+                    let criteria = values[0].trim();
+                    s.criteria = (!criteria.is_empty()).then(|| criteria.to_owned());
+                }
+            }
             't' | 'm' => {
                 let guide = c == 'm';
                 let mut items = vec![(
@@ -756,7 +779,7 @@ impl Editor<'_> {
                     if guide {
                         "Turn off suggested prompts and keep all roles."
                     } else {
-                        "Clear all roles and guide. Keep sources and models."
+                        "Clear roles, criteria and guide. Keep sources and models."
                     }
                     .into(),
                 )];
@@ -791,6 +814,7 @@ impl Editor<'_> {
                         self.config.resolve(&self.config.templates[i - 1].name)?
                     };
                     if !guide {
+                        s.criteria.clone_from(&t.criteria);
                         for (slot, role) in
                             s.roles_mut().into_iter().zip(t.roles()).take(self.count)
                         {
@@ -978,6 +1002,9 @@ impl Editor<'_> {
                     self.purpose
                 }
             ));
+            if let Some(criteria) = &self.plan.criteria {
+                rows.extend(wrap(&format!("Acceptance criteria   {criteria}"), w));
+            }
             for line in material.summary().lines() {
                 rows.extend(wrap(line, w));
             }

@@ -202,6 +202,7 @@ fn pin_and_opening_survive_restart() -> Result<()> {
         &mut db,
         Action::New {
             template: None,
+            criteria: None,
             setup: None,
             question: "check".into(),
             repo: repo.clone(),

@@ -43,6 +43,7 @@ pub struct Template {
 
     #[serde(default)]
     pub guide: Vec<String>,
+    pub criteria: Option<String>,
     #[serde(default)]
     pub routes: Vec<gladsheim_core::guide::Route>,
 }
@@ -83,14 +84,18 @@ impl Config {
         Self::parse_for(&text, is_project).context("Check config.toml")
     }
     pub fn parse_for(text: &str, is_project: bool) -> Result<Self> {
-        let mut config = Self::parse(text)?;
+        let mut config: Config = toml::from_str(text)?;
+        ensure!(
+            !is_project || config.templates.iter().all(|t| t.criteria.is_none()),
+            "Template criteria belong in the home config.toml"
+        );
         // A project must not move where this home keeps its downloads.
         ensure!(
             !is_project || config.sources.is_none(),
             "sources belongs in the home config.toml, not in project settings"
         );
         config.project = is_project;
-        Ok(config)
+        config.finish()
     }
     /// Where this home keeps downloaded Git sources: `sources` in its config.toml,
     /// else HOME-sources next to the home, one folder per home. Never inside the
@@ -115,7 +120,10 @@ impl Config {
         Ok(dir)
     }
     pub(crate) fn parse(text: &str) -> Result<Self> {
-        let mut c: Config = toml::from_str(text)?;
+        Self::parse_for(text, false)
+    }
+    fn finish(self) -> Result<Self> {
+        let mut c = self;
         c.limits.validate()?;
         let mut base: Config = toml::from_str(include_str!("presets.toml"))?;
         for (f, key) in &c.keys {
@@ -181,6 +189,7 @@ impl Config {
         };
         let mut plan = Setup {
             guide: t.guide.clone(),
+            criteria: t.criteria.clone(),
             routes: t.routes.clone(),
             ..Setup::default()
         };
@@ -253,6 +262,27 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn only_home_templates_can_set_criteria() -> Result<()> {
+        let config = "[[templates]]\nname='Build'\na='Architect'\ncriteria='Run the tests'";
+        assert_eq!(
+            Config::parse(config)?
+                .review("Build", 1)?
+                .criteria
+                .as_deref(),
+            Some("Run the tests")
+        );
+        assert!(Config::parse_for(config, true).is_err());
+        assert!(Config::parse(&config.replace("Run the tests", " ")).is_err());
+        assert!(
+            Config::parse("")?
+                .resolve("Architecture")?
+                .criteria
+                .is_none()
+        );
+        Ok(())
+    }
+
     #[test]
     fn review_templates_use_the_owners_roles_and_seat_count() -> Result<()> {
         let name = "Requirements and rules";

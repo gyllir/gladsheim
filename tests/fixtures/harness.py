@@ -346,9 +346,12 @@ if Path(sys.argv[0]).name == "claude":
     used = "claude-opus-5-6" if model=="sonnet" and "family fixture" in prompt else "claude-sonnet-5-6"
     # A helper call on another model must not count as the answer.
     send(type="assistant",session_id=sid,parent_tool_use_id="helper",message=dict(model="claude-haiku-5-5",content=[]))
-    send(type="assistant",session_id=sid,message=dict(model=used,content=[dict(type="text",text="")]))
+    if "context-fixture" in prompt:
+        send(type="system",subtype="compact_boundary",session_id=sid)
+    send(type="assistant",session_id=sid,message=dict(model=used,content=[dict(type="text",text="")],
+         usage=dict(input_tokens=6,cache_creation_input_tokens=2,cache_read_input_tokens=2,output_tokens=2)))
     send(type="result",subtype="success",session_id=sid,is_error=False,
-         modelUsage={used:dict(inputTokens=10),"claude-haiku-5-5":dict(inputTokens=1)},
+         modelUsage={used:dict(inputTokens=10,contextWindow=200),"claude-haiku-5-5":dict(inputTokens=1,contextWindow=999)},
          result=review("Claude",msg["message"]["content"]),total_cost_usd=0.125,
          usage=dict(input_tokens=10,cache_creation_input_tokens=2,cache_read_input_tokens=8,output_tokens=4))
     if late:
@@ -550,7 +553,10 @@ else:
     send(method="item/completed",params=dict(threadId=sid,turnId="turn" if "issue-test" in prompt else "other",
          item=dict(type="commandExecution",status="failed",exitCode=1,aggregatedOutput="private diagnostic")))
     total=dict(inputTokens=80,cachedInputTokens=30,outputTokens=20,totalTokens=100)
-    send(method="thread/tokenUsage/updated",params=dict(**base,tokenUsage={"total":total}))
+    send(method="thread/tokenUsage/updated",params=dict(**base,tokenUsage={"total":total,
+         "last":dict(totalTokens=62), "modelContextWindow":100}))
+    if "context-fixture" in prompt:
+        send(method="item/completed",params=dict(**base,item=dict(type="contextCompaction")))
     send(method="item/completed",params=dict(**base,item=dict(type="agentMessage",text=review("Codex",prompt))))
     send(method="item/completed",params=dict(threadId="other",turnId="turn",item=dict(type="agentMessage",text="wrong thread")))
     send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="turn",status="completed")))

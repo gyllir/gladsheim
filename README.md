@@ -188,6 +188,11 @@ review, reveal the independent answers first. Sharing needs exactly one
 channel pin matching both the original local checkout and the commit. Wait for
 **Mattermost · linked** before continuing. This publishes the visible history
 to the private channel and makes the discussion the current topic.
+In Mattermost conversation mode, a closing phrase such as `Danke dir!` or
+`👍` starts no turn and takes no place in the queue. A follow-up question
+or an answer to a pending question still counts. Use `!glad next Danke`
+to send a closing phrase to the participants.
+
 The mobile watch command stays read-only. Separate engine homes do not sync.
 
 ### Work with an engine on another machine
@@ -443,10 +448,14 @@ returns the latest 50 reviews. Use `gladsheim browse` and pass the returned
 
 ### Choose a starting point
 
-Set `notifications = true` at the top of `config.toml` for a generic alert when
-the displayed room finishes waiting for native replies or a running session
-[reports](#seat-a-running-agent-session). This optional alert
-uses notify-send on Linux, Notification Center on macOS and a sound on Windows.
+Set `notifications = true` at the top of `config.toml` to watch the rooms
+listed by the terminal. It alerts you when a turn or round finishes, a
+running session [reports](#seat-a-running-agent-session), an assignment
+becomes complete, held or uncertain, or a decision or answer needs you.
+Alerts give only the occasion and the number of rooms waiting for you.
+Opening a room clears it from that count. Existing activity is quiet at
+startup. The displayed room alerts only for finished native replies and
+reports. The terminal uses notify-send on Linux, Notification Center on macOS and a taskbar alert on Windows.
 Over SSH it rings the terminal bell instead.
 
 While a started client works, the room shows its current step, such as the
@@ -796,10 +805,15 @@ brief = "Describe one concrete point where a new user would get stuck."
 name = "Customer feedback"
 a = "Support"
 b = "Skeptic"
+criteria = "A new user can finish the first step without help."
 guide = ["Which assumption should I test with the first user?"]
 ```
 
 Templates combine named roles and up to ten optional questions.
+Set `criteria` in a home template to give reviewers acceptance criteria.
+Project files cannot set them. Only the built-in `Requirements and rules`
+supplies criteria by default. In the terminal press **F4**, then **t**
+to choose a template and **k** to edit the criteria. **F6** previews them.
 Use distinct names for your own roles and templates. A `[[roles]]` or
 `[[templates]]` entry with a built-in name replaces that entry. Reopen the composer
 to pick up changes. Existing conversations keep their saved roles and
@@ -1058,7 +1072,7 @@ gladsheim report ROOM a "The parser is fixed, tests are green."
 A report starts nobody and costs no turn. In a room linked to Mattermost it
 goes to the thread and mentions you there, so your phone can tell you. In
 the terminal it appears as “Hugin reports”. With `notifications = true` the
-shown room also alerts you. A seat has five reports between two messages
+terminal also alerts you across listed rooms. A seat has five reports between two messages
 from you. `@Name?` in a report gives that participant a turn within the
 usual limit. Reports need an open, revealed room; a paused or expired one
 still takes them.
@@ -1130,6 +1144,8 @@ gladsheim new "Does this meet the plan in docs/plan.md?" --repo . --base main --
 
 `--template NAME` uses the selected project's settings or the home defaults.
 The template must assign one role per seat. This one fits the default pair.
+Use `--criteria "Tests pass on both platforms"` to override its criteria.
+The room keeps the text with the roles for that turn.
 In Mattermost use [the project preview](integrations/mattermost/README.md)
 with `!glad source NAME --template "Requirements and rules" Question`.
 
@@ -1842,7 +1858,9 @@ gladsheim delegate "Finish the installer. The parser is ready. Add help." --repo
 ```
 
 Use `-` for the task on stdin. Give the goal, progress and remaining steps.
-`--criteria` is required. Add `--scope TEXT` to narrow the assignment.
+Supply `--criteria TEXT` or `--template NAME` with criteria in your home
+configuration. Explicit criteria win. Check the text in the preview and
+repeat the same options for approval. Add `--scope TEXT` to narrow the assignment.
 Use a provider or a full `provider:model:effort` for `--to` and `--reviewer`.
 The required reviewer takes precedence. Otherwise the default reviewer
 comes from another provider. When several profiles fit, choose one by name.
@@ -1891,6 +1909,10 @@ Gladsheim asks instead of guessing.
 
 The plan uses the existing decision, Git revision, scope, acceptance criteria
 and matching room profiles. The verbs propose the assignment.
+The plan uses the review criteria when the decision supplies none.
+Use `work REVIEW plan "Codex implement, Claude review" --template NAME`
+to take criteria from a home template. `--criteria TEXT` takes precedence.
+The preview shows the criteria. Edit them with `work REVIEW set criteria TEXT`.
 Check the direction before approving. To request a direct fix, prefix the
 instruction with **+** in the terminal or use `!glad fix` in the thread.
 If several decisions apply, choose only the reference, e.g. `reference p2`.
@@ -2378,6 +2400,12 @@ Claude reported. For example, `sonnet · answered by claude-sonnet-5-6`
 shows how the name resolved. The result takes precedence over the initial
 model. A different model family triggers a warning. Codex verifies the
 requested model. The tally still groups by the requested profile.
+
+The terminal and `gladsheim usage ID` show context per seat and turn after
+reveal. Codex reports the last request and the model window. For Claude,
+Gladsheim uses the last main request and the window for its model.
+The command marks missing data with a dash, the terminal leaves it out. A turn marks any compaction the client reported.
+Gladsheim never estimates context use or requests compaction.
 
 The usage report also shows provider-reported counters. Null
 means unavailable. Codex session totals may overlap after a resume. A

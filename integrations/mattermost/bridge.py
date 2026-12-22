@@ -718,6 +718,11 @@ class Bridge:
                          'Anforderungen und Projektregeln getrennt prüfen mit `!glad source NAME --template "Requirements and rules" Frage`.')
         else:
             steps.append("Kein Git-Projekt freigegeben.")
+        if self.conversation:
+            steps.append("Ein reines Danke startet keine Runde. Mit `!glad next Danke` sendest du es trotzdem.")
+        steps.append("`!glad status` zeigt den gemeldeten Kontext je Platz und eine Komprimierung.")
+        if self.projects:
+            steps.append("Kriterien mit `!glad work --template NAME Auftrag` übernehmen. `--criteria TEXT` hat Vorrang.")
         steps.append(TALLY_HELP)
         steps.append("`!glad context` zeigt die Quellen. `!glad help all` zeigt weitere Befehle.")
         return "\n".join(steps)
@@ -1094,6 +1099,22 @@ class Bridge:
                     if approved:
                         self.start_review(approved,parent,root,p,say,order="d20" if op=="d20" else "round-robin")
                     return
+        if plain and op == "next" and heard.get("closing") and not deferred:
+            # A thumbs up on "passt" must not look like approval of waiting work.
+            if target and self.one("SELECT 1 FROM work_threads WHERE room=? AND root=?",target,root):
+                order = self.call("work",target,"status")
+                if order["state"] in ("draft","complete","held","uncertain"):
+                    say("Damit ist nichts freigegeben oder abgenommen. "+assignment.next_step(order))
+                    return
+            if not target or not self.call("show", target).get("awaiting_answer"):
+                acknowledge = getattr(self.channel, "acknowledge", None)
+                if acknowledge:
+                    try:
+                        self.checked(root, msg, signature(p))
+                        acknowledge(msg)
+                    except (Blocked, InvalidPost, OSError, ValueError):
+                        pass
+                return
         if plain and op == "next" and heard["usage"]:
             topic = projects.current_topic(self) if msg == root else root
             active = self.one("SELECT room FROM active_threads WHERE root=?",topic)
@@ -1161,12 +1182,14 @@ class Bridge:
                                 "Kein Projekt für Änderungen freigegeben, Aufträge bleiben Probeläufe. "
                                 "Betreiber: `gladsheim source allow NAME --profile ...`. "))
                 hint += "Projekt vorschauen mit `!glad source NAME Frage`, eine Änderung mit `--base main` vor der Frage. Verfügbar: " + ", ".join(self.projects) + ". "
+                hint += "Bei !glad work und !glad source übernimmt --template NAME die Kriterien. --criteria TEXT hat Vorrang. "
                 hint += 'Anforderungen und Projektregeln getrennt prüfen mit `--template "Requirements and rules"` vor der Frage. '
             else:
                 hint += ("Hier sind Textgespräche und Textreviews verfügbar. Kein Git-Projekt freigegeben. "
                          "Für ein Code-Review muss der Betreiber eine Kopie und einen Commit einrichten. "
                          "In diesem Kanal kannst du derzeit keine Änderungen beauftragen.\n")
             say(f"**Gladsheim** · {self.describe(choice)}\n"
+                "Ein reines Danke startet keine Runde. !glad next Danke sendet es trotzdem. !glad status zeigt den Kontext je Platz. "
                 f"{hint}Als neue Nachricht: `!glad chat Frage` oder `!glad review Vorschlag`. `!glad solo Frage`, `!glad brainstorm Thema`, `!glad groups`. "
                 "Bei solo erhält nur A deinen Text. !glad repos für freigegebene Projekte, !glad context für Quellen und !glad defaults für Profile.\n"
                 "Im Thread: `!glad reveal`, `!glad next Frage`, `!glad d20 Frage`, `!glad order reihum` (oder gleichzeitig, w20; englisch together, round-robin, d20) für die Reihenfolge aller weiteren Fragen, "
@@ -1238,7 +1261,7 @@ class Bridge:
             try:
                 assignment.request(self,room,root,p,op,question,signature,say)
             except Blocked:
-                say("Auftrag nicht bestätigt. Mit !glad work ansehen. Beschluss erforderlich oder !glad fix für eine direkte Korrektur.")
+                say("Auftrag nicht bestätigt. Mit !glad work ansehen. Vorlage und Kriterien prüfen. Beschluss erforderlich oder !glad fix für eine direkte Korrektur.")
             return
         if op in ("invite","share","withdraw","grant","release"):
             say("Gladsheim arbeitet für eine Person. Andere lesen im Kanal mit; "
@@ -1270,7 +1293,7 @@ class Bridge:
         if op == "project" and question:
             parts = question.split()
             project = self.projects.get(parts[0],{})
-            if parts[1:2] in (["--base"], ["--template"]) or (msg == root and "github_snapshot" in project):
+            if parts[1:2] in (["--base"], ["--template"], ["--criteria"]) or (msg == root and "github_snapshot" in project):
                 op = "source"
         if op in ("link","source","pick","start","refresh","cancel","back"):
             approved=projects.prepare(self,p,root,room,op,question,say,signature)
@@ -1428,6 +1451,18 @@ class Bridge:
                     details += "\nGit · " + revision[:12]
                 if can["edit"] == "ok" and view["phase"] == "open" and view.get("first"):
                     details += "\nReihenfolge · " + standing(view)
+                for seat in addressing.SEATS[:len(profiles)]:
+                    latest = next((j for j in reversed(view["jobs"]) if j["seat"] == seat), {})
+                    run = latest.get("native") or {}
+                    context = run.get("context") or {}
+                    value = "–"
+                    if context.get("window"):
+                        if context.get("percent") is not None:
+                            value = f"{context['percent']} %"
+                        value += f" von {context['window']}"
+                    details += f"\n{seat.upper()} · Kontext {value}"
+                    if run.get("compacted"):
+                        details += " · Sitzung komprimiert"
                 say(checkpoint+"\n"+self.describe(choice)+details+"\n"+build())
                 return
             if op == "order":
@@ -1696,6 +1731,7 @@ class Bridge:
             opts.extend(["--guide", template["name"]+"="+template["sha256"]])
         args=["--send-id","mm-"+ticket["preview"],*opts,*opening,"--repo",path,
               *(["--template",template["name"]] if template else []),
+              *(["--criteria",choice["criteria"]] if choice.get("criteria") else []),
               *(["--base",pin["base"]] if "base" in pin else []),
               "--revision",pin["revision"],"--budget",str(choice["turns"]),
               "--seconds",str(choice["hours"]*3600),"--",question]

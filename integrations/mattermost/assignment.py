@@ -1,4 +1,5 @@
 """One approval on the exact assignment in its original private thread."""
+import re
 import time
 
 from addressing import SEATS, safe, limit_text, model_note, coverage_text
@@ -316,7 +317,16 @@ def request(b, room, root, post, op, question, signature, say, order=None):
         return b.call("work",room,*args)
 
     if proposing:
-        order=work("plan",*(["--direct"] if op=="fix" else []),"--",question)
+        options = {}
+        while question.split(None, 1)[:1] in (["--template"], ["--criteria"]):
+            match = re.match(r'(--template|--criteria)\s+(?:"([^"]+)"|([^"\s]+))\s+(.+)', question, re.S)
+            if not match or match[1] in options or (match[2] or match[3]).startswith("-"):
+                say('Beispiel !glad work --template "Abnahme" --criteria "Tests bestehen" Codex setzt um, Claude prüft.')
+                return
+            options[match[1]] = match[2] or match[3]
+            question = match[4]
+        flags = [part for pair in options.items() for part in pair]
+        order=work("plan",*(["--direct"] if op=="fix" else []),*flags,"--",question)
         b.db.execute("INSERT OR REPLACE INTO work_threads VALUES(?,?,?)",(room,root,order["plan"]["ticket"]))
     else:
         order=order or work("status")

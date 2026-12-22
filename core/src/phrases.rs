@@ -16,6 +16,67 @@ fn bare(text: &str) -> Option<String> {
     (!text.contains(['?', '!', '.', ',', ';', ':'])).then(|| words(text).join(" "))
 }
 
+/// Only a whole closing phrase can end a conversation without another turn.
+fn closing(text: &str) -> bool {
+    let line = text
+        .trim()
+        .to_lowercase()
+        .replace(":+1:", "👍")
+        .replace(":thumbsup:", "👍");
+    let decoration = |c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '.' | '!'
+                    | ','
+                    | '…'
+                    | '❤'
+                    | '☺'
+                    | '✨'
+                    | '✅'
+                    | '☀'
+                    | '\u{fe0f}'
+                    | '\u{200d}'
+                    | '\u{1f300}'..='\u{1faff}'
+            )
+    };
+    let phrase = line.trim_matches(decoration);
+    if phrase.is_empty() {
+        return line.contains('👍');
+    }
+    matches!(
+        phrase
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .as_str(),
+        "danke"
+            | "danke dir"
+            | "danke euch"
+            | "vielen dank"
+            | "super, danke"
+            | "super,danke"
+            | "super danke"
+            | "passt"
+            | "thanks"
+            | "thank you"
+    )
+}
+
+pub(super) fn awaiting_answer(job: &Value) -> bool {
+    if job["step_stopped"] == true {
+        return false;
+    }
+    job["answer"].as_str().is_some_and(|answer| {
+        job["forseti"] == "step"
+            || answer.trim_end().ends_with('?')
+            || job["forseti"].is_string()
+                && answer
+                    .lines()
+                    .any(|line| line.starts_with("QUESTION:") || line.starts_with("CLARIFY:"))
+    })
+}
+
 /// Operator help: how to use Gladsheim itself.
 fn usage(text: &str) -> bool {
     if text.chars().count() > 180 {
@@ -193,6 +254,7 @@ pub fn read(text: &str) -> Value {
     let links = sources::github_links(text);
     let rest = without_links(text);
     json!({
+        "closing": closing(text),
         "intent": work::intent(text),
         "visibility": work::visibility_question(text),
         "inventory": inventory(text),
@@ -209,8 +271,30 @@ pub fn read(text: &str) -> Value {
 mod tests {
     use super::*;
     #[test]
+    fn leave_answers_to_the_owner() {
+        assert!(awaiting_answer(&json!({"answer":"Which one?"})));
+        assert!(awaiting_answer(
+            &json!({"forseti":"step","answer":"Choose one."})
+        ));
+        assert!(!awaiting_answer(
+            &json!({"forseti":"step","answer":"Choose one.","step_stopped":true})
+        ));
+        assert!(!awaiting_answer(&json!({"answer":"Done."})));
+    }
+    #[test]
     fn plain_sentences() {
         for (text, key, want) in [
+            ("Danke", "closing", true),
+            ("Danke dir! 😊", "closing", true),
+            ("Super, danke", "closing", true),
+            ("passt.", "closing", true),
+            ("Thanks!", "closing", true),
+            ("👍🏽", "closing", true),
+            ("Danke! :+1:", "closing", true),
+            ("😊", "closing", false),
+            ("Danke, und was ist mit X?", "closing", false),
+            ("Passt das?", "closing", false),
+            ("!glad next Danke", "closing", false),
             ("Welche Repos sind hier freigegeben?", "inventory", true),
             (
                 "welche Git-Repos gibt es in diesem Kanal",

@@ -43,6 +43,8 @@ def coverage_text(item):
 
 def details(job):
     lines = [model_note(job)]
+    if (job.get("native") or {}).get("compacted"):
+        lines.append("Sitzung komprimiert.")
     # The answer itself ends with its coverage. Only a missing one needs a word.
     if job.get("coverage") == {}:
         lines.append(coverage_text(job))

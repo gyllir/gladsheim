@@ -339,17 +339,15 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             .flatten()
             .filter(|j| j["state"] == "reserved" && j["native"]["state"] == "started")
             .collect::<Vec<_>>();
-        let reports = view["jobs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|j| gladsheim_core::mention::is_report(j))
-            .count();
-        // Both must see every state: neither may skip the other.
-        let finished = notifications.completed(selection.as_deref(), !pending.is_empty());
-        let reported = notifications.reported(selection.as_deref(), reports);
-        if config.notifications && (finished || reported) {
-            notify::desktop();
+        if config.notifications {
+            for message in notifications.changes(
+                items,
+                rows["newest"].as_u64().unwrap_or_default(),
+                selection.as_deref(),
+                !pending.is_empty(),
+            ) {
+                notify::desktop(message);
+            }
         }
         let mut activity = String::new();
         if pending.is_empty() {
@@ -1293,6 +1291,9 @@ fn details(
         rows.extend(wrap(&text, width));
         text.clear();
         let seat = field(&job["seat"]);
+        if let Some(criteria) = job["setup"]["criteria"].as_str() {
+            rows.extend(wrap(&format!("Acceptance criteria   {criteria}"), width));
+        }
         if let Some(sources) = job["setup"]["sources"].as_array() {
             if !sources.is_empty() {
                 rows.extend(wrap(
@@ -1432,7 +1433,15 @@ fn details(
         } else {
             String::new()
         };
-        text.push_str(&format!("{letter}{who}{state}{gap}\n"));
+        // Extra rows would push the newest answer out of a small terminal.
+        let mut load = String::new();
+        if job["native"]["context"]["percent"].is_u64() {
+            load = format!("   {}", field(&job["native"]["context_text"]));
+        }
+        if job["native"]["compacted"] == true {
+            load += "   Session compacted";
+        }
+        text.push_str(&format!("{letter}{who}{state}{gap}{load}\n"));
         for a in job["additions"].as_array().into_iter().flatten() {
             text.push_str(&format!("Owner addition · {}\n", field(&a["state"])));
             if let Some(body) = a["text"].as_str() {

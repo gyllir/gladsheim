@@ -18,6 +18,12 @@ pub enum Command {
     /// Start a draft from the room decision. Use --direct for an independent correction.
     Plan {
         instruction: String,
+        /// Fill acceptance criteria from an owner template.
+        #[arg(long, value_name = "NAME")]
+        template: Option<String>,
+        /// Override the template or room criteria.
+        #[arg(long, value_name = "TEXT")]
+        criteria: Option<String>,
         #[arg(long)]
         direct: bool,
     },
@@ -65,7 +71,7 @@ pub fn digest(plan: &Value) -> Result<String> {
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
-fn clean(value: &str) -> Result<()> {
+pub(super) fn clean(value: &str) -> Result<()> {
     ensure!(
         !value.trim().is_empty()
             && value.len() <= 4096
@@ -684,6 +690,9 @@ fn plan(view: &Value, instruction: String, direct: bool) -> Result<Value> {
     );
     let [writer, reviewer] = infer(view, &instruction);
     let mut result = draft(&instruction, &view["revision"]);
+    if let Some(criteria) = view["setup"]["criteria"].as_str() {
+        result["criteria"] = json!(criteria);
+    }
     result["ticket"] = json!(crate::fresh());
     result["room"] = view["id"].clone();
     result["choices"] = source(view)?;
@@ -1102,12 +1111,19 @@ pub fn apply_with_policy(
         Command::Plan {
             instruction,
             direct,
+            template,
+            criteria,
         } => {
+            ensure!(template.is_none(), "Resolve the assignment template first");
             ensure!(
                 matches!(stage.as_str(), "" | "cancelled" | "accepted" | "rehearsed"),
                 "inspect or cancel the current assignment first"
             );
             data = plan(&state(db, id)?, instruction, direct)?;
+            if let Some(criteria) = criteria {
+                clean(&criteria)?;
+                data["criteria"] = json!(criteria);
+            }
             bind = true;
             result = Value::Null;
             stage = "draft".into();

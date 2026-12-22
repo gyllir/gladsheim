@@ -216,12 +216,13 @@ def deadline(bridge, ticket, kind="valid"):
     return created + seconds*1000 if created and seconds else 0
 
 
-def preview(bridge, root, name, request, *, live, before, base=None, template=None):
+def preview(bridge, root, name, request, *, live, before, base=None, template=None, criteria=None):
     """The engine resolves commit, recipients and limits and binds one approval to them."""
     pin = bridge.call("offer","preview","--scope","mm:"+root,
                       "--source",json.dumps(bridge.projects[name],sort_keys=True),
                       *(["--base",base] if base else []),
                       *(["--template",template] if template else []),
+                      *(["--criteria",criteria] if criteria else []),
                       *(["--live"] if live else []),
                       *(["--before",json.dumps(before)] if before else []),"--",request)
     return dict(pin,name=name)
@@ -333,7 +334,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             ticket["name"]=words[2]
     bridge.checked(root, ticket["origin"], ticket["stamp"])
     text = original["message"].strip()
-    base = template = None
+    base = template = criteria = None
     if ticket.get("renewal"):
         names = [ticket["name"]] if ticket["name"] in bridge.projects else []
         request = re.sub(r"^!glad\s+(?:next|w20|d20)\s+", "", text, flags=re.I)
@@ -366,6 +367,13 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
                     return
                 base = fields[1]
                 request = fields[2] if len(fields) == 3 else ""
+            elif fields[0] == "--criteria":
+                match = re.match(r'--criteria\s+(?:"([^"]+)"|([^"\s]+))(?=\s|$)', request)
+                if criteria or not match or (match[1] or match[2]).startswith("-"):
+                    say('Kriterien angeben, z. B. --criteria "Alle Tests bestehen".')
+                    return
+                criteria = match[1] or match[2]
+                request = request[match.end():].strip()
             elif fields[0] == "--template":
                 match = re.match(r'--template\s+(?:"([^"]+)"|([^"\s]+))(?=\s|$)', request)
                 if template or not match or (match[1] or match[2]).startswith("-"):
@@ -538,7 +546,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
     previous=ticket.pop("pin", None)
     save()
     try:
-        pin = preview(bridge, root, name, request, live=ticket["remote"], before=previous, base=base, template=template)
+        pin = preview(bridge, root, name, request, live=ticket["remote"], before=previous, base=base, template=template, criteria=criteria)
     except (Blocked, OSError, subprocess.SubprocessError) as error:
         if hasattr(error,"describe"):
             say(error.describe() + f" Mit !glad pick {names.index(name)+1} erneut prüfen.")
@@ -591,6 +599,8 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
                     "Die Änderung beginnt beim letzten gemeinsamen Commit.")
     if template:
         roles = pin["choice"]["template"]
+        if value := pin["choice"].get("criteria", roles.get("criteria")):
+            revision += "\nKriterien · " + addressing.safe(value)
         revision += addressing.safe(f"\nVorlage · {roles['name']} · A {roles['a']} · B {roles['b']}")
     body = delta + (
         f"**Git-Review · {name}**\n{revision}\n{bridge.describe(pin['choice'])}\n"

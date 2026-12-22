@@ -55,6 +55,7 @@ fn fixture() -> Result<(tempfile::TempDir, rusqlite::Connection, String, [String
         &mut db,
         New {
             template: None,
+            criteria: None,
             repo,
             question: "q".into(),
             revision: "HEAD".into(),
@@ -482,6 +483,7 @@ fn recover_only_a_confirmed_private_review() -> Result<()> {
         mattermost: Some("a".repeat(64)),
         message: New {
             template: None,
+            criteria: None,
             repo: d.path().join("repo"),
             question: "install".into(),
             revision: sha.clone(),
@@ -624,10 +626,19 @@ fn file_reviews_bind_the_budget_and_each_pass_to_the_candidate() -> Result<()> {
             expected: None,
         })
     };
-    run(Assignment::Plan {
+    let initial = run(Assignment::Plan {
+        template: None,
+        criteria: Some("Check the build".into()),
         instruction: "Update core".into(),
         direct: true,
     })?;
+    assert_eq!(initial["plan"]["criteria"], "Check the build");
+    assert!(
+        initial["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Check the build")
+    );
     set("writer", writer)?;
     set("reviewer", reviewer)?;
     let draft = set("criteria", "Builds")?;
@@ -777,6 +788,8 @@ fn recheck_a_finding_and_choose_the_assignment_base() -> Result<()> {
     };
     let plan = || {
         work(Assignment::Plan {
+            template: None,
+            criteria: None,
             instruction: "Repair".into(),
             direct: false,
         })
@@ -889,6 +902,7 @@ fn revised_git_reviews_keep_the_instructions_for_each_seat() -> Result<()> {
         &mut db,
         New {
             template: None,
+            criteria: None,
             setup: Some(Box::new(setup)),
             repo: repo.clone(),
             root: root.clone(),
@@ -1067,6 +1081,8 @@ fn a_carried_finding_keeps_only_its_paragraph_and_needs_a_local_base() -> Result
     apply(
         &mut db,
         work(Assignment::Plan {
+            template: None,
+            criteria: None,
             instruction: "Repair".into(),
             direct: false,
         }),

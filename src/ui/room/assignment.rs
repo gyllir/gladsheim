@@ -25,6 +25,8 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
         let direct =
             raw.starts_with('+') || !view["decision"].is_string() && !view["points"].is_array();
         order = work(Command::Plan {
+            template: None,
+            criteria: None,
             instruction: raw.trim_start_matches('+').trim().into(),
             direct,
         })?;

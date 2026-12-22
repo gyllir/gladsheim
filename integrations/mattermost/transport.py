@@ -168,6 +168,9 @@ class Channel:
                 and post.get("channel_id")==self.channel and post.get("user_id")==self.bot
                 and not post.get("delete_at")}
 
+    def acknowledge(self, msg):
+        self.api("/reactions", dict(user_id=self.bot, post_id=identifier(msg), emoji_name="+1"))
+
     def approval(self, post):
         entries=self.api("/posts/"+identifier(post)+"/reactions") or []
         return next((r["create_at"] for r in entries

@@ -552,6 +552,20 @@ impl Native {
         let mut answer = String::new();
         // The model on each reply. The summary may also count helper calls.
         let mut models = std::collections::BTreeSet::new();
+        let mut last_request = None;
+        let mut compacted = false;
+        let mut counts = json!({});
+        let save = |counts: &Value| -> Result<()> {
+            self.db.execute(
+                if job.starts_with("impl-") {
+                    "UPDATE work_steps SET usage=? WHERE job=?"
+                } else {
+                    "UPDATE native_runs SET usage=? WHERE job=?"
+                },
+                params![counts.to_string(), job],
+            )?;
+            Ok(())
+        };
         loop {
             let v = p.next(&self.db, job, Some((&self.session, &self.turn)))?;
             let ours = v["session_id"] == self.session
@@ -566,6 +580,25 @@ impl Native {
                     && let Some(model) = v["message"]["model"].as_str()
                 {
                     models.insert(model.to_owned());
+                    let usage = &v["message"]["usage"];
+                    let used = [
+                        "input_tokens",
+                        "cache_creation_input_tokens",
+                        "cache_read_input_tokens",
+                        "output_tokens",
+                    ]
+                    .iter()
+                    .try_fold(0u64, |sum, &key| sum.checked_add(usage[key].as_u64()?));
+                    last_request = Some((model.to_owned(), used));
+                }
+                if v["session_id"] == self.session
+                    && v["parent_tool_use_id"].is_null()
+                    && v["type"] == "system"
+                    && v["subtype"] == "compact_boundary"
+                {
+                    compacted = true;
+                    save(&json!({"compacted":true}))?;
+                    last_request = None;
                 }
                 if v["session_id"] == self.session
                     && ((v["type"] == "user"
@@ -592,19 +625,19 @@ impl Native {
                     if !counts.is_object() {
                         counts = json!({})
                     }
+                    counts["compacted"] = json!(compacted);
+                    // The result totals include earlier requests and helper calls.
+                    let (model, used) = last_request
+                        .unwrap_or_else(|| (self.init_model.clone().unwrap_or_default(), None));
+                    counts["context_used"] = json!(used);
+                    counts["context_window"] =
+                        json!(v["modelUsage"][&model]["contextWindow"].as_u64());
                     counts["init_model"] = json!(self.init_model);
                     counts["models"] = json!(models);
                     if let Some(cost) = v["total_cost_usd"].as_f64() {
                         counts["total_cost_usd"] = json!(cost);
                     }
-                    self.db.execute(
-                        if job.starts_with("impl-") {
-                            "UPDATE work_steps SET usage=? WHERE job=?"
-                        } else {
-                            "UPDATE native_runs SET usage=? WHERE job=?"
-                        },
-                        params![counts.to_string(), job],
-                    )?;
+                    save(&counts)?;
                     let text = v["result"].as_str().context("no Claude answer")?;
                     if text.trim().is_empty() {
                         delivery::empty_reply(&self.db, job)?;
@@ -665,16 +698,17 @@ impl Native {
                     .context("invalid message")?
                     .to_owned()
             }
-            if v["method"] == "thread/tokenUsage/updated" {
-                self.db.execute(
-                    if job.starts_with("impl-") {
-                        "UPDATE work_steps SET usage=? WHERE job=?"
-                    } else {
-                        "UPDATE native_runs SET usage=? WHERE job=?"
-                    },
-                    params![data["tokenUsage"].to_string(), job],
-                )?;
+            if v["method"] == "thread/compacted"
+                || (v["method"] == "item/completed" && data["item"]["type"] == "contextCompaction")
+            {
+                compacted = true;
+            } else if v["method"] == "thread/tokenUsage/updated" && data["tokenUsage"].is_object() {
+                counts = data["tokenUsage"].clone();
+            } else {
+                continue;
             }
+            counts["compacted"] = json!(compacted);
+            save(&counts)?;
         }
     }
 }
@@ -1360,6 +1394,67 @@ pub fn assignment(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn context_follows_the_answering_client() -> Result<()> {
+        for (provider, turn, events) in [
+            (
+                "claude",
+                "",
+                r#"{"type":"system","subtype":"compact_boundary","session_id":"s"}
+{"type":"assistant","session_id":"s","message":{"model":"main","usage":{"input_tokens":10,"cache_creation_input_tokens":1,"cache_read_input_tokens":4,"output_tokens":5}}}
+{"type":"assistant","session_id":"s","parent_tool_use_id":"tool","message":{"model":"helper"}}
+{"type":"result","subtype":"success","session_id":"s","is_error":false,"modelUsage":{"main":{"contextWindow":200},"helper":{"contextWindow":999}},"result":"Done"}"#,
+            ),
+            (
+                "codex",
+                "t",
+                r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"s","turnId":"t","tokenUsage":{"last":{"totalTokens":20},"modelContextWindow":200}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"s","turnId":"other","tokenUsage":{"last":{"totalTokens":50}}}}
+{"method":"item/completed","params":{"threadId":"s","turnId":"t","item":{"type":"contextCompaction"}}}
+{"method":"item/completed","params":{"threadId":"s","turnId":"t","item":{"type":"agentMessage","text":"Done"}}}
+{"method":"turn/completed","params":{"threadId":"s","turn":{"id":"t","status":"completed"}}}"#,
+            ),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let db = open(&dir.path().join("db"))?;
+            db.execute_batch(
+                "INSERT INTO reviews(id,question,revision,phase,remaining,deadline)
+                VALUES('r','q','x','open',1,unixepoch()+60);
+                INSERT INTO jobs(job,review,seat,state) VALUES('j','r','a','reserved');",
+            )?;
+            db.execute(
+                "INSERT INTO native_runs(job,provider,model) VALUES('j',?,'main')",
+                [provider],
+            )?;
+            let mut runner = Native {
+                provider: provider.into(),
+                turn: turn.into(),
+                session: "s".into(),
+                db,
+                proc: Some(Process::spawn(
+                    Command::new("printf").args(["%s\n", events]),
+                )?),
+                model: "main".into(),
+                effort: "low".into(),
+                path: dir.path().into(),
+                codex_home: PathBuf::new(),
+                prompt: String::new(),
+                continuing: false,
+                init_model: None,
+                write: false,
+            };
+            assert_eq!(runner.follow("j")?, "Done");
+            let report = apply(&mut runner.db, Action::Usage { id: "r".into() })?;
+            assert_eq!(
+                report["native_turns"][0]["context_text"],
+                "context 10 % of 200"
+            );
+            assert_eq!(report["native_turns"][0]["compacted"], true);
+        }
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn stop_blocks_handoff_and_interrupts_a_late_turn() -> Result<()> {

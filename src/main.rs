@@ -330,6 +330,8 @@ enum Cmd {
     /// Watch local reviews until q or Esc.
     Attach,
     /// Manage local reviews interactively as their owner.
+    /// Set notifications = true in config.toml for alerts across listed rooms.
+    /// F4 edits template criteria. F6 previews them. Turns show reported context.
     Room {
         /// Jump directly to a recovered review.
         #[arg(long)]
@@ -884,7 +886,18 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 );
                 return knowledge::exchange::serve(home, &db, job.as_deref(), &cwd, &request);
             }
-            if let Action::Delegate(req) = cmd {
+            let fill =
+                |template: &mut Option<String>, criteria: &mut Option<String>| -> Result<()> {
+                    if let Some(name) = template.take() {
+                        let chosen = presets::Config::load_for(home, None)?.resolve(&name)?;
+                        if criteria.is_none() {
+                            *criteria = chosen.criteria;
+                        }
+                    }
+                    Ok(())
+                };
+            if let Action::Delegate(mut req) = cmd {
+                fill(&mut req.template, &mut req.criteria)?;
                 ensure!(
                     enable_native,
                     "Delegation needs an engine with --enable-native"
@@ -905,7 +918,13 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                     }
                 });
             }
-            if let Action::Work { id, command } = cmd {
+            if let Action::Work { id, mut command } = cmd {
+                if let gladsheim_core::work::Command::Plan {
+                    template, criteria, ..
+                } = &mut command
+                {
+                    fill(template, criteria)?;
+                }
                 let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 let answer = gladsheim_core::work::apply_with_policy(&tx, &id, command, |base| {
                     implementation::policy(home, &tx, enable_native, base)
@@ -1706,6 +1725,7 @@ fn run() -> Result<()> {
                     &home,
                     Action::New {
                         template: None,
+                        criteria: None,
                         question,
                         repo,
                         revision,
@@ -2141,26 +2161,31 @@ fn run() -> Result<()> {
                 repo,
                 reviewer,
                 template,
+                criteria,
                 setup,
                 ..
             } = &mut cmd
-                && let Some(name) = template.take()
             {
-                let seats = if reviewer.is_empty() {
-                    2
-                } else {
-                    reviewer.len()
-                };
-                let project = settings::project_for(&home, repo)?;
-                let chosen =
-                    presets::Config::load_for(&home, Some(project))?.review(&name, seats)?;
-                if let Some(guide) = args.guide.take() {
-                    ensure!(
-                        guide == format!("{name}={}", rounds::digest(&json!(chosen))?),
-                        "The review template changed. Preview it again."
-                    );
+                if let Some(name) = template.take() {
+                    let seats = if reviewer.is_empty() {
+                        2
+                    } else {
+                        reviewer.len()
+                    };
+                    let project = settings::project_for(&home, repo)?;
+                    let chosen =
+                        presets::Config::load_for(&home, Some(project))?.review(&name, seats)?;
+                    if let Some(guide) = args.guide.take() {
+                        ensure!(
+                            guide == format!("{name}={}", rounds::digest(&json!(chosen))?),
+                            "The review template changed. Preview it again."
+                        );
+                    }
+                    *setup = Some(Box::new(chosen));
                 }
-                *setup = Some(Box::new(chosen));
+                if let Some(value) = criteria.take() {
+                    setup.get_or_insert_with(Default::default).criteria = Some(value);
+                }
             }
             if !args.role.is_empty() {
                 let Action::Chat {

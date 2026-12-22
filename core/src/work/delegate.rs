@@ -13,9 +13,12 @@ pub struct Request {
     /// Include uncommitted changes. Review everything since HEAD.
     #[arg(long)]
     pub with_edits: bool,
-    /// What the reviewer must verify.
-    #[arg(long, value_name = "TEXT")]
-    pub criteria: String,
+    /// Fill acceptance criteria from an owner template.
+    #[arg(long, value_name = "NAME")]
+    pub template: Option<String>,
+    /// What the reviewer must verify. Overrides the template.
+    #[arg(long, value_name = "TEXT", required_unless_present = "template")]
+    pub criteria: Option<String>,
     /// Permitted writer. Give a provider or provider:model:effort.
     #[arg(long)]
     pub to: Option<String>,
@@ -120,7 +123,15 @@ pub fn run(
             return status(db, &room.context("This room was deleted")?, &req.task);
         }
     }
-    clean(&req.criteria)?;
+    ensure!(
+        req.template.is_none(),
+        "Resolve the assignment template first"
+    );
+    clean(
+        req.criteria
+            .as_deref()
+            .context("Provide --criteria or choose a template with criteria")?,
+    )?;
     ensure!(
         (1..=240).contains(&req.minutes) && req.fixes <= 3,
         "Expected minutes 1–240 and fixes 0–3"

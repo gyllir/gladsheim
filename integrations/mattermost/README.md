@@ -32,6 +32,14 @@ configured providers.** Enabling this leaves older messages alone and keeps
 your existing discussions. Set it back to `false` and restart to return to
 commands only.
 
+- A closing phrase alone (`Danke`, `Danke dir!`, `Super, danke`, `passt`,
+  `Thanks` or `👍`) starts no turn and stays out of the queue. The bridge
+  reacts to that message when possible. A question such as
+  `Danke, und was ist mit X?` still goes through. Pending moderation steps,
+  choices and questions keep their usual answer handling. While an assignment
+  waits for you, the bridge answers that nothing was approved and names the
+  next step. Use
+  `!glad next Danke` to send those words explicitly.
 - Just type a question. Your first message opens a discussion. Further
   channel messages continue the latest topic. Both participants receive
   the shared context. A standard two-seat text chat opens in order.
@@ -119,7 +127,10 @@ For two independent checks, send
 You can add `--base main` before the question. The same options work with
 `!glad project`. Quote template names that contain spaces.
 
-Check the template and both roles on the preview before approving.
+Check the template, both roles and any acceptance criteria on the preview
+before approving. Add `--criteria "Tests pass"` after the template to
+override its criteria. Change the request and refresh the preview before
+approving it. Only home templates can supply criteria.
 Seat A checks requirements against your question, attached sources and
 specification, issue or plan files. Seat B quotes written project rules
 with their paths. Unwritten design concerns stay ordinary text.
@@ -187,6 +198,12 @@ channel posts.
 | `!glad repo switch NAME BRANCH` | Shows the new branch, its commit and what stays (pin, earlier conversations), then ✅ switches a managed copy. A new commit on the remote after the preview voids it. |
 | `!glad repo remove NAME` | Shows whether a copy Gladsheim created will be deleted, then ✅ confirms. A checkout you registered yourself is never changed or deleted. |
 | `!glad repos` | Lists every repository with branch, effective commit and pin. |
+
+In a Git review, `!glad work --template "Build" Codex implement, Claude review`
+takes acceptance criteria from the owner's template. The same options work
+with `!glad fix`. Explicit `--criteria "Tests pass"` wins. Without either
+option the draft uses the decision criteria or the review criteria.
+Check the card and edit it with `!glad adjust criteria TEXT` before approval.
 
 A running session can [hand over unfinished work](../../README.md#hand-over-unfinished-work)
 with `gladsheim delegate`. The room stays local until the owner shares it
@@ -373,6 +390,9 @@ number of steps. Status follows the engine on a roughly three-second poll.
 Short jobs may finish between polls. The service needs permission to edit
 its own posts and manage its own reactions. If a status update fails,
 answers can still arrive. Use `!glad status` for a fresh snapshot.
+After reveal it shows reported context use and window size per seat.
+A dash marks missing data. A turn shows when its client reports compaction.
+Gladsheim never requests compaction.
 The bridge names empty answers, timeouts and sign-in failures when known.
 A tool error adds a warning to the published answer. It can limit the
 review. The bridge never retries the turn automatically.

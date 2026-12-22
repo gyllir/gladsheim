@@ -35,6 +35,8 @@ pub struct Setup {
     pub prior_context: Option<String>,
     pub sources: Vec<Source>,
     pub guide: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub criteria: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<guide::Route>,
     pub step: usize,
@@ -102,6 +104,9 @@ impl Setup {
             self.prior_context.as_deref().is_none_or(label),
             "Invalid source origin"
         );
+        if let Some(criteria) = &self.criteria {
+            work::clean(criteria)?;
+        }
         guide::validate(&self.routes, self.guide.len())?;
         for r in self.roles().into_iter().flatten() {
             ensure!(
@@ -143,6 +148,9 @@ impl Setup {
         let sources:Vec<_>=self.sources.iter().map(|s|json!({"label":s.label,"sha256":format!("{:x}",Sha256::digest(s.text.as_bytes()))})).collect();
         let mut info = json!({"sources":sources,
             "step":self.step,"history_start":self.history_start,"steps":self.guide.len(),"next":self.guide.get(self.step)});
+        if let Some(criteria) = &self.criteria {
+            info["criteria"] = json!(criteria);
+        }
         if let Some(origin) = &self.prior_context {
             info["prior_context"] = json!(origin);
         }
@@ -235,6 +243,9 @@ pub(super) fn instructions(db: &Connection, id: &str, job: &str) -> Result<Strin
                 );
             }
         }
+    }
+    if let Some(criteria) = &setup.criteria {
+        out += &format!("Acceptance criteria:\n{criteria}\n");
     }
     if !setup.guide.is_empty() {
         out += "The human moderates and decides. If you have nothing new, pass briefly. Do not invent consensus.\n";

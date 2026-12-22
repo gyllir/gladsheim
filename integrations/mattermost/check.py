@@ -138,6 +138,9 @@ def proposal(call, pair, args):
     template = value("--template") if args[1] == "preview" else json.loads(value("--pin"))["choice"].get("template", {}).get("name")
     if template:
         facts["choice"]["template"] = call("offer-template", template)
+        criteria = value("--criteria") if args[1] == "preview" else json.loads(value("--pin"))["choice"].get("criteria")
+        if criteria:
+            facts["choice"]["criteria"] = criteria
     snapshot = "github_snapshot" in spec
     if args[1] == "preview":
         pin = dict(facts, valid=600, renewable=86400, revision=public_head(spec["github"])
@@ -963,7 +966,7 @@ class Test(unittest.TestCase):
             if args[0] == "offer-template":
                 if args[1] != name:
                     raise Blocked()
-                return dict(name=name, a="Requirements", b="Project rules", sha256=digest)
+                return dict(name=name, a="Requirements", b="Project rules", criteria="Tests bestehen", sha256=digest)
             if args[0] == "offer-commit":
                 return dict(revision="a"*40)
             if args[0] == "--send-id":
@@ -980,10 +983,13 @@ class Test(unittest.TestCase):
         card = send(f'!glad source sample --base main --template "{name}"')
         self.assertIn("Prüfe diesen Commit.", card)
         self.assertIn("Vorlage · Requirements and rules", card)
-        root = wire.post(f'!glad project sample --template "{name}" --base main What changed?')
+        self.assertIn("Kriterien · Tests bestehen", card)
+        root = wire.post(f'!glad project sample --template "{name}" --criteria "Hilfe prüfen" --base main What changed?')
         b.tick()
         card = wire.out[-1][1]
         self.assertIn("Vorlage · Requirements and rules · A Requirements · B Project rules", card)
+        self.assertIn("Kriterien · Hilfe prüfen", card)
+        self.assertNotIn("Tests bestehen", card)
         self.assertIn("Frage\n> What changed?", card)
         digest = "2"*64
         self.assertIn("geändert", send(approve(card), root))
@@ -994,6 +1000,7 @@ class Test(unittest.TestCase):
         send(approve(updated), root)
         args, = starts
         self.assertEqual(args[args.index("--template")+1], name)
+        self.assertEqual(args[args.index("--criteria")+1], "Hilfe prüfen")
         self.assertEqual(args[args.index("--guide")+1], name+"="+digest)
         self.assertEqual(args[args.index("--base")+1], "a"*40)
         self.assertEqual(args[-1], "What changed?")
@@ -1756,7 +1763,11 @@ class Test(unittest.TestCase):
                   base="a"*40,writer="codex:fixture:low",reviewer="claude:fixture:low",transport="native",
                   choices={},reference="direct",budget=2,minutes=30,fixes=1,policy=dict(review_files=["core="+profile]))
         order=dict(plan=plan,state="draft",missing=[],stamp="s",possible_calls=6)
-        b=Bridge(wire,dict(desktop=False),":memory:",lambda *args:order)
+        requests=[]
+        def local(*args):
+            requests.append(args)
+            return order
+        b=Bridge(wire,dict(desktop=False),":memory:",local)
         self.addCleanup(b.db.close)
         b.db.execute("INSERT INTO work_threads VALUES('room',?,'t')",(root,))
         replies=[]
@@ -1765,6 +1776,11 @@ class Test(unittest.TestCase):
             assignment.request(b,"room",root,post,"work",text,bridge_module.signature,replies.append,order)
         with patch.object(assignment,"seats",return_value={}):
             show("")
+            show('--template "Kurze Hilfe" --criteria "Lesbar" Hilfe ergänzen')
+            self.assertIn(("work","room","plan","--template","Kurze Hilfe","--criteria","Lesbar","--","Hilfe ergänzen"),requests)
+            self.assertIn("Kriterien: Lesbar",wire.out[-1][1])
+            show('--template "Offen')
+            self.assertIn("Beispiel",replies[-1])
         for text in ("Bei Änderungen an core prüft "+profile,"6 Aufrufe","2 Aufrufe","✅"):
             self.assertIn(text,wire.out[-1][1])
         order.update(state="held",result=dict(message="Insufficient budget for all required reviews"),
@@ -2160,6 +2176,62 @@ class Test(unittest.TestCase):
         self.assertEqual(wire.updates[-1][1], set())
         self.assertFalse(b.one("SELECT count(*) FROM pending"))
 
+    def test_closing_and_answers(self):
+        wire = Wire()
+        starts = []
+        view = dict(id="room", jobs=[], phase="open", deadline=now()//1000+120)
+        def local(*args):
+            if args[0] == "--send-id":
+                starts.append(args[-1])
+                view["jobs"].extend(dict(job=str(len(view["jobs"])),seat=s,state="reserved") for s in "ab")
+            if args[0] == "correction":
+                return None
+            return view
+        b = Bridge(wire, dict(desktop=False,conversation=True), ":memory:", local)
+        self.addCleanup(b.db.close)
+        time.sleep(.005)
+        def post(text, root=""):
+            key = wire.post(text, root)
+            b.tick()
+            return key
+        post("Danke dir!")
+        self.assertFalse(starts or wire.out)
+        root = post("!glad chat Frage")
+        def finish():
+            for j in view["jobs"]:
+                j.update(state="done",answer="Fertig.")
+            b.tick()
+        finish()
+        reactions = []
+        with patch.object(wire, "acknowledge", create=True, side_effect=Blocked("No reactions")):
+            before = len(wire.out)
+            post("Danke!",root)
+            self.assertEqual(len(wire.out),before)
+        wire.acknowledge = reactions.append
+        thanks = post("👍",root)
+        b.tick()
+        self.assertEqual(reactions,[thanks])
+        self.assertEqual(starts,["Frage"])
+        view["jobs"][0]["native"]=dict(context=dict(percent=62,window=258000),compacted=True)
+        b.checkpoint=lambda data:""
+        post("!glad status",root)
+        self.assertIn("A · Kontext 62 % von 258000 · Sitzung komprimiert",wire.out[-1][1])
+        self.assertIn("B · Kontext –",wire.out[-1][1])
+        for text,waiting in [("Danke, und was ist mit X?",False),("!glad next Danke",False),("passt",True)]:
+            view["awaiting_answer"] = waiting
+            post(text,root)
+            self.assertEqual(starts[-1],text.removeprefix("!glad next "))
+            finish()
+        self.assertEqual(reactions,[thanks])
+        view["awaiting_answer"] = False
+        b.db.execute("INSERT INTO work_threads VALUES(?,?,'t')",(b.one("SELECT room FROM active_threads WHERE root=?",root),root))
+        engine = b.call
+        b.call = lambda *args: {"state":"complete"} if args[0]=="work" else engine(*args)
+        post("passt",root)
+        self.assertIn("nichts freigegeben oder abgenommen",wire.out[-1][1])
+        self.assertIn("!glad work accept",wire.out[-1][1])
+        self.assertEqual(reactions,[thanks])
+
     def test_conversation(self):
         wire = Wire()
         calls = []
@@ -2203,6 +2275,12 @@ class Test(unittest.TestCase):
             alias = wire.post("follow up")
             b.tick()
             self.assertEqual(calls[-1], (room, "follow up"))
+            reactions = []
+            wire.acknowledge = reactions.append
+            thanks = wire.post("Super, danke! 👍", first)
+            b.tick()
+            self.assertEqual(reactions, [thanks])
+            self.assertFalse(HELD[call])
             wire.post("queued", first)
             b.tick()
             self.assertIn("Rückfrage", wire.out[-1][1])

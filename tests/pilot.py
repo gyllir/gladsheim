@@ -5698,6 +5698,16 @@ esac
         self.reject(*args,"--minutes","241")
         self.reject(*args,"--fixes","4")
         self.reject("delegate",task,"--repo",".")
+        cfg=self.home/"config.toml"
+        cfg.write_text('[[templates]]\nname="Build"\na="Architect"\ncriteria="Build succeeds"\n')
+        template=["delegate",task,"--repo",".","--to","codex","--template"]
+        self.reject(*template,"Architecture")
+        self.reject(*template,"Unknown")
+        preview=self.ok(*template,"Build")
+        self.assertIn("Build succeeds",preview["summary"])
+        self.assertEqual(self.ok(*template,"Build","--criteria","Override")["plan"]["criteria"],"Override")
+        cfg.write_text(cfg.read_text().replace("succeeds","fails"))
+        self.reject(*template,"Build","--approve",preview["code"])
         self.assertEqual(self.ok(*args)["local_edits"],1)
         args+=["--with-edits","--scope","example","--fixes","0"]
         earlier=self.repo/"first"
@@ -8227,7 +8237,7 @@ b="Entwicklung"
     @unittest.skipUnless(os.name=="posix","fixture uses executable scripts")
     def test_native_fixtures(self):
         import shutil
-        r=self.ok("new","base")
+        r=self.ok("new","context-fixture")
         a,b=[j["job"] for j in r["jobs"]]
         flags=["--model","fixture","--effort","low"]
         self.reject("run",a,"codex",*flags)
@@ -8267,6 +8277,9 @@ b="Entwicklung"
         result=self.ok("reveal",r["id"])
         self.assertEqual([j["answer"] for j in result["jobs"]],["Claude fixture","Codex fixture"])
         counters=self.ok("usage",r["id"])["native_turns"]
+        self.assertNotIn("context",hidden["jobs"][0]["native"])
+        self.assertEqual([r["context"]["percent"] for r in counters],[6,62])
+        self.assertTrue(all(r["compacted"] for r in counters))
         self.assertEqual(counters[0]["counts"]["input"],10)
         self.assertEqual(counters[0]["init_model"],"fixture")
         self.assertEqual(counters[0]["models"],["claude-sonnet-5-6"])
@@ -8716,6 +8729,29 @@ b="Entwicklung"
         sp.check_call(["git","-c","user.name=Sample","-c","user.email=t@example.invalid","-c","commit.gpgSign=false",
                        "commit","-qm",message,"--",*files],cwd=self.repo)
         return sp.check_output(["git","rev-parse","HEAD"],cwd=self.repo,text=True).strip()
+
+    def test_template_criteria(self):
+        cfg=self.home/"config.toml"
+        cfg.write_text('[[templates]]\nname="Build"\na="Architect"\nb="Skeptic"\ncriteria="Tests pass"\n')
+        self.reject("new","Check","--template","Build","--criteria"," ")
+        for opts,want in [([],"Tests pass"),(["--criteria","Edited"],"Edited")]:
+            room=self.ok("new","Check","--template","Build",*opts)
+            self.assertEqual(room["setup"]["criteria"],want)
+            for job in room["jobs"]:
+                self.ok("start",job["job"])
+                self.ok("answer",job["job"],"Done")
+            i=room["id"]
+            self.ok("reveal",i)
+            work=["work",i]
+            plan=[*work,"plan","Repair","--direct"]
+            self.reject(*plan,"--template","Missing")
+            for flags,value in [([],want),(["--template","Build"],"Tests pass"),
+                                (["--template","Build","--criteria","Override"],"Override")]:
+                draft=self.ok(*plan,*flags)
+                self.assertEqual(draft["plan"]["criteria"],value)
+                changed=self.ok(*work,"set","criteria","Updated")
+                self.reject(*work,"approve",draft["stamp"])
+                self.ok(*work,"cancel",changed["stamp"])
 
     def test_requirements_and_rules(self):
         name="Requirements and rules"

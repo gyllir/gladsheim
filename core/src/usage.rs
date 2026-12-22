@@ -14,6 +14,7 @@ pub(super) fn report(db: &Connection, id: &str) -> Result<Value> {
         let provider=r.get::<_,String>(2)?;
         let mut row=json!({"job":r.get::<_,String>(0)?,"seat":r.get::<_,String>(1)?,"model":r.get::<_,String>(3)?,"provider":provider});
         row["counts"]=counters(&provider,&data);
+        context(&mut row,&data);
         models(&mut row,&data);
         Ok(row)
     })?;
@@ -25,6 +26,26 @@ fn family(model: &str) -> Option<&str> {
     model
         .split(['-', '.', '_'])
         .find(|s| matches!(*s, "sonnet" | "opus" | "haiku" | "fable"))
+}
+
+pub(super) fn context(run: &mut Value, data: &Value) {
+    let (used, window) = if run["provider"] == "codex" {
+        (&data["last"]["totalTokens"], &data["modelContextWindow"])
+    } else {
+        (&data["context_used"], &data["context_window"])
+    };
+    let used = used.as_u64();
+    let window = window.as_u64().filter(|n| *n > 0);
+    let percent = used
+        .zip(window)
+        .map(|(n, w)| (100. * n as f64 / w as f64).round() as u64);
+    run["context"] = json!({"used":used,"window":window,"percent":percent});
+    run["context_text"] = json!(match (percent, window) {
+        (Some(p), Some(w)) => format!("context {p} % of {w}"),
+        (_, Some(w)) => format!("context - of {w}"),
+        _ => "context -".to_owned(),
+    });
+    run["compacted"] = json!(data["compacted"] == true);
 }
 
 /// The models that wrote the replies. The initial selection is only a fallback.
@@ -102,6 +123,31 @@ fn counters(provider: &str, data: &Value) -> Value {
         json!({"input":last["inputTokens"].as_u64(),"output":last["outputTokens"].as_u64(),"cached":last["cachedInputTokens"].as_u64(),"last_request":last["totalTokens"].as_u64(),"session_total":data["total"]["totalTokens"].as_u64().or_else(||data["total"].as_u64()),"reported_usd":cost})
     }
 }
+#[test]
+fn context_uses_only_the_last_request() {
+    let mut run = json!({"provider":"codex"});
+    context(
+        &mut run,
+        &json!({"modelContextWindow":1000,"last":{"totalTokens":620},"total":{"totalTokens":9000},"compacted":true}),
+    );
+    assert_eq!(run["context_text"], "context 62 % of 1000");
+    assert_eq!(run["compacted"], true);
+    for invalid in [
+        json!({}),
+        json!({"modelContextWindow":0}),
+        json!({"last":{"totalTokens":2}}),
+    ] {
+        context(&mut run, &invalid);
+        assert_eq!(run["context_text"], "context -");
+    }
+    let mut claude = json!({"provider":"claude"});
+    context(
+        &mut claude,
+        &json!({"context_window":200000,"input_tokens":800}),
+    );
+    assert_eq!(claude["context_text"], "context - of 200000");
+}
+
 #[test]
 fn no_guesses() {
     assert!(!reported("claude", &json!({})));

@@ -18,6 +18,7 @@ fn shared_sources_and_individual_mandates_are_frozen_at_send() -> Result<()> {
     let mut plan = Setup {
         a: role("Design"),
         b: role("Ops"),
+        criteria: Some("Every path has a test".into()),
         sources: vec![Source {
             label: "notes".into(),
             text: "example evidence".into(),
@@ -47,6 +48,7 @@ fn shared_sources_and_individual_mandates_are_frozen_at_send() -> Result<()> {
             },
         )?;
         let text = prompt["prompt"].as_str().unwrap();
+        assert!(text.contains("Every path has a test"));
         assert!(text.contains("example evidence") && !text.contains("FIRST_SECRET"));
         assert_eq!(text.contains("private task for Design"), seat == "a");
         assert_eq!(text.contains("private task for Ops"), seat == "b");
@@ -60,7 +62,20 @@ fn shared_sources_and_individual_mandates_are_frozen_at_send() -> Result<()> {
             },
         )?;
     }
+    let browse = apply(
+        &mut db,
+        Browse {
+            around: None,
+            before: None,
+        },
+    )?;
+    assert!(browse["items"][0]["notice"]["complete"].is_number());
+    assert!(!browse.to_string().contains("FIRST_SECRET"));
     apply(&mut db, Reveal { id: id.clone() })?;
+    assert_eq!(
+        apply(&mut db, Show { id: id.clone() })?["setup"]["criteria"],
+        "Every path has a test"
+    );
     let send = |setup, after| Discuss {
         guard: None,
         guide: None,
@@ -117,6 +132,7 @@ fn saved_group_reuses_only_roles_on_a_new_git_review() -> Result<()> {
         let catalog = json!([group]);
         let new = |reviewer| New {
             template: None,
+            criteria: None,
             setup: None,
             question: "check".into(),
             repo: "new-copy".into(),

@@ -38,9 +38,12 @@ pub enum Op {
         /// Compare the pinned revision with this local Git revision.
         #[arg(long)]
         base: Option<String>,
-        /// Preview the roles and guide for a two-seat Git review.
+        /// Preview the roles, criteria and guide for a two-seat Git review.
         #[arg(long, value_name = "NAME")]
         template: Option<String>,
+        /// Override the template criteria.
+        #[arg(long, requires = "template")]
+        criteria: Option<String>,
         /// The pin shown before, to name what changed since.
         #[arg(long)]
         before: Option<String>,
@@ -115,7 +118,7 @@ impl Source {
             let setup = json!(config.review(name, 2)?);
             choice["template"] = json!({
                 "name":name, "a":setup["a"]["name"], "b":setup["b"]["name"],
-                "sha256":rounds::digest(&setup)?
+                "criteria":setup["criteria"], "sha256":rounds::digest(&setup)?
             });
         }
         Ok(choice)
@@ -157,6 +160,7 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
             live,
             base,
             template,
+            criteria,
             before,
             request,
         } => {
@@ -165,6 +169,14 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
             let mut pin = json!({"config":config,"request":request,
                 "choice":spec.choice(home, template.as_deref())?,
                 "valid":VALID,"renewable":RENEWABLE});
+            if let Some(value) = criteria {
+                gladsheim_core::meeting::Setup {
+                    criteria: Some(value.clone()),
+                    ..Default::default()
+                }
+                .validate()?;
+                pin["choice"]["criteria"] = json!(value);
+            }
             if let Some(snapshot) = spec.snapshot()? {
                 ensure!(base.is_none(), "A single commit snapshot has no base");
                 let plan = snapshot.preview()?;
@@ -222,10 +234,11 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
             let pin: Value = serde_json::from_str(&pin).context("invalid pin")?;
             let (config, request) = facts(&source, &request)?;
             let same = || -> Result<bool> {
-                Ok(pin["config"] == config
-                    && pin["request"] == request
-                    && pin["choice"]
-                        == spec.choice(home, pin["choice"]["template"]["name"].as_str())?)
+                let mut choice = spec.choice(home, pin["choice"]["template"]["name"].as_str())?;
+                if let Some(value) = pin["choice"].get("criteria") {
+                    choice["criteria"] = value.clone();
+                }
+                Ok(pin["config"] == config && pin["request"] == request && pin["choice"] == choice)
             };
             if !same().unwrap_or(false) {
                 return Ok(json!({"refused":"changed"}));
@@ -297,6 +310,10 @@ fn approval_covers_role_instructions_without_showing_them() -> Result<()> {
     let mut pin = json!({"choice":source.choice(dir.path(), name)?});
     let original = binding(&pin)?;
     let roles = pin["choice"]["template"].clone();
+    assert!(roles["criteria"].is_string());
+    let mut edited = pin.clone();
+    edited["choice"]["criteria"] = json!("Edited criteria");
+    assert_ne!(original, binding(&edited)?);
     assert_eq!(roles["a"], "Requirements");
     assert_eq!(roles["b"], "Project rules");
     std::fs::write(

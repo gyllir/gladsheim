@@ -214,10 +214,14 @@ pub enum Action {
     /// Create an independent review of a local Git commit.
     /// Reviewers report findings and end with CHECKED and NOT CHECKED lines.
     New {
-        /// Assign one role per seat and a guide, for example "Requirements and rules" for two seats.
+        /// Apply roles, a guide and optional criteria. "Requirements and rules" fits two seats.
         #[arg(long, value_name = "NAME")]
         #[serde(skip)]
         template: Option<String>,
+        /// Set acceptance criteria. Overrides the template.
+        #[arg(long, value_name = "TEXT")]
+        #[serde(skip)]
+        criteria: Option<String>,
         #[arg(skip)]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         setup: Option<Box<meeting::Setup>>,
@@ -437,7 +441,7 @@ pub enum Action {
         id: String,
         text: String,
     },
-    /// Show reported models, family warnings and usage counters after reveal.
+    /// Show reported models, family warnings, usage, context and compaction per turn after reveal.
     Usage {
         id: String,
     },
@@ -1116,7 +1120,7 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
                     "provider":provider,"model":r.get::<_,String>(1)?,"effort":r.get::<_,String>(2)?,
                     "state":r.get::<_,String>(4)?,"usage_reported":usage::reported(&provider,&data)
                 });
-                if public { usage::models(&mut native,&data); }
+                if public { usage::models(&mut native,&data); usage::context(&mut native,&data); }
                 Ok(native)
             },
         ).optional()?{item["native"]=native;}
@@ -1215,6 +1219,9 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
             }
         }
     }
+    view["awaiting_answer"] = json!(
+        view["phase"] == "open" && mention::latest(&jobs).is_some_and(phrases::awaiting_answer)
+    );
     view["jobs"] = json!(jobs);
     launch::annotate(db, id, &mut view)?;
     rights::annotate(&mut view)?;
@@ -1320,6 +1327,15 @@ fn markdown(view: &Value, reader: bool) -> String {
                 "\n### Seat {seat} · basis {}\n\n    Reviewer {label}\n    Source {source}\n    Job {}\n\n",
                 job["basis"],
                 job["job"].as_str().unwrap()
+            );
+        }
+        if job["native"]["compacted"] == true {
+            out += "Session compacted\n\n";
+        }
+        if job["setup"]["criteria"].is_string() {
+            out += &format!(
+                "Acceptance criteria\n\n{}",
+                block(&job["setup"]["criteria"])
             );
         }
         if job["role"].is_string() {
@@ -1560,6 +1576,7 @@ fn apply_room(
             opening = Some(order);
             New {
                 template: None,
+                criteria: None,
                 question,
                 repo,
                 revision,
@@ -1623,6 +1640,7 @@ fn apply_room(
                 .map_err(|e| capacity::failure(&path, count, &e))?;
             New {
                 template: None,
+                criteria: None,
                 question,
                 repo: source.path().to_owned(),
                 revision: "HEAD".into(),
@@ -1638,6 +1656,7 @@ fn apply_room(
         other => other,
     };
     if let New {
+        criteria,
         template,
         question,
         repo,
@@ -1648,9 +1667,12 @@ fn apply_room(
         seconds,
         checkpoints,
         reviewer,
-        setup,
+        mut setup,
     } = cmd
     {
+        if let Some(value) = criteria {
+            setup.get_or_insert_with(Default::default).criteria = Some(value);
+        }
         ensure!(template.is_none(), "Resolve the review template first");
         valid(&question)?;
         let labels: Vec<&str> = if !names.is_empty() {
@@ -2081,7 +2103,11 @@ fn apply_room(
                 around.is_none() || before.is_none(),
                 "choose around or before"
             );
-            let total: i64 = tx.query_row("SELECT count(*) FROM reviews", [], |row| row.get(0))?;
+            let (total, newest): (i64, i64) = tx.query_row(
+                "SELECT (SELECT count(*) FROM reviews),coalesce(max(rowid),0) FROM reviews",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
             // Keep a few newer neighbours above the selection even when the owner
             // has opened an old thread. The sidebar can then scroll across pages.
             let offset = if let Some(id) = around {
@@ -2091,21 +2117,46 @@ fn apply_room(
                 0
             };
             let mut query = tx.prepare(
-                "SELECT rowid,id,phase,paused,remaining,substr(question,1,256),revision,
+                "SELECT reviews.rowid,id,phase,paused,remaining,substr(reviews.question,1,256),revision,
                  (SELECT strftime('%Y-%m-%d %H:%M',at,'unixepoch') FROM events
                   WHERE review=reviews.id ORDER BY seq LIMIT 1), coalesce((SELECT kind FROM purposes WHERE review=reviews.id),'review')
                  ,(SELECT title FROM organization WHERE review=id),coalesce((SELECT favorite FROM organization WHERE review=id),0),
                   coalesce((SELECT archived FROM organization WHERE review=id),0),
                   EXISTS(SELECT 1 FROM points WHERE review=reviews.id)
-                  OR EXISTS(SELECT 1 FROM kept_points WHERE review=reviews.id)
-                 FROM reviews WHERE rowid < coalesce(?,9223372036854775807)
-                 ORDER BY rowid DESC LIMIT 51 OFFSET ?",
+                  OR EXISTS(SELECT 1 FROM kept_points WHERE review=reviews.id),
+                  last.seq,
+                  (SELECT count(*) FROM events e JOIN jobs j ON e.job=j.job
+                     WHERE e.review=reviews.id AND e.kind LIKE 'asked by %' AND e.kind='asked by '||j.seat),
+                  EXISTS(SELECT 1 FROM jobs WHERE review=reviews.id AND state!='done'),
+                  (SELECT CASE WHEN state IN ('complete','held','uncertain') THEN rowid||':'||state END
+                     FROM work_orders WHERE review=reviews.id ORDER BY rowid DESC LIMIT 1),
+                  CASE WHEN EXISTS(SELECT 1 FROM kept_points WHERE review=reviews.id)
+                     THEN (SELECT max(seq) FROM events WHERE review=reviews.id AND kind IN ('reveal','partial reveal')) END,
+                  CASE WHEN phase='open' THEN substr(turn.question,1,64) END,
+                  CASE WHEN phase='open' THEN substr(rtrim(turn.answer, char(9,10,13,32)),-1)='?' END,
+                  EXISTS(SELECT 1 FROM points WHERE check_job=last.job)
+                 FROM reviews
+                 LEFT JOIN events last ON last.seq=(SELECT max(seq) FROM events WHERE review=reviews.id
+                     AND kind IN ('done','manual_recovery','pass'))
+                 LEFT JOIN jobs turn ON turn.job=last.job
+                 WHERE reviews.rowid < coalesce(?,9223372036854775807)
+                 ORDER BY reviews.rowid DESC LIMIT 51 OFFSET ?",
             )?;
             let mut items = query
                 .query_map(params![before, offset], |r| {
+                    let phase = r.get::<_,String>(2)?;
+                    let idle = !r.get::<_,bool>(15)?;
+                    let done = r.get::<_, Option<i64>>(13)?.filter(|_| idle && matches!(phase.as_str(),"open"|"blind"));
+                    let decision = if phase != "open" { None } else if r.get::<_,bool>(20)? {
+                        done
+                    } else {r.get::<_,Option<i64>>(17)?};
+                    let answer = r.get::<_,Option<bool>>(19)?.unwrap_or(false)
+                        || r.get::<_,Option<String>>(18)?.as_deref().is_some_and(forseti::choices::is_step);
                     Ok(json!({
+                        "notice":{"assignment":r.get::<_,Option<String>>(16)?,"reports":r.get::<_,u64>(14)?,
+                            "complete":done,"answer":answer,"decision":decision},
                         "cursor":r.get::<_,i64>(0)?,"id":r.get::<_,String>(1)?,
-                        "phase":r.get::<_,String>(2)?,"paused":r.get::<_,bool>(3)?,
+                        "phase":phase,"paused":r.get::<_,bool>(3)?,
                         "remaining":r.get::<_,i64>(4)?,"question":r.get::<_,String>(5)?,
                         "revision":r.get::<_,String>(6)?,"created":r.get::<_,Option<String>>(7)?,"purpose":r.get::<_,String>(8)?,"title":r.get::<_,Option<String>>(9)?,"favorite":r.get::<_,bool>(10)?,"archived":r.get::<_,bool>(11)?, "has_points":r.get::<_,bool>(12)?
                     }))
@@ -2117,7 +2168,7 @@ fn apply_room(
             } else {
                 None
             };
-            json!({"total":total,"items":items,"next":next})
+            json!({"total":total,"items":items,"next":next,"newest":newest})
         }
         List => {
             let mut s=tx.prepare("SELECT id,phase,paused,remaining,question FROM reviews ORDER BY rowid DESC LIMIT 50")?;
