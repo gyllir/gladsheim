@@ -38,6 +38,102 @@ pub(super) fn select(view: &Value) -> Result<Option<&Value>> {
     Ok(setup::choose("Points   ·   select a claim", items)?.map(|i| &points[i]))
 }
 
+pub(super) fn ask_points(
+    home: &Path,
+    view: &Value,
+    native: bool,
+) -> Result<Option<(String, String)>> {
+    let Some(numbers) = setup::choose_points(view, true)? else {
+        return Ok(None);
+    };
+    let people = view["participants"]
+        .as_array()
+        .context("missing participants")?;
+    let choices = people
+        .iter()
+        .map(|p| {
+            (
+                name(view, field(&p["seat"])),
+                "One turn on the marked points.".into(),
+            )
+        })
+        .collect();
+    let Some(i) = setup::choose("Ask one participant", choices)? else {
+        return Ok(None);
+    };
+    let seat = field(&people[i]["seat"]);
+    let Some(v) = form(
+        "Ask about the marked points",
+        "Leave the question empty to keep each point's question.",
+        &[("Question", String::new())],
+    )?
+    else {
+        return Ok(None);
+    };
+    let source = numbers
+        .iter()
+        .map(|n| format!("P{n}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let id = field(&view["id"]).to_owned();
+    let check = |approve| Action::Check {
+        id: id.clone(),
+        seat: seat.into(),
+        question: v[0].clone(),
+        source: source.clone(),
+        approve,
+        material: Some(gladsheim_core::MaterialChoice::Argument),
+        paragraph: None,
+        against: None,
+        again: false,
+        after: None,
+    };
+    let preview = call(home, check(None))?;
+    let profiles = if native && people[i]["session"] != true {
+        gladsheim_core::launch::recipients(view, Some(seat), "")?
+    } else {
+        vec![]
+    };
+    let mut body = format!(
+        "{}\n{}\n",
+        field(&preview["secret_notice"]),
+        profiles.join("")
+    );
+    for p in preview["points"].as_array().into_iter().flatten() {
+        body += &format!(
+            "\nP{} · {}\n{}\n{}\n",
+            p["number"],
+            field(&p["question"]),
+            field(&p["excerpt"]),
+            field(&p["opposing"])
+        );
+    }
+    if !setup::confirm_check(
+        format!("{} · one turn · quoted material only", name(view, seat)),
+        body,
+    )? {
+        return Ok(None);
+    }
+    let sent = call(
+        home,
+        Action::Send(Box::new(gladsheim_core::send::Submission {
+            token: uuid::Uuid::new_v4().to_string(),
+            profiles,
+            resume: None,
+            mattermost: None,
+            label: Default::default(),
+            message: check(Some(field(&preview["approve"]).into())),
+        })),
+    )?;
+    Ok(Some((
+        id,
+        sent["notice"]
+            .as_str()
+            .unwrap_or("One turn queued.")
+            .to_owned(),
+    )))
+}
+
 pub(super) fn inspect(view: &Value, p: &Value) -> Result<()> {
     evidence(view, p, false).map(|_| ())
 }
@@ -84,6 +180,24 @@ fn evidence(view: &Value, p: &Value, inbox: bool) -> Result<bool> {
                 field(&reply["answer"])
             }
         );
+    }
+    for link in p["replies"].as_array().into_iter().flatten() {
+        if let Some(reply) = jobs.iter().find(|j| j["job"] == link["job"]) {
+            let text = field(&reply["answer"]);
+            let part = link["paragraph"]
+                .as_u64()
+                .and_then(|n| {
+                    gladsheim_core::paragraphs(text)
+                        .get(n as usize - 1)
+                        .copied()
+                })
+                .unwrap_or(text);
+            body += &format!(
+                "\nTurn {} · {}\n{part}\n",
+                link["turn"],
+                reading::author(view, reply)
+            );
+        }
     }
     for record in std::iter::once(p).chain(p["past"].as_array().into_iter().flatten().rev()) {
         if record["review"].is_string() {

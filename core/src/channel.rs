@@ -66,7 +66,8 @@ fn history(view: &Value, importing: bool) -> Result<Vec<(usize, String)>> {
         .enumerate()
     {
         if importing
-            && (j["point"]["material"].is_string()
+            && (j["point_questions"].is_array()
+                || j["point"]["material"].is_string()
                 || j["voice"]["kind"] == "check"
                 || j["reassessment"] == true)
         {

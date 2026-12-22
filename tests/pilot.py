@@ -9107,6 +9107,39 @@ b="Entwicklung"
                        "commit","-qm",message,"--",*files],cwd=self.repo)
         return sp.check_output(["git","rev-parse","HEAD"],cwd=self.repo,text=True).strip()
 
+    def test_overview_and_point_questions(self):
+        self.reject("new","Review","--criteria","rule\n"*21)
+        room=self.ok("new","Review","--criteria","Help\nTests","--budget","5")
+        i=room["id"]
+        for job,answer in zip(room["jobs"],["FINDING high first\n\nFINDING low second\n\nC1 met: guide\nC2 not met: tests","C1 met: guide"]):
+            self.ok("start",job["job"])
+            self.ok("answer",job["job"],answer)
+        self.assertNotIn("criterion_table",self.ok("show",i))
+        self.assertEqual(self.ok("board",i)["waiting"][0]["kind"],"reveal")
+        view=self.ok("reveal",i)
+        self.assertIn("C2 | not met | not checked",view["criterion_table"])
+        args=["check",i,"P1,P2","b"]
+        preview=self.ok(*args)
+        self.reject(*args,"Other question","--approve",preview["approve"])
+        job=self.ok(*args,"--approve",preview["approve"])["jobs"][-1]
+        self.ok("start",job["job"])
+        self.ok("answer",job["job"],"P2: second\n\nP1: first")
+        self.reject(*args,"--approve",preview["approve"])
+        self.assertEqual(self.ok("show",i)["points"][0]["replies"][0]["paragraph"],2)
+        self.ok("decide",i,"Hold","Missing tests")
+        self.assertIn(view["criterion_table"].splitlines()[1],self.ok("export",i))
+
+    def test_assignment_criterion_note(self):
+        args=self.implementation("Installer help\nTests")
+        self.reject(*args,"set","criteria","item\n"*21)
+        self.ok(*args,"approve",self.stamp)
+        result=self.wait_work("complete")
+        self.assertEqual(result["history"][-1]["verdict"],"pass")
+        order=self.ok(*args,"status")
+        self.assertIn("C2 | not met",order["criterion_table"])
+        self.assertIn("Owner note",order["summary"])
+        self.assertIn("Owner note",self.ok("export",self.work_id))
+
     def test_template_criteria(self):
         cfg=self.home/"config.toml"
         cfg.write_text('[[templates]]\nname="Build"\na="Architect"\nb="Skeptic"\ncriteria="Tests pass"\n')

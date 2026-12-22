@@ -44,7 +44,10 @@ mod rights;
 mod search;
 pub mod secrets;
 pub mod work;
-pub use points::{MaterialChoice, Verdict, coverage, coverage_text, paragraphs};
+pub use points::{
+    MaterialChoice, Verdict, coverage, coverage_text, criterion_prompt, criterion_verdicts,
+    paragraphs,
+};
 pub use workspace::{commit_worktree, prepare as prepare_work, write_revision};
 pub mod approvals;
 pub mod capacity;
@@ -234,7 +237,7 @@ pub enum Action {
         #[arg(long, value_name = "NAME")]
         #[serde(skip)]
         template: Option<String>,
-        /// Set acceptance criteria. Overrides the template.
+        /// Override template criteria. Use separate lines for up to 20 individual verdicts.
         #[arg(long, value_name = "TEXT")]
         #[serde(skip)]
         criteria: Option<String>,
@@ -694,7 +697,9 @@ pub enum Action {
     /// Commission one turn from a fresh client that holds no seat: a moderator
     /// or an independent check. `pass` withdraws it.
     Voice(Box<voice::Request>),
-    /// Try to refute a published statement or compare two paragraphs with --against.
+    /// Check one answer or preview up to five open points. Example: check ID P1,P3 b [QUESTION].
+    /// Repeat with --approve CODE for one turn. Omit QUESTION to keep each point's question.
+    /// Use --against to compare two published paragraphs.
     Check {
         /// Confirm a repeat of an answered question on the same material.
         #[arg(long)]
@@ -703,7 +708,12 @@ pub enum Action {
         id: String,
         source: String,
         seat: String,
+        #[arg(default_value = "")]
         question: String,
+        /// Approve the preview for a list of points.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approve: Option<String>,
         #[arg(long)]
         paragraph: Option<usize>,
         /// Compare with one opposing paragraph from a published answer in this room.
@@ -733,6 +743,12 @@ pub enum Action {
         #[arg(long)]
         #[serde(default)]
         after: Option<String>,
+    },
+    /// Show pending decisions, running rounds and recent completions for linked rooms.
+    Board {
+        #[arg(long)]
+        scope: Option<String>,
+        rooms: Vec<String>,
     },
     /// List which of these rooms have a point or decision due.
     DueRooms {
@@ -950,6 +966,9 @@ pub fn open(path: &Path) -> Result<Connection> {
         review TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE, result TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS round_profiles(
         job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE, profile TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS point_questions(
+            job TEXT REFERENCES jobs(job) ON DELETE CASCADE, num INTEGER NOT NULL,
+            version INTEGER NOT NULL, PRIMARY KEY(job,num));
         CREATE TABLE IF NOT EXISTS counter_statements(job TEXT PRIMARY KEY REFERENCES jobs(job),
         source TEXT NOT NULL REFERENCES jobs(job),paragraph INTEGER NOT NULL,excerpt TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS additions(
@@ -1304,6 +1323,23 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
                 job["coverage_text"] = json!(coverage_text(&job["coverage"]));
             }
         }
+        if let Some(text) = jobs.first().and_then(|j| j["setup"]["criteria"].as_str()) {
+            let reviewers: Vec<_> = jobs
+                .iter()
+                .take(people.len())
+                .filter(|j| j["shared"] == true)
+                .map(|j| {
+                    (
+                        j["seat"].as_str().unwrap_or_default().to_uppercase(),
+                        criterion_verdicts(text, j["answer"].as_str().unwrap_or_default()),
+                        false,
+                    )
+                })
+                .collect();
+            if let Some(table) = points::criterion_table(text, &reviewers) {
+                view["criterion_table"] = json!(table);
+            }
+        }
         let records = points::records(db, id, &jobs)?;
         if !records.is_empty() {
             view["points"] = json!(records);
@@ -1384,6 +1420,12 @@ fn markdown(view: &Value, reader: bool) -> String {
             block(&view["evidence"])
         )
     };
+    if view["criterion_table"].is_string() {
+        out += &format!(
+            "## Criterion verdicts\n\n{}\n",
+            block(&view["criterion_table"])
+        );
+    }
     if reader && !view["record"]["objection"].is_string() {
         out += "## Remaining objection\n\nNo overall objection recorded. See individual findings for disagreements.\n\n";
     }
@@ -2153,6 +2195,7 @@ fn apply_room(
                 params![id,at])?==1, "Choose a room with a decision");
             state(&tx, &id)?
         }
+        Board { rooms, scope } => inbox::board(&tx, &rooms, scope.as_deref())?,
         Waiting { id, after } => inbox::waiting(&tx, id.as_deref(), after)?,
         Flag {
             id,
@@ -2506,6 +2549,11 @@ fn apply_room(
             json!({"mode":mode})
         }
         Notes { id } => notes::list(&tx, &id)?,
+        ref request @ Check { ref source, .. } if source.starts_with(['P', 'p']) => {
+            let (response, dir) = points::ask(&tx, request, receipt.is_some())?;
+            isolated = dir;
+            response
+        }
         Recheck(req) => {
             ensure!(
                 !req.independent || req.approve.is_none() || receipt.is_some(),
@@ -3056,6 +3104,7 @@ fn apply_room(
                     "discuss"
                 }
                 Check {
+                    approve,
                     again,
                     seat,
                     source,
@@ -3068,6 +3117,7 @@ fn apply_room(
                 } => {
                     ensure!(phase == "open" && pending == 0, "finish the current round");
                     discussion::check_latest(&tx, id, after.as_deref())?;
+                    ensure!(approve.is_none(), "Only a list of points uses --approve.");
                     if !again
                         && let Some(n) = recheck::repeated_check(
                             &state(&tx, id)?,

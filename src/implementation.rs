@@ -184,6 +184,13 @@ fn prompt(p: &Value, r: &Value, role: &str, path: &Path) -> Result<String> {
         }
         r#"Implement the task directly in this checkout: edit, create or delete the files needed, nothing beyond the scope. Do not commit, push or change Git settings. Gladsheim commits your changes and runs the project's own test afterwards. Finally return {"done":"one-paragraph summary"} or, if blocked, {"question":"what the owner must decide"}."#
     } else {
+        let criteria = p["criteria"].as_str().unwrap_or_default();
+        let numbered = gladsheim_core::criterion_prompt(criteria);
+        if numbered != criteria {
+            context["criteria"] = json!(format!(
+                "{numbered}. Put these lines in the coverage string."
+            ));
+        }
         context["candidate"] = r["history"]
             .as_array()
             .and_then(|a| a.iter().rfind(|h| h["role"] == "writer"))
@@ -645,6 +652,13 @@ fn process(
     ensure!(r["revision"] == s.base, "Missing independent verdict");
     let coverage = gladsheim_core::coverage(reply["coverage"].as_str().unwrap_or_default());
     let mut record = json!({"coverage":coverage,"role":"reviewer","profile":s.profile,"revision":s.base,"verdict":reply["verdict"],"finding":reply["finding"]});
+    let cells = gladsheim_core::criterion_verdicts(
+        p["criteria"].as_str().unwrap_or_default(),
+        reply["coverage"].as_str().unwrap_or_default(),
+    );
+    if cells.is_array() {
+        record["criteria"] = cells;
+    }
     if reply["verdict"] == "question" {
         record["reason"] = json!(work::question_reason(&reply).0);
     }
@@ -655,6 +669,10 @@ fn process(
 fn file_review_prompts_are_independent() -> Result<()> {
     let candidate = json!({"role":"writer","revision":"new","diff":"change","summary":"biased account","reviewers":[{"profile":"hidden-profile"}]});
     let mut result = json!({"history":[{"role":"reviewer","revision":"old","verdict":"fix","finding":"previous issue","profile":"hidden-profile"},candidate]});
+    let plan = json!({"criteria":"Help\nTests"});
+    let numbered = prompt(&plan, &result, "reviewer", Path::new("."))?;
+    assert!(numbered.contains(r"C1: Help\nC2: Tests") && numbered.contains("coverage string"));
+    assert!(!prompt(&plan, &result, "writer", Path::new("."))?.contains("C1:"));
     let first = prompt(&Value::Null, &result, "reviewer", Path::new("."))?;
     assert!(first.contains(r#""coverage":"CHECKED:"#) && first.contains(r"\nNOT CHECKED:"));
     result["history"]

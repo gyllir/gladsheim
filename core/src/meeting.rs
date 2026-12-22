@@ -110,7 +110,7 @@ impl Setup {
             "Invalid source origin"
         );
         if let Some(criteria) = &self.criteria {
-            work::clean(criteria)?;
+            points::validate_criteria(criteria)?;
         }
         guide::validate(&self.routes, self.guide.len())?;
         for r in self.roles().into_iter().flatten() {
@@ -268,7 +268,7 @@ pub(super) fn instructions(db: &Connection, id: &str, job: &str) -> Result<Strin
         }
     }
     if let Some(criteria) = &setup.criteria {
-        out += &format!("Acceptance criteria:\n{criteria}\n");
+        out += &format!("Acceptance criteria:\n{}\n", criterion_prompt(criteria));
     }
     if !setup.guide.is_empty() {
         out += "The human moderates and decides. If you have nothing new, pass briefly. Do not invent consensus.\n";

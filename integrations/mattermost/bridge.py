@@ -48,7 +48,7 @@ MANUAL = [
         ("wechsel NAME", "Vorschau mit neuer Gruppe und bisherigem Verlauf im selben Thread"),
         ("d20 Frage", "Reihenfolge auswürfeln"),
         ("order reihum", "Reihenfolge ab jetzt, auch `gleichzeitig` oder `w20`"),
-        ("reveal", "verdeckte Antworten gemeinsam aufdecken"),
+        ("reveal", "verdeckte Antworten gemeinsam aufdecken, mit Einzelurteilen bei 2 bis 20 Kriterien in eigenen Zeilen"),
         ("reveal teil", "fehlende Antworten nach Bestätigung endgültig auslassen"),
         ("add Text", "laufende Antworten ergänzen, `add B Text` nur B"),
         ("correct Text", "Korrektur für später vormerken"),
@@ -65,6 +65,8 @@ MANUAL = [
         ("unrequest", "offene Einzelanfrage zurückziehen"),
         ("interrupt", "nur diese Runde abbrechen"),
         ("stop", "Gespräch beenden"),
+        ("board", "Übersicht im Kanal anzeigen oder verschieben"),
+        ("board off", "Übersicht beenden"),
         ("inbox", "fällige Punkte und Beschlüsse zuerst, dazu offene Punkte, fertige Bewertungen und Aufträge"),
         ("waiting", "offene Punkte, Schritte, fertige Bewertungen und Aufträge in diesem Thread"),
         ("tally 30", "Beiträge und Verbrauch je Profil, letzte 30 Tage"),
@@ -77,6 +79,7 @@ MANUAL = [
         ("quote B 2.1", "Absatz auswählen, `quote + 1.1` stellt eine Gegenposition dazu"),
         ("quote A 1.1", "A zu Antwort 1, Absatz 1 befragen, auch wenn sie von A stammt"),
         ("punkte", "alle Punkte mit Auszug, Stand, früheren Ablehnungen und fehlenden Stellen anzeigen"),
+        ("ask P1 P3 | Frage", "bis zu fünf offene Punkte an A, auch ohne Frage. Für B mit ask B P1 P3 beginnen"),
         ("ask Frage", "den gewählten Absatz prüfen lassen"),
         ("fresh Frage", "den gewählten Absatz von einem neuen Modell prüfen lassen"),
         ("recheck P2 kriterium Text", "Punkt erneut prüfen, auch mit `frage` oder `material`"),
@@ -174,6 +177,7 @@ def german_record(report):
     labels = {
         **POINT_STATUS, "Revisit": "Wiedervorlage", "Owner": "Verantwortlich", "Objection": "Einwand", "Acceptance": "Abnahme",
         "No answer (missing)": "Antwort fehlt", "No answer (passed)": "Ausgelassen", "Session compacted": "Sitzung gekürzt",
+        "Criterion verdicts": "Urteile je Kriterium", "Assignment criterion verdicts": "Urteile je Auftragskriterium",
         "Criterion": "Kriterium", "Supplement": "Ergänzung", "No response recorded.": "Keine Antwort erfasst.",
         "Supplement omitted from reader copy.": "Ergänzung in der Lesefassung ausgelassen.",
         "Last check used an argument, not the commit": "Die letzte Prüfung bezog sich nur auf das Argument.",
@@ -217,6 +221,8 @@ def german_record(report):
         if re.fullmatch(r"P[0-9]+ · [a-z]+", value):
             point, status = value.split(" · ")
             return prefix + point + " · " + POINT_STATUS.get(status, status)
+        if value.startswith("Answer · Turn "):
+            return value.replace("Answer · Turn ", "Antwort · Beitrag ").replace(" · paragraph ", " · Absatz ")
         if value.startswith("Owner addition · Turn "):
             _, turn, seat, state = value.split(" · ")
             return f"Ergänzung · Antwort {turn[5:]} · {seat} · {ADDITION.get(state, state)}"
@@ -234,6 +240,9 @@ def german_record(report):
         return prefix + (value.replace(" · Turn ", " · Antwort ").replace(" at ", " bei ").replace(" · revision ", " · Stand ")
                          .replace(" · paragraph ", " · Absatz ").replace(" · basis ", " · Grundlage ")
                          .replace("(room revision)", "(Stand des Raums)").replace("Reviewer ", "Prüfer "))
+    report = re.sub(r"(?m)^(## Criterion verdicts|Assignment criterion verdicts)\n\n((?:    .+\n)+)",
+                    lambda m: m[1]+"\n\n"+"\n".join("    "+line for line in addressing.criterion_table(
+                        "\n".join(line[4:] for line in m[2].splitlines())).splitlines())+"\n", report)
     return "\n".join(map(translate, report.split("\n")))
 
 
@@ -498,6 +507,7 @@ class Bridge:
             CREATE TABLE IF NOT EXISTS queued(room TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS preparation(root TEXT PRIMARY KEY,stamp TEXT,request TEXT);
             CREATE TABLE IF NOT EXISTS cursor(scope TEXT PRIMARY KEY,ts INTEGER);
+            CREATE TABLE IF NOT EXISTS board(scope TEXT PRIMARY KEY,post TEXT,checked INTEGER);
             CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS received(id TEXT PRIMARY KEY,stamp TEXT,created INTEGER,room TEXT,last_job TEXT);
             CREATE TABLE IF NOT EXISTS rooms(root TEXT PRIMARY KEY,room TEXT UNIQUE,stamp TEXT);
@@ -845,6 +855,8 @@ class Bridge:
     @staticmethod
     def turn_material(choice, job):
         kind = (job.get("voice") or {}).get("kind")
+        if job.get("point_questions"):
+            return " · nur die ausgewählten Aussagen, keine Git-Kopie"
         if kind == "moderation":
             return " · gemeinsamer Verlauf, keine Git-Kopie"
         if kind == "step":
@@ -1304,6 +1316,12 @@ class Bridge:
             closest = difflib.get_close_matches(op, COMMANDS, n=1)
             say("Unbekannter Befehl. " + (f"Meintest du `!glad {closest[0]}`? " if closest else "")
                 + "Alle Befehle mit `!glad help all`.")
+            return
+        if not plain and op == "board":
+            if msg != root or question not in ("", "off"):
+                say("Bitte im Kanal !glad board oder !glad board off senden.")
+                return
+            self.board(msg, off=bool(question))
             return
         if not plain and op == "readers":
             names = ", ".join(addressing.safe("@"+self.channel.api("/users/"+i)["username"])
@@ -1938,6 +1956,9 @@ class Bridge:
                 addressing.preview(self,root,view,op,question,say,p,signature)
                 return
             count = 1
+            if op == "ask" and not plain and re.match(r"(?i)(?:[a-h]\s+)?p\d+\b", question):
+                self.ask_points(p, root, view, question, say)
+                return
             if op == "ask":
                 pin = addressing.request(self, root, view, p)
                 if not pin:
@@ -2461,6 +2482,9 @@ class Bridge:
                 for point in view.get("points", []):
                     if point.get("source") == j["job"] and point.get("place_note"):
                         body += f"\n\nP{point['number']} · Absatz {point['paragraph']} · " + addressing.safe(place_note(point["place_note"]))
+                for link in j.get("point_questions", []):
+                    part = f"Absatz {link['paragraph']}" if link.get("paragraph") else "gesamte Antwort"
+                    body += f"\nP{link['number']} · {part}"
                 body += addressing.details(j)
                 if j.get("tool_issue"):
                     body = TOOL_WARNING + "\n\n" + body
@@ -2487,6 +2511,11 @@ class Bridge:
             self.update(status, root, origin, *self.activity(choice, jobs, stage, view.get("paused"), live=True), live=live)
             return
         if finished and stage == "publish":
+            if view.get("criterion_table") and any(j["job"] in selected for j in view["jobs"][:len(view["participants"])]):
+                table = addressing.criterion_table(view["criterion_table"])
+                for key, part in self.parts("criteria-"+msg, table):
+                    check_source()
+                    self.send(root, key, part)
             body = self.summary(view, choice, jobs, stage)
             if self.update(status, root, origin, body, set()) and not protected:
                 # All chunks have receipts. Only this exact finished status can be removed.
@@ -2498,6 +2527,91 @@ class Bridge:
             if failed or stage == "blind":
                 self.db.execute("INSERT INTO notices(id,root,msg,stamp,body) VALUES(?,?,?,?,?)", (key, root, msg, stamp, note))
             self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
+
+    def board(self, msg=None, *, off=False):
+        saved = self.db.execute("SELECT post,checked FROM board WHERE scope=?", (self.scope,)).fetchone()
+        if not msg and (not saved or now()-saved[1] < 60000):
+            return
+        self.channel.check()
+        old = None
+        if saved:
+            try:
+                old = self.channel.get(saved[0])
+                if old["user_id"] != self.channel.bot:
+                    old = None
+            except InvalidPost:
+                pass  # Deleting the post ends the overview.
+            if old:
+                self.db.execute("UPDATE board SET checked=? WHERE scope=?", (now(), self.scope))
+            else:
+                self.db.execute("DELETE FROM board WHERE scope=?", (self.scope,))
+                if not msg:
+                    return
+
+        def patch(text):
+            self.channel.api(f"/posts/{old['id']}/patch", {"message":text}, method="PUT")
+
+        if off:
+            if old:
+                patch("Übersicht beendet.")
+            else:
+                self.send(msg, "notice-"+msg, "Keine Übersicht aktiv.")
+            self.db.execute("DELETE FROM board WHERE scope=?", (self.scope,))
+            return
+        body = self.board_text()
+        if not msg:
+            if old["message"] != body:
+                patch(body)
+            return
+        if old:
+            patch("Die Übersicht ist umgezogen. Sie steht jetzt weiter unten im Kanal.")
+        post = self.channel.start_thread(body, "board-"+msg)
+        self.db.execute("INSERT OR REPLACE INTO board VALUES(?,?,?)", (self.scope, post, now()))
+
+    def board_text(self):
+        roots = {room:(root,stamp) for room,root,stamp in self.db.execute("""
+            SELECT room,root,stamp FROM active_threads
+            WHERE root=topic OR room IN (SELECT room FROM review_threads)""")}
+        args = ["--scope",self.scope] if self.desktop else []
+        data = self.call("board", *args, *roots)
+        links = {}
+        lines = ["**Übersicht** · Du kannst diesen Beitrag anheften."]
+        for group, title in (("waiting","Wartet auf dich"), ("running","Läuft gerade"), ("finished","Zuletzt fertig")):
+            entries = []
+            for item in data[group]:
+                root, stamp = roots[item["id"]]
+                if root not in links:
+                    try:
+                        self.checked(root, root, stamp)
+                        links[root] = self.channel.permalink(root)
+                    except InvalidPost:
+                        links[root] = None
+                if not links[root]:
+                    continue
+                kind = item["kind"]
+                if group == "running":
+                    role = {"writer":"Umsetzung","reviewer":"Prüfung"}.get(item.get("role"), "Auftrag" if kind=="assignment" else "Runde")
+                    start = time.strftime("%d.%m. %H:%M",time.localtime(item["since"]))
+                    step = addressing.step_text(item, False) if item.get("steps") else "0 Schritte"
+                    action = f"{role} seit {start} · {step} · abwarten"
+                elif group == "finished":
+                    action = {"blind":"aufdecken","complete":"abnehmen","accepted":"Übernahme prüfen",
+                              "decided":"Beschluss lesen"}.get(kind,"Antworten lesen")
+                else:
+                    action = {"point":f"P{item.get('number')} entscheiden", "decision":"Beschluss prüfen",
+                              "reveal":"aufdecken", "forseti":"Schritt beantworten",
+                              "assignment":"Auftrag prüfen · "+ORDER.get(item.get("status"),"")}[kind]
+                    if item.get("due"):
+                        action = "fällig · " + action
+                question = addressing.safe(item["question"]).replace("[","(").replace("]",")").replace("\\","/")
+                entries.append(f"- [{question}]({links[root]}) · {action}")
+            if entries:
+                lines += ["", f"**{title}**", *entries]
+        if data["more"]:
+            lines.append(f"und {data['more']} weitere, siehe !glad inbox")
+        if len(lines)==1:
+            lines.append("Gerade ist nichts offen.")
+        return "\n".join(lines)
 
     def pending_threads(self,page):
         # Only consult rooms with a live channel binding. Ordinary channel
@@ -2583,6 +2697,49 @@ class Bridge:
         return (f"**Wartet auf mich · Seite {page}**\n" + "\n".join(lines)
                 + "\nIm jeweiligen Thread: !glad waiting zeigt Optionen und Folgen, !glad why die Belege, "
                   "dann !glad confirm, !glad reject, !glad defer oder !glad fixed.")
+
+    def ask_points(self, post, root, view, text, say):
+        match = re.fullmatch(r"(?i)(?:([a-h])\s+)?(p[1-9]\d*(?:\s+p[1-9]\d*)*)(?:\s*\|\s*(.*?))?(?:\s+jetzt ([0-9a-f]{10}))?", text, re.S)
+        if not match:
+            say("Beispiel: !glad ask P1 P3 | Welche Belege gibt es?")
+            return
+        seat, numbers, question, code = match.groups()
+        seat = (seat or "a").lower()
+        msg = post["id"]
+        chosen = set(numbers.upper().split())
+        for point in view.get("points", []):
+            if f"P{point['number']}" in chosen:
+                for source in (point, point.get("against") or {}):
+                    if source and not any(j["job"] == source.get("source") and addressing.published(self, j) for j in view["jobs"]):
+                        say("Bitte nur bereits im Thread veröffentlichte Aussagen auswählen.")
+                        return
+        args = ["check",view["id"],",".join(numbers.upper().split()),seat,"--after",view["jobs"][-1]["job"]]
+        self.checked(root,msg,signature(post))
+        if code:
+            try:
+                sent = self.call("--send-id","mm-"+msg,"--room-profiles",*args,"--approve",code,"--",question or "")
+            except Blocked:
+                say("Freigabe oder Start nicht bestätigt. Mit !glad status prüfen und bei Bedarf neu anzeigen.")
+                return
+            self.started(post,root,sent,1,say)
+            self.call("cite","drop","--thread",self.thread(root))
+            return
+        try:
+            preview = self.call(*args,"--",question or "")
+        except Blocked:
+            say("Wähle einen belegten Platz und bis zu fünf verschiedene offene Punkte. Mit !glad waiting prüfen.")
+            return
+        profile = self.seated(self.launched(view),view)["pair"][addressing.SEATS.index(seat)]
+        lines = [f"**Eine Antwort von {seat.upper()} · {profile}** · Nur die Aussagen, keine Git-Kopie.",
+                 addressing.secret_notice(preview)]
+        for item in preview["points"]:
+            lines.append(f"P{item['number']} · {item['question']}\n{item['excerpt']}")
+            if item.get("opposing"):
+                lines.append("Gegenposition: "+item["opposing"])
+        lines.append(f"Die Punkte bleiben offen. Zur Freigabe innerhalb von zehn Minuten denselben Befehl mit dem Zusatz jetzt {preview['approve']} senden.")
+        for key, part in self.parts("ask-"+msg, addressing.safe("\n\n".join(lines))):
+            self.checked(root,msg,signature(post))
+            self.send(root,key,part)
 
     def point_guard(self,root,room,point):
         guard = self.one(
@@ -2938,6 +3095,9 @@ class Bridge:
                     date = revisit_label((point.get("decisions") or [{}])[-1])
                     label = f"P{point['number']} · {POINT_STATUS.get(point['status'], 'offen')}{date} · {point_question(point)}"
                     note = "\n" + place_note(point["place_note"]) if point.get("place_note") else ""
+                    for link in point.get("replies", []):
+                        part = f"Absatz {link['paragraph']}" if link.get("paragraph") else "gesamte Antwort"
+                        note += f"\nAntwort {link['turn']} · {part}"
                     lines.append(f"{label}\n{point['excerpt']}{note}")
                 shared = {j["job"] for j in view["jobs"] if j.get("shared")}
                 # Stop before a private answer. It stays unread in the terminal.
@@ -3161,6 +3321,10 @@ class Bridge:
                     self.db.execute("UPDATE notices SET tries=tries+1 WHERE id=?", (key,))
                     continue
             self.db.execute("DELETE FROM notices WHERE id=?", (key,))
+        try:
+            self.board()
+        except (Blocked, OSError, ValueError, subprocess.SubprocessError):
+            print("Overview update held.", file=sys.stderr)
         # Also after a restart, and once participants have answered each other.
         for (room,) in self.db.execute("""SELECT room FROM queued WHERE room NOT IN
                 (SELECT room FROM active_threads JOIN pending USING(root))""").fetchall():

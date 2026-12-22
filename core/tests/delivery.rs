@@ -282,6 +282,7 @@ fn repeated_checks_need_confirmation_only_after_an_answer() -> Result<()> {
     }
     apply(&mut db, Reveal { id: id.clone() })?;
     let check = |again, q: &str| Check {
+        approve: None,
         again,
         id: id.clone(),
         source: jobs[0].clone(),
@@ -1104,6 +1105,131 @@ fn file_reviews_bind_the_budget_and_each_pass_to_the_candidate() -> Result<()> {
 }
 
 #[test]
+fn one_approval_covers_only_the_open_points_shown() -> Result<()> {
+    use gladsheim_core::{MaterialChoice, Verdict};
+    let (_d, mut db, id, [a, b]) = fixture()?;
+    db.execute("UPDATE reviews SET remaining=5", [])?;
+    let check = |numbers: &str, question: &str, approve: Option<String>| Check {
+        id: id.clone(),
+        seat: "b".into(),
+        source: numbers.into(),
+        question: question.into(),
+        approve,
+        after: None,
+        paragraph: None,
+        against: None,
+        again: false,
+        material: Some(MaterialChoice::Argument),
+    };
+    apply(
+        &mut db,
+        Respond {
+            job: a,
+            text: "FINDING high first\n\nFINDING low second\n\nFINDING low excluded\n\nFINDING low fourth\n\nFINDING low fifth\n\nFINDING low sixth".into(),
+        },
+    )?;
+    apply(
+        &mut db,
+        Respond {
+            job: b,
+            text: "private context".into(),
+        },
+    )?;
+    assert!(apply(&mut db, check("P1,P2", "", None)).is_err());
+    apply(&mut db, Reveal { id: id.clone() })?;
+    for bad in ["P1,P1", "P1,P7", "P0", "P1,P2,P3,P4,P5,P6"] {
+        assert!(apply(&mut db, check(bad, "", None)).is_err());
+    }
+    let five = apply(&mut db, check("P1,P2,P3,P4,P5", "Why?", None))?;
+    assert_eq!(five["points"].as_array().unwrap().len(), 5);
+    assert!(
+        five["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["question"] == "Why?")
+    );
+    let preview = apply(&mut db, check("P1,P2", "", None))?;
+    let code = Some(preview["approve"].as_str().unwrap().to_owned());
+    assert_eq!(preview["points"].as_array().unwrap().len(), 2);
+    assert!(apply(&mut db, check("P1,P2", "changed", code.clone())).is_err());
+    assert!(apply(&mut db, check("P1,P3", "", code.clone())).is_err());
+    let send = || gladsheim_core::send::Submission {
+        message: check("P1,P2", "", code.clone()),
+        profiles: vec![],
+        token: "ask-once".into(),
+        label: Default::default(),
+        resume: None,
+        mattermost: None,
+    };
+    let (sent, fresh) = send().accept(&mut db)?;
+    assert!(fresh);
+    assert!(!send().accept(&mut db)?.1);
+    assert_eq!(sent["jobs"].as_array().unwrap().len(), 3);
+    let prompt = apply(
+        &mut db,
+        Prompt {
+            id: id.clone(),
+            seat: "b".into(),
+        },
+    )?;
+    let body = prompt["prompt"].as_str().unwrap();
+    assert!(
+        body.contains("first")
+            && body.contains("second")
+            && body.contains("P1")
+            && body.contains("P2")
+    );
+    assert!(!body.contains("excluded") && !body.contains("private context"));
+    apply(
+        &mut db,
+        Respond {
+            job: prompt["job"].as_str().unwrap().into(),
+            text: "P10: unrelated\n\n**P1:** correct\n\nunknown".into(),
+        },
+    )?;
+    let view = apply(&mut db, Show { id: id.clone() })?;
+    assert_eq!(view["remaining"], 2);
+    assert_eq!(view["points"][0]["replies"][0]["paragraph"], 2);
+    assert_eq!(view["points"][1]["replies"][0]["job"], prompt["job"]);
+    assert!(view["points"][1]["replies"][0]["paragraph"].is_null());
+    assert!(view["points"][2]["replies"].is_null());
+    assert!(
+        view["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["status"] == "open")
+    );
+    assert!(apply(&mut db, check("P1,P2", "", code)).is_err());
+    let preview = apply(&mut db, check("P1,P2", "Verify", None))?;
+    apply(
+        &mut db,
+        Resolve {
+            id: id.clone(),
+            number: 2,
+            verdict: Verdict::Deferred,
+            evidence: "later".into(),
+            objection: None,
+            guard: None,
+            revisit: None,
+        },
+    )?;
+    assert!(
+        apply(
+            &mut db,
+            check(
+                "P1,P2",
+                "Verify",
+                Some(preview["approve"].as_str().unwrap().into())
+            )
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn recheck_a_finding_and_choose_the_assignment_base() -> Result<()> {
     use gladsheim_core::{Verdict, recheck::Request, work::Command as Assignment};
     let (d, mut db, id, jobs) = fixture()?;
@@ -1677,6 +1803,7 @@ fn reading_copy_keeps_source_and_recheck_separate_across_rooms() -> Result<()> {
     let v = apply(
         &mut db,
         Check {
+            approve: None,
             again: false,
             id: id.clone(),
             seat: "a".into(),

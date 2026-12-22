@@ -1,5 +1,5 @@
 //! Prepare an explicit assignment. No shell command is parsed from a conversation.
-use super::{event, state};
+use super::{event, points, state};
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ pub enum Command {
         /// Fill acceptance criteria from an owner template.
         #[arg(long, value_name = "NAME")]
         template: Option<String>,
-        /// Override the template or room criteria.
+        /// Override criteria. Use separate lines for up to 20 individual verdicts.
         #[arg(long, value_name = "TEXT")]
         criteria: Option<String>,
         #[arg(long)]
@@ -1035,6 +1035,23 @@ pub fn question_reason(record: &Value) -> (&'static str, &'static str) {
     }
 }
 
+fn criterion_table(plan: &Value, result: &Value) -> Option<String> {
+    let history = result["history"].as_array()?;
+    let start = history.iter().rposition(|r| r["role"] == "writer")?;
+    let reviewers: Vec<_> = history[start + 1..]
+        .iter()
+        .filter(|r| r["role"] == "reviewer" && r["answer"].is_null())
+        .map(|r| {
+            (
+                text(r.get("profile").unwrap_or(&plan["reviewer"])).to_owned(),
+                r["criteria"].clone(),
+                r["verdict"] == "pass",
+            )
+        })
+        .collect();
+    points::criterion_table(text(&plan["criteria"]), &reviewers)
+}
+
 pub(super) fn acceptances(db: &Connection, id: &str) -> Result<String> {
     let mut q = db.prepare("SELECT h.value->>'role',h.value->>'finding',h.value->>'answer'
         FROM work_orders w, json_each(w.result,'$.history') h WHERE w.review=? AND w.plan->>'follow_up'=1
@@ -1051,18 +1068,42 @@ pub(super) fn acceptances(db: &Connection, id: &str) -> Result<String> {
             out += &format!("Owner answer\n{}\n", super::block(&json!(answer)));
         }
     }
-    let mut q = db.prepare("SELECT result->>'accepted', result->>'acceptance_reason',
-        coalesce((SELECT h.value FROM json_each(result,'$.history') h WHERE h.value->>'role'='writer' ORDER BY h.key DESC LIMIT 1),'{}')
-        FROM work_orders WHERE review=? AND state='accepted' AND result->>'accepted' IS NOT NULL ORDER BY rowid")?;
+    let mut q = db.prepare("SELECT result->>'accepted', result->>'acceptance_reason',plan,result FROM work_orders WHERE review=? AND state IN ('complete','accepted') ORDER BY rowid")?;
     let mut rows = q.query([id])?;
     while let Some(row) = rows.next()? {
-        out += &format!("\nAccepted commit {}\n", row.get::<_, String>(0)?);
-        let writer: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
-        if writer["red_green"].is_string() {
-            out += &format!("{}\n", red_green_text(&writer));
+        let result: Value = serde_json::from_str(&row.get::<_, String>(3)?)?;
+        if let Some(table) =
+            criterion_table(&serde_json::from_str(&row.get::<_, String>(2)?)?, &result)
+        {
+            out += &format!(
+                "
+Assignment criterion verdicts
+
+{}
+",
+                super::block(&json!(table))
+            );
         }
-        if writer["changed_tests"].is_array() {
-            out += &super::block(&json!(test_list(&writer["changed_tests"])));
+        if let Some(commit) = row.get::<_, Option<String>>(0)? {
+            out += &format!(
+                "
+Accepted commit {commit}
+"
+            );
+            let writer = result["history"]
+                .as_array()
+                .and_then(|h| h.iter().rfind(|h| h["role"] == "writer"))
+                .unwrap_or(&Value::Null);
+            if writer["red_green"].is_string() {
+                out += &format!(
+                    "{}
+",
+                    red_green_text(writer)
+                );
+            }
+            if writer["changed_tests"].is_array() {
+                out += &super::block(&json!(test_list(&writer["changed_tests"])));
+            }
         }
         if let Some(reason) = row.get::<_, Option<String>>(1)? {
             out += &format!("Acceptance reason\n{}\n", super::block(&json!(reason)));
@@ -1589,6 +1630,9 @@ pub fn apply_with_policy(
             obj.remove("answer_stamp");
         }
         if stage == "draft" {
+            if !text(&data["criteria"]).is_empty() {
+                points::validate_criteria(text(&data["criteria"]))?;
+            }
             if bind {
                 let allowed = if let Some(base) = data["base"].as_str() {
                     policy(base)?
@@ -1725,7 +1769,14 @@ pub fn apply_with_policy(
             description.push_str(&format!("\n{} · no verdict", review_label(&data, review)));
         }
     }
+    let table = criterion_table(&data, &result);
+    if let Some(t) = &table {
+        description += &format!("\n{t}");
+    }
     let mut order = json!({"state":stage,"stamp":stamp,"missing":missing(&data),"summary":description,"plan":data,"result":result});
+    if let Some(table) = table {
+        order["criterion_table"] = json!(table);
+    }
     if let Some(ticket) = order["plan"]["ticket"].as_str() {
         let limits = crate::limits::work(db, id, ticket)?;
         if !limits.is_empty() {
@@ -1814,6 +1865,25 @@ pub fn verify_state(db: &Connection, p: &Value, stamp: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn latest_assignment_verdicts_survive_export() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = crate::open(&dir.path().join("db"))?;
+        let plan = json!({"criteria":"Help\nTests","reviewer":"primary","reference":"decision"});
+        let result = json!({"history":[{"role":"writer"},{"role":"reviewer","profile":"old"},{"role":"writer"},
+            {"role":"reviewer","verdict":"pass","criteria":crate::criterion_verdicts("Help\nTests","C1 met: guide\nC2 not met: tests")},
+            {"role":"reviewer","profile":"extra","verdict":"pass","criteria":crate::criterion_verdicts("Help\nTests","C1 met: guide")}]});
+        db.execute_batch("INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','abc',0,0,'decided');")?;
+        db.execute("INSERT INTO work_orders(ticket,review,state,plan,stamp,result) VALUES('t','r','complete',?,'s',?)",params![plan.to_string(),result.to_string()])?;
+        let order = apply(&db, "r", Command::Status, None)?;
+        assert_eq!(order["state"], "complete");
+        assert!(order["summary"].as_str().unwrap().contains("Owner note"));
+        let export = acceptances(&db, "r")?;
+        assert!(export.contains("Criterion | primary | extra\n    C2 | not met | not checked"));
+        assert!(!export.contains("old"));
+        Ok(())
+    }
+
     #[test]
     fn question_reasons_include_one_action_and_default_to_other() {
         for (input, expected, action) in [

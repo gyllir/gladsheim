@@ -912,6 +912,9 @@ pub(super) fn perform(
                 actions.push("Ask the room again");
             }
             actions.push("Review at a new revision");
+            if view["phase"] == "open" {
+                actions.push("Mark points to ask together");
+            }
             let Some(i) = setup::choose(
                 "Point action",
                 actions
@@ -922,6 +925,9 @@ pub(super) fn perform(
             else {
                 return Ok(None);
             };
+            if actions[i] == "Mark points to ask together" {
+                return moderation::ask_points(home, view, native_enabled);
+            }
             if actions[i] == "Recheck only this claim" {
                 return reassess::start(home, view, point, native_enabled);
             }
@@ -1241,7 +1247,10 @@ pub(super) fn perform(
                     left.join(", ")
                 )
             };
-            let mut coverage = String::new();
+            let mut coverage = field(&view["criterion_table"]).to_owned();
+            if !coverage.is_empty() {
+                coverage.push_str("\n\n");
+            }
             for (i, j) in view["jobs"].as_array().into_iter().flatten().enumerate() {
                 if let Some(summary) = j["coverage_text"].as_str() {
                     coverage += &format!(
@@ -1280,7 +1289,7 @@ pub(super) fn perform(
         'e' | 'y' | '4' => {
             let (title, action, prefix) = if key == 'y' {
                 let points = if view["points"].is_array() {
-                    let Some(points) = setup::choose_points(view)? else {
+                    let Some(points) = setup::choose_points(view, false)? else {
                         return Ok(None);
                     };
                     points

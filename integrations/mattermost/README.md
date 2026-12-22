@@ -167,6 +167,11 @@ Check the template, both roles and any acceptance criteria on the preview
 before approving. Add `--criteria "Tests pass"` after the template to
 override its criteria. Change the request and refresh the preview before
 approving it. Only home templates can supply criteria.
+Use separate lines inside the quotes for two to twenty criteria.
+The reviewers see C1, C2 and so on. After reveal, the thread shows a table
+by seat with disagreements first. Missing or unreadable lines count as
+`not checked`. A single paragraph keeps the usual review.
+
 Seat A checks requirements against your question, attached sources and
 specification, issue or plan files. Seat B quotes written project rules
 with their paths. It checks terms against `GLOSSARY.md` when present and
@@ -249,6 +254,9 @@ takes acceptance criteria from the owner's template. The same options work
 with `!glad fix`. Explicit `--criteria "Tests pass"` wins. Without either
 option the draft uses the decision criteria or the review criteria.
 Check the card and edit it with `!glad adjust criteria TEXT` before approval.
+With separate criteria the acceptance card shows each reviewer's verdict
+per criterion. It flags a `pass` with a `not met` criterion. The owner
+can still accept the assignment.
 
 For a bug fix, put `rot-grün` before the assignment in `!glad fix` or
 `!glad work`. This option is off by default and needs a configured project
@@ -750,6 +758,18 @@ the warning and mask matches. Local decision exports keep the original
 text. Use `gladsheim --channel-report export ROOM` to inspect the masked
 copy locally.
 
+Send `!glad board` in the channel for one overview you can pin. It links
+questions to their threads. Due items come first, followed by other items
+waiting for you, running rounds and assignments with their start time and
+step, and up to five recent completions from the last 24 hours. Blind
+reviews show only step counts. The card fits 15 entries. Use `!glad inbox`
+for more pending decisions.
+
+The bridge checks once a minute and edits the same post when needed,
+including after a restart. Edits are silent. Mentions continue as usual.
+Repeat `!glad board` to move it. Use `!glad board off` to end it.
+Deleting the card or editing it yourself stops updates silently.
+
 Send `!glad inbox` in the private channel to see pending decisions. Follow
 a thread link, read the evidence with `!glad why` and use `!glad waiting`
 to see the current references. Each page inspects up to eight bound
@@ -925,6 +945,15 @@ Use `!glad ask What is your evidence?`, or simply write the question as a
 reply in conversation mode. Only Betrieb answers. Everyone in the group and
 the private channel can see the exchange. Use `!glad cancel` to discard the
 selection. A new turn or ten minutes invalidate the selection.
+
+To ask about several open points, send `!glad ask P1 P3 P4 | Question`.
+Omit `| Question` to keep each point's own question. Seat A answers by
+default. Use `!glad ask B P1 P3` to choose B. Check the preview and repeat
+the command with `jetzt CODE` at the end within ten minutes. One approval
+covers up to five points in one turn. The participant gets the selected
+paragraphs and questions. The reply links each point to its numbered
+paragraph or to the whole answer if unclear. Use `!glad punkte` to find
+these links again. The points stay open.
 
 With one statement the checker tries to refute it. To compare two, wait
 for the first preview and send `!glad quote + 1.2`. This adds paragraph 2

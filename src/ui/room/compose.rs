@@ -1138,6 +1138,7 @@ pub(super) fn write(
                     anyhow::bail!("Check cancelled");
                 }
                 Action::Check {
+                    approve: None,
                     again: repeat.is_some(),
                     id,
                     source: field(&source["job"]).into(),

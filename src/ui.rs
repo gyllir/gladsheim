@@ -1212,6 +1212,9 @@ fn details(
     raw: bool,
 ) {
     let width = screen.width;
+    if let Some(table) = v["criterion_table"].as_str() {
+        rows.extend(wrap(table, width));
+    }
     // Leave room for the last answer, seat headers and the input field.
     let live_rows = if reading && (raw || !screen.owner) {
         usize::MAX
@@ -1403,15 +1406,16 @@ fn details(
             && job["discussion"].is_null()
         {
             headers.push(rows.len());
-            let scope = if job["point"]["material"] == "argument" {
-                "argument only · in room"
-            } else if job["point"]["material"] == "original" {
-                "original Git checkout · in room"
-            } else if job["room_reply"] == true {
-                "in room"
-            } else {
-                "outside room history"
-            };
+            let scope =
+                if job["point_questions"].is_array() || job["point"]["material"] == "argument" {
+                    "argument only · in room"
+                } else if job["point"]["material"] == "original" {
+                    "original Git checkout · in room"
+                } else if job["room_reply"] == true {
+                    "in room"
+                } else {
+                    "outside room history"
+                };
             let report = gladsheim_core::mention::is_report(job);
             let from = match job["asked_by"].as_str() {
                 Some(asker) => name(v, asker),

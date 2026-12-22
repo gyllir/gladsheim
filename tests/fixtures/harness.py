@@ -51,6 +51,10 @@ def review(provider, prompt):
         mode=context["criteria"]
         if "candidate" in context:
             assert "summary" not in context["candidate"]
+        if mode.startswith("C1: Installer help\nC2: Tests"):
+            assert "C1 met|not met|not checked:" in prompt
+            return json.dumps(dict(verdict="pass",finding="Installer example checked.",
+                                   coverage="C1 met: example:1\nC2 not met: tests missing"))
         if mode=="writer question" and provider=="Codex":
             if "clarification" not in context:
                 Path("example").write_text("unfinished\n")

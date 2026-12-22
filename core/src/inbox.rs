@@ -323,9 +323,155 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
     Ok(result)
 }
 
+// Project only channel fields. Never include a partial answer or a private step.
+pub(super) fn board(db: &Connection, rooms: &[String], scope: Option<&str>) -> Result<Value> {
+    let mut pending = Vec::new();
+    let mut running = Vec::new();
+    let mut finished = Vec::new();
+    let mut q = db.prepare(
+        "SELECT r.id,r.question,r.phase,r.paused,w.state,w.changed,w.result->>'next',
+         (SELECT max(at) FROM events WHERE review=r.id AND kind IN ('done','manual_recovery','decision','reveal','partial reveal')),
+         (SELECT min(at) FROM events WHERE review=r.id AND kind='reserved' AND job IN
+            (SELECT job FROM jobs WHERE review=r.id AND state='reserved'))
+         FROM reviews r LEFT JOIN work_orders w ON w.rowid=(
+            SELECT max(rowid) FROM work_orders WHERE review=r.id)
+         WHERE r.id IN (SELECT value FROM json_each(?1))
+         AND (?2 IS NULL OR EXISTS (SELECT 1 FROM chat_origins WHERE review=r.id AND scope=?2))
+         ORDER BY r.rowid DESC")?;
+    let now: i64 = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+    let mut rows = q.query(params![serde_json::to_string(rooms)?, scope])?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let question: String = row.get(1)?;
+        let phase: String = row.get(2)?;
+        let order: Option<String> = row.get(4)?;
+        let title = question
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(60)
+            .collect::<String>();
+        let mut item = json!({"id":id,"question":title});
+        for w in waiting(db, Some(&id), 0)?["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|w| w["with"] == "me")
+        {
+            let mut entry = item.clone();
+            for key in ["kind", "number", "status", "due"] {
+                entry[key] = w[key].clone();
+            }
+            pending.push(entry);
+        }
+        let mut done = row.get::<_, Option<i64>>(7)?;
+        if matches!(order.as_deref(), Some("running" | "queued")) {
+            item["kind"] = json!("assignment");
+            item["since"] = json!(row.get::<_, i64>(5)?);
+            item["role"] = json!(row.get::<_, Option<String>>(6)?);
+            let step = work::running(db, &id)?;
+            item["steps"] = step["steps"].clone();
+            item["last"] = step["last"].clone();
+            running.push(item);
+            continue;
+        }
+        if matches!(phase.as_str(), "open" | "blind") {
+            let mut jobs = db.prepare(
+                "SELECT job,state FROM jobs WHERE review=? AND state!='done' ORDER BY rowid",
+            )?;
+            let mut jobs = jobs.query([&id])?;
+            let mut busy = false;
+            let mut steps = 0;
+            while let Some(job) = jobs.next()? {
+                busy = true;
+                if job.get::<_, String>(1)? == "reserved" {
+                    let step = progress::view(&job.get::<_, String>(0)?, phase == "open", false);
+                    steps += step["steps"].as_u64().unwrap_or_default();
+                    if step["last"].is_string() {
+                        item["last"] = step["last"].clone();
+                    }
+                }
+            }
+            if busy {
+                if !row.get::<_, bool>(3)?
+                    && let Some(since) = row.get::<_, Option<i64>>(8)?
+                {
+                    item["since"] = json!(since);
+                    item["steps"] = json!(steps);
+                    item["kind"] = json!("round");
+                    running.push(item);
+                }
+                continue;
+            }
+        }
+        if matches!(order.as_deref(), Some("complete" | "accepted")) {
+            done = row.get(5)?;
+            item["kind"] = json!(order);
+        } else {
+            item["kind"] = json!(phase);
+        }
+        if let Some(at) = done.filter(|at| *at >= now - 86400) {
+            item["at"] = json!(at);
+            finished.push(item);
+        }
+    }
+    pending.sort_by_key(|v| v["due"] != true);
+    finished.sort_by_key(|v| std::cmp::Reverse(v["at"].as_i64()));
+    finished.truncate(5);
+    let mut left: usize = 15;
+    let mut more = 0;
+    for group in [&mut pending, &mut running, &mut finished] {
+        more += group.len().saturating_sub(left);
+        group.truncate(left);
+        left -= group.len();
+    }
+    Ok(json!({"waiting":pending,"running":running,"finished":finished,"more":more}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn board_is_scoped_bounded_and_blind() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = open(&dir.path().join("db"))?;
+        db.execute_batch("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<19)
+            INSERT INTO reviews(id,question,revision,remaining,deadline)
+            SELECT i,printf('%070d',i),'abc',1,0 FROM n;
+            INSERT INTO jobs(job,review,seat,state,answer) SELECT id,id,'a','done','hidden' FROM reviews;
+            INSERT INTO chat_origins SELECT id,'here' FROM reviews WHERE id!='19';
+            INSERT INTO events(review,kind,job) SELECT id,'done',id FROM reviews WHERE id!='2';
+            UPDATE jobs SET state='reserved',answer=NULL WHERE job='2';
+            INSERT INTO events(review,kind,job) VALUES('2','reserved','2');
+            UPDATE reviews SET phase='decided',decision='done' WHERE id='1';
+            INSERT INTO attribution VALUES('1','a','b',json_object('revisit',date('now','localtime')));")?;
+        progress::step("2", "private step");
+        let all: Vec<_> = (1..=19).map(|i| i.to_string()).collect();
+        let data = board(&db, &all, Some("here"))?;
+        assert_eq!(data["waiting"][0]["id"], "1");
+        assert_eq!(data["more"], 8);
+        let small = board(&db, &all[..8], Some("here"))?;
+        progress::end("2");
+        assert_eq!(small["running"][0]["steps"], 1);
+        assert_eq!(small["running"][0]["question"].as_str().unwrap().len(), 60);
+        assert_eq!(small["finished"].as_array().unwrap().len(), 5);
+        assert!(!small.to_string().contains("private") && !small.to_string().contains("hidden"));
+        db.execute(
+            "INSERT INTO work_orders(ticket,review,state,plan,stamp,result)
+            VALUES('t','1','running','{}','s',json_object('next','reviewer'))",
+            [],
+        )?;
+        let assignment = board(&db, &all[..1], Some("here"))?;
+        assert_eq!(assignment["running"][0]["kind"], "assignment");
+        assert_eq!(assignment["running"][0]["role"], "reviewer");
+        assert!(assignment["running"][0]["since"].is_number());
+        assert_eq!(assignment["finished"], json!([]));
+        db.execute("UPDATE events SET at=unixepoch()-86401", [])?;
+        assert_eq!(board(&db, &all[..8], None)?["finished"], json!([]));
+        Ok(())
+    }
+
     #[test]
     fn old_verdicts_open_without_dates() -> Result<()> {
         let dir = tempfile::tempdir()?;

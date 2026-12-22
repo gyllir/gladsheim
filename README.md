@@ -420,6 +420,12 @@ decision steps, assignments that need you and blind reviews ready to reveal.
 A review appears once all answers arrive. Press **r** in the room to reveal them.
 In Mattermost the bridge mentions the owner once. `!glad inbox` links the
 short room question and date to the thread. Answers stay hidden until reveal.
+For a live overview, post `!glad board` in the channel. You can pin the
+card. It links pending decisions, running rounds and assignments, and up
+to five rooms finished in the last 24 hours. Updates are silent and at
+most once a minute. Mentions continue. Repeat the command to move the
+card or use `!glad board off` to stop it.
+
 A deferred point can have a date. It stays visible. A decision appears
 only when due. Due items come first from that date on the engine's local
 calendar. Set **Revisit** in the terminal when deferring or deciding.
@@ -917,6 +923,16 @@ Set `criteria` in a home template to give reviewers acceptance criteria.
 Project files cannot set them. Only the built-in `Requirements and rules`
 supplies criteria by default. In the terminal press **F4**, then **t**
 to choose a template and **k** to edit the criteria. **F6** previews them.
+
+For individual verdicts, enter two to twenty criteria on separate lines.
+Use **Ctrl-N** in the terminal or a quoted value with line breaks for
+`--criteria`. A single paragraph keeps the usual review. Reviewers see C1,
+C2 and so on. Each line should look like `C1 met: example:3 checks the limit`.
+The other choices are `not met` and `not checked`. Missing, ambiguous or
+unreadable lines count as `not checked`. After reveal, the terminal,
+`gladsheim show ID`, export and the linked thread show a table by seat.
+Disagreements come first. The table leaves the verdict to the reviewer.
+
 Use distinct names for your own roles and templates. A `[[roles]]` or
 `[[templates]]` entry with a built-in name replaces that entry. Reopen the composer
 to pick up changes. Existing conversations keep their saved roles and
@@ -1531,6 +1547,23 @@ examples/config.toml for a branching guide. Loops are rejected.
 After a cross-check, press **j**. Select the claim, then confirm, reject
 or defer it with your evidence. The thread stays open.
 
+To ask one participant about several open points, press **j**, select a
+point and choose **Mark points to ask together**. Use **Space** to mark
+up to five points. Press **Enter** and choose the participant. Leave the
+question empty to keep each point's question. A shared question applies
+to every selected paragraph.
+
+```sh
+gladsheim check ID P1,P3,P4 b "What supports each claim?"
+gladsheim check ID P1,P3,P4 b "What supports each claim?" --approve CODE
+```
+
+Check the preview before repeating the command with its code within ten
+minutes. In Mattermost use `!glad ask P1 P3 P4 | Question`. The selection
+uses one turn with quoted material only. The answer stays in the room.
+**Inspect source and replies** links the paragraph headed by each point
+number, or the whole answer if unclear. All point statuses stay unchanged.
+
 You can also recheck a finding under its original point number. Start
 from the quoted paragraph and its commit. Choose a seat or an independent
 fresh client. For example, preview `gladsheim recheck ID 2 --seat b
@@ -2096,6 +2129,11 @@ The plan uses the review criteria when the decision supplies none.
 Use `work REVIEW plan "Codex implement, Claude review" --template NAME`
 to take criteria from a home template. `--criteria TEXT` takes precedence.
 The preview shows the criteria. Edit them with `work REVIEW set criteria TEXT`.
+Separate lines request individual verdicts for up to 20 criteria.
+The terminal, `gladsheim work REVIEW status`, export and the acceptance
+card show the latest attempt by reviewer. A `pass` with a `not met`
+criterion adds an owner note. It leaves acceptance available.
+
 For a bug fix, add `--red-green` to `gladsheim work REVIEW plan` or to both
 `delegate` calls. In the terminal enter `on` in the **Red-green** field.
 In Mattermost start with `!glad fix rot-grün` or `!glad work rot-grün`.

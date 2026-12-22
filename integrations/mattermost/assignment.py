@@ -3,7 +3,7 @@ import hashlib
 import re
 import time
 
-from addressing import SEATS, safe, limit_text, model_note, coverage_text, secret_notice, step_text
+from addressing import criterion_table, SEATS, safe, limit_text, model_note, coverage_text, secret_notice, step_text
 from transport import Blocked
 
 
@@ -342,6 +342,13 @@ def acceptance(b, room, root, post, signature, order, say, explanation):
         verdicts="".join(label+"\n" for label,_ in reviews)+"Begründungen siehe oben.\n"
         if len(verdicts)+len(note)>2200:
             verdicts="Urteile und Begründungen siehe oben.\n"
+    if order.get("criterion_table"):
+        table = literal(criterion_table(order["criterion_table"]))
+        if len(note+verdicts+table) > 2100:
+            blocks("criteria",table)
+            verdicts += "Urteile je Kriterium siehe oben.\n"
+        else:
+            verdicts += "```\n" + table + "\n```\n"
     limits=limit_text(order.get("limits",[]))
     base=plan.get("review_base",plan["base"])
     if "review_base" in plan:
@@ -509,6 +516,8 @@ def request(b, room, root, post, op, question, signature, say, order=None):
         lines.append(reason(result.get("message","")))
         if result.get("acceptance_reason"):
             lines.append("Abnahmegrund: "+safe(result["acceptance_reason"]))
+        if order.get("criterion_table"):
+            lines.append(criterion_table(order["criterion_table"]))
         for item in history:
             if item.get("answer"):
                 lines.append("Rückfrage: "+safe(item["finding"])+"\nAntwort: "+safe(item["answer"]))

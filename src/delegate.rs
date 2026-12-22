@@ -89,7 +89,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         _ => status,
     };
     Ok(
-        json!({"sent":true,"room":room,"ticket":ticket,"state":state,"stamp":order["stamp"],
+        json!({"criterion_table":order["criterion_table"],"sent":true,"room":room,"ticket":ticket,"state":state,"stamp":order["stamp"],
         "revision":result["revision"],"started":result["started"],"message":result["message"],
         "red_green":latest("writer")["red_green"],"changed_tests":latest("writer")["changed_tests"],
         "base_failed":result["base_test"]["test_status"]=="failed","summary":latest("writer")["summary"],
@@ -141,6 +141,9 @@ pub fn text(out: &Value) -> String {
                 );
             }
             lines.push(gladsheim_core::coverage_text(&review["coverage"]));
+        }
+        if let Some(table) = out["criterion_table"].as_str() {
+            lines.push(table.to_owned());
         }
         lines.push(format!(
             "{}\n{}",

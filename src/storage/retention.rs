@@ -214,6 +214,8 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
             "DELETE FROM source_previews WHERE review=?",
             "DELETE FROM turn_sources WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "DELETE FROM citations WHERE room=?",
+            "UPDATE jobs SET question='[removed]' WHERE review=? AND job IN (SELECT job FROM point_questions)",
+            "DELETE FROM point_questions WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "DELETE FROM counter_statements WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "UPDATE participants SET owner='local-owner' WHERE review=? AND owner LIKE 'session:%'",
             "UPDATE jobs SET path='' WHERE review=?",
@@ -244,11 +246,16 @@ fn rejected_context_and_dates_expire() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = gladsheim_core::open(&dir.path().join("state.sqlite3"))?;
         db.execute_batch("INSERT INTO reviews(id,question,revision,remaining,deadline) VALUES('r','q','abc',0,0);
+            INSERT INTO jobs(job,review,seat,question) VALUES('j','r','a','text');
+            INSERT INTO point_questions VALUES('j',1,1);
             INSERT INTO rejected_context VALUES('r','old claim');
             INSERT INTO attribution VALUES('r','a','b',json_object('revisit','2099-01-15'));
             INSERT INTO point_decisions(review,num,verdict,evidence,revisit) VALUES('r',1,'deferred','reason','2099-02-01');")?;
         scrub(&db, "r", &[category])?;
         assert!(!db.prepare("SELECT 1 FROM rejected_context")?.exists([])?);
+        if category == "evidence" {
+            assert!(!db.prepare("SELECT 1 FROM point_questions UNION ALL SELECT 1 FROM jobs WHERE question='text'")?.exists([])?);
+        }
         if category == "decision" {
             assert!(!db.prepare("SELECT 1 FROM point_decisions WHERE revisit IS NOT NULL UNION ALL SELECT 1 FROM attribution WHERE details IS NOT NULL")?.exists([])?);
         }

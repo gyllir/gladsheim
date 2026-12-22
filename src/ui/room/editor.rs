@@ -123,6 +123,9 @@ pub(super) fn edit_fields(
         let x = usize::from(w).saturating_sub(width + 4) / 2;
         let height = usize::from(h);
         let composing = sending && selected == 0;
+        let criteria = fields
+            .get(selected)
+            .is_some_and(|(key, _)| matches!(*key, "Criteria" | "What must pass?"));
         let base = if composing { count + 9 } else { count * 3 + 8 };
         let extra = if composing {
             height.saturating_sub(base).min(5)
@@ -278,6 +281,9 @@ pub(super) fn edit_fields(
             let active = i == selected;
             screen.put(x + 2, row, width, label, if active { ACCENT } else { "" });
             let mut shown = values[i].clone();
+            if matches!(*label, "Criteria" | "What must pass?") {
+                shown = shown.replace('\n', "↵");
+            }
             if sending && i == 0 && active {
                 let at = byte(&shown, pos);
                 shown.insert(at, '▏');
@@ -366,6 +372,8 @@ pub(super) fn edit_fields(
             "Enter start   Shift-Tab back   Esc cancel"
         } else if start.is_some() {
             "F5 start   Enter / Tab next   Shift-Tab back   Esc cancel"
+        } else if criteria {
+            "Ctrl-N new criterion   Enter next or save   Esc cancel"
         } else if selected + 1 == count {
             "Enter submit   Shift-Tab back   Esc cancel"
         } else {
@@ -390,7 +398,7 @@ pub(super) fn edit_fields(
             let edited = if unframed && composing {
                 lines.edit(&mut values[selected], pos, &text)
             } else {
-                draft::insert(&mut values[selected], pos, &text, composing)
+                draft::insert(&mut values[selected], pos, &text, composing || criteria)
             };
             match edited {
                 Ok(next) => {
@@ -778,8 +786,7 @@ pub(super) fn edit_fields(
                 }
             }
             KeyCode::Char('n')
-                if sending
-                    && selected == 0
+                if (composing || criteria)
                     && key.modifiers.contains(KeyModifiers::CONTROL)
                     && value.len() < 8192 =>
             {

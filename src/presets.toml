@@ -81,7 +81,7 @@ guide = [
 
 [[templates]]
 name = "Requirements and rules"
-criteria = "Meet the stated requirements and written project rules. Give evidence for each and list any gaps."
+criteria = "Meet the stated requirements and list any gaps.\nFollow written project rules and list any gaps."
 a = "Requirements"
 b = "Project rules"
 guide = [

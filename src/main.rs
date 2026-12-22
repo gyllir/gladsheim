@@ -357,6 +357,7 @@ enum Cmd {
     /// Press ? or F1 in a linked room to see matching Mattermost commands.
     /// Set notifications = true in config.toml for alerts across listed rooms.
     /// Read up to six rows of an unfinished answer. Press v to read more.
+    /// Press j and select a point to mark up to five open points for one turn.
     /// F4 edits template criteria. F6 previews them. Turns show reported context.
     Room {
         /// Jump directly to a recovered review.
@@ -2560,6 +2561,27 @@ fn run() -> Result<()> {
                 println!("{}", json!({"v":1,"data":data}))
             } else if tally {
                 print!("{}", clean(&tally::text(&data)));
+            } else if let Some(code) = data["approve"]
+                .as_str()
+                .filter(|_| data["points"].is_array() && data["seat"].is_string())
+            {
+                println!(
+                    "Preview · {} · one turn · quoted material only\n{}",
+                    data["seat"].as_str().unwrap().to_uppercase(),
+                    clean(data["secret_notice"].as_str().unwrap_or_default())
+                );
+                for point in data["points"].as_array().into_iter().flatten() {
+                    println!(
+                        "P{} · {}\n{}",
+                        point["number"],
+                        clean(point["question"].as_str().unwrap_or_default()),
+                        clean(point["excerpt"].as_str().unwrap_or_default())
+                    );
+                    if let Some(other) = point["opposing"].as_str() {
+                        println!("{}", clean(other));
+                    }
+                }
+                println!("Repeat with --approve {code} within ten minutes.");
             } else if let Some(prompt) = data["voice"]["prompt"].as_str() {
                 let proof = &data["voice"];
                 println!(
@@ -2594,7 +2616,10 @@ fn run() -> Result<()> {
             } else if let Some(s) = data.as_str() {
                 println!("{}", clean(s))
             } else {
-                println!("{}", serde_json::to_string_pretty(&data)?)
+                println!("{}", serde_json::to_string_pretty(&data)?);
+                if let Some(table) = data["criterion_table"].as_str() {
+                    println!("{}", clean(table));
+                }
             }
             Ok(())
         }

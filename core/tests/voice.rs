@@ -302,6 +302,7 @@ fn recheck_keeps_its_approved_fresh_client() -> Result<()> {
     let checked = apply(
         &mut db,
         Check {
+            approve: None,
             again: false,
             id: id.clone(),
             seat: "a".into(),
@@ -877,6 +878,7 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
     // Asking the running session stays possible, and it stays that session's
     // answer: against the original it is refused, never quietly replaced.
     let ask = |seat: &str, material| Check {
+        approve: None,
         again: false,
         id: id.clone(),
         source: first.clone(),

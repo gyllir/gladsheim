@@ -116,6 +116,63 @@ fn shared_sources_and_individual_mandates_are_frozen_at_send() -> Result<()> {
 }
 
 #[test]
+fn criterion_verdicts_wait_for_reveal() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = open(&dir.path().join("db"))?;
+    let room = apply(
+        &mut db,
+        Topic {
+            question: "Ready?".into(),
+            brief: "proposal".into(),
+            root: Some(dir.path().into()),
+            budget: 4,
+            seconds: 3600,
+            setup: Some(Box::new(Setup {
+                criteria: Some("Help\n\nTests".into()),
+                ..Default::default()
+            })),
+        },
+    )?;
+    let id = room["id"].as_str().unwrap().to_string();
+    for (seat, text) in [
+        ("a", "C1 met: guide\nC2 not met: tests"),
+        ("b", "C1 met: guide\nC2 met: tests"),
+    ] {
+        let prompt = apply(
+            &mut db,
+            Prompt {
+                id: id.clone(),
+                seat: seat.into(),
+            },
+        )?;
+        assert!(
+            prompt["prompt"]
+                .as_str()
+                .unwrap()
+                .contains("C1: Help\nC2: Tests")
+        );
+        apply(
+            &mut db,
+            Respond {
+                job: prompt["job"].as_str().unwrap().into(),
+                text: text.into(),
+            },
+        )?;
+        assert!(
+            apply(&mut db, Show { id: id.clone() })?
+                .get("criterion_table")
+                .is_none()
+        );
+    }
+    let open = apply(&mut db, Reveal { id })?;
+    assert_eq!(
+        open["criterion_table"],
+        "Criterion | A | B\nC2 | not met | met · Tests\nC1 | met | met · Help"
+    );
+    Ok(())
+}
+
+#[test]
 fn saved_group_reuses_only_roles_on_a_new_git_review() -> Result<()> {
     use gladsheim_core::{Mode, participants::SEATS};
     use serde_json::json;
@@ -250,6 +307,7 @@ fn reader_can_attribute_a_quote_without_a_synthetic_commit() -> Result<()> {
     let check = apply(
         &mut db,
         Check {
+            approve: None,
             again: false,
             id: id.clone(),
             source: jobs[2].clone(),

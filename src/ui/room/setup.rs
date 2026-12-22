@@ -801,7 +801,7 @@ impl Editor<'_> {
             'k' => {
                 if let Some(values) = form(
                     "Acceptance criteria",
-                    "What must pass?",
+                    "Use Ctrl-N for a new line. Up to 20 lines get separate verdicts.",
                     &[("Criteria", s.criteria.clone().unwrap_or_default())],
                 )? {
                     let criteria = values[0].trim();
@@ -1254,13 +1254,17 @@ impl Editor<'_> {
     }
 }
 
-pub(super) fn choose_points(view: &Value) -> Result<Option<Vec<usize>>> {
+pub(super) fn choose_points(view: &Value, check: bool) -> Result<Option<Vec<usize>>> {
     let points = view["points"].as_array().context("missing points")?;
     ensure!(!points.is_empty(), "no points");
     let mut cursor = 0;
-    let mut selected = vec![true; points.len()];
+    let mut selected = vec![!check; points.len()];
     loop {
-        let (mut screen, x, w, h) = panel("Draft ADR   ·   choose points")?;
+        let (mut screen, x, w, h) = panel(if check {
+            "Ask one participant   ·   choose open points"
+        } else {
+            "Draft ADR   ·   choose points"
+        })?;
         let size = h.saturating_sub(8).max(1);
         let start = cursor / size * size;
         for (i, p) in points.iter().enumerate().skip(start).take(size) {
@@ -1279,20 +1283,40 @@ pub(super) fn choose_points(view: &Value) -> Result<Option<Vec<usize>>> {
             );
         }
         let count = selected.iter().filter(|s| **s).count();
-        screen.put(x,h.saturating_sub(5),w,&format!("{count}/{} selected. Includes room question, recorded decision and selected evidence.",points.len()),GOLD);
+        if check {
+            screen.put(
+                x,
+                h.saturating_sub(5),
+                w,
+                &format!("{count}/5 selected. One turn. Point status stays unchanged."),
+                GOLD,
+            );
+        } else {
+            screen.put(x,h.saturating_sub(5),w,&format!("{count}/{} selected. Includes room question, recorded decision and selected evidence.",points.len()),GOLD);
+        }
         screen.put(
             x,
             h.saturating_sub(3),
             w,
-            "Up/Down move   Space toggle   a all/none   Enter choose file   Esc cancel",
+            if check {
+                "Up/Down move   Space toggle   Enter choose participant   Esc cancel"
+            } else {
+                "Up/Down move   Space toggle   a all/none   Enter choose file   Esc cancel"
+            },
             ACCENT,
         );
         print(screen)?;
         match key()? {
             Some(KeyCode::Up) => cursor = (cursor + points.len() - 1) % points.len(),
             Some(KeyCode::Down) => cursor = (cursor + 1) % points.len(),
-            Some(KeyCode::Char(' ')) => selected[cursor] = !selected[cursor],
-            Some(KeyCode::Char('a')) => selected.fill(count == 0),
+            Some(KeyCode::Char(' '))
+                if !check
+                    || selected[cursor]
+                    || count < 5 && points[cursor]["status"] == "open" =>
+            {
+                selected[cursor] = !selected[cursor]
+            }
+            Some(KeyCode::Char('a')) if !check => selected.fill(count == 0),
             Some(KeyCode::Esc) => return Ok(None),
             Some(KeyCode::Enter) if count > 0 => {
                 return Ok(Some(

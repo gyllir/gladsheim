@@ -91,7 +91,12 @@ class Wire:
 
     progress_post = Channel.progress_post
 
-    def api(self, path, *, method=None):
+    def api(self, path, body=None, *, method=None):
+        if method=="PUT":
+            post=self.get(path.split("/")[2])
+            post.update(body,edit_at=now())
+            self.updates.append((post["message"],set()))
+            return post
         if path == "/users/"+self.owner:
             return dict(username="owner")
         assert method == "DELETE"
@@ -418,6 +423,98 @@ class Test(unittest.TestCase):
         self.assertIn("!glad weiter",body)
         self.assertIn("!glad revisit ohne",body)
 
+    def test_board_moves_resumes_and_stops_silently(self):
+        wire=Wire()
+        data=dict(waiting=[],running=[],finished=[],more=0)
+        calls=[]
+        def local(*args):
+            calls.append(args)
+            return data
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"bridge.db"
+            b=Bridge(wire,dict(desktop=False),path,local)
+            root=wire.post("Frage")
+            b.bind(root,"room",bridge_module.signature(wire.get(root)),False)
+            def send(command="!glad board"):
+                b.incoming(wire.get(wire.post(command)))
+                return b.one("SELECT post FROM board")
+            first=send()
+            self.assertIn("anheften",wire.get(first)["message"])
+            self.assertNotIn("Wartet",wire.get(first)["message"])
+            self.assertEqual(calls,[("board","room")])
+            b.db.close()
+            b=Bridge(wire,dict(desktop=False),path,local)
+            self.addCleanup(b.db.close)
+            def refresh():
+                b.db.execute("UPDATE board SET checked=0")
+                b.board()
+            item=dict(id="room",question="Was fehlt @all?")
+            data.update(waiting=[dict(item,kind="point",number=2,due=True)],
+                        running=[dict(item,kind="round",since=1000,steps=2)],
+                        finished=[dict(item,kind="open")],more=4)
+            b.board()
+            self.assertEqual(len(calls),1)
+            refresh()
+            refresh()
+            self.assertEqual(len(wire.updates),1)
+            body=wire.get(first)["message"]
+            for word in ("Wartet auf dich","Läuft gerade","Zuletzt fertig","fällig","Schritt 2",root,
+                         "und 4 weitere, siehe !glad inbox"):
+                self.assertIn(word,body)
+            self.assertNotIn("@all",body)
+            second=send()
+            self.assertNotEqual(first,second)
+            self.assertIn("umgezogen",wire.get(first)["message"])
+            self.assertIsNone(send("!glad board off"))
+            card=send()
+            wire.posts[card].update(message="Stand vor dem Verbindungsabbruch")
+            refresh()
+            self.assertIn("Wartet auf dich",wire.get(card)["message"])
+            wire.posts[card].update(delete_at=now())
+            before=len(wire.posts),len(calls)
+            refresh()
+            self.assertIsNone(b.one("SELECT post FROM board"))
+            self.assertEqual(before,(len(wire.posts),len(calls)))
+            card=send()
+            wire.posts[card].update(delete_at=now())
+            self.assertNotIn(send(),(None,card))
+
+    def test_ask_points_once(self):
+        wire=Wire()
+        root=wire.post("Frage")
+        calls=[]
+        def local(*args):
+            calls.append(args)
+            if args[0]=="show":
+                return dict(id="room",jobs=[dict(job="one",state="done",seat="a",answer="Beleg")],
+                            points=[dict(number=n,source="one") for n in (1,2)])
+            if args[0]=="check":
+                if args[2]=="P9,P2":
+                    raise Blocked()
+                return dict(approve="123456789a",points=[dict(number=n,question="Warum?",excerpt="Zeile "+str(n)) for n in (1,2)])
+            if args[0]=="--send-id":
+                return dict(id="room",jobs=[dict(job="two",seat="b",state="reserved")])
+            self.fail(args)
+        b=Bridge(wire,dict(desktop=False),":memory:",local)
+        self.addCleanup(b.db.close)
+        b.bind(root,"room",bridge_module.signature(wire.get(root)),False)
+        def ask(text):
+            b.incoming(wire.get(wire.post("!glad ask "+text,root)))
+            return wire.out[-1][1]
+        self.assertIn("veröffentlichte Aussagen",ask("P1 P2"))
+        b.db.execute("INSERT INTO outbox VALUES('answer-one-0','receipt')")
+        self.assertIn("offene Punkte",ask("P9 P2"))
+        self.assertIn("Eine Antwort von A",ask("P1 P2"))
+        self.assertEqual(calls[-1][-1],"")
+        body=ask("B P1 P2 | Warum?")
+        for word in ("von B","Zeile 1","Zeile 2","jetzt 123456789a"):
+            self.assertIn(word,body)
+        self.assertFalse(any("--send-id" in call for call in calls))
+        ask("B P1 P2 | Warum? jetzt 123456789a")
+        sends=[call for call in calls if "--send-id" in call]
+        self.assertEqual(len(sends),1)
+        self.assertEqual(sends[0][3:],("check","room","P1,P2","b","--after","one","--approve","123456789a","--","Warum?"))
+
     def test_inbox_reveal(self):
         wire = Wire()
         title = "Was\n[jetzt](x) **@all** " + "ü"*70 + "Ende"
@@ -630,7 +727,8 @@ class Test(unittest.TestCase):
         job=dict(job="one",seat="a",state="done",answer="FINDING high x:5 Fehler")
         point=dict(source="one",number=2,paragraph=1,
                    place_note="place not found in this commit · earlier rejected as P3: @all")
-        view=dict(id="room",jobs=[job],phase="open",points=[point])
+        view=dict(id="room",jobs=[job],phase="open",points=[point],
+                  criterion_table="Criterion | A | B\nC2 | not met | not checked · Hilfe")
         b=Bridge(wire,dict(desktop=False),":memory:",lambda *args:view)
         self.addCleanup(b.db.close)
         root=wire.post("Frage")
@@ -641,6 +739,11 @@ class Test(unittest.TestCase):
         text=next(body for _,body in wire.out if job["answer"] in body)
         self.assertIn("P2 · Absatz 1 · Stelle in diesem Commit nicht gefunden",text)
         self.assertIn("früher verworfen als P3",text)
+        self.assertTrue(any("C2 | nicht erfüllt | nicht geprüft · Hilfe" in t for _,t in wire.out))
+        report=bridge_module.german_record("## Criterion verdicts\n\n    Criterion | A | B\n    C2 | not met | not checked · Hilfe\n\n"
+                                           "Assignment criterion verdicts\n\n    Criterion | A\n    C1 | met · Test\n")
+        self.assertIn("## Urteile je Kriterium\n\n    Kriterium | A | B\n    C2 | nicht erfüllt | nicht geprüft", report)
+        self.assertIn("Urteile je Auftragskriterium\n\n    Kriterium | A\n    C1 | erfüllt", report)
         self.assertNotIn("@all",text)
 
     def test_partial_reveal(self):
@@ -2501,6 +2604,7 @@ class Test(unittest.TestCase):
         delta="+ä @channel `````\n"+"+漢字\n"*3000
         diff=dict(text=delta,lines=len(delta.splitlines()),files=[dict(path="Größe",added=3001,removed=2)])
         order=dict(state="complete",plan=plan,result=result,stamp="original",diff=diff,
+                   criterion_table="Criterion | B\nC1 | not met · Größe\nOwner note: A reviewer gave pass with an unmet criterion.",
                    limits=[dict(provider="claude",step=2,status="warning",window="five_hour")])
         actions=[]
         def local(*args):
@@ -2555,6 +2659,8 @@ class Test(unittest.TestCase):
             self.assertIn(item,body)
         self.assertNotIn("@here",body)
         self.assertIn("Auftragsplan",body)
+        self.assertIn("C1 | nicht erfüllt · Größe",body)
+        self.assertIn("Hinweis für dich",body)
         self.assertIn("Kein Prüfumfang angegeben",body)
         self.assertNotIn("Geänderte Testdateien",body)
         result["history"][0]["red_green"]="proven"

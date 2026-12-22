@@ -23,6 +23,21 @@ def safe(text):
     return text.replace("@", "@\u200b").replace("![", "! [")
 
 
+def criterion_table(text):
+    lines = []
+    for line in text.splitlines():
+        if line.startswith("Criterion | "):
+            line = "Kriterium" + line[len("Criterion"):]
+        elif line.startswith("Owner note:"):
+            line = "Hinweis für dich: Trotz Zustimmung ist ein Kriterium nicht erfüllt."
+        else:
+            cells, sep, title = line.partition(" · ")
+            labels = {"met":"erfüllt", "not met":"nicht erfüllt", "not checked":"nicht geprüft"}
+            line = " | ".join(labels.get(cell, cell) for cell in cells.split(" | ")) + sep + title
+        lines.append(line)
+    return safe("\n".join(lines))
+
+
 def step_text(step, blind, *, duration=False):
     label = f"Schritt {step['steps']}"
     if blind or not step.get("last"):

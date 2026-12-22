@@ -16,7 +16,7 @@ pub struct Request {
     /// Fill acceptance criteria from an owner template.
     #[arg(long, value_name = "NAME")]
     pub template: Option<String>,
-    /// What the reviewer must verify. Overrides the template.
+    /// Override the template. Use separate lines for up to 20 individual verdicts.
     #[arg(long, value_name = "TEXT", required_unless_present = "template")]
     pub criteria: Option<String>,
     /// Permitted writer. Give a provider or provider:model:effort.
@@ -133,7 +133,7 @@ pub fn run(
         req.template.is_none(),
         "Resolve the assignment template first"
     );
-    clean(
+    crate::points::validate_criteria(
         req.criteria
             .as_deref()
             .context("Provide --criteria or choose a template with criteria")?,
