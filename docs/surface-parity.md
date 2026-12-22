@@ -3,7 +3,8 @@
 You can work entirely in the [terminal](../README.md#work-in-a-local-room)
 or entirely in [Mattermost after host setup](../integrations/mattermost/README.md#configure-on-a-linux-host-with-user-systemd).
 To switch between them, use the **same running engine and home**. If the bridge
-runs on a different computer, use SSH to open the room there. Reopen a
+runs on a different computer, open the room there, preferably
+[through herdr](../README.md#work-with-an-engine-on-another-machine). Reopen a
 running terminal client after updating the executable. An old process keeps
 its old menus.
 

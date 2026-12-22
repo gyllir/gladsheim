@@ -74,6 +74,7 @@ Gladsheim handles turn order and records decisions without a model of its own.
 | You work with one agent and want a second opinion now | [Ask another agent with one command](#call-in-a-second-opinion-while-you-work) or let your session do it. The answer comes back to where you work. |
 | Two agent sessions already know the project | [Give each a seat](#seat-a-running-agent-session) using the CLI. They keep their individual context and tools. Only what they contribute enters the shared discussion. |
 | Mattermost is your only interface | [Set up the bridge once](integrations/mattermost/README.md#configure-on-a-linux-host-with-user-systemd) on a Linux host. Run the conversation from a private channel without opening the terminal UI. Start with `!glad help`. |
+| The engine runs on another machine | [Open the room through herdr](#work-with-an-engine-on-another-machine). It stays open on the host when you disconnect. |
 | Start locally and continue in chat | [Link the discussion](integrations/mattermost/README.md#continue-a-terminal-discussion-on-mobile) with **Shift+M** on the bridge host. Preview the history before posting it. Both interfaces use the same engine home. |
 
 This development build is for trusted test inputs. Try the scripted demo
@@ -187,6 +188,42 @@ channel pin matching both the original local checkout and the commit. Wait for
 **Mattermost · linked** before continuing. This publishes the visible history
 to the private channel and makes the discussion the current topic.
 The mobile watch command stays read-only. Separate engine homes do not sync.
+
+### Work with an engine on another machine
+
+Rooms live where the engine runs. An always-on host keeps them available
+from every device, together with the Mattermost bridge if you use one.
+
+**Recommended for the terminal room: [herdr](https://herdr.dev/tui/) with a
+remote machine.** herdr is a terminal workspace manager for coding agents.
+Its interface runs on your device, while the room runs in a pane on the
+host. The room stays open when you close the laptop, and it sits next to the
+agent sessions you run there. Save the host once, then open it in herdr's
+sidebar.
+
+```sh
+herdr machine add HOST       # saves the SSH target, offers to set up herdr there
+herdr --remote HOST          # or attach once without saving
+gladsheim room               # in a pane on HOST
+```
+
+Set the engine's `GLADSHEIM_HOME` in that pane. The host needs SSH access
+and herdr. A pane survives a dropped connection, but a reboot ends the room
+client. Reopen it, the room itself is stored by the engine. See herdr's
+guides to [machines](https://herdr.dev/docs/connecting-machines/) and
+[remote sessions](https://herdr.dev/docs/persistence-remote/). Plain
+`ssh -t HOST gladsheim room` works too, without keeping the room open.
+
+A session on your own device can [ask for a second opinion](#call-in-a-second-opinion-while-you-work)
+through the same host. The question travels on stdin, so no shell reads it.
+
+```sh
+printf %s "$Q" | ssh HOST gladsheim second - --client codex
+printf %s "$Q" | ssh HOST gladsheim second - --client codex --approve CODE
+```
+
+`--repo` then names a checkout on the host. Commit and push first if the
+answer depends on your latest work, and update that checkout.
 
 ## Start from a pilot ZIP
 

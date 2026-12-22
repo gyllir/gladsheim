@@ -641,6 +641,9 @@ GLADSHEIM_HOME="$HOME/.local/share/gladsheim-mattermost/home" \
   "$HOME/.local/lib/gladsheim-mattermost/gladsheim" room
 ```
 
+From another device, [open this room through herdr](../../README.md#work-with-an-engine-on-another-machine).
+It stays open on the bridge host when you disconnect.
+
 Search with `/` and open the result to see
 the latest unread answer. Press `.` for a private note stored on this
 engine. Anyone with owner access to its data can read it. Notes stay out
