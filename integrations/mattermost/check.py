@@ -1155,6 +1155,26 @@ class Test(unittest.TestCase):
         b.tick()
         self.assertFalse(stopped)
 
+    def test_channel_stop_beside_a_review(self):
+        wire = Wire()
+        stopped = []
+        def call(*args):
+            if args[0] == "stop":
+                stopped.append(args[1])
+            room = args[1] if args[0] in ("show", "stop") else "talk"
+            return dict(id=room, jobs=[dict(job=room+"-turn", seat="a", state="done", answer="Done")])
+        b = Bridge(wire, dict(desktop=False, conversation=True), ":memory:", call)
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad chat First")
+        b.tick()
+        b.db.execute("INSERT INTO review_threads VALUES(?,?)", (root, "review"))
+        wire.post("!glad stop")
+        b.tick()
+        self.assertEqual(stopped, ["talk"])
+        wire.post("!glad stop", root)
+        b.tick()
+        self.assertEqual(stopped, ["talk", "review"])
+
     def test_round_notice_receipt(self):
         for failed in (False, True):
             with self.subTest(failed=failed):

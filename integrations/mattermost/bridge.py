@@ -775,7 +775,8 @@ class Bridge:
                 return
             follow = self.conversation and msg == root and (plain or op in follow_ups or op.startswith("@"))
             topic = projects.current_topic(self) if follow else root
-            target = self.one("SELECT room FROM active_threads WHERE root=?", topic)
+            # A channel post goes to the conversation, not to a Git review in its thread.
+            target = self.one(f"SELECT room FROM {'rooms' if follow else 'active_threads'} WHERE root=?", topic)
             saved = self.db.execute("SELECT stamp,room,last_job FROM received WHERE id=?", (msg,)).fetchone()
             if saved and (saved[0] != signature(p) or saved[1] != target):
                 raise InvalidPost("Message or room changed")

@@ -2051,11 +2051,12 @@ fn apply_room(
             json!({"job":job,"revision":revision,"question":question})
         }
         Prompt { id, seat } => {
+            use rusqlite::OptionalExtension;
             enabled(&tx, &id)?;
             let (job,path,q,rev,original):(String,String,String,String,Option<String>)=tx.query_row(
                 "SELECT job,path,j.question,input_sha,CASE WHEN r.phase='open' THEN r.question END
                  FROM jobs j JOIN job_inputs USING(job) JOIN reviews r ON j.review=r.id WHERE review=? AND seat=? AND state='ready' AND remaining>0 ORDER BY j.rowid LIMIT 1",
-                params![id,seat],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+                params![id,seat],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?.context("No turn is ready for this seat.")?;
             delivery::available(&tx, &job)?;
             workspace::verify(Path::new(&path), &rev)?;
             let prompt = discussion::prompt(
