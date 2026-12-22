@@ -41,6 +41,11 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
                     report.push_str(&format!("\nProject test output\n{output}"));
                 }
                 if let Some(diff) = record["diff"].as_str() {
+                    let diff = if record["revision"] == order["result"]["reviewed"] {
+                        order["diff"]["text"].as_str().unwrap_or(diff)
+                    } else {
+                        diff
+                    };
                     report.push_str(&format!("\n{}\n{diff}", field(&record["revision"])));
                 }
             }

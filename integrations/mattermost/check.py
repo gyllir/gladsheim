@@ -1377,6 +1377,148 @@ class Test(unittest.TestCase):
             self.assertIn(text,replies[0])
             self.assertIn("abc",replies[0])
 
+    def test_assignment_acceptance(self):
+        import assignment
+        from bridge import signature
+        wire=Wire()
+        root=wire.post("Review")
+        elsewhere=wire.post("Same room")
+        plan=dict(ticket="t",transport="native",base="a"*40,reviewer="claude:fixture:low",
+                  budget=4,minutes=30,fixes=1)
+        result=dict(reviewed="b"*40,history=[dict(tests="passed: cargo test"),
+                    dict(verdict="pass",finding="x"*900+" Ende @here ```")])
+        delta="+ä @channel `````\n"+"+漢字\n"*3000
+        diff=dict(text=delta,lines=len(delta.splitlines()),files=[dict(path="Größe",added=3001,removed=2)])
+        order=dict(state="complete",plan=plan,result=result,stamp="original",diff=diff,
+                   limits=[dict(provider="claude",step=2,status="warning",window="five_hour")])
+        actions=[]
+        def local(*args):
+            if args==("work","room","status"):
+                return order
+            actions.append(args)
+            return dict(state="accepted" if args[2]=="accept" else "queued")
+        b=Bridge(wire,dict(desktop=False),":memory:",local)
+        self.addCleanup(b.db.close)
+        b.db.execute("INSERT INTO rooms VALUES(?,?,?)",(root,"room",signature(wire.get(root))))
+        b.db.execute("INSERT INTO links VALUES(?,?,?)",(elsewhere,root,signature(wire.get(elsewhere))))
+        b.db.execute("INSERT INTO work_threads VALUES('room',?,'t')",(root,))
+        def send(thread=root):
+            msg=wire.post("!glad work accept",thread)
+            b.incoming(wire.get(msg))
+            return msg,"work-"+msg
+        def vote(key):
+            wire.votes[key]=now()
+            assignment.reactions(b,signature)
+
+        for state,hint in (("draft","Entwurf"),("paused","resume"),("running","pause"),
+                           ("rehearsed","Probelauf"),("accepted","adopt")):
+            order["state"]=state
+            send()
+            self.assertIn(hint,wire.out[-1][1])
+        order["state"]="complete"
+        send(elsewhere)
+        self.assertIn("ursprünglichen Thread",wire.out[-1][1])
+        send("")
+        self.assertIn("ursprünglichen Thread",wire.out[-1][1])
+        self.assertFalse(b.one("SELECT 1 FROM work_cards"))
+        self.assertFalse(actions)
+        self.assertIn("!glad work accept",assignment.next_step(order))
+        self.assertIn("!glad work stop",assignment.next_step(order))
+
+        before=len(wire.out)
+        msg,first=send()
+        blocks=wire.out[before:-1]
+        self.assertEqual(len(blocks),4)
+        for thread,body in blocks:
+            self.assertEqual(thread,root)
+            self.assertTrue(body.startswith("```diff\n") and body.endswith("\n```"))
+            self.assertEqual(body.count("```"),2)
+            self.assertNotIn("@channel",body)
+        self.assertEqual("".join(body[8:-4] for _,body in blocks).replace("\u200b",""),delta)
+        body=wire.get(first)["message"]
+        for item in (plan["base"],result["reviewed"],"Größe","+3001","−2","cargo test","bestanden",
+                     "Ende","Vorwarnung","10 Minuten","Kein Push oder Merge"):
+            self.assertIn(item,body)
+        self.assertNotIn("@here",body)
+        vote("diff-"+msg+"-0")
+        diff.update(text="+ü\n"*6000,lines=6000)
+        before=len(wire.out)
+        _,second=send()
+        self.assertEqual(len(wire.out),before+1)
+        for item in ("6000 Zeilen","nicht vollständig","Terminal","8","Größe","✅"):
+            self.assertIn(item,wire.get(second)["message"])
+        vote(first)
+        self.assertFalse(actions)
+        # A later status must never supply a different stamp or commit.
+        order["stamp"]="new"
+        result["reviewed"]="c"*40
+        vote(second)
+        vote(second)
+        self.assertEqual(actions,[("work","room","accept","b"*40,"original")])
+        self.assertIn("!glad work adopt",wire.out[-1][1])
+
+        for change in ("command","card","expiry","room","thread","grant"):
+            msg,key=send()
+            if change=="command":
+                wire.posts[msg]["message"]="!glad work"
+            elif change=="card":
+                wire.cards[key]["message"]+="!"
+            elif change=="expiry":
+                b.db.execute("UPDATE work_cards SET created=0")
+            elif change=="thread":
+                wire.cards[key]["root_id"]=elsewhere
+            elif change=="grant":
+                b.approvals.withdraw("mm:work:room")
+            else:
+                b.db.execute("UPDATE rooms SET room='other' WHERE root=?",(root,))
+            vote(key)
+            self.assertEqual(len(actions),1)
+            b.db.execute("UPDATE rooms SET room='room' WHERE root=?",(root,))
+
+        for reason,hint in (("checkout changed since review","Arbeitskopie"),
+                            ("policy changed","Berechtigung"),
+                            ("only the current reviewed revision can be accepted","Revision"),
+                            ("The project test must pass","Projekttest"),
+                            ("room, decision or approved scope changed","Beschluss")):
+            _,key=send()
+            error=Blocked()
+            error.detail=reason
+            with patch.object(b,"call",side_effect=error) as refused:
+                vote(key)
+                vote(key)
+                refused.assert_called_once_with("work","room","accept","c"*40,"new")
+            self.assertIn(hint,wire.out[-1][1])
+            self.assertIn("nichts geändert",wire.out[-1][1])
+
+        # A start card can only approve the draft, even with a complete status.
+        msg=wire.post("!glad work",root)
+        assignment.card(b,"room",root,wire.get(msg),signature,"Entwurf","start")
+        vote("work-"+msg)
+        self.assertEqual(actions[-1],("work","room","approve","start"))
+
+        msg=wire.post("!glad work accept",root)
+        with patch.object(b,"call",side_effect=TimeoutError()):
+            with self.assertRaises(TimeoutError):
+                b.incoming(wire.get(msg))
+        self.assertTrue(b.one("SELECT 1 FROM received WHERE id=?",msg))
+        diff.update(text="+ok\n",lines=1)
+        reply=wire.reply
+        def lose_card(thread,body,key):
+            if key=="work-"+msg:
+                raise TimeoutError()
+            return reply(thread,body,key)
+        with patch.object(wire,"reply",side_effect=lose_card):
+            with self.assertRaises(TimeoutError):
+                b.incoming(wire.get(msg))
+        b.incoming(wire.get(msg))
+        self.assertFalse(b.one("SELECT 1 FROM work_cards"))
+        _,key=send()
+        with patch.object(b,"call",side_effect=TimeoutError()) as lost:
+            with self.assertRaises(TimeoutError):
+                vote(key)
+            vote(key)
+            lost.assert_called_once_with("work","room","accept","c"*40,"new")
+
     def test_missing_assignment(self):
         import assignment
         wire = Wire()
@@ -1386,7 +1528,7 @@ class Test(unittest.TestCase):
             return dict(state="none")
         b = Bridge(wire, dict(desktop=False, profiles=["a","b"]), ":memory:", local)
         self.addCleanup(b.db.close)
-        for action in ("stop", "pause", "resume"):
+        for action in ("stop", "pause", "resume", "accept"):
             post = wire.get(wire.post("!glad work "+action, root))
             replies = []
             assignment.request(b, "room", root, post, "work", action, bridge_module.signature, replies.append)
@@ -2275,7 +2417,22 @@ exec """ + shlex.quote(git) + ' "$@"\n')
                     # Before acceptance there is no card, and no assignment starts from the words.
                     self.assertIn("Erst nach der Abnahme",send("!glad work adopt")[1])
                     self.assertEqual(run("work",room,"status")["state"],"complete")
-                    run("work",room,"accept",revision,draft["stamp"])
+                    msg,card=send("!glad work accept")
+                    self.assertIn(revision,card)
+                    self.assertIn("+new text",wire.out[-2][1])
+                    path=Path(status["result"]["checkout"])/"example"
+                    path.write_text("changed")
+                    wire.votes["work-"+msg]=now()
+                    b.tick()
+                    self.assertIn("Arbeitskopie",wire.out[-1][1])
+                    self.assertEqual(run("work",room,"status")["state"],"complete")
+                    path.write_text("new text\n")
+                    msg,card=send("!glad work accept")
+                    wire.votes["work-"+msg]=now()
+                    b.tick()
+                    self.assertIn("!glad work adopt",wire.out[-1][1])
+                    self.assertEqual(run("work",room,"history")[0]["accepted"],revision)
+                    self.assertFalse(made())
                     summary=run("adopt","branch",room)["preview"]["summary"]
                     # The card carries the core's preview word for word.
                     msg,card=send("!glad work adopt")

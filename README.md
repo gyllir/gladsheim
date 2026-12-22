@@ -1849,6 +1849,14 @@ Open **8**, read the results and press **Enter** for controls. After a
 passing review, type **accept** to record acceptance in this home, or
 **stop** to decline. The checkout must still match the approved commit.
 The source repository stays untouched. In chat, inspect with `!glad work`.
+
+In the original assignment thread, send `!glad work accept`. Read the diff
+from the approved base to the reviewed commit. Check the files, line counts,
+project test, reviewer verdict and limits on the card. If the diff needs
+more than four posts, the card lists the files and the number of omitted
+lines. Read the full diff under **8** in the terminal. You can still accept
+with ✅ on the latest card within ten minutes. Use `!glad work stop` to decline.
+
 Final acceptance is local to the owner. For the CLI use
 `gladsheim work REVIEW accept REVISION STAMP` with the reviewed revision
 and current mandate from `status`. Use `gladsheim work REVIEW history`

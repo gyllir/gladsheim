@@ -5346,7 +5346,14 @@ esac
         self.assertEqual(w1["revision"],r1["revision"])
         self.assertEqual(w2["revision"],r2["revision"])
         self.assertNotEqual(w1["revision"],w2["revision"])
-        self.assertIn("Resolved",self.ok(*args,"status")["summary"])
+        status=self.ok(*args,"status")
+        self.assertIn("Resolved",status["summary"])
+        diff=status["diff"]
+        self.assertEqual(diff["files"],[dict(path="example",added=1,removed=1)])
+        self.assertEqual(diff["text"],w2["diff"])
+        self.assertIn("-return 3",diff["text"])
+        self.assertIn("+corrected",diff["text"])
+        self.assertEqual(diff["lines"],len(diff["text"].splitlines()))
         with closing(sqlite3.connect(self.home/"state.sqlite3")) as db, db:
             rows=db.execute("select role,profile,path,base from work_steps order by seq").fetchall()
         self.assertEqual(rows[0][:3],rows[2][:3])
@@ -5358,6 +5365,7 @@ esac
         self.reject(*args,"accept",w2["revision"],"wrong-stamp")
         path=Path(result["checkout"])/"example"
         path.write_text("changed")
+        self.assertEqual(self.ok(*args,"status")["diff"],diff)
         self.reject(*args,"accept",w2["revision"],self.stamp)
         path.write_text("corrected\n")
         if os.name=="posix":

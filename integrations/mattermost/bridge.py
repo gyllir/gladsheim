@@ -589,7 +589,8 @@ class Bridge:
                              + " `!glad w20 Frage` würfelt die Reihenfolge aus. `!glad a Frage` fragt nur A.")
                 steps.append(fresh.HELP)
             elif phase == "decided" and revision:
-                steps.append("Beschlossen. Im Thread mit `!glad work Codex implementiert, Claude prüft` einen Entwurf öffnen.")
+                steps.append("Beschlossen. Im Thread mit `!glad work Codex implementiert, Claude prüft` einen Entwurf öffnen. "
+                             "Nach der Prüfung mit `!glad work accept` abnehmen oder mit `!glad work stop` ablehnen.")
             elif phase:
                 steps.append("Mit `!glad status` den Stand prüfen.")
             if phase == "decided":
@@ -823,7 +824,13 @@ class Bridge:
                 return
         else:
             self.checked(root, msg, signature(p))
+        accepting = not plain and op == "work" and question.lower() == "accept"
+        order = None
         if not deferred and not readers:
+            # A status read may be retried. Consume the command before the first diff post.
+            if (accepting and msg != root and target and not p.get("file_ids")
+                    and -30000 <= now()-p["create_at"] <= 120000):
+                order = self.call("work", target, "status")
             # Commit before the first change, even if its reply never arrives.
             if not self.handled(msg):
                 return
@@ -863,6 +870,13 @@ class Bridge:
                 say("Anfrage veraltet. Im Thread mit !glad status aktualisieren.")
                 return
             self.mobile(p,root,"text" if plain else op,question,say)
+            return
+        if accepting:
+            if not -30000 <= now()-p["create_at"] <= 120000:
+                say("Anfrage veraltet. Bitte `!glad work accept` erneut senden.")
+                return
+            room = self.one("SELECT room FROM active_threads WHERE root=?",root)
+            assignment.request(self,room,root,p,op,question,signature,say,order)
             return
         heard = self.call("intent", "--", text if plain else question) if text != "!glad" else {}
         if plain and heard["why"]:
@@ -1006,6 +1020,8 @@ class Bridge:
                 # The engine decides which projects may be changed (gladsheim source allow).
                 writable = sorted(n for n, v in getattr(self, "source_views", {}).items() if v.get("work"))
                 work_help = ("Im Git-Review zeigt !glad work einen Auftrag. "
+                             "Nach der Prüfung im selben Thread mit `!glad work accept` den Diff ansehen und "
+                             "mit ✅ auf der Karte abnehmen oder mit `!glad work stop` ablehnen. "
                              + ("Änderungen beauftragen: " + ", ".join(writable) + ". " if writable else
                                 "Kein Projekt für Änderungen freigegeben, Aufträge bleiben Probeläufe. "
                                 "Betreiber: `gladsheim source allow NAME --profile ...`. "))
@@ -1963,7 +1979,8 @@ class Bridge:
             for item in rows:
                 age = since(item.get("age",0))
                 if item.get("kind") == "assignment":
-                    lines.append(f"Auftrag · {ORDER.get(item['status'],item['status'])} · {age} · `!glad work`")
+                    step = assignment.next_step({"state":"complete"}) if item["status"]=="complete" else "`!glad work`"
+                    lines.append(f"Auftrag · {ORDER.get(item['status'],item['status'])} · {age} · {step}")
                     continue
                 if item.get("kind") == "forseti":
                     lines.append(f"Forseti · {age} · `!glad step` · " + addressing.safe(item["question"])[:200])

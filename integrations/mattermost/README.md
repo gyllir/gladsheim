@@ -168,7 +168,20 @@ channel posts.
 | `!glad repo remove NAME` | Shows whether a copy Gladsheim created will be deleted, then ✅ confirms. A checkout you registered yourself is never changed or deleted. |
 | `!glad repos` | Lists every repository with branch, effective commit and pin. |
 
-After you accepted work in the terminal, its thread takes two more messages:
+After a passing review, send `!glad work accept` in the original assignment
+thread. The bridge posts the diff from the approved base to the reviewed
+commit in up to four code blocks. If it needs more space, you get the file
+list and the number of omitted lines. Read the full diff under **8** in the
+terminal. The card still allows acceptance.
+
+Check the commit, base, files and line counts, project test, reviewer verdict,
+end of the review and limits on the card. Only the owner's ✅ on the latest
+unchanged card within ten minutes accepts that revision. Editing the request
+also voids the card. The engine checks the revision again. Nothing is pushed
+or merged. Use `!glad work stop` to decline. After a lost reply, check
+`!glad work`. The bridge never retries acceptance.
+
+After you accept in the thread or terminal, the thread takes two more messages.
 
 | Message | Result |
 |---|---|

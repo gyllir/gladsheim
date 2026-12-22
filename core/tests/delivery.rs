@@ -768,7 +768,22 @@ fn a_carried_finding_keeps_only_its_paragraph_and_needs_a_local_base() -> Result
             .contains("working copy")
     );
     let ready = apply(&mut db, set("base", &revision))?;
-    assert_eq!(apply(&mut db, approve(&ready))?["plan"]["base"], revision);
+    let rehearsal = apply(&mut db, approve(&ready))?;
+    assert_eq!(rehearsal["plan"]["base"], revision);
+    assert_eq!(rehearsal["state"], "rehearsed");
+    assert!(
+        apply(
+            &mut db,
+            work(Assignment::Accept {
+                revision,
+                stamp: ready["stamp"].as_str().unwrap().into(),
+            })
+        )
+        .is_err()
+    );
+    let status = apply(&mut db, work(Assignment::Status))?;
+    assert_eq!(status, rehearsal);
+    assert!(status.get("diff").is_none());
     Ok(())
 }
 

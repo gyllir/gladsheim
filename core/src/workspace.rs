@@ -562,6 +562,44 @@ fn instruction_file(name: &str) -> bool {
     )
 }
 
+/// The stored writer diff can end at 128 KiB. Read the whole reviewed range,
+/// including earlier corrections, without consulting the index or working tree.
+pub(crate) fn reviewed_diff(dir: &Path, base: &str, reviewed: &str) -> Result<serde_json::Value> {
+    use serde_json::json;
+    ensure!(
+        dir.symlink_metadata()?.is_dir() && dir.join(".git").symlink_metadata()?.is_dir(),
+        "missing or redirected checkout"
+    );
+    let output = raw_git(
+        dir,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--numstat",
+            "--patch",
+            "--end-of-options",
+            base,
+            reviewed,
+            "--",
+        ],
+    )?;
+    let (stats, patch) = output.split_once("\n\n").unwrap_or(("", ""));
+    let mut files = Vec::new();
+    for row in stats.lines() {
+        let mut fields = row.splitn(3, '\t');
+        // Git reports a dash for each count on a binary file.
+        let added = fields.next().and_then(|n| n.parse::<u64>().ok());
+        let removed = fields.next().and_then(|n| n.parse::<u64>().ok());
+        let path = fields.next().context("missing path in Git line counts")?;
+        files.push(json!({"path":path,"added":added,"removed":removed}));
+    }
+    Ok(json!({"files":files,"lines":patch.lines().count(),"text":patch}))
+}
+
 /// Commit what the writer changed in its private checkout, then run the owner's project test.
 /// Nothing from model output is executed by Gladsheim itself; the test is the owner's argv,
 /// run in a sandbox unless the owner explicitly allowed otherwise.
@@ -1311,6 +1349,31 @@ mod tests {
         let second = commit(p, first["revision"].as_str().unwrap(), &plan)?;
         let diff = second["diff"].as_str().unwrap();
         assert!(diff.contains("+first") && diff.contains("+second"));
+        let shown = reviewed_diff(p, &base, second["revision"].as_str().unwrap())?;
+        assert_eq!(shown["text"], diff);
+        assert_eq!(
+            shown["files"],
+            json!([
+                {"path":"a.txt","added":1,"removed":1},
+                {"path":"b.txt","added":1,"removed":0}
+            ])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reviewed_diff_counts_lines_beyond_the_saved_excerpt() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        std::fs::write(p.join("a.txt"), "ä\n".repeat(50000))?;
+        std::fs::write(p.join("binary"), [0, 1])?;
+        let writer = commit(p, &base, &json!({"base":base,"policy":{"test":[]}}))?;
+        assert!(writer["diff"].as_str().unwrap().contains("[diff truncated"));
+        let shown = reviewed_diff(p, &base, writer["revision"].as_str().unwrap())?;
+        assert_eq!(shown["files"][0]["added"], 50000);
+        assert!(shown["files"][1]["added"].is_null());
+        assert_eq!(shown["text"].as_str().unwrap().matches("+ä").count(), 50000);
+        assert!(shown["lines"].as_u64().unwrap() > 50000);
         Ok(())
     }
 

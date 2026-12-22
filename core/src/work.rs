@@ -33,7 +33,7 @@ pub enum Command {
     Accept { revision: String, stamp: String },
     /// List earlier assignments and decisions, without provider session identifiers.
     History,
-    /// Show the current plan and what is missing.
+    /// Show the plan, missing fields and the diff from the base to the reviewed commit.
     Status,
 }
 
@@ -1122,6 +1122,17 @@ pub fn apply_with_policy(
         if !limits.is_empty() {
             order["limits"] = json!(limits);
         }
+    }
+    // Keep status and cancellation available even if the checkout disappeared.
+    if stage == "complete"
+        && data["transport"] == "native"
+        && let Ok(diff) = crate::workspace::reviewed_diff(
+            std::path::Path::new(text(&result["checkout"])),
+            text(&data["base"]),
+            text(&result["reviewed"]),
+        )
+    {
+        order["diff"] = diff;
     }
     if stage == "draft" {
         order["seat_profiles"] = json!(seat_profiles(&state(db, id)?));
