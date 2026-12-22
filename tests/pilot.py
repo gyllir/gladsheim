@@ -1702,6 +1702,28 @@ class Pilot(unittest.TestCase):
         self.assertEqual((jobs[-1]["seat"],jobs[-1]["asked_by"],jobs[-1]["state"]),("b","a","done"))
         self.assertEqual(len(calls.read_text().splitlines()),2)
 
+    def test_second_opinion_while_working(self):
+        # README, first way: the running session keeps seat A, a fresh client answers for B.
+        calls=self.launch_fixture_pair()
+        i=self.ok("chat","May zero start a job?","--order","together")["id"]
+        self.ok("seat",i,"a")
+        b=self.ok("show",i)["jobs"][1]["job"]
+        # Started first, B gets the question alone. An answer given before would be in its prompt.
+        self.assertNotIn("my own view",self.ok("prompt",i,"b")["prompt"])
+        self.ok("run",b,"codex","--model","fixture","--effort","low")
+        self.ok("reply",self.ok("turn",i,"a","--seconds","5")["job"],"my own view")
+        for _ in range(100):
+            if self.ok("show",i)["jobs"][1]["state"]=="done":break
+            time.sleep(.1)
+        # Later only B is asked. The session is left alone until it is addressed.
+        self.ok("--send-id","later","--profile","codex:fixture:low","challenge",i,"b","And now?","--shared-context")
+        for _ in range(100):
+            jobs=self.ok("show",i)["jobs"]
+            if jobs[-1]["state"]=="done":break
+            time.sleep(.1)
+        self.assertEqual([(j["seat"],j["state"]) for j in jobs],[("a","done"),("b","done"),("b","done")])
+        self.assertEqual(len(calls.read_text().splitlines()),2)
+
     def test_seated_session(self):
         # A seat held by a running session gets no fresh client and, after its
         # first answer, only what the others added since.

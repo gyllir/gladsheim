@@ -15,6 +15,12 @@ to the repositories you choose. To also use the terminal, connect it to
 
 ## Use it
 
+The channel supports [both ways to use Gladsheim](../../README.md#gladsheim).
+Ask several participants from the start with the commands below. Or keep
+working with one agent in its own session, give that session a seat and
+[share the room](#continue-a-terminal-discussion-on-mobile). In the thread,
+`!glad b Question` then asks the second participant alone.
+
 Start with `!glad help` in the channel. This lists the profiles without
 launching a model. By default only commands starting with `!glad` can
 start a turn.
