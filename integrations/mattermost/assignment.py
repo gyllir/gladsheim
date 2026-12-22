@@ -185,7 +185,7 @@ def reason(message):
 
 
 LOCAL=("Nur ein Hinweis, hier im Kanal geht es nicht weiter. "
-       "Am Rechner in Gladsheim den Raum öffnen und **8** drücken. Dort prüfen und abnehmen.")
+       "Am Rechner in Gladsheim `/` drücken und die Nummer eintippen. Im Raum mit **8** prüfen und abnehmen.")
 
 
 def notice(item):

@@ -195,13 +195,13 @@ pub(super) fn open(
             ),
             ACCENT,
         );
-        let wide = width >= 68;
+        let wide = width >= 78;
         screen.put(
             x,
             4,
             width,
             if wide {
-                "  Created (UTC)      Status        Source     Question"
+                "  Room      Created (UTC)      Status        Source     Question"
             } else {
                 "  Status        Question"
             },
@@ -219,7 +219,9 @@ pub(super) fn open(
             let phase = reading::phase(row);
             let prefix = if wide {
                 format!(
-                    "{arrow} {:16}   {phase:12}  {:9}  ",
+                    "{arrow} {:8}  {:16}   {phase:12}  {:9}  ",
+                    // Notices name a room by these eight characters. Search finds them too.
+                    clip(field(&row["id"]), 8),
                     field(&row["created"]),
                     match field(&row["purpose"]) {
                         "chat" => "Chat".into(),
