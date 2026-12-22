@@ -122,7 +122,9 @@ class Demo(unittest.TestCase):
 class Scripts(unittest.TestCase):
     def test_documentation_links(self):
         import runpy
-        package = runpy.run_path(str(ROOT / "scripts/package.py"))
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+            package = runpy.run_path(str(ROOT / "scripts/package.py"))
         files = {path: (ROOT / path).read_bytes() for path in package["ASSETS"]}
         pages = sp.check_output(["git", "ls-files", "-co", "--exclude-standard", "*.md"],
                                 cwd=ROOT, text=True).splitlines()
@@ -132,6 +134,30 @@ class Scripts(unittest.TestCase):
         for link in ("#absent", "docs/rooms.md#absent", "docs/absent.md"):
             with self.subTest(link=link), self.assertRaisesRegex(ValueError, "missing"):
                 check({**files, "test.md": f"[missing]({link})".encode()})
+
+    def test_sbom(self):
+        import hashlib
+        host = {"win32": "windows-x86_64", "darwin": "macos-arm64"}.get(sys.platform, "nixos-x86_64")
+        texts = []
+        for name in ("one.json", "two.json"):
+            sp.run([sys.executable, ROOT/"scripts/sbom.py", BIN, host, self.root/name], check=True)
+            texts.append((self.root/name).read_bytes())
+        self.assertEqual(*texts)
+        for private in (str(ROOT), str(Path.home()), "path+file"):
+            self.assertNotIn(json.dumps(private)[1:-1].encode(), texts[0])
+        bom = json.loads(texts[0])
+        main = bom["metadata"]["component"]
+        self.assertEqual(main["hashes"][0]["content"], hashlib.sha256(Path(BIN).read_bytes()).hexdigest())
+        items = {c["bom-ref"]: c for c in bom["components"]}
+        self.assertEqual(len(items), len(bom["components"]))
+        self.assertTrue(all(c.get("licenses") for c in items.values()))
+        self.assertEqual({d["ref"] for d in bom["dependencies"]}, {main["bom-ref"], *items})
+        self.assertLessEqual({r for d in bom["dependencies"] for r in d["dependsOn"]}, items.keys())
+        # The version Cargo cannot see must match what the binary really contains.
+        sqlite, = (c for c in items.values() if c["name"] == "sqlite")
+        self.assertIn(sqlite["version"].encode(), Path(BIN).read_bytes())
+        self.assertEqual({c["scope"] for c in items.values() if c["name"] in ("cc", "rusqlite")},
+                         {"required", "excluded"})
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -4182,6 +4208,7 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
             z.extractall(install)
         sp.run([sys.executable,"-E","-s","-c","import bridge, assignment, texts; texts.load('de')"],
                cwd=install/"integrations/mattermost",check=True)
+        self.assertEqual(json.loads((install/"sbom.cdx.json").read_text())["bomFormat"],"CycloneDX")
         binary=install/"gladsheim"
         binary.chmod(0o700)
         with patch.object(sys.modules[__name__],"BIN",binary):

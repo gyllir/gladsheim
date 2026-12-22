@@ -7,6 +7,8 @@ import re
 import stat
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+from sbom import TRIPLES, sbom
+
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ["README.md", "docs/screenshots/conversation.png", "docs/screenshots/review-hidden.png",
           "docs/screenshots/review-revealed.png", "LICENSE", "AUTHORS", "ATTRIBUTION.md", "TRADEMARKS.md", "SECURITY.md",
@@ -77,6 +79,7 @@ def package(binary, target, destination):
         raise ValueError("unexpected binary format for target")
     files = {name: data, **{p: (ROOT/p).read_bytes() for p in ASSETS}}
     check_links(files)
+    files["sbom.cdx.json"] = sbom(data, target)
     files["build.json"]=json.dumps({"target":target,"binary":sha256(data).hexdigest(),
                                     "protocol":24,"schema":16},sort_keys=True).encode()
     files["SHA256SUMS"] = "".join(
@@ -97,8 +100,7 @@ def package(binary, target, destination):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("target", choices=["linux-x86_64-musl", "nixos-x86_64",
-                                           "macos-arm64", "windows-x86_64"])
+    parser.add_argument("target", choices=TRIPLES)
     parser.add_argument("destination", type=Path)
     args = parser.parse_args()
     package(args.binary, args.target, args.destination)

@@ -133,4 +133,29 @@ builder. Verify the architecture and run doctor on the intended system.
 The native NixOS build references its store. Use the static musl binary
 for a standalone Linux installation. Keep the printed archive digest
 separately. Check SHA256SUMS after extraction and preserve executable bits.
+The builder needs Cargo, Git and Python 3.11 or later.
 These local ZIPs contain both skills. The builder signs them separately when a trusted key is available.
+
+## Software bill of materials
+
+Every package contains `sbom.cdx.json`, a
+[CycloneDX 1.5](https://cyclonedx.org/docs/1.5/json/) inventory of the
+dependencies in that build. For a binary you built yourself, run
+`python3 scripts/sbom.py BINARY TARGET sbom.cdx.json` from the same commit.
+
+| Entry | Content |
+|---|---|
+| `metadata.component` | Gladsheim with the SHA-256 of the binary, the commit, the target and the digest of `Cargo.lock` |
+| `components` | Every crate for this target with version, license, package URL and the checksum from `Cargo.lock` |
+| `sqlite` | The C library compiled into the binary, with a CPE for vulnerability scanners |
+| `scope` | `required` for the program and its macros, `excluded` for crates that only run during the build |
+
+The file has no timestamp or serial number, so the same commit, target and
+binary give the same bytes. A commit ending in `-dirty` marks a build with
+uncommitted changes. Scan the file with a tool of your choice, such as
+`grype sbom:sbom.cdx.json` or `trivy sbom sbom.cdx.json`.
+
+The inventory leaves out the Rust standard library, the system C library,
+Python, Git, Bubblewrap and the Claude and Codex clients. The Mattermost
+bridge uses only the Python standard library. The file lists what went into
+the build. It makes no statement about known vulnerabilities.
