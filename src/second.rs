@@ -445,6 +445,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
                 let reason = match turn["failure"].as_str() {
                     Some("empty") => "The client returned an empty answer.",
                     Some("timeout") => "The client timed out.",
+                    Some("sandbox") => crate::native::codex::PROBE_ERROR,
                     _ if turn["login_required"] == true => "The client requires sign-in.",
                     _ => "It is unknown whether the question arrived.",
                 };

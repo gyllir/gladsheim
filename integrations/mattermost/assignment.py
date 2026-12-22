@@ -123,7 +123,18 @@ def judgment(plan, review):
     return safe(f"Urteil von {profile} · {verdict} · Grund: {', '.join(reasons)}")
 
 
+CODEX_LOGIN = ("Codex benötigt eine ChatGPT-Anmeldung in `auth.json`. "
+               'Auf dem Rechner der Engine in der Codex-Konfiguration `cli_auth_credentials_store = "file"` '
+               "setzen und `codex login` erneut ausführen.")
+CODEX_SANDBOX = ("Die Sandbox-Prüfung für Codex ist fehlgeschlagen. "
+                 "Codex auf dem Rechner der Engine aktualisieren und `gladsheim doctor` ausführen.")
+
+
 def reason(message):
+    if message.startswith("Codex needs a ChatGPT login in auth.json"):
+        return CODEX_LOGIN
+    if message.startswith("Codex sandbox check failed"):
+        return CODEX_SANDBOX
     if message.startswith("Insufficient budget"):
         return "Die verbleibenden Aufrufe reichen nicht für alle vorgeschriebenen Prüfungen."
     if message.startswith("Correction or turn limit"):

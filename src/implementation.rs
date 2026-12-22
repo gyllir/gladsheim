@@ -330,6 +330,14 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
     );
     let outcome = match answer {
         Ok(text) => before.and_then(|before| process(home, db, &s, &p, &r, &text, &before)),
+        Err(e)
+            if matches!(
+                e.to_string().as_str(),
+                native::codex::PROBE_ERROR | native::codex::LOGIN
+            ) =>
+        {
+            Err(e)
+        }
         Err(e) => Err(e.context(
             "Client receipt uncertain. Owner must inspect the retained checkout. No retry",
         )),

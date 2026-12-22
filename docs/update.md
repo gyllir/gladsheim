@@ -12,6 +12,16 @@ A bare host name is asked over SSH (BatchMode) for its own report. It shows
 `unreachable` without an answer, `missing` without `gladsheim` on that host's
 PATH and `legacy` for a client without this command. All three block.
 
+## Check Codex before the first turn
+
+Run `gladsheim doctor` as the engine owner. Update Codex if the sandbox
+check fails. Use a ChatGPT file login as described in
+[Codex file access](../README.md#codex-file-access). Fresh clients no longer
+load the owner's `~/.codex/AGENTS.md`, skills or MCP servers. Put project
+instructions in the working copy. When you continue an older session,
+the engine copies only its matching session file from the owner's
+`CODEX_HOME` (default `~/.codex`) if present. The original stays there.
+
 ## Check the versions before switching
 
 Expect **protocol 24 and schema 16** (`24/16`) from this build. The report

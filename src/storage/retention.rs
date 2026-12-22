@@ -102,8 +102,15 @@ fn inventory(db: &Connection, home: &Path, id: &str) -> Result<Value> {
         |row| row.get(0),
     )?;
     let note:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM note_grants WHERE review=?1 UNION ALL SELECT 1 FROM note_changes JOIN jobs USING(job) WHERE review=?1)",[id],|row|row.get(0))?;
+    let codex = native::codex::homes(home)?
+        .iter()
+        .filter(|dir| {
+            dir.parent()
+                .is_some_and(|p| p.file_name() == Some(id.as_ref()))
+        })
+        .count();
     Ok(
-        json!({"recorded_clients":providers,"chat_binding":chat,"chat_delivery":dispatch,"jobs":jobs,
+        json!({"codex_homes":codex,"recorded_clients":providers,"chat_binding":chat,"chat_delivery":dispatch,"jobs":jobs,
     "assignments":assignments,"steps":work,"note_activity":note || !notebook_files(db,home,id)?.is_empty(),"related_rooms":related,
     "external":"Unknown retention. Check clients, providers, chat, shared notes, exports and backups separately. See docs/data.md."}),
     )
@@ -264,6 +271,10 @@ pub fn show_preview(report: &Value) {
         };
         println!("{action:6}  {name:12}  {days:12}  {label}");
     }
+    if let Some(n) = report["systems"]["codex_homes"].as_u64().filter(|n| *n > 0) {
+        let action = if delete.is_empty() { "KEEP" } else { "DELETE" };
+        println!("{action} {n} private Codex homes. Sessions can contain all three categories.");
+    }
     let removing = delete.iter().any(|item| item == "evidence");
     if removing {
         println!("These copies may contain the only copy of unmerged work.");
@@ -375,6 +386,15 @@ impl Request {
         } else {
             vec![]
         };
+        // A session can contain conversation, decision and evidence together.
+        let codex = if report["systems"]["codex_homes"] != 0 {
+            Some(
+                home.join("codex")
+                    .join(uuid::Uuid::parse_str(id)?.to_string()),
+            )
+        } else {
+            None
+        };
         scrub(&tx, id, &expired)?;
         let mut moved = Vec::new();
         for (path, digest) in &trees {
@@ -391,6 +411,10 @@ impl Request {
         }
         tx.commit()
             .context("check .expire- directories and database before retrying")?;
+        if let Some(path) = codex {
+            fs::remove_dir_all(&path)
+                .with_context(|| format!("database cleared. Inspect {}", path.display()))?;
+        }
         for file in notebooks {
             fs::remove_file(&file)
                 .with_context(|| format!("database cleared. Remove {}", file.display()))?;

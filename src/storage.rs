@@ -89,6 +89,20 @@ pub fn backup(home: &Path, parent: &Path) -> Result<Value> {
             fs::copy(item.path(), tmp.path().join(filename))?;
         }
     }
+    // Only session history belongs in the backup. A crashed client can
+    // leave credentials, temporary files and links beside it.
+    for dir in native::codex::homes(home)? {
+        let sessions = dir.join("sessions");
+        if sessions.try_exists()? {
+            let dest = tmp.path().join(sessions.strip_prefix(home)?);
+            fs::create_dir_all(&dest)?;
+            let digest = archive_tree(&sessions, Some(&dest))?;
+            ensure!(
+                archive_tree(&dest, None)? == digest,
+                "Codex session copy mismatch"
+            );
+        }
+    }
     for (n, dir) in dirs.iter().enumerate() {
         let dest = tmp.path().join(format!("workspace-{n}"));
         fs::create_dir(&dest)?;
@@ -127,6 +141,7 @@ pub fn restore(source: &Path, receipt: &str, parent: &Path) -> Result<Value> {
             && archive_tree(tmp.path(), None)? == receipt,
         "backup changed"
     );
+    native::codex::cleanup(tmp.path())?;
     let path = tmp.path().join("state.sqlite3");
     ensure!(path.is_file(), "missing database");
     let mut db = open(&path)?;

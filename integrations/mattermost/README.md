@@ -448,6 +448,11 @@ user systemd, LoadCredential support, Git, Python 3.11+ and your chosen
 native clients on the service PATH. Sign in as the engine owner. Check
 that the services can run while you are away from the terminal.
 
+For Codex, run `gladsheim doctor` with the service environment. The engine
+needs a ChatGPT file login and a working permission profile. Each seat in
+each room and each assignment step has a private Codex home. The bridge
+receives no login copy. See [Codex file access](../../README.md#codex-file-access).
+
 ### Install the host files
 
 Run these commands in one shell from the root of an extracted Linux

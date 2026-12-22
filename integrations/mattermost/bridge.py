@@ -158,6 +158,8 @@ def engine(*args, timeout=40):
             raise PreparationFailed(error["workspace_problem"])
         error = Blocked("Check local engine and turn state")
         error.detail = process.stderr.decode(errors="replace").strip().removeprefix("Error: ")[:500]
+        if "Codex needs a ChatGPT login in auth.json" in error.detail:
+            error.detail = assignment.CODEX_LOGIN
         raise error
     reply = json.loads(process.stdout)
     if reply.get("v") != 1:
@@ -1654,7 +1656,10 @@ class Bridge:
                             (root, source_stamp, digest(args)))
             say(error.describe() + "\nNach der Korrektur im Thread mit `!glad retry` erneut starten.")
             return
-        except Blocked:
+        except Blocked as error:
+            if getattr(error, "detail", "") == assignment.CODEX_LOGIN:
+                say(assignment.CODEX_LOGIN)
+                return
             if room:
                 current = self.checkpoint(self.call("progress",room))
                 self.checked(root,msg,signature(p))
@@ -1702,7 +1707,10 @@ class Bridge:
             self.db.execute("INSERT INTO proposals VALUES(?,?)",(selection,json.dumps(ticket)))
             say(error.describe()+"\nMit !glad refresh erneut prüfen.")
             return
-        except (Blocked,OSError,ValueError,subprocess.SubprocessError):
+        except (Blocked,OSError,ValueError,subprocess.SubprocessError) as error:
+            if getattr(error, "detail", "") == assignment.CODEX_LOGIN:
+                say(assignment.CODEX_LOGIN)
+                return
             # A missing CLI response may hide an accepted review. Never resend.
             view=None
             if self.desktop and opening==["new"]:
@@ -1765,6 +1773,9 @@ class Bridge:
 
     def started(self,p,root,view,count,say):
         if view.get("notice"):
+            if "Codex sandbox check failed" in view["notice"]:
+                say("Auftrag gespeichert. " + assignment.CODEX_SANDBOX + " Vor einem neuen Versuch den Stand prüfen.")
+                return
             if view["can"]["unrequest"] == "ok":
                 say("Start unklar. Bitte lokal prüfen, mit `!glad unrequest` zurückziehen. Kein automatischer Neustart.")
             else:
@@ -1836,7 +1847,8 @@ class Bridge:
                 view["round"]["reason"], "Runde unvollständig. Bitte lokal prüfen. Kein automatischer Neustart.")
             problems = []
             for job in jobs:
-                reason = {"empty": "Der Client hat leer geantwortet.",
+                reason = {"sandbox": assignment.CODEX_SANDBOX,
+                          "empty": "Der Client hat leer geantwortet.",
                           "timeout": "Der Client hat nicht mehr reagiert."}.get(job.get("failure"))
                 if not reason and job.get("login_required"):
                     reason = "Der Client braucht eine neue Anmeldung."

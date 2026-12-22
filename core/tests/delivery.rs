@@ -1773,7 +1773,11 @@ fn failed_attempt_changes_neither_profile_nor_alias() -> Result<()> {
 #[test]
 fn interrupted_and_cancelled_conversations() -> Result<()> {
     for interrupted in [true, false] {
-        let (_dir, mut db, id, [a, b]) = fixture()?;
+        let (dir, mut db, id, [a, b]) = fixture()?;
+        let root = dir.path().join("codex");
+        let private = root.join(&id).join("a");
+        std::fs::create_dir_all(&private)?;
+        std::fs::create_dir(root.join("other"))?;
         db.execute_batch(
             "UPDATE reviews SET phase='open';
             INSERT OR REPLACE INTO purposes SELECT id,'chat' FROM reviews;",
@@ -1795,6 +1799,7 @@ fn interrupted_and_cancelled_conversations() -> Result<()> {
             )?;
             let delete = || Delete { id: id.clone() };
             assert!(apply(&mut db, delete()).is_err());
+            assert!(private.exists());
             recover(&mut db)?;
             assert_eq!(
                 apply(&mut db, Trace { job: a.clone() })?["local_worker"],
@@ -1812,6 +1817,8 @@ fn interrupted_and_cancelled_conversations() -> Result<()> {
         } else {
             apply(&mut db, Stop { id: id.clone() })?;
             assert_eq!(apply(&mut db, Delete { id: id.clone() })?["deleted"], id);
+            assert!(!private.exists());
+            assert!(root.join("other").is_dir());
         }
     }
     Ok(())

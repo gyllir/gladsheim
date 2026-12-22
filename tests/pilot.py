@@ -12,6 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from fixtures.login import login
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.getenv("CARGO_TARGET_DIR",ROOT/"target")).resolve() / "debug" / ("gladsheim.exe" if os.name=="nt" else "gladsheim")
@@ -644,6 +645,77 @@ class Pilot(unittest.TestCase):
         self.assertNotIn("sensitive provider text",str(view))
         self.assertEqual(len(calls.read_text().splitlines()),1)
 
+    @unittest.skipUnless(os.name=="posix", "uses executable stand-ins")
+    def test_codex_private_home(self):
+        self.kill()
+        self.env.update(HOME=str(self.root), CODEX_HOME=login(self.root,epoch=int(time.time())+30),
+                        PATH=str(self.root)+os.pathsep+self.env["PATH"], FIXTURE_SECRET="private")
+        shutil.copyfile(ROOT/"tests/fixtures/harness.py",self.root/"codex")
+        (self.root/"codex").chmod(0o700)
+        self.launch("--enable-native")
+        self.assertIn("passed",self.ok("doctor")["codex_isolation"])
+        room=self.ok("new","private-home-test renewed")
+        rid=room["id"]
+        a,b=[j["job"] for j in room["jobs"]]
+        self.ok("pair",rid,"--a","codex:fixture:low","--b","codex:fixture:low")
+        self.ok("wait",rid,"--seconds","8")
+        self.ok("reveal",rid)
+        root=self.home/"codex"/rid
+        self.assertEqual((root/"a/calls").read_text().splitlines(),[a])
+        self.assertEqual((root/"b/calls").read_text().splitlines(),[b])
+        self.assertFalse(list(root.glob("*/auth.json")))
+        owner=Path(self.env["CODEX_HOME"])
+        self.assertEqual(json.loads((owner/"auth.json").read_text())["tokens"]["account_id"],"renewed")
+        # Simulate a session started before private homes and a new owner login.
+        login(self.root,account="second")
+        previous=(owner/"auth.json").read_bytes()
+        shutil.move(root/"a/sessions",owner/"sessions")
+        (owner/"sessions/rollout-other.jsonl").write_text("private")
+        self.ok("challenge",rid,"a","private-home-test second")
+        job=self.ok("prompt",rid,"a")["job"]
+        self.ok("run",job,"codex","--model","fixture","--effort","low","--continue-from",a)
+        self.ok("wait",rid,"--seconds","8")
+        self.assertEqual(self.ok("trace",job)["session"],self.ok("trace",a)["session"])
+        self.assertFalse((root/"a/sessions/rollout-other.jsonl").exists())
+        self.assertFalse(list(root.glob("*/auth.json")))
+        self.assertTrue((owner/"auth.json").read_bytes()==previous)
+        (root/"a/auth.json").write_text("stale")
+        self.kill()
+        self.launch("--enable-native")
+        self.assertFalse((root/"a/auth.json").exists())
+
+    def test_codex_refuses_open_sandbox(self):
+        calls=self.launch_fixture_pair()
+        mode=self.root/"sandbox-mode"
+        room=self.ok("new","test")
+        job=room["jobs"][0]["job"]
+        for reason in ("leak","old","failed"):
+            mode.write_text(reason)
+            self.assertIn("Update Codex",self.ok("doctor")["codex_isolation"])
+            result=self.exec("run",job,"codex","--model","fixture","--effort","low")
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn("Update Codex",result.stderr)
+            self.assertEqual(self.ok("show",room["id"])["remaining"],room["remaining"])
+        self.assertFalse(calls.exists())
+        self.assertFalse(list((self.home/"codex").rglob("auth.json")))
+
+    def test_codex_needs_file_login(self):
+        calls=self.launch_fixture_pair()
+        auth=Path(self.env["CODEX_HOME"])/"auth.json"
+        auth.unlink()
+        for case in ("missing","key","invalid"):
+            if case=="key":
+                auth.write_text('{"auth_mode":"apikey","OPENAI_API_KEY":"fixture-secret"}')
+            if case=="invalid":
+                auth.write_text('{"tokens":{"access_token":"fixture-secret"}}')
+            result=self.exec("--send-id",case,"--profile","codex:fixture:low","chat","hello","--member","Lead")
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn("auth.json",result.stderr)
+            self.assertIn("codex login",result.stderr)
+            self.assertNotIn("fixture-secret",result.stderr)
+        self.assertFalse(calls.exists())
+        self.assertEqual(self.ok("list"),[])
+
     def test_login_checked_before_budget(self):
         """AP09/AP12: a signed-out client is named before any room or turn is used."""
         calls=self.launch_fixture_pair()
@@ -726,6 +798,7 @@ class Pilot(unittest.TestCase):
     def test_native_room(self):
         import shutil
         self.kill()
+        self.env["CODEX_HOME"]=login(self.root)
         for cli in ("claude","codex"):
             stub=self.root/cli
             shutil.copyfile(Path(__file__).parent/"fixtures/harness.py",stub)
@@ -1603,6 +1676,7 @@ class Pilot(unittest.TestCase):
             self.skipTest("the stand-in clients are Unix scripts")
         import shutil
         self.kill()
+        self.env["CODEX_HOME"]=login(self.root)
         for cli in ("claude","codex"):
             stub=self.root/cli
             shutil.copyfile(Path(__file__).parent/"fixtures/harness.py",stub)
@@ -5205,6 +5279,7 @@ esac
             self.skipTest("the stand-in clients are Unix scripts")
         import shutil
         self.kill()
+        self.env["CODEX_HOME"]=login(self.root)
         for cli in ("claude","codex"):
             stub=self.root/cli
             shutil.copyfile(Path(__file__).parent/"fixtures/harness.py",stub)
@@ -5265,6 +5340,9 @@ esac
                        (job,"check","claude:fixture:low",json.dumps(dict(name="Reader",brief="role-J7"))))
             db.execute("INSERT INTO citations VALUES(?,?,?,0)",("thread",rid,json.dumps(dict(question="ask-Q7",excerpt="quote-Y8"))))
             db.execute("UPDATE participants SET owner='session:1:session-H4' WHERE review=?",(rid,))
+        private=self.home/"codex"/rid/"a"
+        private.mkdir(parents=True)
+        (private/"history").write_text("private")
         policy=self.home/"retention.toml"
         policy.write_text("conversation_day=0")
         self.reject(*cmd)
@@ -5277,6 +5355,8 @@ esac
         page=preview(job)
         self.assertIn("nothing deleted",page)
         self.assertIn("DELETE  conversation",page)
+        self.assertIn("private Codex",page)
+        self.assertTrue(private.exists())
         self.assertIn("KEEP    decision",page)
         self.assertIn("365 days",page)
         self.assertIn("no expiry",page)
@@ -5295,6 +5375,7 @@ esac
         self.reject(*cmd,"--approve",first["approve"])
         token=self.ok(*cmd)["approve"]
         self.ok(*cmd,"--approve",token)
+        self.assertFalse(private.exists())
         path=self.home/"state.sqlite3"
         for text in [b"conversation-R6",b"answer-S7",b"correction-W3",b"addition-Z5",b"role-J7"]:
             self.assertNotIn(text,path.read_bytes())
@@ -7573,6 +7654,7 @@ b="Entwicklung"
         self.kill()
         self.env.update(PATH=str(self.root)+os.pathsep+os.environ["PATH"],GLADSHEIM_BIN=str(BIN),GLADSHEIM_ROOM_EXIT="detach",
                         CALL_LOG=str(self.root/"calls"))
+        self.env["CODEX_HOME"]=login(self.root)
         for name in ("claude","codex"):
             tool=self.root/name
             shutil.copyfile(ROOT/"tests/fixtures/harness.py", tool)
@@ -8150,6 +8232,7 @@ b="Entwicklung"
         flags=["--model","fixture","--effort","low"]
         self.reject("run",a,"codex",*flags)
         self.kill()
+        self.env["CODEX_HOME"]=login(self.root)
         for cli in ("claude","codex"):
             stub=self.root/cli
             shutil.copyfile(Path(__file__).parent/"fixtures/harness.py",stub)
@@ -8302,6 +8385,8 @@ b="Entwicklung"
             j=v["jobs"][0]["job"]
             self.ok("run",j,"codex",*flags)
             self.assertTrue(wait(v["id"],["uncertain","ready"])["paused"])
+            self.assertFalse(list((self.home/"codex"/v["id"]).glob("*/auth.json")))
+            self.assertEqual(self.ok("recover",j,"--mode","native")["native"],"notLoaded")
             self.reject("run",j,"codex",*flags)
         v=self.ok("new","crash")
         job=v["jobs"][0]["job"]

@@ -377,6 +377,13 @@ pub fn doctor(home: &Path, paths: bool) -> Result<Value> {
         .unwrap_or_else(env::temp_dir);
     let volume = gladsheim_core::capacity::probe(&work, 0);
     let mut report = json!({"home":status,"config_valid":config,"engine_reachable":safe&&name(home).is_ok_and(probe),"database_header_version":version,"work_directory":work.is_absolute()&&volume.is_ok(),"available_bytes":volume.ok(),"git":installed("git"),"claude":installed("claude"),"codex":installed("codex"),"auth":"not checked"});
+    report["codex_isolation"] = json!(if report["codex"] != true {
+        "Codex not installed. Sandbox not checked."
+    } else if native::codex::doctor().is_ok() {
+        "Private CODEX_HOME. Sandbox check passed."
+    } else {
+        "Sandbox check failed. Update Codex before starting a turn."
+    });
     if paths {
         report["paths"] = json!({"home":home,"config":home.join("config.toml"),"database":home.join("state.sqlite3"),"work":work,
             "sources":presets::Config::sources_dir(home).ok()});
@@ -429,6 +436,10 @@ pub fn show_doctor(report: &Value) {
         };
         println!("{name:8} {detail}");
     }
+    println!(
+        "Codex    {}",
+        report["codex_isolation"].as_str().unwrap_or_default()
+    );
     if !report["clients"].is_object() {
         println!("Sign-in not checked. Use doctor --clients to check both logins and model lists.");
     }

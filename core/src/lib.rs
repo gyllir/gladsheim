@@ -1078,13 +1078,13 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
         }
         if item["state"] == "uncertain" {
             let problem:Option<String>=db.query_row(
-                "SELECT kind FROM events WHERE job=? AND kind IN ('empty_reply','timed_out') ORDER BY seq DESC LIMIT 1",
+                "SELECT kind FROM events WHERE job=? AND kind IN ('empty_reply','timed_out','sandbox_failed') ORDER BY seq DESC LIMIT 1",
                 [item["job"].as_str()], |r|r.get(0)).optional()?;
             if let Some(problem) = problem {
-                item["failure"] = json!(if problem == "empty_reply" {
-                    "empty"
-                } else {
-                    "timeout"
+                item["failure"] = json!(match problem.as_str() {
+                    "empty_reply" => "empty",
+                    "sandbox_failed" => "sandbox",
+                    _ => "timeout",
                 });
             }
         }
@@ -2853,7 +2853,7 @@ fn apply_room(
     if let Some(dir) = isolated {
         let _ = dir.keep();
     }
-    erase::folders(&v);
+    erase::folders(db, &v)?;
     Ok(v)
 }
 

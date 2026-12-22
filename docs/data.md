@@ -168,11 +168,20 @@ To answer a request for access, deletion or recovery, use the ticket from
 |---|---|---|
 | Engine owner, GLADSHEIM_HOME | Plaintext state.sqlite3, job IDs, questions, answers, decisions, checks, assignments, notes, delivery metadata, config and saved groups | Local records persist until explicit action. Use the procedure below. Inspect config and reusable presets separately. |
 | Workspace owner | Private Git clones in GLADSHEIM_WORK or system temp, restored clones in the new home, and implementations under the home | Full history, ignored files and synthetic BRIEF.md files may be present. Temp space can vanish on restart. The evidence rule covers registered copies. Review the source repository and any unregistered copies separately. |
+| Engine owner, `GLADSHEIM_HOME/codex` | Private Codex homes per room and seat or assignment step. Session files can contain prompts, replies, tool output and notebook excerpts. | Room deletion and the first approved expiry of any category remove the room's private homes. Backups include session history and exclude the login copy. |
 | Operator of each native CLI | Session files, tool output, login material and caches under that client's account | Unknown. Match recorded clients and jobs with local records. Use the client's own controls to revoke access and manage history. |
 | Provider or gateway administrator | Submitted prompts, selected context and any content the CLI read and sent, including code and prior answers | **External, period unknown.** Check actual account, endpoint, terms, logging and deletion options. A client label cannot identify every downstream service or establish delivery. |
 | Mattermost and bridge administrators | Messages, attachments, membership history and server backups. The bridge keeps its own bridge.db with thread mappings, pending input, previews, responses and receipts. Check service logs and the access file separately. | **Separate stores, periods unknown.** Use room and job IDs to identify the thread in the bridge state. Compare delivery with the server. Handle deletion in each system. Never erase a cursor and replay incoming history. |
 | Note and history owners | A selected excerpt can become local input. Original Atuin or CLI records, Git repositories, Markdown vaults, previous versions and sync replicas remain independently managed. | **External copies, periods unknown.** Review each source and destination, including accepted writes and Git history. |
 | Recipients and backup administrators | Exports, ADRs, terminal logs, rescues, quarantines, snapshots and backups, possibly containing the entire project | **Independent copies, periods unknown.** Track recipients, restrict access, expire or replace copies with their custodians and reapply deletions before a restore returns to use. |
+
+Fresh Codex clients use [a private configuration](../README.md#codex-file-access).
+The engine reads the owner's file login for each start. If the access token
+will expire within six hours or by an earlier deadline, it first asks the owner's Codex client to
+refresh it without a prompt. The private copy has no refresh token or
+other sessions. It lasts until process exit or engine startup after a crash.
+Old session files copied for continuation also remain in the original store.
+Owner login checks, model lists and running sessions use the owner's settings.
 
 Manual operation has no built-in provider call. Native execution is opt-in.
 A local reviewer can have access to more files than the selected excerpt.

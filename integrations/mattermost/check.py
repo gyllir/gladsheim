@@ -9,6 +9,11 @@ import re
 import shutil
 import subprocess as sp
 import time
+import sys
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"tests"))
+from fixtures.login import login
+sys.path.pop(0)
 
 from bridge import Blocked, PreparationFailed, engine, now
 import bridge as bridge_module
@@ -593,7 +598,7 @@ class Test(unittest.TestCase):
             wire=Wire()
             cfg=dict(desktop=False,conversation=True,profiles=["claude:fixture:low","codex:fixture:low"],
                      projects={"demo":dict(path=str(repo),revision=sha)})
-            env=dict(GLADSHEIM_HOME=str(root/"home"),GLADSHEIM_WORK=tmp,CALL_LOG=str(root/"calls"),
+            env=dict(GLADSHEIM_HOME=str(root/"home"),GLADSHEIM_WORK=tmp,CODEX_HOME=login(root),CALL_LOG=str(root/"calls"),
                      PATH=tmp+os.pathsep+os.environ["PATH"])
             with patch.dict(os.environ,env),sp.Popen([os.environ.get("GLADSHEIM_BIN","gladsheim"),"engine","--enable-native"],cwd=tmp) as proc:
                 try:
@@ -1398,8 +1403,38 @@ class Test(unittest.TestCase):
         self.assertIn("Second reply", wire.out[-1][1])
         self.assertTrue(all(r == root for r, _ in wire.out))
 
+    def test_codex_file_login(self):
+        wire=Wire()
+        def local(*args):
+            failure=sp.CompletedProcess([],1,b"",b"Error: Codex needs a ChatGPT login in auth.json. private")
+            with patch.object(bridge_module.subprocess,"run",return_value=failure):
+                return engine(*args)
+        b=Bridge(wire,dict(desktop=False),":memory:",local)
+        self.addCleanup(b.db.close)
+        wire.post("!glad chat Frage")
+        b.tick()
+        text=wire.out[-1][1]
+        self.assertIn("Codex benötigt",text)
+        self.assertIn("auth.json",text)
+        self.assertIn("codex login",text)
+        self.assertNotIn("private",text)
+
+    def test_codex_probe_refusal(self):
+        self.assertIn("Sandbox-Prüfung", bridge_module.assignment.reason("Codex sandbox check failed."))
+        self.assertIn("codex login", bridge_module.assignment.reason("Codex needs a ChatGPT login in auth.json."))
+        wire=Wire()
+        view=dict(id="room",jobs=[],notice="Saved. Codex sandbox check failed. Update Codex.")
+        b=Bridge(wire,dict(desktop=False),":memory:",lambda *args:view)
+        self.addCleanup(b.db.close)
+        wire.post("!glad chat Frage")
+        b.tick()
+        text=wire.out[-1][1]
+        self.assertIn("Sandbox-Prüfung",text)
+        self.assertIn("gladsheim doctor",text)
+        self.assertNotIn("Update Codex",text)
+
     def test_turn_diagnostics(self):
-        for fields, expected in [({"failure":"empty"},"leer geantwortet"), ({"failure":"timeout"},"nicht mehr reagiert"),
+        for fields, expected in [({"failure":"sandbox"},"Sandbox-Prüfung"), ({"failure":"empty"},"leer geantwortet"), ({"failure":"timeout"},"nicht mehr reagiert"),
                                  ({"login_required":True},"neue Anmeldung"), ({"tool_issue":True},"unvollständig")]:
             wire=Wire()
             job=dict(job="1", seat="b", state="reserved", **fields)
@@ -2342,7 +2377,7 @@ exec """ + shlex.quote(git) + ' "$@"\n')
             db=root/"state"
             b=Bridge(wire,config,db)
             with patch.dict(os.environ, GLADSHEIM_HOME=str(root/"home"),GLADSHEIM_WORK=str(work),
-                            CALL_LOG=str(root/"calls"),PATH=tmp+os.pathsep+os.environ["PATH"]):
+                            CODEX_HOME=login(root),CALL_LOG=str(root/"calls"),PATH=tmp+os.pathsep+os.environ["PATH"]):
                 with sp.Popen([os.environ.get("GLADSHEIM_BIN","gladsheim"),"engine","--enable-native"], cwd=tmp) as proc:
                     try:
                         for _ in range(100):
@@ -2487,7 +2522,7 @@ exec """ + shlex.quote(git) + ' "$@"\n')
                 shutil.copyfile(Path(__file__).resolve().parents[2]/"tests/fixtures/harness.py", script)
                 script.chmod(0o700)
             with patch.dict(os.environ, GLADSHEIM_HOME=str(root/"home"), GLADSHEIM_WORK=tmp,
-                            CALL_LOG=str(root/"calls"), PATH=tmp+os.pathsep+os.environ["PATH"]):
+                            CODEX_HOME=login(root),CALL_LOG=str(root/"calls"), PATH=tmp+os.pathsep+os.environ["PATH"]):
                 with sp.Popen([os.environ.get("GLADSHEIM_BIN","gladsheim"),"engine","--enable-native"], cwd=tmp) as proc:
                     try:
                         for _ in range(100):
@@ -2769,7 +2804,7 @@ exec """ + shlex.quote(git) + ' "$@"\n')
             writer,reviewer="codex:fixture:low","claude:fixture:low"
             (home/"work-policy.json").write_text(json.dumps(dict(base=base,profiles=[writer,reviewer],
                                                                 files=["example"],required_reviewer=reviewer)))
-            env=dict(GLADSHEIM_HOME=str(home),GLADSHEIM_WORK=str(work),CALL_LOG=str(root/"calls"),
+            env=dict(GLADSHEIM_HOME=str(home),GLADSHEIM_WORK=str(work),CODEX_HOME=login(root),CALL_LOG=str(root/"calls"),
                      TMPDIR=str(scratch),TMP=str(scratch),TEMP=str(scratch),PATH=tmp+os.pathsep+os.environ["PATH"])
             with patch.dict(os.environ,env),sp.Popen([binary,"engine","--enable-native"],cwd=repo) as proc:
                 try:

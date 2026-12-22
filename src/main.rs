@@ -102,7 +102,7 @@ enum Cmd {
         #[arg(long)]
         peer: Vec<String>,
     },
-    /// Report local prerequisites without creating a home or contacting providers.
+    /// Check local prerequisites and probe the Codex sandbox. No login or model call.
     Doctor {
         /// Check both owner logins and model lists. No inference.
         #[arg(long)]
@@ -243,6 +243,7 @@ enum Cmd {
     /// Run the engine in the foreground.
     Engine {
         /// Opt into trusted, owner-only native runs for this engine instance.
+        /// Codex needs a file login. Run doctor to test the Codex permission profile.
         #[arg(long)]
         enable_native: bool,
     },
@@ -824,6 +825,7 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
         Err(std::fs::TryLockError::WouldBlock) => bail!("engine already running"),
         Err(e) => return Err(e).context("cannot lock engine state"),
     }
+    native::codex::cleanup(home)?;
     storage::recover_moves(home)?;
     let mut db = open(&home.join("state.sqlite3"))?;
     gladsheim_core::delivery::recover(&mut db)?;
@@ -1753,7 +1755,7 @@ fn run() -> Result<()> {
             let result = if ended {
                 call(&home, Action::ConfirmEnded { job })?
             } else {
-                native::evidence(call(&home, Action::Trace { job })?, &mode)
+                native::evidence(&home, call(&home, Action::Trace { job })?, &mode)
             };
             if args.json {
                 println!("{}", json!({"v":1,"data":result}))

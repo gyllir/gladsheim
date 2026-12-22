@@ -13,12 +13,15 @@ use std::{
     time::Instant,
 };
 
+pub(crate) mod codex;
+
 const POLL: Duration = Duration::from_millis(250);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 struct Process {
     child: Child,
     reaped: bool,
+    login: Option<tempfile::TempPath>,
     input: Option<mpsc::SyncSender<(String, bool)>>,
     written: Receiver<()>,
     lines: Receiver<Value>,
@@ -122,6 +125,7 @@ impl Process {
         Ok(Self {
             child,
             reaped: false,
+            login: None,
             input: (!single).then_some(input),
             written,
             lines,
@@ -417,6 +421,7 @@ fn record_tool_issue(db: &Connection, job: &str) -> Result<()> {
 }
 
 struct Native {
+    codex_home: PathBuf,
     provider: String,
     model: String,
     effort: String,
@@ -434,6 +439,9 @@ struct Native {
 /// Read-only sign-in check before any turn is reserved. Sends no prompt.
 pub fn signed_in(provider: &str) -> Result<()> {
     use std::io::{Read, Seek};
+    if provider == "codex" {
+        codex::login().map_err(|e| anyhow::anyhow!("{e} Nothing started, no turn used."))?;
+    }
     let work = tempfile::tempdir()?;
     let mut cmd = owner_command(provider, work.path());
     if provider == "claude" {
@@ -667,8 +675,8 @@ impl Adapter for Native {
         signed_in(&self.provider)
     }
     fn start(&mut self, job: &str, _: &str) -> Result<()> {
-        let mut cmd = self.command(job);
         if self.provider == "claude" {
+            let mut cmd = self.command(job);
             let mut check =
                 Process::read_process(self.command(job).args(["auth", "status", "--json"]), true)?;
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -729,32 +737,9 @@ impl Adapter for Native {
             }
             self.proc = Some(p);
         } else {
-            let mut p = Process::spawn(cmd.args(["app-server", "--listen", "stdio://"]))?;
-            p.rpc(
-                &self.db,
-                job,
-                1,
-                "initialize",
-                json!({"clientInfo":{"name":"gladsheim","version":"0.1.0"}}),
-            )?;
-            p.write(json!({"method":"initialized","params":{}}))?;
-            let acct = p.rpc(
-                &self.db,
-                job,
-                2,
-                "account/read",
-                json!({"refreshToken":false}),
-            )?;
-            if acct["account"]["type"] != "chatgpt" {
-                delivery::login_required(&self.db, job)?;
-                bail!("requires owner sign-in");
-            }
-            let sandbox = if self.write {
-                "workspace-write"
-            } else {
-                "read-only"
-            };
-            let mut options = json!({"cwd":self.path,"sandbox":sandbox,"approvalPolicy":"never","model":self.model,"modelProvider":"openai"});
+            let mut p = codex::start(self, job)?;
+            let mut options = json!({"cwd":self.path,"permissions":"gladsheim","runtimeWorkspaceRoots":[self.path],
+                "approvalPolicy":"never","model":self.model,"modelProvider":"openai"});
             let method = if self.continuing {
                 options["threadId"] = json!(self.session);
                 "thread/resume"
@@ -766,28 +751,12 @@ impl Adapter for Native {
                 !self.continuing || thread["thread"]["id"] == self.session,
                 "wrong resumed thread"
             );
+            if codex::restricted(&thread, self).is_err() {
+                delivery::sandbox_failed(&self.db, job)?;
+                bail!(codex::PROBE_ERROR);
+            }
             ensure!(
-                thread["sandbox"]["type"]
-                    == if self.write {
-                        "workspaceWrite"
-                    } else {
-                        "readOnly"
-                    }
-                    // A writer gets no network and no write access beyond its checkout,
-                    // whatever the owner's Codex config says.
-                    // Stated explicitly, not assumed from a missing field (H13).
-                    && thread["sandbox"]["networkAccess"] == false
-                    && (!self.write || thread["sandbox"]["writableRoots"].is_array())
-                    && thread["sandbox"]["writableRoots"]
-                        .as_array()
-                        .is_none_or(|roots| roots.iter().all(|r| r.as_str().is_some_and(|r| {
-                            // Resolved, so a link inside the checkout cannot point outside (N11).
-                            let r = Path::new(r);
-                            let base = self.path.canonicalize().unwrap_or_else(|_| self.path.clone());
-                            r.components().all(|c| !matches!(c, std::path::Component::ParentDir))
-                                && r.canonicalize().is_ok_and(|r| r.starts_with(&base))
-                        })))
-                    && thread["approvalPolicy"] == "never"
+                thread["approvalPolicy"] == "never"
                     && thread["model"] == self.model
                     && thread["modelProvider"] == "openai",
                 "unexpected thread settings"
@@ -952,6 +921,7 @@ pub fn launch_one(
     let checkout = PathBuf::from(info["path"].as_str().context("missing checkout")?);
     let path = home.join("state.sqlite3");
     let mut adapter = Native {
+        codex_home: PathBuf::new(),
         provider,
         model,
         effort,
@@ -971,6 +941,15 @@ pub fn launch_one(
         delivery::reserve_native(db, &t, &adapter.model, &adapter.effort)?,
         "Turn already reserved or seat held by a running session."
     );
+    if adapter.provider == "codex" {
+        match codex::prepare(home, &id, &seat, &checkout, false) {
+            Ok(dir) => adapter.codex_home = dir,
+            Err(error) => {
+                delivery::release_pending(db, &job)?;
+                return Err(error);
+            }
+        }
+    }
     // Only the reservation holder may write the marker for this turn.
     if notes {
         let profile = format!("{}:{}:{}", adapter.provider, adapter.model, adapter.effort);
@@ -1032,8 +1011,28 @@ pub fn launch_one(
     Ok(reply)
 }
 
-fn lookup_codex(session: &str) -> Result<String> {
-    let mut p = Process::spawn(Command::new("codex").args(["app-server", "--listen", "stdio://"]))?;
+fn lookup_codex(home: &Path, job: &str, session: &str) -> Result<String> {
+    let db = Connection::open_with_flags(
+        home.join("state.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let (id, seat): (String, String) =
+        db.query_row("SELECT review,seat FROM jobs WHERE job=?", [job], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    let private = home
+        .join("codex")
+        .join(uuid::Uuid::parse_str(&id)?.to_string())
+        .join(seat);
+    let mut cmd = owner_command("codex", home);
+    if codex::rollout(&private, session)?.is_some() {
+        cmd.env("CODEX_HOME", private);
+    }
+    let mut p =
+        Process::spawn(
+            cmd.args(codex::DISABLE)
+                .args(["app-server", "--listen", "stdio://"]),
+        )?;
     let mut reply = |id: i64, method: &str, params: Value| -> Result<Value> {
         p.write(json!({"id":id,"method":method,"params":params}))?;
         let deadline = Instant::now() + Duration::from_secs(8);
@@ -1155,7 +1154,7 @@ fn atuin_match(session: &str, harness: &str, job: &str, revision: &str) -> Resul
         }))
 }
 
-pub fn evidence(trace: Value, mode: &str) -> Value {
+pub fn evidence(home: &Path, trace: Value, mode: &str) -> Value {
     let mut report = json!({"job":trace["job"],"state":trace["state"],"delivery":trace["delivery"],"mode":mode,"automatic_retry":false});
     for key in [
         "review",
@@ -1179,7 +1178,10 @@ pub fn evidence(trace: Value, mode: &str) -> Value {
     };
     let codex = trace["provider"] == "codex";
     report["native"] = if codex {
-        json!(lookup_codex(s).unwrap_or_else(|_| "unknown".into()))
+        json!(
+            lookup_codex(home, trace["job"].as_str().unwrap_or_default(), s)
+                .unwrap_or_else(|_| "unknown".into())
+        )
     } else {
         json!("session recorded; live status unknown")
     };
@@ -1308,13 +1310,24 @@ pub fn assignment(
     write: bool,
 ) -> Result<String> {
     let (provider, model, effort) = parse_profile(profile)?;
+    let db = open(&home.join("state.sqlite3"))?;
     let mut runner = Native {
+        codex_home: if provider == "codex" {
+            let room: String = db.query_row(
+                "SELECT review FROM work_steps JOIN work_orders USING(ticket) WHERE job=?",
+                [job],
+                |r| r.get(0),
+            )?;
+            codex::prepare(home, &room, job, path, write)?
+        } else {
+            PathBuf::new()
+        },
         provider: provider.into(),
         model: model.into(),
         effort: effort.into(),
         prompt,
         path: path.to_owned(),
-        db: open(&home.join("state.sqlite3"))?,
+        db,
         proc: None,
         session: uuid::Uuid::new_v4().to_string(),
         continuing: false,

@@ -66,7 +66,7 @@ class Test(unittest.TestCase):
                 shutil.copyfile(Path(__file__).resolve().parents[2]/"tests/fixtures/harness.py", script)
                 script.chmod(0o700)
             with patch.dict(os.environ, GLADSHEIM_HOME=str(root/"home"), GLADSHEIM_WORK=tmp,
-                            CALL_LOG=str(root/"calls"), PATH=tmp+os.pathsep+os.environ["PATH"]):
+                            CODEX_HOME=check.login(root),CALL_LOG=str(root/"calls"), PATH=tmp+os.pathsep+os.environ["PATH"]):
                 with sp.Popen([os.environ.get("GLADSHEIM_BIN", "gladsheim"), "engine", "--enable-native"], cwd=tmp) as proc:
                     try:
                         for _ in range(100):

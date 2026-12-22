@@ -106,15 +106,30 @@ limits. Do not expose this engine to a team or untrusted code.
    Inspect the native client independently if the outcome is uncertain.
 
 The worker launches a fresh process for each job and requests read-only
-behavior. Claude is limited to Read with strict MCP configuration. Codex
-uses a read-only sandbox and no interactive approvals. Configured hooks,
-provider settings and external connectors can still have side effects.
-Disable external connectors in a dedicated test profile. Unexpected control
-requests halt the attempt. A fresh client stops at the room or assignment
+behavior for reviewers. Claude uses Read, Glob and Grep with strict MCP
+configuration. Configured hooks and external connectors can still have
+side effects in the owner's clients. Disable them in a dedicated test
+profile. Fresh Codex clients skip the owner's MCP configuration and
+disable apps, plugins and hooks. Unexpected control requests halt the attempt.
+A fresh client stops at the room or assignment
 deadline or after 30 minutes without an event. The separate Claude
 sign-in check has a ten-second limit. Local termination does not establish
 remote cancellation. Native session continuation, enforcement
 of tool hooks, complete usage reporting and true pause remain unverified.
+
+OpenAI's permission profiles are in beta. The experimental app-server
+schema exposes `activePermissionProfile` and `runtimeWorkspaceRoots` on
+start and resume. The engine requests `gladsheim` and checks the reported
+profile, working copy, network and write limits before sending a prompt.
+The legacy sandbox summary cannot show denied reads. **We rely on a local
+probe for that check.** Each start runs `codex sandbox -P gladsheim` with
+the same private home and working copy. The command must open `.git/HEAD`
+and fail to open a new private file and the owner's own `auth.json`. A
+missing result, a failed command or access to either file blocks the turn.
+There is no fallback.
+`gladsheim doctor` repeats the check with a temporary working copy.
+The probe samples two denied files. It cannot verify every tool or path.
+
 The current worker treats a Claude init message as a session acknowledgement.
 Only a matching successful terminal event supplies a result.
 

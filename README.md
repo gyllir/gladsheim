@@ -471,7 +471,7 @@ F12 can alias action letters. The original bindings stay available.
 Git chats and Git reviews import the entire repository at the chosen
 commit, even if you start from a subdirectory. Other modes create private
 Git checkouts containing only your opening text in `BRIEF.md`. These are
-working directories under your own account, with no operating system sandbox.
+working directories under your own account. See [Codex file access](#codex-file-access).
 
 ### Ask Forseti who should join
 
@@ -1722,6 +1722,28 @@ Use `wait` to poll for completed answers or `attach` to watch interactively.
 running. Paused, stopped or uncertain reviews return an error. Success
 reports the phase and answer count. Only `reveal` opens the blind round.
 
+### Codex file access
+
+On Linux, macOS and Windows, fresh Codex clients use a private `CODEX_HOME`
+per room and seat or per assignment step. They skip the owner's
+`~/.codex/AGENTS.md`, skills and MCP servers. Apps, plugins and hooks are off.
+Running sessions keep their own settings.
+
+Codex tools can read the working copy and system folders. On macOS these
+include `/opt/homebrew` and `/Library/Developer`. On Windows they include
+`C:\ProgramData`. Keep `GLADSHEIM_HOME` out of these folders, otherwise the
+check below fails and no turn starts. The owner's personal files,
+the private login copy and other working copies are off limits. Tools have
+no network access. Only a writer can edit the working copy and use a
+private temporary folder. Git metadata stays read-only.
+
+Run `gladsheim doctor` to test the sandbox. A failed check blocks the turn.
+Update Codex if it lacks permission profiles. Set
+`cli_auth_credentials_store = "file"` in the owner's Codex config and run
+`codex login` with ChatGPT. Keyring and API key logins cannot start a turn.
+The engine refreshes the owner's login if needed before starting Codex.
+It removes the copy without a refresh token when the process ends.
+
 ### Provider limits
 
 Watch the line below each participant for a **provider limit**. A warning
@@ -2185,7 +2207,8 @@ out of temporary storage promptly.
 The OS account is the trust boundary. Job scope limits cooperative clients.
 Another process running as the same user can bypass that scope and read
 the SQLite file. Private first answers are hidden in the ordinary interface.
-There is no sandbox or guarantee of independent model memory. Each Git
+[Codex file access](#codex-file-access) limits fresh clients. Independent
+model memory is never guaranteed. Each Git
 working copy receives only the selected commit and its history. Local edits
 stay out unless you select a snapshot that includes them. Use repositories
 you trust. The pilot declines trees with submodule entries or Git LFS filter
@@ -2380,8 +2403,8 @@ Stop the engine with gladsheim shutdown and let all workers finish. Keep
 the home and checkouts quiescent. Run gladsheim backup PARENT on a trusted
 local filesystem outside the workspaces. Save the returned SHA-256 separately.
 The private backup contains the SQLite database, global, project and retention
-configuration, and registered Git checkouts including implementation
-copies and ignored files. Protect it like the source
+configuration, private Codex session history and registered Git checkouts
+including implementation copies and ignored files. Protect it like the source
 and conversation history. External notes and CLI credentials are excluded.
 Missing worktrees, links and special files can prevent a complete backup.
 
@@ -2419,7 +2442,8 @@ Use `gladsheim doctor --paths` locally to locate settings, history and the defau
 
 Run gladsheim doctor before setup or while troubleshooting. It reports
 local prerequisites, configuration validity, engine reachability and SQLite
-header version without creating a home. It creates a short-lived workspace
+header version without creating a home. If Codex is installed it runs a
+local sandbox check without a login or model request. It creates a short-lived workspace
 to check writing, renaming and deletion. Before cloning, the engine compares
 space available on that host with an estimate for all copies. Each copy
 includes the local Git store, the pinned tree, 4 KiB per entry, 20% headroom

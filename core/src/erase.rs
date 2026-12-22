@@ -99,7 +99,19 @@ pub(super) fn room(tx: &Connection, id: &str) -> Result<Value> {
 /// The room's private folders hold its opening text. Called after the commit.
 /// ponytail: only folders that hold nothing but that text; a project checkout stays
 /// for `gladsheim retire`.
-pub(super) fn folders(view: &Value) {
+pub(super) fn folders(db: &Connection, view: &Value) -> Result<()> {
+    if let Some(id) = view["deleted"].as_str()
+        && let Ok(room) = Uuid::parse_str(id)
+        && let Some(home) = db.path().and_then(|p| Path::new(p).parent())
+    {
+        let root = home.join("codex");
+        let path = root.join(room.to_string());
+        if root.symlink_metadata().is_ok_and(|m| m.is_dir()) && path.try_exists()? {
+            std::fs::remove_dir_all(path)
+                .context("Room deleted. Check its private Codex sessions")?;
+        }
+    }
+
     for path in view["folders"].as_array().into_iter().flatten() {
         let Some(path) = path.as_str().filter(|p| !p.is_empty()) else {
             continue;
@@ -113,6 +125,7 @@ pub(super) fn folders(view: &Value) {
             let _ = std::fs::remove_dir_all(path);
         }
     }
+    Ok(())
 }
 
 /// The room a command is about, also inside a send.

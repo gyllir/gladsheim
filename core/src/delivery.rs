@@ -7,6 +7,10 @@ pub fn login_required(db: &Connection, job: &str) -> Result<()> {
     record_problem(db, job, "login_required")
 }
 
+pub fn sandbox_failed(db: &Connection, job: &str) -> Result<()> {
+    record_problem(db, job, "sandbox_failed")
+}
+
 pub fn empty_reply(db: &Connection, job: &str) -> Result<()> {
     record_problem(db, job, "empty_reply")
 }
@@ -147,7 +151,7 @@ fn pause(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()> {
     queue::withdraw(tx, id)
 }
 
-/// Notebook preparation was refused before any client started. The caller gets
+/// Preparation was refused before any prompt was sent. The caller gets
 /// the reason, so the room stays open.
 pub fn release_pending(db: &mut Connection, job: &str) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

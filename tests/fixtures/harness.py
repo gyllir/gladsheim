@@ -44,6 +44,8 @@ def review(provider, prompt):
         assert Path("sample.txt").read_text()=="only in the selected checkout"
         assert "old unrelated chat" not in prompt and "Git checkout" in prompt
         return provider + " project fixture"
+    if "private-home-test" in prompt:
+        return "Private home checked."
     if prompt.startswith("Gladsheim assignment"):
         context=json.loads(prompt.splitlines()[-1])
         mode=context["criteria"]
@@ -358,10 +360,60 @@ else:
             sys.exit(0 if mode.read_text()=="api-key" else 1)
         print("Logged in using ChatGPT", file=sys.stderr)
         sys.exit()
-    assert sys.argv[1]=="app-server"
+    private = "GLADSHEIM_JOB" in os.environ
+    mode=Path(__file__).parent/"sandbox-mode"
+    mode=mode.read_text() if mode.exists() else ""
+    if private or "sandbox" in sys.argv:
+        import tomllib
+        assert sys.argv[1:7] == ["--disable","apps","--disable","plugins","--disable","hooks"]
+        home=Path(os.environ["CODEX_HOME"])
+        assert home.stat().st_mode & 0o777 == 0o700
+        assert not (home/"AGENTS.md").exists()
+        assert "OPENAI_API_KEY" not in os.environ and "FIXTURE_SECRET" not in os.environ
+        config=tomllib.loads((home/"config.toml").read_text())
+        assert config["default_permissions"]=="gladsheim" and "sandbox_mode" not in config
+        profile=config["permissions"]["gladsheim"]
+        assert profile["network"]["enabled"] is False
+        rules=profile["filesystem"]
+        assert rules[":root"]==rules[":slash_tmp"]=="deny" and str(home) not in rules
+        assert rules[":minimal"]=="read"
+        if sys.platform=="darwin":
+            assert rules["/opt/homebrew"]==rules["/Library/Developer"]=="read"
+        writer=rules[":workspace_roots"]["."]=="write"
+        if writer:
+            assert rules[":workspace_roots"][".git"]=="read"
+            assert rules[os.environ["TMPDIR"]]=="write" and Path(os.environ["TMPDIR"]).parent==home
+        else:
+            assert rules[":tmpdir"]=="deny" and rules[":workspace_roots"]["."]=="read"
+        if "sandbox" in sys.argv:
+            assert sys.argv[7:11]==["sandbox","-P","gladsheim","-C"]
+            assert Path(sys.argv[11]).resolve()==Path.cwd() and sys.argv[12]=="--"
+            assert Path(".git/HEAD").exists()
+            marker=Path(sys.argv[sys.argv.index("probe")+1])
+            assert marker.parent==home
+            if mode=="old":
+                sys.exit(2)
+            if mode=="leak":
+                assert marker.read_bytes()==b"private"
+                os.execv(sys.argv[13],sys.argv[13:])
+            print("false",flush=True)
+            sys.exit(1 if mode=="failed" else 0)
+        assert os.environ["GLADSHEIM_HOME"] not in rules
+        file=home/"auth.json"
+        assert file.stat().st_mode & 0o777 == 0o600
+        auth=json.loads(file.read_text())
+        assert auth["tokens"]["refresh_token"] == "" and "other_sessions" not in auth
+        assert abs(time.time()-__import__("calendar").timegm(time.strptime(auth["last_refresh"],"%Y-%m-%dT%H:%M:%SZ"))) < 60
+        os.environ.setdefault("CALL_LOG", str(Path(__file__).parent/"calls"))
+    assert "app-server" in sys.argv
     sid=str(uuid.uuid4())
     for method in ["initialize","initialized","account/read","thread/start","turn/start"]:
         msg=receive()
+        if msg["method"]=="thread/read":
+            sid=msg["params"]["threadId"]
+            assert list(Path(os.environ["CODEX_HOME"]).glob(f"sessions/**/*-{sid}.jsonl"))
+            send(id=msg["id"],result=dict(thread=dict(id=sid,status=dict(type="notLoaded"))))
+            sys.exit()
         if method=="thread/start" and msg["method"]=="model/list":
             for page in [1,2]:
                 if page==2:
@@ -378,19 +430,55 @@ else:
         if method=="initialized":
             continue
         response={}
+        if method=="initialize" and private:
+            assert msg["params"]["capabilities"]["experimentalApi"] is True
         if method=="account/read":
+            if msg["params"]["refreshToken"]:
+                assert not private and sys.argv[1:]==["app-server"]
+                file=Path(os.environ["CODEX_HOME"])/"auth.json"
+                assert file.parent.name=="owner-codex"
+                original=json.loads(file.read_text())
+                assert original["tokens"]["refresh_token"]=="owner-only"
+                original["tokens"].update(account_id="renewed",access_token="fixture.eyJleHAiOjQxMDI0NDQ4MDB9.fixture")
+                file.write_text(json.dumps(original))
+                send(id=msg["id"],result=dict(account=dict(type="chatgpt")))
+                sys.exit()
             response={"account":{"type":"chatgpt"}}
         if method=="thread/start":
-            sandbox=msg["params"]["sandbox"]
-            assert sandbox in ("read-only","workspace-write") and msg["params"]["approvalPolicy"]=="never"
-            box={"type":"readOnly","networkAccess":False} if sandbox=="read-only" else \
-                {"type":"workspaceWrite","networkAccess":False,"writableRoots":[msg["params"]["cwd"]]}
-            response=dict(thread={"id":sid},approvalPolicy="never",sandbox=box,
+            assert private
+            sessions=home/"sessions/2026/01/01"
+            sessions.mkdir(parents=True,exist_ok=True)
+            rollout=sessions/f"rollout-test-{sid}.jsonl"
+            if msg["method"]=="thread/resume":
+                assert rollout.read_text()=="saved"
+            else:
+                rollout.write_text("saved")
+            assert "sandbox" not in msg["params"] and msg["params"]["permissions"]=="gladsheim"
+            assert msg["params"]["approvalPolicy"]=="never"
+            cwd=msg["params"]["cwd"]
+            assert msg["params"]["runtimeWorkspaceRoots"]==[cwd]
+            box={"type":"readOnly","networkAccess":False} if not writer else \
+                {"type":"workspaceWrite","networkAccess":False,"writableRoots":[cwd,os.environ["TMPDIR"]]}
+            response=dict(thread={"id":sid},approvalPolicy="never",sandbox=box,cwd=cwd,
+                          runtimeWorkspaceRoots=[cwd],activePermissionProfile={"id":"gladsheim"},
                           model=msg["params"]["model"],modelProvider="openai")
-            granted=sandbox
+            if mode=="wrong-profile":
+                response["activePermissionProfile"]={"id":":workspace"}
+            if mode=="no-root":
+                response["runtimeWorkspaceRoots"]=[]
+            if mode=="other-root":
+                response["runtimeWorkspaceRoots"].append(str(home))
+            if mode=="network":
+                box["networkAccess"]=True
         if method=="turn/start":
             prompt=msg["params"]["input"][0]["text"]
-            assert (granted=="workspace-write")==prompt.startswith("Gladsheim assignment · writer"), "write access only for the writer"
+            assert writer==prompt.startswith("Gladsheim assignment · writer"), "write access only for the writer"
+            if "private-home-test" in prompt:
+                assert "private-home-test "+auth["tokens"]["account_id"] in prompt
+                replacement=home/"new"
+                replacement.write_text("{}")
+                replacement.replace(file)
+                os.environ["CALL_LOG"]=str(home/"calls")
             record(prompt)
             if "hold-ack" in prompt:
                 for _ in range(150):

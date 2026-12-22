@@ -1455,6 +1455,9 @@ fn details(
             text.push_str("No automatic retry. Check delivery before continuing.\n");
         } else if job["failure"] == "empty" {
             text.push_str("Empty reply. No assessment received.\n");
+        } else if job["failure"] == "sandbox" {
+            text.push_str(crate::native::codex::PROBE_ERROR);
+            text.push('\n');
         } else if job["failure"] == "timeout" {
             text.push_str("Time limit reached. No assessment received.\n");
         } else if job["state"] == "uncertain"
