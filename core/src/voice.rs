@@ -378,7 +378,13 @@ fn place(db: &Connection, req: &Request) -> Result<(Value, Option<tempfile::Temp
 }
 
 /// The voice's job under a name of its own, such as forseti1 or check2.
-fn insert(db: &Connection, job: &str, id: &str, name: &str, question: &str) -> Result<()> {
+pub(super) fn insert(
+    db: &Connection,
+    job: &str,
+    id: &str,
+    name: &str,
+    question: &str,
+) -> Result<()> {
     db.execute(
         "INSERT INTO jobs(job,review,seat,path,question)
          SELECT ?1,?2,?3||(1+count(*)),'',?4 FROM voices JOIN jobs USING(job) WHERE review=?2",

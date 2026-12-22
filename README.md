@@ -390,8 +390,11 @@ gladsheim room --enable-native
 | Review changed evidence | [**=** Compare revisions](#compare-evidence) |
 | Save an open question without deciding | [**y** Draft ADR](#draft-a-decision-from-selected-points) |
 
-**7** lists open and deferred points across active conversations in creation
-order. Select one to read its source and evidence. Esc goes straight back.
+**7** lists open and deferred points, open Forseti decision steps and
+assignments that need you. Each entry shows its age. Assignments
+include drafts, pauses, holds, uncertain starts and completed reviews awaiting
+acceptance, even after a room decision. Select a room and press **!** for
+Forseti or **8** for the assignment. Select a point to read its source and evidence. Esc goes straight back.
 Enter offers options and explains the effect before you choose. Deferring
 keeps the item visible. Confirming or rejecting removes that one point.
 You can also record a request against the current assessment. Repeated
@@ -407,7 +410,7 @@ Use `environment` for the operator, `criterion` for the requester,
 `scope` to request separate work and `defect` for an implementer with
 evidence. The CLI returns up to 25 rooms per page. Pass `--after NEXT`
 while `next` is present. Use `waiting ID` to stay in one room. Scripts
-can pass `--guard HASH` from an item to `flag` or `resolve` to reject a
+can pass `--guard HASH` from a point to `flag` or `resolve` to reject a
 stale decision. The owner room does this automatically. Use `why` for
 the short record and **y** to draft a separate ADR from selected claims.
 Recorded reasons are part of the evidence available in a linked thread.
@@ -608,7 +611,8 @@ Each step shows one of three things:
   up again.
 
 Answer with a number, an option's name, `ok` for the recommendation, or a
-short text of your own. For a missing fact, give it or answer `unknown`. Your
+short text of your own. A number must match an option. An invalid number
+leaves the question open and spends no turn. For a missing fact, give it or answer `unknown`. Your
 answer is carried into the next step and changes what is asked. Earlier
 answers are not asked again. A participant cannot add an answer to your
 decision steps by quoting a request. Each step checks citations against
@@ -1103,7 +1107,9 @@ gladsheim new "Can this lose data?" --repo . --base main
 
 The diff starts where the work left `main`. Up to 100 kB of it go into the
 prompt, whole files only; the rest is named and can be read in the checkout.
-In the terminal write `main..HEAD` as the revision.
+In the terminal write `main..HEAD` as the revision. **F6** shows the resolved
+base and revision. If both commits have the same file tree, Gladsheim
+refuses the empty diff before starting a turn.
 
 In every independent Git review the reviewers write each defect as a
 paragraph starting with `FINDING high path:line`. Revealing the review turns
@@ -1118,7 +1124,8 @@ gladsheim resolve "$NEW_REVIEW" 1 fixed "Covered by the restart test"
 
 The new review takes over every point that is still open, deferred or a
 confirmed finding, shows both reviewers what changed since the last version
-and asks them about each number. For `fixed`, the reviewed commit must
+and asks them about each number. Use `revise --point N` to carry only that
+point into the new review. For `fixed`, the reviewed commit must
 descend from the commit where the point was reported. If a rebase makes
 that impossible to verify, use `deferred` to leave the point open.
 A decision names what is still unresolved and keeps that list in its record.
@@ -1264,6 +1271,13 @@ examples/config.toml for a branching guide. Loops are rejected.
 
 After a cross-check, press **j**. Select the claim, then confirm, reject
 or defer it with your evidence. The thread stays open.
+
+You can also recheck a finding under its original point number. Start
+from the quoted paragraph and its commit. Choose a seat or an independent
+fresh client. For example, preview `gladsheim recheck ID 2 --seat b
+--criterion Windows`. For a check without any seat, use `--independent
+--client PROFILE` instead of `--seat b`. A point last checked by an
+independent client also needs a new choice.
 
 Suppose Linux installation was checked as P1 and you now need to assess
 Windows for P2. Select P2 and **Recheck only this claim**. Add Windows
@@ -1692,10 +1706,18 @@ and matching room profiles. The verbs propose the assignment.
 Check the direction before approving. To request a direct fix, prefix the
 instruction with **+** in the terminal or use `!glad fix` in the thread.
 If several decisions apply, choose only the reference, e.g. `reference p2`.
+A point reference records the assessment version and a fingerprint of its
+question, criterion, additional text and commit. The assignment includes the
+claim, criterion and evidence. Additional text stays in the room. A new
+assessment invalidates the draft. If the point and room commits differ,
+the preview shows both. Choose one full commit as the base before approval.
+Use `gladsheim work REVIEW set base SHA` or `!glad adjust base SHA`.
+Gladsheim checks project permissions for that commit.
+
 The terminal collects missing values in one form. Use **F2** for Claude or **F3** for Codex in a profile field. A saved draft survives leaving the room. Press **8** again or use `!glad work`.
 
 * Edit a single field with **Esc** at the preview or `!glad adjust fixes 0`.
-  Use `writer`, `reviewer`, `reference`, `criteria`, `scope`, `tests`,
+  Use `writer`, `reviewer`, `reference`, `base`, `criteria`, `scope`, `tests`,
   `fixes`, `budget` or `minutes`. In an eight-person review, for example,
   choose `writer H` and `reviewer C`. The letters A–H always refer to seats.
   In Mattermost use `!glad adjust writer H` in the same thread. Check the
@@ -1774,9 +1796,12 @@ says *unsandboxed*. Ignored files the writer left behind are removed before the
 commit and named in the record (`dropped_ignored`). Build output is
 removed afterwards; a test that changes tracked files
 stops the work, and stopping the work or its deadline ends a running
-test. The reviewer gets a separate read-only checkout at that exact
-commit, the diff, criteria, test summary and output tail. A failing test
-is reported to the reviewer. No automated push or adoption occurs. A
+test. A failed or timed-out project test holds the assignment before
+review. Inspect the output tail with **8** or `gladsheim work REVIEW status`.
+Stop the attempt and plan again. After the tests pass, the reviewer gets
+a separate read-only checkout at that exact commit, the diff, criteria,
+test summary and output tail. Acceptance checks the recorded test result
+for that commit again. No automated push or adoption occurs. A
 project is matched by its commit: a mirror that contains the same commit
 counts as the same project.
 

@@ -821,22 +821,10 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 return knowledge::exchange::serve(home, &db, job.as_deref(), &cwd, &request);
             }
             if let Action::Work { id, command } = cmd {
-                let policy = if matches!(
-                    command,
-                    gladsheim_core::work::Command::Plan { .. }
-                        | gladsheim_core::work::Command::Approve { .. }
-                        | gladsheim_core::work::Command::Accept { .. }
-                ) {
-                    let base: String =
-                        db.query_row("SELECT revision FROM reviews WHERE id=?", [&id], |r| {
-                            r.get(0)
-                        })?;
-                    implementation::policy(home, &db, enable_native, &base)?
-                } else {
-                    None
-                };
                 let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                let answer = gladsheim_core::work::apply(&tx, &id, command, policy)?;
+                let answer = gladsheim_core::work::apply_with_policy(&tx, &id, command, |base| {
+                    implementation::policy(home, &tx, enable_native, base)
+                })?;
                 tx.commit()?;
                 return Ok(answer);
             }
@@ -1995,7 +1983,7 @@ fn run() -> Result<()> {
                 | Action::Note { cwd, .. } => *cwd = env::current_dir()?.canonicalize()?,
                 Action::Recheck(r) => {
                     if args.send_id.is_some() && args.profile.is_empty() {
-                        args.profile.extend(r.profile.clone());
+                        args.profile.extend(r.client.clone());
                     }
                     if let Some(repo) = &mut r.repo {
                         *repo = std::path::absolute(&*repo)?;

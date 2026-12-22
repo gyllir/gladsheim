@@ -255,7 +255,9 @@ class Test(unittest.TestCase):
             if args[1]=="9":  # returned to the operator: listed, marked, not counted as mine
                 return dict(items=[dict(number=4,version=1,status="open",ready=True,
                                         question="needs a test system".ljust(160, ".")+"private tail",**{"with":"operator"})])
-            return dict(items=[dict(number=1,version=2,status="deferred",ready=True,
+            return dict(items=[dict(kind="assignment",status="complete",age=15),
+                               dict(kind="forseti",question="Which file?",age=80),
+                               dict(number=1,version=2,status="deferred",ready=True,
                                    question="private question",claim="private claim",reason="private reason")])
         b=Bridge(wire,dict(desktop=False,profiles=["claude:fixture:low","codex:fixture:low"]),":memory:",local)
         self.addCleanup(b.db.close)
@@ -271,6 +273,8 @@ class Test(unittest.TestCase):
         current=b.pending_threads(1)
         self.assertEqual(requests,["9","8","7","4","3","2"])
         # The occasion is shown (owner decision 18.12.), claim and reason stay in the thread.
+        self.assertIn("Auftrag · fertig, wartet auf Abnahme · vor 0 min",current)
+        self.assertIn("Forseti · vor 1 min · Which file?",current)
         self.assertIn("P1v2 vertagt · private question",current)
         self.assertNotIn("private claim",current)
         self.assertNotIn("private reason",current)
@@ -1275,6 +1279,27 @@ class Test(unittest.TestCase):
         b.recheck(wire.get(msg), root, msg, "room", ["a","b"], "P1 kriterium Test jetzt 0123456789",
                   False, lambda body: None)
         self.assertEqual(json.loads(b.one("SELECT jobs FROM pending")), ["check"])
+
+    def test_recheck_finding_target(self):
+        wire = Wire()
+        calls = []
+        def local(*args):
+            calls.append(args)
+            free = "--independent" in args
+            return dict(approve="0123456789ab",reviewer="independent" if free else "b",independent=free,turns=1,
+                        previous={},proposed={"commit":"abc"},changed=[],remaining=3,
+                        previous_version=1,previous_status="open")
+        b = Bridge(wire, dict(desktop=False, profiles=["a","b"]), ":memory:", local)
+        self.addCleanup(b.db.close)
+        for target,flag in [("B","--seat"),("frisch B","--client")]:
+            replies = []
+            text = f"P1 {target} kriterium Windows"
+            b.recheck({}, "", "", "room", ["a","b"], text, False, replies.append)
+            self.assertIn(flag,calls[-1])
+            self.assertEqual("--independent" in calls[-1],target!="B")
+            self.assertEqual(calls[-1][-2:],("--client","b"))
+            self.assertIn(text,replies[0])
+            self.assertIn("abc",replies[0])
 
     def test_missing_assignment(self):
         import assignment

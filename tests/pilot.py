@@ -5217,6 +5217,28 @@ esac
         self.assertEqual(held["started"],2)
         self.assertIn("permission",held["message"].lower())
 
+    def test_failed_project_test_holds_assignment(self):
+        args=self.implementation()
+        self.ok(*args,"cancel",self.stamp)
+        policy=json.loads(self.policy.read_text())
+        policy.update(test=["python3","-c","print('broken'); exit(3)"],test_unsandboxed=True)
+        self.policy.write_text(json.dumps(policy))
+        self.ok(*args,"plan","Install help")
+        for field,value in zip(("writer","reviewer","criteria"),[*policy["profiles"],"ok"]):
+            draft=self.ok(*args,"set",field,value)
+        self.ok(*args,"approve",draft["stamp"])
+        result=self.wait_work("held")
+        self.assertEqual(result["started"],1)
+        writer,=result["history"]
+        self.assertFalse(writer["tests_passed"])
+        self.assertIn("broken",writer["test_output"])
+        item,=self.ok("waiting",self.work_id)["items"]
+        self.assertEqual((item["kind"],item["status"]),("assignment","held"))
+        self.assertGreaterEqual(item["age"],0)
+        self.ok(*args,"cancel",draft["stamp"])
+        self.assertEqual(self.ok("waiting",self.work_id)["items"],[])
+        self.ok(*args,"plan","Try again")
+
     def test_auto_review(self):
         import sqlite3
         args=self.implementation("delay")

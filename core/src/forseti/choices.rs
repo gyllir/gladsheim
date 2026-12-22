@@ -206,7 +206,8 @@ fn plain(text: &str) -> String {
 
 /// The owner's short answer to the latest step. A number or name picks an
 /// option, "ok" takes the recommendation, "unknown" leaves a fact open,
-/// "stop" ends the dialogue; any other text is the owner's own answer.
+/// "stop" ends the dialogue. A number must match an offered option.
+/// Other text is the owner's own answer.
 /// Continuing costs one turn of the room's budget, stopping costs none.
 pub fn reply(view: &Value, answer: &str) -> Result<Move> {
     match next_brief(view, answer)? {
@@ -269,6 +270,13 @@ pub(crate) fn next_brief(view: &Value, answer: &str) -> Result<Move<String>> {
             ..
         } => {
             let number = word.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+            if word.chars().all(char::is_numeric) {
+                ensure!(
+                    number.is_some_and(|i| i < options.len()),
+                    "Choose an option from 1 to {} or write your own answer",
+                    options.len()
+                );
+            }
             let named = options.iter().find(|o| o.name.to_lowercase() == word);
             let accepted = matches!(word.as_str(), "ok" | "yes" | "y" | "ja" | "j")
                 .then(|| options.iter().find(|o| o.name == recommend))
@@ -843,6 +851,9 @@ mod tests {
             assert_eq!(data["ask"], "Which queue do I pick?");
             entries(&data)
         };
+        for invalid in ["0", " 3 ", "9999999999999999999999999999"] {
+            assert!(next_brief(&view, invalid).is_err());
+        }
         // A number, a name and "ok" for the recommendation name the same option.
         let first = trail(next(&view, "1"));
         assert_eq!(first, trail(next(&view, "TEST FIRST")));
@@ -858,7 +869,8 @@ mod tests {
         let own = trail(next(&view, "Neither, we drop the queue"));
         assert_eq!(own[0].answer.as_deref(), Some("Neither, we drop the queue"));
         assert_eq!(own[0].claim, None);
-        assert!(reply(&view, "7").is_ok() && reply(&view, " ").is_err());
+        assert!(reply(&view, "7").is_err() && reply(&view, " ").is_err());
+        assert!(reply(&started(FACT), "7").is_ok());
 
         // The next request carries the answer as settled and numbers the step.
         let request = next(&view, "2");

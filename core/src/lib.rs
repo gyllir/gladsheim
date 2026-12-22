@@ -646,7 +646,7 @@ pub enum Action {
         #[serde(default)]
         after: Option<String>,
     },
-    /// Pending point decisions in creation order, optionally in one room.
+    /// Pending owner decisions in creation order, optionally in one room.
     Waiting {
         id: Option<String>,
         #[arg(long, default_value_t = 0)]
@@ -1553,15 +1553,7 @@ fn apply_room(
         let (sha, dirs, source) =
             workspace::prepare_source(&repo, &revision, root.as_deref(), labels.len())?;
         let base = match base {
-            Some(base) => {
-                let fork = workspace::fork(&source, &base, &sha)?
-                    .context("The base shares no history with this revision")?;
-                ensure!(
-                    fork != sha,
-                    "Nothing changed since {base}. Choose an older base"
-                );
-                Some(fork)
-            }
+            Some(base) => Some(workspace::review_base(&source, &base, &sha)?),
             None => None,
         };
         let tx = db.transaction()?;
@@ -1660,15 +1652,13 @@ fn apply_room(
                 old["reviewers"]["b"].as_str().unwrap(),
             ],
         )?;
-        let mut taken: Vec<u64> = points::unresolved(&old)
-            .iter()
-            .filter_map(|p| p["number"].as_u64())
-            .chain(point.map(|n| n as u64))
-            .collect();
-        taken.sort();
-        taken.dedup();
-        for n in taken {
-            points::carry(&tx, &old, &id, n as usize)?;
+        if let Some(n) = point {
+            points::carry(&tx, &old, &id, n)?;
+        } else {
+            for p in points::unresolved(&old) {
+                let n = p["number"].as_u64().context("missing point number")?;
+                points::carry(&tx, &old, &id, n as usize)?;
+            }
         }
         event(&tx, &previous, "superseded", None, "owner")?;
         return publish_round(tx, id, question, dirs, None, receipt);
@@ -2027,6 +2017,10 @@ fn apply_room(
         }
         Notes { id } => notes::list(&tx, &id)?,
         Recheck(req) => {
+            ensure!(
+                !req.independent || req.approve.is_none() || receipt.is_some(),
+                "Use a send ID and the previewed profile for a fresh client"
+            );
             let (response, dir) = recheck::prepare(&tx, &req)?;
             isolated = dir;
             response

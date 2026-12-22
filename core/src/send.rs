@@ -162,7 +162,7 @@ impl Submission {
             New { .. } | ProjectChat { .. } | Topic { .. } | Chat { .. } => 2,
             Recheck(req) if req.approve.is_some() => {
                 ensure!(
-                    self.profiles.as_slice() == req.profile.as_slice(),
+                    self.profiles.as_slice() == req.client.as_slice(),
                     "Repeat the profile from the recheck preview."
                 );
                 1

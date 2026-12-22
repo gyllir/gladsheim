@@ -271,6 +271,27 @@ pub(crate) fn fork(repo: &Path, base: &str, sha: &str) -> Result<Option<String>>
         _ => bail!("git merge-base failed"),
     }
 }
+/// Resolve the base used for both the context preview and the review.
+pub fn review_base(repo: &Path, base: &str, sha: &str) -> Result<String> {
+    let fork = fork(repo, base, sha)?.context("The base shares no history with this revision")?;
+    let tree = |rev: &str| {
+        git(
+            repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{rev}^{{tree}}"),
+            ],
+        )
+    };
+    ensure!(
+        tree(&fork)? != tree(sha)?,
+        "Nothing changed since {base}. Choose an older base"
+    );
+    Ok(fork)
+}
+
 /// The change from `base` to `sha` for a reader without a shell: every changed path, then
 /// the diff file by file as far as `limit` bytes reach.
 pub(crate) fn changes(repo: &Path, base: &str, sha: &str, limit: usize) -> Result<String> {
@@ -667,7 +688,7 @@ pub fn commit_worktree(
     }
     // Our own commit moves a detached HEAD: compare against the state right before the test.
     let committed = git_state(dir)?;
-    let (tests, output) = project_test(dir, &plan["policy"], stop)?;
+    let (passed, tests, output) = project_test(dir, &plan["policy"], stop)?;
     // The test sees .git read-only; a changed state here means something else wrote it.
     ensure!(
         git_state(dir)? == committed,
@@ -682,7 +703,7 @@ pub fn commit_worktree(
     git(dir, &["clean", "-ffdxq"])?;
     verify(dir, &sha)?;
     Ok(
-        json!({"role":"writer","revision":sha,"diff":diff,"tests":tests,"test_output":output,"dropped_ignored":dropped}),
+        json!({"role":"writer","revision":sha,"diff":diff,"tests":tests,"tests_passed":passed,"test_output":output,"dropped_ignored":dropped}),
     )
 }
 
@@ -901,7 +922,7 @@ fn project_test(
     dir: &Path,
     policy: &serde_json::Value,
     stop: &dyn Fn() -> bool,
-) -> Result<(String, String)> {
+) -> Result<(bool, String, String)> {
     use std::io::{Read, Seek, SeekFrom};
     let argv: Vec<&str> = policy["test"]
         .as_array()
@@ -909,6 +930,7 @@ fn project_test(
         .unwrap_or_default();
     let Some((program, args)) = argv.split_first() else {
         return Ok((
+            true,
             "diff-check passed, no project test configured".into(),
             String::new(),
         ));
@@ -1072,7 +1094,7 @@ fn project_test(
         Ok(s) => format!("failed ({s}){mode}: {line}"),
         Err(()) => format!("stopped after {minutes} min{mode}: {line}"),
     };
-    Ok((summary, out))
+    Ok((status.is_ok_and(|s| s.success()), summary, out))
 }
 
 /// Apply a typed replacement in an isolated owner-created checkout. No commands from model output.
@@ -1401,7 +1423,8 @@ mod tests {
         let first = r["revision"].as_str().unwrap().to_owned();
         verify(p, &first).unwrap();
 
-        // A failing test is reported, the revision still goes to review.
+        assert_eq!(r["tests_passed"], true);
+        // Keep the failed test and its output for the owner.
         std::fs::write(p.join("a.txt"), "three\n").unwrap();
         let r = commit(p, &first, &plan(json!(["sh", "-c", "echo broken; exit 3"]))).unwrap();
         assert!(
@@ -1409,6 +1432,7 @@ mod tests {
             "{}",
             r["tests"]
         );
+        assert_eq!(r["tests_passed"], false);
         let second = r["revision"].as_str().unwrap().to_owned();
 
         // Dot paths (also quoted by Git), instruction files, links and a moved HEAD stop before any commit.
@@ -1613,6 +1637,7 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), "two\n").unwrap();
         let mut plan = json!({"base":base,"policy":{"test":["true"],"test_minutes":1,"test_unsandboxed":true}});
         let r = commit(dir.path(), &base, &plan).unwrap();
+        assert!(crate::work::tested(&plan, &r, &r["revision"]));
         assert!(r["tests"].as_str().unwrap().contains("unsandboxed"));
         if which("bwrap").is_none() {
             std::fs::write(dir.path().join("a.txt"), "three\n").unwrap();
@@ -1640,6 +1665,8 @@ mod tests {
         plan["policy"]["test_minutes"] = json!(0);
         // ponytail: 0 minutes only reachable here; the engine refuses it in Work::check.
         let r = commit(dir.path(), &head, &plan).unwrap();
+        assert_eq!(r["tests_passed"], false);
+        assert!(!crate::work::tested(&plan, &r, &r["revision"]));
         assert!(
             r["tests"].as_str().unwrap().starts_with("stopped"),
             "{}",

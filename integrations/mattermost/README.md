@@ -478,8 +478,11 @@ cannot be verified, the page reports an incomplete result. A point that
 was deferred stays on the list. Refresh the list after deciding.
 
 The overview shows thread links, times, point references and status.
+Both lists include open Forseti questions and assignments that need the owner.
+Each entry shows its age. Open the thread and use `!glad step`
+or `!glad work` for details.
 Everyone in the channel can also read up to 160 characters of each listed
-point's question from its thread.
+point or Forseti question from its thread.
 The bridge never requests a global list from the engine. Resolve points in their
 original threads. These commands do not call a model.
 
@@ -488,7 +491,12 @@ original threads. These commands do not call a model.
   uses its current version, for example `!glad confirm P2v2 | Tested on Windows`.
   P2 by itself always means the first assessment. If the evidence changes
   after the list appears, the bridge shows the current list and records
-  no verdict. Changes to requirements and new checks start on the host.
+  no verdict.
+- `!glad recheck P2 B kriterium Windows` asks seat B to check just P2.
+  Use `!glad recheck P2 frisch B kriterium Windows` for an independent fresh
+  client with B's profile. A finding starts from its original answer and
+  commit. Check the preview and repeat the command with the code shown.
+  The point keeps its number and earlier assessments.
 - `!glad defer P1 | Missing upgrade test | Does Windows require elevation?`
   keeps P1 open. Use `confirm` or `reject` in place of `defer` to settle it, or `fixed`
   once the room reviews a descendant of the commit where the point was reported.
@@ -553,7 +561,8 @@ original threads. These commands do not call a model.
   `!glad step start B` or `!glad step start B Your question`. B names only the
   next question you can decide, with options and a recommendation, or the one
   missing fact. Answer with `!glad step 1`, `!glad step ok`, a short text of
-  your own, or `!glad step unknown` for a fact you do not have. `!glad step`
+  your own, or `!glad step unknown` for a fact you do not have.
+  A number outside the offered options spends no turn. `!glad step`
   alone shows the open step again. `!glad step stop` closes the step in
   the terminal and the thread. It sends nothing and costs no turn. Use
   `!glad step start B` to begin again. `!glad stop` stops the whole room.
@@ -816,8 +825,8 @@ This thread cannot send questions, change the review or start models.
 After losing a connection, compare the checkpoint with the terminal
 before taking any further action. A chat delivery can lag behind the engine.
 
-Use `!glad waiting` inside a linked thread for open and deferred points in
-that conversation. `!glad flag P1 environment | Need a runner` records the
+Use `!glad waiting` inside a linked thread for open and deferred points,
+Forseti questions and assignments that need you. `!glad flag P1 environment | Need a runner` records the
 reason and identifies the responsible role. Other categories are `criterion`,
 `scope` and `defect`. This leaves the verdict open and triggers no job.
 Reasons can appear in `!glad why`. Keep private details out of this record.

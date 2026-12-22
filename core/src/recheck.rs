@@ -9,6 +9,18 @@ use sha2::{Digest, Sha256};
 pub struct Request {
     pub id: String,
     pub number: usize,
+    /// Ask this seat for the next assessment.
+    #[arg(long, conflicts_with = "independent")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<String>,
+    /// Ask a fresh client without a seat. Needs --client.
+    #[arg(long, requires = "client")]
+    #[serde(default)]
+    pub independent: bool,
+    /// The fresh client for this turn. Omit for a manual assessment.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
     #[arg(long)]
     pub question: Option<String>,
     #[arg(long)]
@@ -21,18 +33,30 @@ pub struct Request {
     pub repo: Option<PathBuf>,
     #[arg(long, requires = "repo")]
     pub revision: Option<String>,
-    /// The fresh client for this turn. Omit for a manual assessment.
-    #[arg(long = "client")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<String>,
     #[arg(long)]
     pub approve: Option<String>,
 }
 
 pub(super) fn basis(point: &Value) -> Value {
+    let commit = if point["material"] == "original" {
+        &point["input_revision"]
+    } else if point["finding"] == true {
+        &point["revision"]
+    } else {
+        &Value::Null
+    };
     json!({"question":point["question"],"criterion":point["criterion"].as_str().unwrap_or_default(),
-           "material":point["supplement"].as_str().unwrap_or_default(),"commit":if point["material"]=="original"{point["input_revision"].clone()}else{Value::Null}})
+           "material":point["supplement"].as_str().unwrap_or_default(),"commit":commit})
 }
+
+pub(super) fn prior(point: &Value) -> &Value {
+    if point["check_job"].is_null() && point["finding"] == true {
+        &point["source"]
+    } else {
+        &point["check_job"]
+    }
+}
+
 pub(super) fn project(
     db: &Connection,
     id: &str,
@@ -51,17 +75,25 @@ pub(super) fn project(
         let job: String = row.get(0)?;
         let end: usize = row.get(1)?;
         let next: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
-        let old = jobs.iter().find(|j| j["job"] == item["check_job"]);
+        let prior = prior(item);
+        let old = jobs.iter().find(|j| j["job"] == *prior);
         past.as_array_mut()
             .context("missing assessments")?
             .push(json!({
                 "review":id,"version":version,"revision":item["revision"],"basis":basis(item),
                 "decisions":decisions.get(start..end).context("invalid evidence history")?,
-                "check_job":item["check_job"],"answer":old.map(|j|&j["answer"])
+                "check_job":prior,"answer":old.map(|j|&j["answer"])
             }));
         start = end;
         version += 1;
         item["check_job"] = json!(job);
+        item.as_object_mut().unwrap().remove("withdrawn");
+        if jobs
+            .iter()
+            .any(|j| j["job"] == job && j["voice"].is_object() && j["omission"].is_string())
+        {
+            item["withdrawn"] = json!(true);
+        }
         item["question"] = next["question"].clone();
         item["criterion"] = next["criterion"].clone();
         item["supplement"] = next["material"].clone();
@@ -85,7 +117,8 @@ pub(super) fn project(
 pub(super) fn prompt(db: &Connection, job: &str, sha: &str) -> Result<Option<String>> {
     let Some((text,kind,id,seat))=db.query_row("SELECT question,kind,jobs.review,seat FROM jobs JOIN reassessments USING(job) JOIN check_material USING(job) WHERE job=?",[job],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).optional()? else{return Ok(None)};
     let setup = meeting::latest(db, &id)?;
-    let role = participants::SEATS
+    let mut role = voice::standing(db, job)?;
+    role += &participants::SEATS
         .into_iter()
         .zip(setup.roles())
         .find(|(s, _)| *s == seat)
@@ -128,20 +161,35 @@ pub(super) fn prepare(
         "Finish the open round first"
     );
     let p = points::find(&view, req.number)?;
-    let prior = jobs
-        .iter()
-        .find(|j| j["job"] == p["check_job"])
+    let source = prior(p)
+        .as_str()
         .context("Select a point checked in this room")?;
-    let seat = prior["seat"].as_str().context("missing reviewer")?;
-    ensure!(
-        prior["voice"].is_null(),
-        "This point was checked independently. Commission a new independent check."
-    );
-    let path: PathBuf = db.query_row(
-        "SELECT path FROM jobs WHERE job=?",
-        [prior["job"].as_str()],
-        |r| r.get::<_, String>(0).map(PathBuf::from),
-    )?;
+    let previous_seat = jobs
+        .iter()
+        .find(|j| j["job"] == p["check_job"] && j["voice"].is_null())
+        .and_then(|j| j["seat"].as_str());
+    if let Some(profile) = &req.client {
+        defaults::parse_profile(profile)?;
+    }
+    let seat = if req.independent {
+        ensure!(
+            req.seat.is_none() && req.client.is_some(),
+            "An independent check needs a profile and no seat"
+        );
+        "independent"
+    } else {
+        let seat = req.seat.as_deref().or(previous_seat).context(
+            "Choose who checks this point: --seat SEAT, or --independent with --client PROFILE",
+        )?;
+        ensure!(
+            view["reviewers"][seat].is_string(),
+            "Choose a seat in this room"
+        );
+        seat
+    };
+    let path: PathBuf = db.query_row("SELECT path FROM jobs WHERE job=?", [source], |r| {
+        r.get::<_, String>(0).map(PathBuf::from)
+    })?;
     let root = path.parent().context("missing workspace root")?;
     let old = basis(p);
     let mut new = old.clone();
@@ -174,10 +222,7 @@ pub(super) fn prepare(
         .filter(|k| old[*k] != new[*k])
         .collect();
     let version = p["version"].as_u64().context("missing point version")? + 1;
-    if let Some(profile) = &req.profile {
-        defaults::parse_profile(profile)?;
-    }
-    let mut preview = json!({"profile":req.profile,"client":if req.profile.is_some() {"fresh"} else {"manual"},
+    let mut preview = json!({"client":req.client,"independent":req.independent,"source":source,
         "point":req.number,"excerpt":p["excerpt"],"reviewer":seat,"previous":old,"proposed":new,
         "changed":changes,"turns":usize::from(!changes.is_empty()),"remaining":view["remaining"],"previous_status":p["status"],"previous_version":version-1});
     if changes.is_empty() {
@@ -224,23 +269,27 @@ pub(super) fn prepare(
     };
     enabled(db, id)?;
     let job = fresh();
-    db.execute(
-        "INSERT INTO jobs(job,review,seat,path,question) VALUES(?,?,?,?,?)",
-        params![
-            job,
-            id,
-            seat,
-            dir.path().to_str().context("invalid checkout path")?,
-            body
-        ],
-    )?;
+    let path = dir.path().to_str().context("invalid checkout path")?;
+    if let (true, Some(profile)) = (req.independent, &req.client) {
+        voice::insert(db, &job, id, "check", &body)?;
+        db.execute("UPDATE jobs SET path=? WHERE job=?", params![path, job])?;
+        db.execute(
+            "INSERT INTO voices VALUES(?,'check',?,NULL,NULL)",
+            params![job, profile],
+        )?;
+    } else {
+        db.execute(
+            "INSERT INTO jobs(job,review,seat,path,question) VALUES(?,?,?,?,?)",
+            params![job, id, seat, path, body],
+        )?;
+    }
     db.execute("INSERT INTO direct_replies VALUES(?)", [&job])?;
     db.execute("INSERT INTO room_replies VALUES(?)", [&job])?;
     db.execute(
         "INSERT INTO check_material VALUES(?,?,?)",
         params![job, kind, sha],
     )?;
-    new["profile"] = json!(req.profile);
+    new["profile"] = json!(req.client);
     db.execute("INSERT INTO reassessments SELECT ?1,?2,?3,?4,count(*),?5 FROM point_decisions WHERE review=?2 AND num=?3",
         params![job,id,req.number,version,serde_json::to_string(&new)?])?;
     event(

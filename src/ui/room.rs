@@ -363,10 +363,7 @@ pub(super) fn perform(
             return Ok(Some((id, message)));
         }
         '+' => return compose::supplement(home, view, drafts),
-        '7' => {
-            moderation::waiting(home)?;
-            return Ok(None);
-        }
+        '7' => return moderation::waiting(home),
         'R' => {
             repositories::manage(home)?;
             return Ok(None);
@@ -736,7 +733,7 @@ pub(super) fn perform(
                 }
             }
             actions.push("Inspect source and replies");
-            if point["check_job"].is_string() {
+            if point["check_job"].is_string() || point["finding"] == true {
                 actions.push("Recheck only this claim");
             }
             if commands(view, native_enabled)

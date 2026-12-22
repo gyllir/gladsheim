@@ -83,13 +83,13 @@ pub fn policy(home: &Path, db: &Connection, native: bool, base: &str) -> Result<
 }
 
 pub fn start(home: &Path, db: &Connection, native: bool) -> Result<()> {
-    db.execute("UPDATE work_orders SET state='uncertain',result=json_set(result,'$.message','Start or receipt uncertain. Owner must inspect the retained checkout. No retry.') WHERE state='running'",[])?;
+    db.execute("UPDATE work_orders SET changed=unixepoch(),state='uncertain',result=json_set(result,'$.message','Start or receipt uncertain. Owner must inspect the retained checkout. No retry.') WHERE state='running'",[])?;
     db.execute(
         "UPDATE work_steps SET outcome='uncertain' WHERE outcome='running'",
         [],
     )?;
     if !native {
-        db.execute("UPDATE work_orders SET state='paused',result=json_set(result,'$.message','Start a native engine before resuming.') WHERE state='queued'",[])?;
+        db.execute("UPDATE work_orders SET changed=unixepoch(),state='paused',result=json_set(result,'$.message','Start a native engine before resuming.') WHERE state='queued'",[])?;
         return Ok(());
     }
     let dir = home.to_owned();
@@ -200,10 +200,9 @@ fn guard(
     } else {
         ensure!(
             r["next"] == "reviewer"
-                && history.last().is_some_and(|h| h["role"] == "writer"
-                    && h["revision"] == r["revision"]
-                    && h["diff"].is_string()
-                    && h["tests"].is_string()),
+                && history
+                    .last()
+                    .is_some_and(|h| h["diff"].is_string() && work::tested(p, h, &r["revision"])),
             "Expected a tested revision for the reviewer"
         );
     }
@@ -268,7 +267,7 @@ fn prepare(home: &Path, db: &Connection, p: &Value, stamp: &str, r: &Value) -> R
 }
 
 fn hold(db: &Connection, ticket: &str, why: &str) -> Result<()> {
-    db.execute("UPDATE work_orders SET state='held',result=json_set(result,'$.message',?) WHERE ticket=? AND state='queued'",params![format!("{why}. Owner can inspect retained work or cancel and replan."),ticket])?;
+    db.execute("UPDATE work_orders SET changed=unixepoch(),state='held',result=json_set(result,'$.message',?) WHERE ticket=? AND state='queued'",params![format!("{why}. Owner can inspect retained work or cancel and replan."),ticket])?;
     Ok(())
 }
 fn tick(home: &Path, db: &mut Connection) -> Result<()> {
@@ -292,7 +291,7 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
         r["checkout"] = json!(s.path);
     }
     r["message"] = json!(format!("{} is working on {}", s.profile, s.base));
-    if tx.execute("UPDATE work_orders SET state='running',result=? WHERE ticket=? AND state='queued' AND result=? AND stamp=?",params![r.to_string(),ticket,raw,stamp])?!=1{return Ok(())}
+    if tx.execute("UPDATE work_orders SET changed=unixepoch(),state='running',result=? WHERE ticket=? AND state='queued' AND result=? AND stamp=?",params![r.to_string(),ticket,raw,stamp])?!=1{return Ok(())}
     tx.execute("INSERT INTO work_steps(job,ticket,seq,role,profile,path,base,deadline,outcome) VALUES(?,?,?,?,?,?,?,?,'running')",params![s.job,ticket,n,s.role,s.profile,s.path.to_str(),s.base,r["deadline"].as_i64()])?;
     tx.commit()?;
     if let Some(copy) = s.pending.take() {
@@ -323,13 +322,20 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
     let next = match outcome {
         Ok(record) => {
             r["revision"] = record["revision"].clone();
+            let tested = work::tested(&p, &record, &r["revision"]);
             let finding = record["finding"].clone();
             let verdict = record["verdict"].clone();
             r["history"]
                 .as_array_mut()
                 .context("missing history")?
                 .push(record);
-            if s.role == "writer" {
+            if s.role == "writer" && !tested {
+                r["next"] = json!("owner");
+                r["message"] = json!(
+                    "The project test did not pass. Inspect the output, cancel and plan again."
+                );
+                "held"
+            } else if s.role == "writer" {
                 r["next"] = json!("reviewer");
                 r["message"] = json!("Local commit and tests ready for independent review.");
                 if r["pause"] == true {
@@ -396,7 +402,7 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
         ],
     )?;
     tx.execute(
-        "UPDATE work_orders SET state=?,result=? WHERE ticket=? AND state='running'",
+        "UPDATE work_orders SET changed=unixepoch(),state=?,result=? WHERE ticket=? AND state='running'",
         params![next, r.to_string(), ticket],
     )?;
     tx.commit()?;

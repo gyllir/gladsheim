@@ -503,6 +503,165 @@ fn recover_only_a_confirmed_private_review() -> Result<()> {
 }
 
 #[test]
+fn recheck_a_finding_and_choose_the_assignment_base() -> Result<()> {
+    use gladsheim_core::{Verdict, recheck::Request, work::Command as Assignment};
+    let (d, mut db, id, jobs) = fixture()?;
+    db.execute("UPDATE reviews SET remaining=10", [])?;
+    let answer = |db: &mut rusqlite::Connection, job: String, text: &str| -> Result<()> {
+        apply(db, Start { job: job.clone() })?;
+        apply(
+            db,
+            Answer {
+                job,
+                text: text.into(),
+            },
+        )?;
+        Ok(())
+    };
+    let original = "FINDING high example:1 broken";
+    answer(&mut db, jobs[0].clone(), original)?;
+    answer(&mut db, jobs[1].clone(), "FINDING low other:1 unrelated")?;
+    let view = apply(&mut db, Reveal { id: id.clone() })?;
+    let mut request = Request {
+        id: id.clone(),
+        number: 1,
+        seat: None,
+        independent: false,
+        client: None,
+        question: None,
+        criterion: Some("Windows".into()),
+        material: None,
+        repo: None,
+        revision: None,
+        approve: None,
+    };
+    let recheck = |r: &Request| Recheck(Box::new(r.clone()));
+    assert!(apply(&mut db, recheck(&request)).is_err());
+    request.seat = Some("b".into());
+    let preview = apply(&mut db, recheck(&request))?;
+    assert_eq!(preview["proposed"]["commit"], view["revision"]);
+    request.approve = Some(preview["approve"].as_str().unwrap().into());
+    let v = apply(&mut db, recheck(&request))?;
+    assert_eq!(v["points"][0]["past"][0]["answer"], original);
+    assert_eq!(v["points"][0]["version"], 2);
+    assert_eq!(v["points"][1], view["points"][1]);
+    let prompt = apply(
+        &mut db,
+        Prompt {
+            id: id.clone(),
+            seat: "b".into(),
+        },
+    )?;
+    let text = prompt["prompt"].as_str().unwrap();
+    assert!(text.contains(original) && text.contains("Windows") && !text.contains("unrelated"));
+    answer(
+        &mut db,
+        v["jobs"][2]["job"].as_str().unwrap().into(),
+        "Confirmed",
+    )?;
+    let confirm = || Resolve {
+        id: id.clone(),
+        number: 1,
+        verdict: Verdict::Confirmed,
+        guard: None,
+        evidence: "same evidence".into(),
+        objection: None,
+    };
+    apply(&mut db, confirm())?;
+    let work = |command| Work {
+        id: id.clone(),
+        command,
+    };
+    let plan = || {
+        work(Assignment::Plan {
+            instruction: "Repair".into(),
+            direct: false,
+        })
+    };
+    let set = |k: &str, v: &str| {
+        work(Assignment::Set {
+            field: k.into(),
+            value: v.into(),
+            expected: None,
+        })
+    };
+    let approve = |v: &serde_json::Value| {
+        work(Assignment::Approve {
+            stamp: v["stamp"].as_str().unwrap().into(),
+        })
+    };
+    apply(&mut db, plan())?;
+    let fill = |db: &mut rusqlite::Connection| {
+        apply(db, set("writer", "codex:fixture:low"))?;
+        apply(db, set("reviewer", "claude:fixture:low"))?;
+        apply(db, set("criteria", "passes"))
+    };
+    let old = fill(&mut db)?;
+    let repo = d.path().join("repo");
+    std::fs::write(repo.join("file"), "new")?;
+    let (newer, _) = gladsheim_core::workspace::snapshot(&repo, true)?;
+    request.repo = Some(repo.clone());
+    request.revision = Some(newer.clone());
+    request.material = Some("more evidence".into());
+    request.approve = None;
+    let preview = apply(&mut db, recheck(&request))?;
+    request.approve = Some(preview["approve"].as_str().unwrap().into());
+    let v = apply(&mut db, recheck(&request))?;
+    answer(
+        &mut db,
+        v["jobs"][3]["job"].as_str().unwrap().into(),
+        "Confirmed",
+    )?;
+    apply(&mut db, confirm())?;
+    assert!(apply(&mut db, approve(&old)).is_err());
+    apply(
+        &mut db,
+        work(Assignment::Cancel {
+            stamp: old["stamp"].as_str().unwrap().into(),
+        }),
+    )?;
+    let draft = apply(&mut db, plan())?;
+    let choice = &draft["plan"]["choices"]["p1"];
+    assert_eq!(choice["version"], 3);
+    assert_ne!(
+        choice["fingerprint"],
+        old["plan"]["choices"]["p1"]["fingerprint"]
+    );
+    assert!(draft["plan"]["task"].as_str().unwrap().contains("Windows"));
+    let summary = draft["summary"].as_str().unwrap();
+    assert!(summary.contains(&newer) && summary.contains(view["revision"].as_str().unwrap()));
+    let incomplete = fill(&mut db)?;
+    assert_eq!(incomplete["missing"], serde_json::json!(["base"]));
+    assert!(apply(&mut db, approve(&incomplete)).is_err());
+    assert!(apply(&mut db, set("base", "HEAD")).is_err());
+    let ready = apply(&mut db, set("base", &newer))?;
+    assert_eq!(apply(&mut db, approve(&ready))?["plan"]["base"], newer);
+    let next = apply(
+        &mut db,
+        Revise {
+            id,
+            point: Some(1),
+            repo,
+            revision: newer,
+            question: None,
+            root: Some(d.path().into()),
+        },
+    )?;
+    for seat in ["a", "b"] {
+        let prompt = apply(
+            &mut db,
+            Prompt {
+                id: next["id"].as_str().unwrap().into(),
+                seat: seat.into(),
+            },
+        )?;
+        let text = prompt["prompt"].as_str().unwrap();
+        assert!(text.contains(original) && !text.contains("unrelated"));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_confirmed_finding_needs_a_descendant_for_fixed() -> Result<()> {
     use gladsheim_core::Verdict;
     let (d, mut db, id, jobs) = fixture()?;
@@ -665,19 +824,21 @@ fn reading_copy_keeps_source_and_recheck_separate_across_rooms() -> Result<()> {
     let mut request = Request {
         id: id.clone(),
         number: 1,
+        seat: None,
+        independent: false,
+        client: None,
         question: None,
         criterion: None,
         material: Some("Private attachment".into()),
         repo: Some(repo.clone()),
         revision: Some("HEAD".into()),
-        profile: None,
         approve: None,
     };
     let mut fresh = request.clone();
-    fresh.profile = Some("claude:fixture:low".into());
+    fresh.client = Some("claude:fixture:low".into());
     let bound = apply(&mut db, Recheck(Box::new(fresh.clone())))?;
     fresh.approve = Some(bound["approve"].as_str().unwrap().into());
-    fresh.profile = Some("codex:fixture:low".into());
+    fresh.client = Some("codex:fixture:low".into());
     assert!(apply(&mut db, Recheck(Box::new(fresh))).is_err());
     let preview = apply(&mut db, Recheck(Box::new(request.clone())))?;
     request.approve = Some(preview["approve"].as_str().unwrap().into());

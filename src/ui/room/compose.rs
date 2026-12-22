@@ -885,17 +885,13 @@ pub(super) fn write(
             call(home, Action::RoomSetup { id: id.clone() })
                 .context("Room setup requires an updated engine. Restart Gladsheim")?;
         }
-        let ranged = |text: &str| match text.split_once("..") {
-            Some((base, rev)) => (rev.trim().to_owned(), Some(base.trim().to_owned())),
-            None => (text.to_owned(), None),
-        };
         let action = if opening {
             let root = work_root()?;
             let budget = v[v.len() - 2].parse()?;
             let seconds = v[v.len() - 1].parse::<i64>()? * 3600;
             match key {
                 'G' => {
-                    let (revision, base) = ranged(&v[settings + 2]);
+                    let (revision, base) = setup::ranged(&v[settings + 2]);
                     Action::ProjectChat {
                         setup,
                         question,
@@ -915,7 +911,7 @@ pub(super) fn write(
                     }
                 }
                 'n' => {
-                    let (revision, base) = ranged(&v[settings + 1]);
+                    let (revision, base) = setup::ranged(&v[settings + 1]);
                     Action::New {
                         question,
                         repo: Path::new(&v[settings])

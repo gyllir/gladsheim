@@ -30,6 +30,17 @@ def now():
     return int(time.time()*1000)
 
 
+def since(seconds):
+    for unit, size in (("Tagen", 86400), ("h", 3600)):
+        if seconds >= 2 * size:
+            return f"vor {seconds // size} {unit}"
+    return f"vor {seconds // 60} min"
+
+
+ORDER = {"draft": "Entwurf", "held": "angehalten", "paused": "pausiert",
+         "uncertain": "Ausgang unklar", "complete": "fertig, wartet auf Abnahme"}
+
+
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
@@ -1684,6 +1695,13 @@ class Bridge:
             # Own points first; returned ones follow, marked, with their occasion too.
             ordered = items + [i for i in every if i.get("with","me")!="me"]
             for item in ordered[:8]:
+                age = since(item.get("age",0))
+                if item.get("kind") == "assignment":
+                    points.append(f"  Auftrag · {ORDER.get(item['status'],item['status'])} · {age}")
+                    continue
+                if item.get("kind") == "forseti":
+                    points.append(f"  Forseti · {age} · " + addressing.safe(item["question"])[:160])
+                    continue
                 ref = f"P{item['number']}"
                 if item.get("with","me") != "me":
                     ref += " [" + {"operator":"Betrieb","implementer":"Umsetzung"}.get(item["with"],"anderswo") + "]"
@@ -1694,7 +1712,7 @@ class Bridge:
                 if not item["ready"]:
                     ref += " (wartet)"
                 question = addressing.safe(item.get("question") or "").replace("\n", " ")[:160]
-                points.append(f"  {ref}" + (f" · {question}" if question else ""))
+                points.append(f"  {ref}" + (f" · {question}" if question else "") + f" · {age}")
             if len(ordered)>8:
                 points.append(f"  +{len(ordered)-8} weitere")
             lines.append(f"[Thread vom {when}]({link})"
@@ -1723,13 +1741,15 @@ class Bridge:
     def recheck(self, p, root, msg, room, profiles, text, busy, say):
         """Check one claim again after a changed question, criterion or material.
         Preview first; an unchanged claim starts no model."""
-        m = re.fullmatch(r"[pP]([1-9]\d{0,5})\s+(frage|kriterium|material|commit)\s+(.+?)(?:\s+jetzt\s+([0-9a-f]{10}))?",
+        m = re.fullmatch(r"[pP]([1-9]\d{0,5})\s+(?:((?:frisch )?[a-hA-H])\s+)?(frage|kriterium|material|commit)\s+(.+?)(?:\s+jetzt\s+([0-9a-f]{10}))?",
                          text.strip(), re.S)
         if not m:
             say("Beispiel `!glad recheck P2 kriterium Windows`. Ebenso mit `frage`, `material` "
-                "oder `commit SHA` im Projektgespräch.")
+                "oder `commit SHA` im Projektgespräch. "
+                "`P2 B` fragt Platz B, `P2 frisch B` einen frischen Client mit dem Profil von B.")
             return
-        number, field, value, code = m[1], m[2], m[3].strip(), m[4]
+        number, target, field, value, code = m.groups()
+        value = value.strip()
         if field == "commit":
             # Only the released project of this conversation, at a commit it holds.
             project = self.projects.get((self.call("show",room)["launch"].get("project") or {}).get("name"))
@@ -1740,29 +1760,46 @@ class Bridge:
         else:
             flag = {"frage": "--question", "kriterium": "--criterion", "material": "--material"}[field]
             cmd = ["recheck", room, number, flag, value]
+        if target:
+            seat = target[-1].lower()
+            index = addressing.SEATS.index(seat)
+            if index >= len(profiles):
+                say("Diesen Platz gibt es hier nicht.")
+                return
+            cmd += ["--independent", "--client", profiles[index]] if target.startswith("frisch ") else ["--seat", seat]
         try:
             preview = self.call(*cmd)
-            if preview["turns"]:
+            if "--client" in cmd:
+                profile = cmd[-1]
+            elif preview["turns"]:
                 profile = profiles[addressing.SEATS.index(preview["reviewer"])]
                 cmd += ["--client", profile]
                 preview = self.call(*cmd)
         except Blocked as error:
+            if "Choose who checks" in (getattr(error, "detail", "") or ""):
+                say(f"Wer soll P{number} prüfen? `!glad recheck P{number} B {field} …` fragt Platz B, "
+                    f"`P{number} frisch B` einen frischen Client mit dem Profil von B.")
+                return
             say(addressing.safe("Keine erneute Prüfung: " + (getattr(error, "detail", "") or "Punkt und Gesprächsstand prüfen.")[:300]))
             return
         if not preview["turns"]:
             say(f"P{number} · Frage, Kriterium und Material unverändert. Kein Modellstart.")
             return
+        reviewer = "einen frischen Client" if preview.get("independent") else preview["reviewer"].upper()
         if code != preview["approve"][:10]:
             labels = {"question": "Frage", "criterion": "Kriterium", "material": "Material", "commit": "Commit"}
             lines = [f"**P{number} erneut prüfen?** Aussage: {(preview.get('excerpt') or '')[:300]}"]
+            if preview["proposed"].get("commit") and "commit" not in preview["changed"]:
+                lines.append("Commit · " + preview["proposed"]["commit"])
             lines.append(f"Frischer Client · {profile}")
             lines += [f"- {labels[k]}: {preview['previous'].get(k) or '—'} → {preview['proposed'].get(k) or '—'}"
                       for k in preview["changed"]]
-            lines.append(f"Prüft nur {preview['reviewer'].upper()} · {preview['turns']} neuer Auftrag · übrig {preview['remaining']}. "
+            lines.append(f"Prüft nur {reviewer} · {preview['turns']} neuer Auftrag · übrig {preview['remaining']}. "
                          f"Das bisherige Urteil v{preview['previous_version']} ({preview['previous_status']}) bleibt im Verlauf.")
             if code:
                 lines.append("Stand hat sich seit der Vorschau geändert.")
-            lines.append(f"Senden mit `!glad recheck P{number} {field} {value} jetzt {preview['approve'][:10]}`.")
+            who = target + " " if target else ""
+            lines.append(f"Senden mit `!glad recheck P{number} {who}{field} {value} jetzt {preview['approve'][:10]}`.")
             say(addressing.safe("\n".join(lines)))
             return
         if busy:
@@ -1888,11 +1925,18 @@ class Bridge:
             lines = [note]
             shown = []
             for item in rows:
+                age = since(item.get("age",0))
+                if item.get("kind") == "assignment":
+                    lines.append(f"Auftrag · {ORDER.get(item['status'],item['status'])} · {age} · `!glad work`")
+                    continue
+                if item.get("kind") == "forseti":
+                    lines.append(f"Forseti · {age} · `!glad step` · " + addressing.safe(item["question"])[:200])
+                    continue
                 n,v = item["number"],item["version"]
                 ref = f"P{n}" if v == 1 else f"P{n}v{v}"
                 state = "vertagt" if item["status"]=="deferred" else "offen"
                 changed = ", ".join(labels.get(x,"Grundlage") for x in item.get("changes",[]))
-                line = f"{ref} · {state}"
+                line = f"{ref} · {state} · {age}"
                 if item.get("withdrawn"):
                     line += " · Prüfung zurückgezogen"
                 if item.get("question"):

@@ -246,7 +246,15 @@ fn pending(home: &Path) -> Result<Vec<Value>> {
     Ok(list)
 }
 
-pub(super) fn waiting(home: &Path) -> Result<()> {
+fn age(seconds: i64) -> String {
+    match seconds {
+        ..=3599 => format!("{} min", seconds / 60),
+        3600..=172_799 => format!("{} h", seconds / 3600),
+        _ => format!("{} days", seconds / 86400),
+    }
+}
+
+pub(super) fn waiting(home: &Path) -> Result<Option<(String, String)>> {
     let mut cursor = 0;
     loop {
         // Points returned to the operator or implementer wait on them, not on the owner.
@@ -256,11 +264,8 @@ pub(super) fn waiting(home: &Path) -> Result<()> {
             .into_iter()
             .partition(|row| row["with"].as_str().is_none_or(|w| w == "me"));
         if mine.is_empty() && others.is_empty() {
-            return setup::read(
-                "Waiting for me",
-                "All caught up",
-                "No open or deferred points in active conversations.",
-            );
+            setup::read("Waiting for me", "All caught up", "No pending decisions.")?;
+            return Ok(None);
         }
         let title = if others.is_empty() {
             format!("Waiting for me · {}", mine.len())
@@ -275,6 +280,23 @@ pub(super) fn waiting(home: &Path) -> Result<()> {
         let items = list
             .iter()
             .map(|row| {
+                let age = age(row["age"].as_i64().unwrap_or(0));
+                if matches!(field(&row["kind"]), "assignment" | "forseti") {
+                    let (kind, hint) = if row["kind"] == "assignment" {
+                        ("Assignment", "Press 8 to inspect the assignment.")
+                    } else {
+                        ("Forseti", "Press ! to answer the open question.")
+                    };
+                    return (
+                        format!(
+                            "{kind}   {}   {age}   {}   {}",
+                            field(&row["status"]),
+                            browse::short(field(&row["room"]), 32),
+                            field(&row["question"])
+                        ),
+                        format!("Enter opens the room. {hint}"),
+                    );
+                }
                 let routes = row["routes"]
                     .as_array()
                     .into_iter()
@@ -299,7 +321,7 @@ pub(super) fn waiting(home: &Path) -> Result<()> {
                     _ => "",
                 };
                 let label = format!(
-                    "P{}{}   {}   {}   {}{with}",
+                    "P{}{}   {}   {age}   {}   {}{with}",
                     row["number"],
                     revision,
                     field(&row["status"]),
@@ -321,11 +343,17 @@ pub(super) fn waiting(home: &Path) -> Result<()> {
             })
             .collect();
         let Some(n) = setup::choose_at(&title, items, cursor)? else {
-            return Ok(());
+            return Ok(None);
         };
         cursor = n;
         let item = &list[n];
         let id = field(&item["id"]).to_string();
+        if item["kind"] == "assignment" {
+            return Ok(Some((id, "Press 8 to inspect the assignment.".into())));
+        }
+        if item["kind"] == "forseti" {
+            return Ok(Some((id, "Press ! to answer the open question.".into())));
+        }
         let view = call(home, Action::Show { id: id.clone() })?;
         let Some(p) = view["points"]
             .as_array()

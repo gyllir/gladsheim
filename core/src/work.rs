@@ -66,7 +66,7 @@ fn clean(value: &str) -> Result<()> {
     );
     Ok(())
 }
-fn source(view: &Value) -> Value {
+fn source(view: &Value) -> Result<Value> {
     let mut choices = serde_json::Map::new();
     if let Some(decision) = view["decision"].as_str() {
         choices.insert("decision".into(), json!(decision));
@@ -77,21 +77,31 @@ fn source(view: &Value) -> Value {
         .flatten()
         .filter(|p| p["status"] == "confirmed")
     {
+        let evidence = p["decisions"]
+            .as_array()
+            .and_then(|d| d.last())
+            .context("missing point evidence")?;
+        let basis = super::recheck::basis(p);
+        let mut task = format!(
+            "P{} v{} · {}\n{}\n{}",
+            p["number"],
+            p["version"],
+            text(&p["question"]),
+            text(&p["excerpt"]),
+            text(&evidence["evidence"])
+        );
+        if !text(&basis["criterion"]).is_empty() {
+            task.push_str(&format!("\nCriterion · {}", text(&basis["criterion"])));
+        }
         choices.insert(
             format!("p{}", p["number"]),
-            json!(format!(
-                "{} · {}",
-                text(&p["question"]),
-                text(
-                    &p["decisions"]
-                        .as_array()
-                        .and_then(|d| d.last())
-                        .unwrap_or(&Value::Null)["evidence"]
-                )
-            )),
+            json!({
+                "task":task,"version":p["version"],"revision":p["revision"],
+                "fingerprint":digest(&basis)?
+            }),
         );
     }
-    json!(choices)
+    Ok(json!(choices))
 }
 fn named(view: &Value) -> Vec<(String, String, String)> {
     view["participants"]
@@ -634,12 +644,20 @@ fn profile(view: &Value, input: &str) -> Result<String> {
     bail!("choose one seat or an explicit provider:model:effort")
 }
 fn choose(plan: &mut Value, reference: &str) -> Result<()> {
-    let selected = plan["choices"][reference]
+    let choice = &plan["choices"][reference];
+    let task = choice
         .as_str()
+        .or_else(|| choice["task"].as_str())
         .context("choose decision or a listed point")?
         .to_owned();
+    let revision = &choice["revision"];
+    plan["base"] = if revision.is_string() && *revision != plan["room_revision"] {
+        Value::Null
+    } else {
+        plan["room_revision"].clone()
+    };
     plan["reference"] = json!(reference);
-    plan["task"] = json!(selected);
+    plan["task"] = json!(task);
     Ok(())
 }
 fn plan(view: &Value, instruction: String, direct: bool) -> Result<Value> {
@@ -650,8 +668,8 @@ fn plan(view: &Value, instruction: String, direct: bool) -> Result<Value> {
         "use a revealed Git review"
     );
     let [writer, reviewer] = infer(view, &instruction);
-    let mut result = json!({"ticket":uuid::Uuid::new_v4().to_string(),"room":view["id"],"base":view["revision"],
-        "instruction":instruction,"reference":"","task":"","choices":source(view),
+    let mut result = json!({"ticket":uuid::Uuid::new_v4().to_string(),"room":view["id"],"base":view["revision"],"room_revision":view["revision"],
+        "instruction":instruction,"reference":"","task":"","choices":source(view)?,
         "writer":writer,"reviewer":reviewer,"scope":"ordinary project text files only",
         "criteria":"","tests":"diff-check","minutes":30,"budget":4,"fixes":1,"transport":"rehearsal"});
     if direct {
@@ -679,6 +697,14 @@ fn change(view: &Value, plan: &mut Value, field: &str, value: &str) -> Result<()
     clean(value)?;
     match field {
         "reference" => choose(plan, &value.to_lowercase())?,
+        "base" => {
+            let checked = &plan["choices"][text(&plan["reference"])]["revision"];
+            ensure!(
+                checked.is_string() && (checked == value || plan["room_revision"] == value),
+                "Name the full room or point commit as the base"
+            );
+            plan["base"] = json!(value);
+        }
         "writer" | "reviewer" => plan[field] = json!(profile(view, value)?),
         "criteria" | "scope" => plan[field] = json!(value),
         "tests" => {
@@ -701,26 +727,46 @@ fn change(view: &Value, plan: &mut Value, field: &str, value: &str) -> Result<()
             plan[field] = json!(n);
         }
         _ => bail!(
-            "choose reference, writer, reviewer, scope, criteria, tests, minutes, budget or fixes"
+            "choose reference, base, writer, reviewer, scope, criteria, tests, minutes, budget or fixes"
         ),
     }
     Ok(())
 }
 fn missing(plan: &Value) -> Vec<&'static str> {
-    ["reference", "writer", "reviewer", "criteria", "scope"]
-        .into_iter()
-        .filter(|k| text(&plan[*k]).trim().is_empty())
-        .collect()
+    [
+        "reference",
+        "base",
+        "writer",
+        "reviewer",
+        "criteria",
+        "scope",
+    ]
+    .into_iter()
+    .filter(|k| text(&plan[*k]).trim().is_empty())
+    .collect()
 }
 fn summary(p: &Value) -> String {
     let mut lines = vec![
-        if p["transport"] == "native" {
+        if p["base"].is_null() {
+            "Choose a base before Gladsheim checks project permissions."
+        } else if p["transport"] == "native" {
             "Live assignment · local checkout only. No push or merge."
         } else {
             "Rehearsal only · no model calls or project changes."
         }
         .to_owned(),
     ];
+    let checked = &p["choices"][text(&p["reference"])]["revision"];
+    if checked.is_string() {
+        lines.push(format!(
+            "Room commit  {}\nPoint commit  {}",
+            text(&p["room_revision"]),
+            text(checked)
+        ));
+        if p["base"].is_null() {
+            lines.push("Choose either full commit as the assignment base.".into());
+        }
+    }
     for k in [
         "task",
         "base",
@@ -734,6 +780,9 @@ fn summary(p: &Value) -> String {
         "fixes",
         "transport",
     ] {
+        if p["base"].is_null() && matches!(k, "base" | "transport") {
+            continue;
+        }
         lines.push(format!(
             "{k}  {}",
             p[k].as_str()
@@ -774,7 +823,10 @@ fn summary(p: &Value) -> String {
     }
     if text(&p["reference"]).is_empty() {
         for (key, value) in p["choices"].as_object().unwrap() {
-            lines.push(format!("{key}  {}", text(value)));
+            lines.push(format!(
+                "{key}  {}",
+                value.as_str().unwrap_or_else(|| text(&value["task"]))
+            ));
         }
     }
     lines.push("Writer → independent review → bounded corrections and recheck. Separate fresh sessions. Owner accepts. No push or merge.".into());
@@ -784,7 +836,26 @@ fn summary(p: &Value) -> String {
     }
     lines.join("\n")
 }
+/// Older records have no pass flag. Only the built-in checks stopped on failure.
+pub fn tested(plan: &Value, writer: &Value, revision: &Value) -> bool {
+    writer["role"] == "writer"
+        && writer["revision"] == *revision
+        && writer["tests"].is_string()
+        && (writer["tests_passed"] == true
+            || (writer.get("tests_passed").is_none()
+                && plan["policy"]["test"].as_array().is_none_or(Vec::is_empty)))
+}
+
 pub fn apply(db: &Connection, id: &str, cmd: Command, policy: Option<Value>) -> Result<Value> {
+    apply_with_policy(db, id, cmd, |_| Ok(policy.clone()))
+}
+
+pub fn apply_with_policy(
+    db: &Connection,
+    id: &str,
+    cmd: Command,
+    policy: impl Fn(&str) -> Result<Option<Value>>,
+) -> Result<Value> {
     let previous:Option<(String,String,String,Option<String>)>=db.query_row("SELECT state,plan,stamp,result FROM work_orders WHERE review=? ORDER BY rowid DESC LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
     let (mut stage, raw, mut stamp, out) = previous.unwrap_or_default();
     let mut data: Value = if raw.is_empty() {
@@ -796,6 +867,7 @@ pub fn apply(db: &Connection, id: &str, cmd: Command, policy: Option<Value>) -> 
         .map(|x| serde_json::from_str::<Value>(&x))
         .transpose()?
         .unwrap_or(Value::Null);
+    let mut bind = false;
     let mut changed = false;
     match cmd {
         Command::Plan {
@@ -807,14 +879,7 @@ pub fn apply(db: &Connection, id: &str, cmd: Command, policy: Option<Value>) -> 
                 "inspect or cancel the current assignment first"
             );
             data = plan(&state(db, id)?, instruction, direct)?;
-            if let Some(policy) = policy.as_ref() {
-                ensure!(
-                    policy["base"].is_null() || policy["base"] == data["base"],
-                    "work policy names another revision. Ask the owner to check the pinned base"
-                );
-                data["policy"] = policy.clone();
-                data["transport"] = json!("native");
-            }
+            bind = true;
             result = Value::Null;
             stage = "draft".into();
             changed = true;
@@ -828,7 +893,9 @@ pub fn apply(db: &Connection, id: &str, cmd: Command, policy: Option<Value>) -> 
                 stage == "draft" && expected.is_none_or(|x| x == stamp),
                 "draft changed. Review it again"
             );
+            let previous_base = data["base"].clone();
             change(&state(db, id)?, &mut data, &field, value.trim())?;
+            bind = previous_base != data["base"];
             changed = true;
         }
         Command::Approve { stamp: token } => {
@@ -841,9 +908,8 @@ pub fn apply(db: &Connection, id: &str, cmd: Command, policy: Option<Value>) -> 
                 ensure!(
                     digest(&data)? == stamp
                         && (view["phase"] == "decided" || view["paused"] == false)
-                        && view["revision"] == data["base"]
                         && matches!(text(&view["phase"]), "open" | "decided")
-                        && source(&view) == data["choices"],
+                        && current_source(&view, &data)?,
                     "decision or revision changed. Cancel and prepare a new draft"
                 );
                 ensure!(
@@ -852,7 +918,7 @@ pub fn apply(db: &Connection, id: &str, cmd: Command, policy: Option<Value>) -> 
                 );
                 if data["transport"] == "native" {
                     ensure!(
-                        policy.as_ref() == Some(&data["policy"]),
+                        policy(text(&data["base"]))?.as_ref() == Some(&data["policy"]),
                         "policy or engine changed. Prepare a new draft"
                     );
                     validate_targets(&data)?;
@@ -936,7 +1002,14 @@ pub fn apply(db: &Connection, id: &str, cmd: Command, policy: Option<Value>) -> 
                 "only the current reviewed revision can be accepted"
             );
             ensure!(
-                policy.as_ref() == Some(&data["policy"]),
+                result["history"]
+                    .as_array()
+                    .and_then(|h| h.iter().rev().nth(1))
+                    .is_some_and(|writer| tested(&data, writer, &result["revision"])),
+                "The project test must pass on the reviewed commit. Cancel and plan again."
+            );
+            ensure!(
+                policy(text(&data["base"]))?.as_ref() == Some(&data["policy"]),
                 "policy changed. Review the current authority first"
             );
             verify_state(db, &data, &stamp)?;
@@ -973,6 +1046,25 @@ pub fn apply(db: &Connection, id: &str, cmd: Command, policy: Option<Value>) -> 
     }
     if changed {
         if stage == "draft" {
+            if bind {
+                let allowed = if let Some(base) = data["base"].as_str() {
+                    policy(base)?
+                } else {
+                    None
+                };
+                if let Some(p) = &allowed {
+                    ensure!(
+                        p["base"].is_null() || p["base"] == data["base"],
+                        "The work policy names another base"
+                    );
+                }
+                data["transport"] = json!(if allowed.is_some() {
+                    "native"
+                } else {
+                    "rehearsal"
+                });
+                data["policy"] = json!(allowed);
+            }
             data["version"] = json!(data["version"].as_u64().unwrap_or(0) + 1);
             stamp = digest(&data)?;
         }
@@ -1044,13 +1136,20 @@ pub fn validate_targets(plan: &Value) -> Result<()> {
     }
     Ok(())
 }
+fn current_source(view: &Value, plan: &Value) -> Result<bool> {
+    let room = plan.get("room_revision").unwrap_or(&plan["base"]);
+    let checked = &plan["choices"][text(&plan["reference"])]["revision"];
+    Ok(*room == view["revision"]
+        && source(view)? == plan["choices"]
+        && (plan["base"] == *room || (checked.is_string() && plan["base"] == *checked)))
+}
+
 pub fn verify_state(db: &Connection, p: &Value, stamp: &str) -> Result<()> {
     let v = state(db, text(&p["room"]))?;
     ensure!(
         digest(p)? == stamp
-            && v["revision"] == p["base"]
+            && current_source(&v, p)?
             && matches!(text(&v["phase"]), "open" | "decided")
-            && source(&v) == p["choices"]
             && (v["phase"] == "decided" || v["paused"] == false),
         "room, decision or approved scope changed"
     );
@@ -1060,6 +1159,36 @@ pub fn verify_state(db: &Connection, p: &Value, stamp: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_review_cannot_override_a_failed_project_test() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = crate::open(&dir.path().join("test.db"))?;
+        db.execute(
+            "INSERT INTO reviews(id,question,revision,remaining,deadline,phase)
+            VALUES('room','question','base',1,0,'decided')",
+            [],
+        )?;
+        let plan = json!({"policy":{"test":["check"]}});
+        let result = json!({"revision":"commit","reviewed":"commit","history":[
+            {"role":"writer","revision":"commit","tests":"failed","tests_passed":false},
+            {"role":"reviewer","revision":"commit","verdict":"pass"}]});
+        db.execute(
+            "INSERT INTO work_orders(ticket,review,state,plan,stamp,result,changed)
+            VALUES('test','room','complete',?,'stamp',?,unixepoch()-30)",
+            params![plan.to_string(), result.to_string()],
+        )?;
+        let accept = Command::Accept {
+            revision: "commit".into(),
+            stamp: "stamp".into(),
+        };
+        let err = apply(&db, "room", accept, Some(plan["policy"].clone())).unwrap_err();
+        assert!(err.to_string().contains("test must pass"));
+        let waiting = crate::inbox::waiting(&db, None, 0)?;
+        assert_eq!(waiting["items"][0]["kind"], "assignment");
+        assert!(waiting["items"][0]["age"].as_i64().unwrap() >= 30);
+        Ok(())
+    }
+
     #[test]
     fn roles_follow_the_verbs_not_the_order() {
         let v = json!({"participants":[{"seat":"a","label":"Lead"},{"seat":"b","label":"Second"}],

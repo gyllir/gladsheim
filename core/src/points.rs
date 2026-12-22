@@ -348,7 +348,7 @@ pub(super) fn carry(db: &Connection, old: &Value, id: &str, n: usize) -> Result<
         .as_array()
         .into_iter()
         .flatten()
-        .find(|j| j["job"] == item["check_job"])
+        .find(|j| j["job"] == *recheck::prior(&item))
         .map(|j| &j["answer"]);
     past.as_array_mut().context("invalid history")?.push(json!({"review":old["id"],"requests":item["requests"],"revision":item["revision"],"decisions":item["decisions"],"answer":answer,"basis":recheck::basis(&item),"version":item["version"]}));
     item["past"] = past;
