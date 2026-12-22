@@ -1806,7 +1806,7 @@ can adopt cover everything since the original HEAD.
 If this home has a Mattermost bridge, the preview tells you about a
 channel notice. While the room is local, the bridge mentions you with
 only the assignment state, the first eight characters of the room ID
-and where to look. Replies to that notice are ignored. Add `--quiet`
+and where to look. A reply to that notice only gets the same hint. Add `--quiet`
 to both calls to skip it. Changing the notice or its destination needs
 a new preview. Other local assignments stay silent.
 

@@ -194,7 +194,7 @@ While a delegated room stays local, the bridge mentions the owner in a new
 channel post when the assignment is complete, held or uncertain. The post
 gives only the state, the first eight characters of the room ID and where
 to look. Open the room and press **8** or run `gladsheim work ROOM status`
-with the full ID. Replies to the post are ignored. The delegate preview
+with the full ID. A reply to the post only gets the same hint. The delegate preview
 shows when to expect this notice. Use `--quiet` on both calls to skip it.
 Other local assignments send no notice.
 

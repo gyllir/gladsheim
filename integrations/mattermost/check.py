@@ -1936,13 +1936,14 @@ class Test(unittest.TestCase):
             self.assertEqual(len(wire.posts),1)
             root=next(iter(wire.posts))
             self.assertEqual(wire.get(root)["message"],
-                "@owner **Am Rechner übergebener Auftrag · angehalten** · Raum `1234abcd`\n"
-                "Im Terminal unter **8** oder mit `gladsheim work ROOM status` prüfen.")
+                "@owner **Auftrag am Rechner · angehalten** · Raum `1234abcd`\n"+bridge_module.assignment.LOCAL)
             for text in ("Wie geht es weiter?","!glad chat Neues Thema"):
                 msg=wire.post(text,root)
                 wire.posts[msg]["create_at"]=b.since+1
-                with self.assertRaises(InvalidPost):
-                    b.incoming(wire.get(msg))
+                b.incoming(wire.get(msg))
+                b.incoming(wire.get(msg))
+                self.assertEqual(wire.out[-1],(root,bridge_module.assignment.LOCAL))
+            self.assertEqual(len(wire.out),2)
             self.assertFalse(b.one("SELECT room FROM rooms"))
             queue.append(dict(local="abcd1234",state="uncertain",notice="work-2"))
             with patch.object(wire,"start_thread",side_effect=TimeoutError),self.assertRaises(TimeoutError):

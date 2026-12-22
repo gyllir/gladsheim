@@ -177,7 +177,7 @@ pub(crate) fn preview(
     // A handover has a question and two approved profiles but no opening answers.
     let delegated = db
         .query_row(
-            "SELECT plan FROM work_orders WHERE review=? ORDER BY rowid DESC LIMIT 1",
+            "SELECT json_set(plan,'$.state',state) FROM work_orders WHERE review=? ORDER BY rowid DESC LIMIT 1",
             [id],
             |r| r.get::<_, String>(0),
         )
@@ -242,9 +242,20 @@ pub(crate) fn preview(
         published(view)?
     };
     if let Some(plan) = &delegated {
-        text = format!("Übergebener Auftrag\n{}\n\nKriterien\n{}\n\nUmfang\n{}\n\nMit `!glad work` den Stand prüfen.",
-            field(&plan["task"]), field(&plan["criteria"]), field(&plan["scope"]))
-            .replace('@', "@\u{200b}").replace("![", "! [");
+        // The thread starts with this post. Say what the owner can do in it.
+        let next = if plan["state"] == "complete" {
+            "**Fertig zur Abnahme.** Schreib hier im Thread `!glad work accept`. Dann erscheint eine Karte mit dem Diff. ✅ auf die Karte nimmt ab."
+        } else {
+            "Mit `!glad work` den Stand prüfen."
+        };
+        text = format!(
+            "Übergebener Auftrag\n{}\n\nKriterien\n{}\n\nUmfang\n{}\n\n{next}",
+            field(&plan["task"]),
+            field(&plan["criteria"]),
+            field(&plan["scope"])
+        )
+        .replace('@', "@\u{200b}")
+        .replace("![", "! [");
         messages.push(json!({"job":jobs[0]["job"],"text":text}));
     }
     for (index, body) in history {

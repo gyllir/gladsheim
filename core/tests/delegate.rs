@@ -176,6 +176,14 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
         "UPDATE work_orders SET result=?,state='complete' WHERE review=?",
         rusqlite::params![result.to_string(), id],
     )?;
+    // A thread opened now has to say how the owner accepts.
+    let card = apply(&mut db, share(snapshot))?;
+    assert!(
+        card["messages"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("`!glad work accept`")
+    );
     let status = work::apply(&db, &id, work::Command::Status, None)?;
     assert_eq!(status["diff"]["text"], writer["diff"]);
     let scope = "f".repeat(64);

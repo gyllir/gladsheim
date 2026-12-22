@@ -19,7 +19,8 @@ def next_step(order):
         return ("Lokale Revision abgenommen. Kein Push oder Merge. `!glad work adopt` legt dafür einen neuen "
                 "Branch in deinem Checkout an, `!glad work handover` zeigt danach die Push-Befehle.")
     if state=="complete":
-        return "Mit `!glad work accept` den Diff prüfen und die lokale Revision abnehmen oder mit `!glad work stop` ablehnen."
+        return ("Schreib hier im Thread `!glad work accept`. Dann erscheint eine Karte mit dem Diff. "
+                "✅ auf die Karte nimmt ab, `!glad work stop` lehnt ab.")
     if state=="paused":
         return "!glad work resume oder !glad work stop."
     if state in ("queued","running"):
@@ -148,12 +149,16 @@ def reason(message):
     return ""
 
 
+LOCAL=("Nur ein Hinweis, hier im Kanal geht es nicht weiter. "
+       "Am Rechner in Gladsheim den Raum öffnen und **8** drücken. Dort prüfen und abnehmen.")
+
+
 def notice(item):
     state=item["state"]
     status={"complete":"fertig zur Abnahme","held":"angehalten","uncertain":"Ausgang unklar"}[state]
     if "local" in item:
-        return (f"**Am Rechner übergebener Auftrag · {status}** · Raum `{item['local']}`\n"
-                "Im Terminal unter **8** oder mit `gladsheim work ROOM status` prüfen.")
+        status="fertig" if state=="complete" else status
+        return (f"**Auftrag am Rechner · {status}** · Raum `{item['local']}`\n{LOCAL}")
     plan=item["assignment"]
     lines=[f"**Auftrag · {status}**",safe(plan["task"]), "Umsetzung: "+safe(plan["writer"])]
     lines.extend(judgment(plan,review) for review in plan["reviews"])

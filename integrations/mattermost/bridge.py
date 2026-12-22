@@ -518,7 +518,10 @@ class Bridge:
             self.db.execute("INSERT OR REPLACE INTO work_threads VALUES(?,?,?)",(room,root,ticket))
             self.send(root,key,text)
         else:
-            self.channel.start_thread(text,key)
+            post=self.channel.start_thread(text,key)
+            # Remember it, so a reply gets an answer instead of silence.
+            self.db.execute("INSERT OR IGNORE INTO desktop_posts VALUES(?,?,?)",
+                            (key,post,signature(self.channel.get(post))))
         self.call("chat-receipt",self.scope,key,"sent")
 
     def publish_desktop(self):
@@ -873,6 +876,11 @@ class Bridge:
             return
         msg = identifier(p["id"])
         root = identifier(p.get("root_id") or msg)
+        if self.one("SELECT 1 FROM desktop_posts WHERE root=? AND room LIKE 'work-%'", root):
+            # The notice belongs to no room, so nothing here can start or accept anything.
+            if self.handled(msg):
+                self.send(root, "notice-"+msg, assignment.LOCAL)
+            return
         words = text.split(None, 2)
         op = words[1].lower() if len(words) >= 2 else "help"
         question = words[2].strip() if len(words) > 2 else ""
