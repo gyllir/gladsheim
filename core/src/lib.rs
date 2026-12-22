@@ -75,6 +75,10 @@ pub enum Mode {
 
 #[derive(Debug, Default, Clone, clap::Args, Serialize, Deserialize)]
 pub struct DecisionDetails {
+    /// Bring the decision back to waiting on this local date.
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revisit: Option<String>,
     #[arg(long)]
     owner: Option<String>,
     #[arg(long)]
@@ -220,8 +224,9 @@ pub enum Action {
     },
     /// Create an independent review of a local Git commit.
     /// Reviewers report findings and end with CHECKED and NOT CHECKED lines.
+    /// Reveal marks missing places in the commit and earlier rejections at the same path and line.
     New {
-        /// Apply roles, a guide and optional criteria. "Requirements and rules" fits two seats.
+        /// Apply roles, a guide and optional criteria. "Diagnosis" and "Requirements and rules" fit two seats.
         #[arg(long, value_name = "NAME")]
         #[serde(skip)]
         template: Option<String>,
@@ -338,12 +343,19 @@ pub enum Action {
     },
     /// Supersede an open round. Keep its roles, deadline and remaining budget.
     Revise {
+        /// Leave out the owner's earlier rejections for an unbiased review.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        omit_rejected: bool,
+        /// Approve the preview when the previous review has rejected points.
+        #[arg(long, value_name = "CODE")]
+        approve: Option<String>,
         /// Confirm a repeat of an answered question on the same material.
         #[arg(long)]
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         again: bool,
         id: String,
-        /// Send only this point and its question for a fresh independent review.
+        /// Carry only this point and its question. Use --omit-rejected to skip rejection history.
         #[arg(long)]
         #[serde(default)]
         point: Option<usize>,
@@ -718,7 +730,12 @@ pub enum Action {
         #[serde(default)]
         after: Option<String>,
     },
-    /// List pending decisions and reviews ready to reveal, optionally in one room.
+    /// List which of these rooms have a point or decision due.
+    DueRooms {
+        #[arg(required = true)]
+        rooms: Vec<String>,
+    },
+    /// List pending decisions and reviews ready to reveal. Due items come first.
     Waiting {
         id: Option<String>,
         #[arg(long, default_value_t = 0)]
@@ -733,8 +750,30 @@ pub enum Action {
         #[arg(long)]
         guard: Option<String>,
     },
+    /// Defer a point with a reason and an optional local date.
+    Defer {
+        id: String,
+        number: usize,
+        evidence: String,
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        revisit: Option<String>,
+        #[arg(long)]
+        guard: Option<String>,
+        #[arg(long)]
+        objection: Option<String>,
+    },
+    /// Set a new local date for a decision or clear it with none.
+    Revisit {
+        id: String,
+        #[arg(value_name = "YYYY-MM-DD|none")]
+        date: String,
+    },
     /// Record a human finding on one point without ending the conversation.
     Resolve {
+        /// Bring a deferred point back on this local date.
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revisit: Option<String>,
         id: String,
         number: usize,
         #[arg(value_enum)]
@@ -749,6 +788,7 @@ pub enum Action {
     Why {
         id: String,
     },
+    /// Record the decision and evidence. Optionally set a date to revisit it.
     Decide {
         id: String,
         decision: String,
@@ -894,7 +934,10 @@ pub fn open(path: &Path) -> Result<Connection> {
     }
     // Also install these tables in homes already on this schema.
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS review_tests(
+        "CREATE TABLE IF NOT EXISTS rejected_context(
+        review TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE, body TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS point_history ON point_decisions(review,num);
+        CREATE TABLE IF NOT EXISTS review_tests(
         review TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE, result TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS round_profiles(
         job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE, profile TEXT NOT NULL);
@@ -926,6 +969,12 @@ pub fn open(path: &Path) -> Result<Connection> {
             ON CONFLICT(ticket) DO UPDATE SET notice=excluded.notice,scope=excluded.scope,status='queued';
         END;",
     )?;
+    if !db
+        .prepare("SELECT 1 FROM pragma_table_info('point_decisions') WHERE name='revisit'")?
+        .exists([])?
+    {
+        db.execute("ALTER TABLE point_decisions ADD COLUMN revisit TEXT", [])?;
+    }
     // A previous upgrade also copied one-time voices into the seat list.
     if db
         .prepare("SELECT 1 FROM participants WHERE seat NOT GLOB '[a-h]'")?
@@ -1330,6 +1379,7 @@ fn markdown(view: &Value, reader: bool) -> String {
         out += "## Remaining objection\n\nNo overall objection recorded. See individual findings for disagreements.\n\n";
     }
     for (field, title) in [
+        ("revisit", "Revisit"),
         ("owner", "Decision owner (declared)"),
         ("scope", "Scope"),
         ("objection", "Remaining objection"),
@@ -1623,6 +1673,22 @@ fn apply_room(
         return successor::command(db, cmd);
     }
     let cmd = match cmd {
+        Defer {
+            id,
+            number,
+            evidence,
+            revisit,
+            guard,
+            objection,
+        } => Resolve {
+            id,
+            number,
+            evidence,
+            revisit,
+            guard,
+            objection,
+            verdict: Verdict::Deferred,
+        },
         ProjectChat {
             test,
             test_sources,
@@ -1820,6 +1886,8 @@ fn apply_room(
         return publish_round(tx, id, question, dirs, opening, receipt);
     }
     if let Revise {
+        omit_rejected,
+        approve,
         again,
         id: previous,
         point,
@@ -1863,9 +1931,54 @@ fn apply_room(
             question.unwrap_or_else(|| old["question"].as_str().unwrap().to_string())
         };
         valid(&question)?;
+        let rejected = points::rejected(db, &old)?;
+        let (block, included) = points::rejection_block(&rejected, omit_rejected);
+        let scope = format!("revise-{previous}");
+        let binding = sources::digest(&json!([
+            previous,
+            old["setup"],
+            point,
+            question,
+            repo,
+            root,
+            wanted,
+            labels,
+            old["points"],
+            omit_rejected,
+            block
+        ]));
+        if !rejected.is_empty() && approve.is_none() {
+            let grant = approvals::apply(
+                db,
+                approvals::Op::Grant {
+                    scope,
+                    binding,
+                    ttl: 600,
+                    replace: false,
+                },
+            )?;
+            let count = rejected.len();
+            return Ok(
+                json!({"preview":format!("Rejected points: {count}. Include {included}. Leave out {}. Use --omit-rejected for an unbiased review.",count-included),
+                "revision":wanted,"question":question,"rejected":count,"included":included,"context":block,
+                "code":grant["code"]}),
+            );
+        }
         let (sha, dirs, source) =
             workspace::prepare_source(&repo, &wanted, root.as_deref(), labels.len())?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(code) = approve {
+            approvals::apply(
+                &tx,
+                approvals::Op::Redeem {
+                    code,
+                    scope,
+                    binding,
+                    check: false,
+                    again: false,
+                },
+            )?;
+        }
         let id = fresh();
         ensure!(tx.execute("UPDATE reviews SET phase='superseded' WHERE id=? AND phase='open' AND paused=0 AND deadline>unixepoch() AND remaining>=? AND NOT EXISTS(SELECT 1 FROM jobs WHERE review=reviews.id AND state!='done')",params![previous,labels.len() as i64])?==1,"finish outstanding work before revising");
         tx.execute("INSERT INTO reviews(id,question,revision,remaining,deadline) SELECT ?,?,?,remaining,deadline FROM reviews WHERE id=?",params![id,question,sha,previous])?;
@@ -1883,6 +1996,12 @@ fn apply_room(
             tx.execute("INSERT INTO bases VALUES(?,?)", params![id, fork])?;
         }
         tx.execute("INSERT INTO lineage VALUES(?,?)", params![id, previous])?;
+        if !block.is_empty() {
+            tx.execute(
+                "INSERT INTO rejected_context VALUES(?,?)",
+                params![id, block],
+            )?;
+        }
         tx.execute(
             "INSERT INTO modes SELECT ?,mode FROM modes WHERE review=?",
             params![id, previous],
@@ -1995,6 +2114,25 @@ fn apply_room(
             }
             view
         }
+        Defer { .. } => unreachable!(),
+        DueRooms { rooms } => {
+            let due = inbox::due_rooms(&tx)?;
+            json!(
+                rooms
+                    .into_iter()
+                    .filter(|id| due.binary_search(id).is_ok())
+                    .collect::<Vec<_>>()
+            )
+        }
+        Revisit { id, date } => {
+            let at = (date != "none").then_some(date.as_str());
+            inbox::validate_date(&tx, at)?;
+            ensure!(tx.execute("UPDATE attribution SET details=CASE WHEN ?2 IS NULL
+                THEN json_remove(details,'$.revisit') ELSE json_set(coalesce(details,'{}'),'$.revisit',?2) END
+                WHERE review=?1 AND EXISTS(SELECT 1 FROM reviews WHERE id=?1 AND phase='decided' AND decision IS NOT NULL)",
+                params![id,at])?==1, "Choose a room with a decision");
+            state(&tx, &id)?
+        }
         Waiting { id, after } => inbox::waiting(&tx, id.as_deref(), after)?,
         Flag {
             id,
@@ -2004,6 +2142,7 @@ fn apply_room(
             guard,
         } => inbox::flag(&tx, &id, number, cause, &reason, guard.as_deref())?,
         Resolve {
+            revisit,
             guard,
             id,
             number,
@@ -2014,7 +2153,15 @@ fn apply_room(
             if let Some(key) = guard {
                 inbox::current(&tx, &id, number, &key)?;
             }
-            points::resolve(&tx, &id, number, verdict, &evidence, objection.as_deref())?;
+            points::resolve(
+                &tx,
+                &id,
+                number,
+                verdict,
+                &evidence,
+                objection.as_deref(),
+                revisit.as_deref(),
+            )?;
             state(&tx, &id)?
         }
         Quote {
@@ -2971,6 +3118,7 @@ fn apply_room(
                     record,
                     ..
                 } => {
+                    inbox::validate_date(&tx, record.revisit.as_deref())?;
                     valid(decision)?;
                     valid(evidence)?;
                     for v in [

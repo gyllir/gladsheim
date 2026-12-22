@@ -420,7 +420,24 @@ decision steps, assignments that need you and blind reviews ready to reveal.
 A review appears once all answers arrive. Press **r** in the room to reveal them.
 In Mattermost the bridge mentions the owner once. `!glad inbox` links the
 short room question and date to the thread. Answers stay hidden until reveal.
-Each entry shows its age. Assignments
+A deferred point can have a date. It stays visible. A decision appears
+only when due. Due items come first from that date on the engine's local
+calendar. Set **Revisit** in the terminal when deferring or deciding.
+Use **7** and select a due decision to open the room, continue from the
+decision or change the date. A blank date clears it.
+
+    gladsheim defer ID 1 "Need a test" --revisit 2027-01-15
+    gladsheim resolve ID 1 deferred "Need a test" --revisit 2027-01-15
+    gladsheim decide ID "Keep the limit" "Load test" --revisit 2027-02-01
+    gladsheim revisit ID 2027-03-01
+    gladsheim revisit ID none
+
+Use today or a later date. A date starts no turn and sends no message.
+The export, ADR and `why` show dates with the decisions they belong to.
+In a thread use `!glad defer P1 bis 15.01.2027 | Grund` or
+`!glad decide Beschluss bis 2027-02-01 | Beleg`.
+
+Each pending point shows its age. Assignments
 include drafts, pauses, holds, uncertain starts and completed reviews awaiting
 acceptance, even after a room decision. Select a room and press **!** for
 Forseti or **8** for the assignment. Select a point to read its source and evidence. Esc goes straight back.
@@ -852,7 +869,12 @@ The low-level `new`, `topic` and `chat` CLI commands keep their own flags
 and never start native clients merely because profiles exist.
 
 There is no required setup file. The built-in templates are
-[Architecture, Idea workshop, Challenge a proposal and Requirements and rules](src/presets.toml).
+[Architecture, Idea workshop, Challenge a proposal, Requirements and rules and Diagnosis](src/presets.toml).
+Use `gladsheim new "Why does startup fail?" --template Diagnosis` for two
+independent rankings of three to five possible causes. Each comes with a
+prediction and the cheapest check that could disprove it. Establish the
+cause before proposing a fix. The **Security** role checks access and data
+exposure. **Documentation** checks the README, help and examples for drift.
 For your own roles, questions and optional defaults, adapt
 [examples/config.toml](examples/config.toml) in your Gladsheim home as
 `config.toml`. This is `$GLADSHEIM_HOME` if set, otherwise
@@ -1040,7 +1062,9 @@ The first call is a preview and sends nothing. Check the
 [secret warning](#limit-what-you-share) before approving. With `--with-edits`
 Gladsheim checks the included text files, even new files missing from
 `.gitignore`. It skips binary files. For committed history it checks only
-the supplied diff. The checkout and its history may contain other secrets.
+the supplied diff. The checkout and its history may contain other secrets. If the running session and
+the fresh client use the same provider, the preview warns that they may
+share blind spots. An unknown session gets no warning.
 
 The second sends the approved material and waits for the answer. Repeating it after a
 lost connection asks nobody twice. While it waits it prints the other
@@ -1287,6 +1311,25 @@ then has two numbers. After the fix:
 gladsheim revise "$REVIEW" --revision HEAD
 gladsheim resolve "$NEW_REVIEW" 1 fixed "Covered by the restart test"
 ```
+
+If the owner rejected points, `revise` first previews their count and
+the exact block for the new review. Repeat with `--approve CODE` within
+ten minutes. To get an unbiased review, preview with `--omit-rejected`
+and keep that flag when approving. In the terminal use **Omit rejected
+points** under **Review at a new revision**. The choice is part of the approval.
+
+This block quotes the claim, place when known and reason for up to twelve
+rejections, newest first. Long fields are shortened. The block reports
+how many points did not fit. Reviewers should name the earlier point and
+bring new evidence to raise it again. Without rejections the review opens
+as before.
+
+After reveal a new finding at the same path and line as a rejected point
+shows the earlier number and reason, even if the block was left out.
+A missing path or line is marked **place not found in this commit**.
+Gladsheim reads the pinned Git commit for up to two seconds per reveal.
+Unchecked places and text without a place get no such mark. Both notes
+leave the finding and its status intact.
 
 The new review keeps the previous roles. Earlier attachments stay behind.
 It takes over every point that is still open, deferred or a

@@ -3,9 +3,13 @@ use super::*;
 
 /// The owner's evidence basis of a decision as one line, empty without one.
 fn basis(view: &Value) -> String {
+    let revisit = view["record"]["revisit"]
+        .as_str()
+        .map(|day| format!("Revisit {day}\n"))
+        .unwrap_or_default();
     let basis = &view["record"]["basis"];
     if !basis.is_object() {
-        return String::new();
+        return revisit;
     }
     let sources: Vec<&str> = basis["sources"]
         .as_array()
@@ -43,7 +47,7 @@ fn basis(view: &Value) -> String {
         format!("Unresolved when decided · {}\n", left.join(", "))
     };
     format!(
-        "Evidence basis · {} · commit {} · by {} via {}\n{points}{left}",
+        "{revisit}Evidence basis · {} · commit {} · by {} via {}\n{points}{left}",
         if sources.is_empty() {
             "no source named".to_owned()
         } else {
@@ -293,6 +297,9 @@ pub(super) fn reasons(view: &Value) -> Result<String> {
                     d["verdict"].as_str().context("missing verdict")?,
                     block(&d["evidence"])
                 );
+                if let Some(day) = d["revisit"].as_str() {
+                    out += &format!("Revisit {day}\n\n");
+                }
                 if d["objection"].is_string() {
                     out += &format!("Objection\n{}", block(&d["objection"]));
                 }

@@ -2438,6 +2438,18 @@ os.execv({shutil.which("git")!r}, sys.argv)
         self.assertEqual(view["exchanges"],3)
         self.assertEqual(len(calls.read_text().splitlines()),1)
 
+    def test_second_provider_preview(self):
+        self.launch_fixture_pair()
+        for provider, key in [("claude","CLAUDE_CODE_SESSION_ID"),("codex","CODEX_THREAD_ID")]:
+            ask=("second","Any gaps?","--client",provider+":fixture:low")
+            self.assertNotIn("warning",self.ok(*ask))
+            self.env[key]="fixture"
+            self.assertIn("blind spots",self.ok(*ask)["warning"])
+            other="codex" if provider=="claude" else "claude"
+            self.assertNotIn("warning",self.ok("second","Any gaps?","--client",other+":fixture:low"))
+            del self.env[key]
+        self.assertEqual(self.ok("list"),[])
+
     def test_second_opinion_while_working(self):
         # One command: preview, then room, seat, other agent, own answer and its reply.
         ask=("second","lineup-receipt: may zero start a job?")
@@ -3385,6 +3397,40 @@ os.execv({shutil.which("git")!r}, sys.argv)
         self.assertIn("environment evidence",self.ok("adr",i,"--point","1"))
         self.assertEqual(self.ok("show",i)["phase"],"open")
 
+    def test_revisit(self):
+        today=time.strftime("%Y-%m-%d")
+        room=self.ok("new","Why?","--template","Diagnosis")
+        i=room["id"]
+        for j in room["jobs"]:
+            self.assertIn("falsifiable",self.ok("prompt",i,j["seat"])["prompt"])
+            self.ok("start",j["job"])
+            self.ok("answer",j["job"],"FINDING high example:1 present\n\nFINDING low example:2 absent")
+        points=self.ok("reveal",i)["points"]
+        self.assertNotIn("place_note",points[0])
+        self.assertIn("place not found in this commit",points[1]["place_note"])
+        self.reject("revisit",i,today)
+        for day in ("2000-01-01","2099-02-29","31.12.2099"):
+            self.reject("defer",i,"1","Test","--revisit",day)
+            self.reject("decide",i,"Ship","Test","--revisit",day)
+        self.reject("resolve",i,"1","confirmed","Test","--revisit",today)
+        self.ok("defer",i,"1","Later","--revisit","2099-01-15")
+        self.ok("resolve",i,"2","deferred","Today","--revisit",today)
+        items=self.ok("waiting")["items"]
+        self.assertEqual((items[0]["number"],items[0]["due"]),(2,True))
+        self.assertEqual((items[1]["revisit"],items[1]["due"]),("2099-01-15",False))
+        self.ok("decide",i,"Ship","Test","--revisit","2099-03-01")
+        self.assertEqual(self.ok("waiting")["items"],[])
+        for cmd in (("why",i),("adr",i,"--point","1"),("export",i)):
+            text=self.ok(*cmd)
+            for day in ("2099-01-15","2099-03-01"):
+                self.assertIn(day,text)
+        self.ok("revisit",i,today)
+        self.assertEqual(self.ok("waiting")["items"][0]["kind"],"decision")
+        self.assertEqual(self.ok("due-rooms","another",i),[i])
+        self.reject("revisit",i,"2099-04-31")
+        self.ok("revisit",i,"none")
+        self.assertEqual(self.ok("waiting")["items"],[])
+
     def test_decide_one_point(self):
         def answer(j,text):
             self.ok("start",j["job"])
@@ -3405,7 +3451,10 @@ os.execv({shutil.which("git")!r}, sys.argv)
         self.reject("resolve",i,"1","confirmed","rewrite")
         self.reject("revise",i,"--point","2")
         sp.check_call(["git","-c","user.name=Tester","-c","user.email=t@example.invalid","-c","commit.gpgSign=false","commit","-qam","updated"],cwd=self.repo)
-        nxt=self.ok("revise",i,"--point","1")
+        revise=("revise",i,"--point","1","--omit-rejected")
+        preview=self.ok(*revise)
+        self.assertEqual((preview["rejected"],preview["included"]),(1,0))
+        nxt=self.ok(*revise,"--approve",preview["code"])
         self.assertNotEqual(nxt["revision"],self.sha)
         i=nxt["id"]
         for j in nxt["jobs"]:
@@ -9212,12 +9261,19 @@ b="Entwicklung"
         self.ok("resolve",i,"4","confirmed","read")
         # A new version takes along what is unsettled and shows only what changed since.
         self.commit("fix",example="return 3\n")
-        fresh=self.ok("revise",i)
+        preview=self.ok("revise",i)
+        self.assertEqual((preview["rejected"],preview["included"]),(1,1))
+        self.reject("revise",i,"--omit-rejected","--approve",preview["code"])
+        self.assertEqual(self.ok("show",i)["phase"],"open")
+        fresh=self.ok("revise",i,"--approve",preview["code"])
         self.assertEqual(fresh["base"],view["revision"])
         text=prompt(fresh)
         for part in ("+return 3","still open from the review","P1","P2","returns 4."):
             self.assertIn(part,text)
-        for gone in ("A\tlarge","is too long","seen it","Really?"):
+        self.assertIn("The owner rejected these.",text)
+        self.assertIn("length is fine",text)
+        self.assertIn("is too long",text)
+        for gone in ("A\tlarge","seen it","Really?"):
             self.assertNotIn(gone,text)
         view=answers(fresh,"P1 no longer holds, example:1.\n\nFINDING medium example:1 has no test.\n\nCHECKED: example\nNOT CHECKED: tests (offline)","P2 holds.")
         self.assertEqual(view["jobs"][0]["coverage"]["checked"],"example")

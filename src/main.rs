@@ -85,6 +85,7 @@ struct Args {
     #[arg(long, requires = "send_id")]
     group_version: Option<String>,
     /// Built-in role per participant for a new chat, in seat order (for example from Forseti's advice).
+    /// Security checks access. Documentation checks the README, help and examples.
     #[arg(long, requires = "send_id", conflicts_with_all = ["group_version", "advice_goal"])]
     role: Vec<String>,
     /// Seat of the saved group whose model is replaced for this one start only (role stays).
@@ -2497,7 +2498,17 @@ fn run() -> Result<()> {
                 provider_limits::report(&data["current_limits"]);
                 provider_limits::report(&data["limits"]);
             }
-            if let Some(key) = id_field {
+            if data["rejected"].is_number() && data["code"].is_string() && !args.json {
+                let message = format!(
+                    "{}\n{}\n{}\nRepeat with --approve {} within ten minutes.",
+                    data["preview"].as_str().unwrap_or_default(),
+                    data["revision"].as_str().unwrap_or_default(),
+                    data["context"].as_str().unwrap_or_default(),
+                    data["code"].as_str().unwrap_or_default()
+                );
+                ensure!(id_field.is_none(), "{}", clean(&message));
+                println!("{}", clean(&message));
+            } else if let Some(key) = id_field {
                 println!(
                     "{}",
                     uuid::Uuid::parse_str(data[key].as_str().context("missing ID")?)?

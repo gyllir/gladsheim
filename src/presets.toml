@@ -42,6 +42,14 @@ FINDING medium No written rules found. Project rules were not checked.
 
 Say in a separate paragraph what would settle it."""
 
+[[roles]]
+name = "Security"
+brief = "Trace untrusted input across trust boundaries. Show how a change could expose data or grant unintended access."
+
+[[roles]]
+name = "Documentation"
+brief = "Check whether the change leaves the README, help or examples outdated. Name each mismatch and the correction."
+
 [[templates]]
 name = "Architecture"
 a = "Architect"
@@ -79,4 +87,14 @@ b = "Project rules"
 guide = [
   "Which requirements or rules remain unchecked? What evidence would settle each point?",
   "Which points need a change before I decide?"
+]
+
+[[templates]]
+name = "Diagnosis"
+criteria = "Independently rank three to five falsifiable hypotheses for the fault. Give a prediction and the cheapest check that could refute each one. Propose no fix until a cause is shown."
+a = "Operations"
+b = "Skeptic"
+guide = [
+  "Which cheap check best separates the leading hypotheses?",
+  "What did the evidence rule out? Is a cause established?"
 ]

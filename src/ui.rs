@@ -1296,6 +1296,16 @@ fn details(
             ),
             width,
         ));
+        if let Some(note) = p["place_note"].as_str() {
+            rows.extend(wrap(note, width));
+        }
+        if let Some(day) = p["decisions"]
+            .as_array()
+            .and_then(|d| d.last())
+            .and_then(|d| d["revisit"].as_str())
+        {
+            rows.push(format!("Revisit {day}"));
+        }
     }
     let record = |rows: &mut Vec<String>, headers: &mut Vec<usize>| {
         if let Some(decision) = v["decision"].as_str() {
@@ -1303,6 +1313,9 @@ fn details(
             headers.push(rows.len());
             rows.push("Decision".into());
             rows.extend(wrap(decision, width));
+            if let Some(day) = v["record"]["revisit"].as_str() {
+                rows.push(format!("Revisit {day}"));
+            }
             if let Some(evidence) = v["evidence"].as_str() {
                 rows.extend(wrap(&format!("Evidence · {evidence}"), width));
             }

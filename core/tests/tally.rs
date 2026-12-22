@@ -98,7 +98,7 @@ fn tally_follows_the_original_turn() -> Result<()> {
     // P5 reopens at line 2. Even a rejected report at line 3 rules out "alone".
     db.execute_batch(
         r#"
-        INSERT INTO point_decisions VALUES('original',5,'confirmed','checked',NULL);
+        INSERT INTO point_decisions(review,num,verdict,evidence,objection) VALUES('original',5,'confirmed','checked',NULL);
         UPDATE kept_points SET body=json_set(body,'$.excerpt','FINDING high other:1 private')
           WHERE review='original' AND num=2;
         UPDATE work_orders SET result=json_set(result,'$.history[3].verdict','question');

@@ -239,6 +239,15 @@ mod tests {
     fn config_defaults_and_strict_validation() -> Result<()> {
         let defaults = Config::parse("")?;
         assert_eq!(defaults.profile("a", "last".into()), "last");
+        assert_eq!((defaults.roles.len(), defaults.templates.len()), (9, 5));
+        assert!(
+            defaults
+                .review("Diagnosis", 2)?
+                .criteria
+                .unwrap()
+                .contains("falsifiable")
+        );
+        assert!(defaults.review("Diagnosis", 1).is_err());
         let example = Config::parse(include_str!("../examples/config.toml"))?;
         assert_eq!(example.profile("a", "last".into()), "claude:default:medium");
         assert_eq!(example.opening('t')?.a.unwrap().name, "Support");

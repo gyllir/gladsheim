@@ -356,11 +356,73 @@ class Test(unittest.TestCase):
                     self.assertEqual("--step" in send, route=="step")
                     self.assertEqual(send[send.index("--after")+1], "one")
 
+    def test_revisit_dates_and_finding_notes(self):
+        wire = Wire()
+        calls = []
+        note = "place not found in this commit · earlier rejected as P3: Beleg fehlt"
+        point = dict(kind="point", number=1, version=1, ready=True, status="deferred", guard="g",
+                     revisit="2099-01-15", place_note=note, question="Gilt das?", excerpt="Text")
+        view = dict(id="room", jobs=[], phase="open", can=dict(record="ok"), points=[point])
+        def local(*args):
+            calls.append(args)
+            if args[0]=="waiting":
+                return dict(items=[point])
+            if args[0]=="why":
+                return "Revisit 2099-01-15"
+            if "--revisit=2099-02-31" in args or "--revisit=2000-01-01" in args:
+                error=Blocked()
+                error.detail="Choose today or a later date, for example 2030-01-15."
+                raise error
+            return view
+        b=Bridge(wire,dict(desktop=False),":memory:",local)
+        self.addCleanup(b.db.close)
+        root=wire.post("Frage")
+        stamp=bridge_module.signature(wire.get(root))
+        b.bind(root,"room",stamp,False)
+        b.point_card(root,"room",root,stamp)
+        for text in ("Wiedervorlage am 2099-01-15","Stelle in diesem Commit nicht gefunden","früher verworfen als P3"):
+            self.assertIn(text,wire.out[-1][1])
+        def send(text):
+            b.incoming(wire.get(wire.post("!glad "+text,root)))
+            return wire.out[-1][1]
+        for op,subject,date,action in (("defer","P1","15.01.2099","resolve"),("decide","Ja","2099-01-15","decide")):
+            self.assertIn("Wiedervorlage am 2099-01-15",send(f"{op} {subject} bis {date} | Grund"))
+            self.assertTrue(any(c[0]==action and "--revisit=2099-01-15" in c and c[-1]=="Grund" for c in calls))
+            for bad in ("31.02.2099","2000-01-01"):
+                self.assertIn("zum Beispiel",send(f"{op} {subject} bis {bad} | Grund"))
+        view["phase"]="decided"
+        self.assertIn("Wiedervorlage am 2099-01-15",send("revisit 15.01.2099"))
+        self.assertIn("Wiedervorlage am 2099-01-05",send("revisit 5.1.2099"))
+        send("decide Wir behalten v1 bis Freitag | Grund")
+        decided=next(c for c in reversed(calls) if c[0]=="decide")
+        self.assertIn("Wir behalten v1 bis Freitag",decided)
+        self.assertFalse(any(x.startswith("--revisit") for x in decided))
+        self.assertIn("gelöscht",send("revisit ohne"))
+        self.assertEqual(calls[-1],("revisit","room","--","none"))
+
+    def test_due_thread_comes_before_newer_threads(self):
+        wire=Wire()
+        def local(*args):
+            if args[0]=="due-rooms":
+                return ["old"]
+            if args[1]=="old":
+                return dict(items=[dict(kind="decision",due=True,room="Alt",revisit="2026-01-01")])
+            return dict(items=[dict(kind="reveal",room="Neu")])
+        b=Bridge(wire,dict(desktop=False),":memory:",local)
+        self.addCleanup(b.db.close)
+        for room in ["old",*map(str,range(9))]:
+            root=wire.post("Frage")
+            b.bind(root,room,bridge_module.signature(wire.get(root)),False)
+        body=b.pending_threads(1)
+        self.assertLess(body.index("Beschluss · fällig"),body.index("Bewertung abgeschlossen"))
+        self.assertIn("!glad weiter",body)
+        self.assertIn("!glad revisit ohne",body)
+
     def test_inbox_reveal(self):
         wire = Wire()
         title = "Was\n[jetzt](x) **@all** " + "ü"*70 + "Ende"
         item = dict(kind="reveal", room=title, age=20)
-        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: dict(items=[item]))
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: [] if args[0]=="due-rooms" else dict(items=[item]))
         self.addCleanup(b.db.close)
         root = wire.post("Question")
         stamp = bridge_module.signature(wire.get(root))
@@ -563,6 +625,24 @@ class Test(unittest.TestCase):
         self.assertEqual(b.one("SELECT room FROM active_threads WHERE root=?",root), "new")
         self.assertEqual(b.one("SELECT room FROM rooms WHERE root=?",root), "old")
 
+    def test_reveal_marks_the_finding_without_changing_the_answer(self):
+        wire=Wire()
+        job=dict(job="one",seat="a",state="done",answer="FINDING high x:5 Fehler")
+        point=dict(source="one",number=2,paragraph=1,
+                   place_note="place not found in this commit · earlier rejected as P3: @all")
+        view=dict(id="room",jobs=[job],phase="open",points=[point])
+        b=Bridge(wire,dict(desktop=False),":memory:",lambda *args:view)
+        self.addCleanup(b.db.close)
+        root=wire.post("Frage")
+        b.bind(root,"room",bridge_module.signature(wire.get(root)),False)
+        msg=wire.post("!glad reveal",root)
+        b.track(wire.get(msg),root,[job],"publish")
+        b.tick()
+        text=next(body for _,body in wire.out if job["answer"] in body)
+        self.assertIn("P2 · Absatz 1 · Stelle in diesem Commit nicht gefunden",text)
+        self.assertIn("früher verworfen als P3",text)
+        self.assertNotIn("@all",text)
+
     def test_partial_reveal(self):
         wire = Wire()
         view = dict(id="room", phase="blind", can=dict(partial=True),
@@ -654,6 +734,9 @@ class Test(unittest.TestCase):
         wire=Wire()
         requests=[]
         def local(*args):
+            if args[0]=="due-rooms":
+                self.assertEqual(set(args[1:]),set(map(str,range(10))))
+                return []
             self.assertEqual(len(args),2)
             self.assertEqual(args[0],"waiting")
             requests.append(args[1])

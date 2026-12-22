@@ -30,6 +30,93 @@ pub fn git_text(repo: &Path, revision: &str, path: &str) -> Result<(String, Stri
     );
     Ok((sha, String::from_utf8_lossy(&blob.stdout).into_owned()))
 }
+/// Count lines in the pinned blobs. One deadline covers the entire reveal.
+/// On timeout or Git failure leave unchecked places unmarked.
+pub(super) fn line_counts(
+    dir: &Path,
+    revision: &str,
+    paths: std::collections::BTreeSet<String>,
+) -> Result<std::collections::HashMap<String, u64>> {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        process::Stdio,
+        time::Duration,
+    };
+    if paths.is_empty() {
+        return Ok(Default::default());
+    }
+    let mut child = local_git(dir)?
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let (send, recv) = std::sync::mpsc::channel();
+    let revision = revision.to_owned();
+    std::thread::spawn(move || {
+        let read = || -> Result<()> {
+            // A missing commit tells us nothing about the paths in it.
+            for path in std::iter::once(String::new()).chain(paths) {
+                let object = if path.is_empty() {
+                    revision.clone()
+                } else {
+                    format!("{revision}:{path}")
+                };
+                writeln!(input, "{object}")?;
+                let mut header = String::new();
+                output.read_line(&mut header)?;
+                if !path.is_empty() && header.ends_with(" missing\n") {
+                    send.send((path, 0))?;
+                    continue;
+                }
+                let mut parts = header.split_whitespace();
+                let kind = parts.nth(1).context("missing Git object")?;
+                let size = parts
+                    .next()
+                    .context("missing object size")?
+                    .parse::<u64>()?;
+                ensure!(!path.is_empty() || kind == "commit", "missing commit");
+                let mut bytes = (&mut output).take(size);
+                let mut lines = 0;
+                let mut partial = false;
+                while bytes.limit() > 0 {
+                    let chunk = bytes.fill_buf()?;
+                    ensure!(!chunk.is_empty(), "incomplete blob");
+                    lines += chunk.iter().filter(|&&b| b == b'\n').count() as u64;
+                    partial = !chunk.ends_with(b"\n");
+                    let n = chunk.len();
+                    bytes.consume(n);
+                }
+                output.read_exact(&mut [0])?;
+                if !path.is_empty() {
+                    send.send((
+                        path,
+                        if kind == "blob" {
+                            lines + u64::from(partial)
+                        } else {
+                            0
+                        },
+                    ))?;
+                }
+            }
+            Ok(())
+        };
+        let _ = read();
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut counts = std::collections::HashMap::new();
+    while let Ok((path, n)) =
+        recv.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+    {
+        counts.insert(path, n);
+    }
+    let _ = child.kill();
+    child.wait()?;
+    Ok(counts)
+}
+
 /// Files a copy of the current commit would lack or show in an older state.
 pub fn local_edits(dir: &Path) -> Result<usize> {
     let args = [

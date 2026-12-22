@@ -141,35 +141,70 @@ fn changes(point: &Value) -> Vec<&'static str> {
         .collect()
 }
 
+pub(super) fn validate_date(db: &Connection, date: Option<&str>) -> Result<()> {
+    if let Some(day) = date {
+        let valid: bool = db.query_row(
+            "SELECT coalesce(length(?1)=10 AND date(?1,'+0 days')=?1 AND ?1>=date('now','localtime'),0)",
+            [day], |r| r.get(0))?;
+        ensure!(
+            valid,
+            "Choose today or a later date, for example 2030-01-15."
+        );
+    }
+    Ok(())
+}
+
+// Only the last verdict after the latest recheck can be due.
+pub(super) fn due_rooms(db: &Connection) -> Result<Vec<String>> {
+    let mut q = db.prepare(
+        "SELECT a.review FROM attribution a JOIN reviews r ON r.id=a.review
+         WHERE r.phase='decided' AND json_extract(a.details,'$.revisit')<=date('now','localtime')
+         UNION
+         SELECT d.review FROM point_decisions d JOIN reviews r ON r.id=d.review
+         WHERE r.phase='open' AND d.revisit<=date('now','localtime') AND d.verdict='deferred'
+         AND d.rowid=(SELECT max(rowid) FROM point_decisions WHERE review=d.review AND num=d.num)
+         AND (SELECT count(*) FROM point_decisions WHERE review=d.review AND num=d.num)>
+             (SELECT coalesce(max(offset),0) FROM reassessments WHERE review=d.review AND num=d.num) ORDER BY 1")?;
+    Ok(q.query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<Value> {
+    let today: String = db.query_row("SELECT date('now','localtime')", [], |r| r.get(0))?;
+    let due = if id.is_none() {
+        due_rooms(db)?
+    } else {
+        Vec::new()
+    };
     // Bound the projection even on owners' homes with a long running history.
     let mut rooms = db.prepare(
-        "SELECT r.rowid,id,w.state,max(0,unixepoch()-w.changed),r.question,r.phase
-        FROM reviews r LEFT JOIN work_orders w ON w.rowid=(
+        "SELECT r.id,w.state,max(0,unixepoch()-w.changed),r.question,r.phase,
+                json_extract(a.details,'$.revisit') AS revisit,r.decision
+        FROM reviews r LEFT JOIN attribution a ON a.review=r.id LEFT JOIN work_orders w ON w.rowid=(
             SELECT rowid FROM work_orders WHERE review=r.id ORDER BY rowid DESC LIMIT 1)
             AND w.state IN ('draft','held','paused','uncertain','complete')
-        WHERE (?1 IS NULL OR id=?1) AND r.rowid>?2 AND
-        (r.phase='open' OR (r.phase='decided' AND w.ticket IS NOT NULL)
+        WHERE (?1 IS NULL OR id=?1) AND
+        (r.phase='open' OR (r.phase='decided' AND (w.ticket IS NOT NULL OR revisit<=?4))
          OR (r.phase='blind' AND EXISTS (SELECT 1 FROM jobs WHERE review=r.id)
              AND NOT EXISTS (SELECT 1 FROM jobs WHERE review=r.id
                              AND (state!='done' OR answer IS NULL))))
-        ORDER BY r.rowid LIMIT 26",
+        ORDER BY r.id IN (SELECT value FROM json_each(?3)) DESC, r.rowid LIMIT 26 OFFSET ?2",
     )?;
     let mut age = db.prepare(
         "SELECT max(0,unixepoch()-coalesce(max(at),unixepoch()))
         FROM events WHERE review=?1 AND (kind IN ('created','reveal','partial reveal',?3)
         OR (job=?2 AND kind IN ('done','manual_recovery','pass','voice withdrawn')))",
     )?;
-    let mut rows = rooms.query(params![id, after])?;
+    let mut rows = rooms.query(params![id, after, serde_json::to_string(&due)?, today])?;
     let mut items = Vec::new();
     let mut coverage = Vec::new();
-    let mut last = 0;
+    let mut last = after;
     for _ in 0..25 {
         let Some(row) = rows.next()? else { break };
-        last = row.get(0)?;
-        let room: String = row.get(1)?;
-        let title = short(&json!(row.get::<_, String>(4)?));
-        if row.get::<_, String>(5)? == "blind" {
+        last += 1;
+        let room: String = row.get(0)?;
+        let title = short(&json!(row.get::<_, String>(3)?));
+        if row.get::<_, String>(4)? == "blind" {
             let seconds: i64 = db.query_row(
                 "SELECT max(0,unixepoch()-coalesce(max(at),unixepoch())) FROM events
                  WHERE review=? AND kind IN ('done','manual_recovery')",
@@ -180,13 +215,21 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
                 "status":"ready","age":seconds}));
             continue;
         }
-        if let Some(status) = row.get::<_, Option<String>>(2)? {
+        if row.get::<_, String>(4)? == "decided"
+            && let Some(day) = row.get::<_, Option<String>>(5)?
+            && day <= today
+        {
+            items.push(json!({"id":room,"room":title,"kind":"decision","with":"me",
+                "status":"due","due":true,"revisit":day,"decision":short(&json!(row.get::<_,String>(6)?)),
+                "actions":["show","continue","revisit"]}));
+        }
+        if let Some(status) = row.get::<_, Option<String>>(1)? {
             items.push(
                 json!({"id":room,"room":title,"kind":"assignment","with":"me",
-                "status":status,"age":row.get::<_,i64>(3)?}),
+                "status":status,"age":row.get::<_,i64>(2)?}),
             );
         }
-        if row.get::<_, String>(5)? != "open" {
+        if row.get::<_, String>(4)? != "open" {
             continue;
         }
         let view = state(db, &room)?;
@@ -252,15 +295,26 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
                 Some(source) => format!("Not checkable · missing {source}"),
                 None => short(&p["question"]),
             };
-            items.push(
-                json!({"id":room,"room":title,"number":p["number"],"kind":"point","age":seconds,
+            let mut item = json!({"id":room,"room":title,"number":p["number"],"kind":"point","age":seconds,
                 "status":p["status"],"version":p["version"],"question":question,
                 "missing_source":p["missing_source"],"claim":short(&p["excerpt"]),"routes":routes,"reason":reason,"ready":ready,
                 "withdrawn":p["withdrawn"]==true,
-                "changes":changes(p),"guard":guard(&view,p)?,"with":with}),
-            );
+                "changes":changes(p),"guard":guard(&view,p)?,"with":with});
+            if let Some(day) = p["decisions"]
+                .as_array()
+                .and_then(|d| d.last())
+                .and_then(|d| d["revisit"].as_str())
+            {
+                item["revisit"] = json!(day);
+                item["due"] = json!(day <= today.as_str());
+            }
+            if let Some(note) = p.get("place_note") {
+                item["place_note"] = note.clone();
+            }
+            items.push(item);
         }
     }
+    items.sort_by_key(|item| item["due"] != true);
     let next = rows.next()?.is_some().then_some(last);
     let mut result = json!({"items":items,"next":next});
     if !coverage.is_empty() {
@@ -272,6 +326,44 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn old_verdicts_open_without_dates() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("db");
+        let db = open(&path)?;
+        db.execute_batch("DROP TABLE rejected_context;
+            ALTER TABLE point_decisions DROP COLUMN revisit;
+            INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','abc',1,0,'open');
+            INSERT INTO point_decisions VALUES('r',1,'deferred','later',NULL);")?;
+        drop(db);
+        let db = open(&path)?;
+        assert!(
+            db.prepare("SELECT 1 FROM point_decisions WHERE revisit IS NULL AND evidence='later'")?
+                .exists([])?
+        );
+        assert!(due_rooms(&db)?.is_empty());
+        assert_eq!(points::earlier(&db, "r")?, "");
+        Ok(())
+    }
+
+    #[test]
+    fn due_decisions_are_paged_before_older_rooms() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = open(&dir.path().join("db"))?;
+        db.execute_batch("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<26)
+            INSERT INTO reviews(id,question,revision,remaining,deadline)
+            SELECT i,'q','abc',1,0 FROM n;
+            INSERT INTO jobs(job,review,seat,state,answer) SELECT id,id,'a','done','hidden' FROM reviews;
+            UPDATE reviews SET phase='decided',decision='done' WHERE id='26';
+            INSERT INTO attribution VALUES('26','a','b',json_object('revisit',date('now','localtime')));")?;
+        let first = waiting(&db, None, 0)?;
+        assert_eq!(first["items"][0]["id"], "26");
+        let second = waiting(&db, None, first["next"].as_i64().unwrap())?;
+        assert_eq!(second["items"][0]["id"], "25");
+        assert!(second["next"].is_null());
+        Ok(())
+    }
+
     #[test]
     fn empty_rooms_and_missing_answers_never_offer_reveal() -> Result<()> {
         let dir = tempfile::tempdir()?;

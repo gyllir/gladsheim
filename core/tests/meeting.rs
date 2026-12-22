@@ -271,6 +271,7 @@ fn reader_can_attribute_a_quote_without_a_synthetic_commit() -> Result<()> {
     apply(
         &mut db,
         Resolve {
+            revisit: None,
             id: id.clone(),
             number: 1,
             verdict: Verdict::Deferred,

@@ -26,7 +26,12 @@ pub(super) fn select(view: &Value) -> Result<Option<&Value>> {
                         None => field(&p["excerpt"]).to_owned(),
                     }
                 ),
-                format!("{}\n{}", browse::short(field(&p["question"]), 90), reason),
+                format!(
+                    "{}\n{}\n{}",
+                    field(&p["place_note"]),
+                    browse::short(field(&p["question"]), 90),
+                    reason
+                ),
             )
         })
         .collect();
@@ -48,6 +53,9 @@ fn evidence(view: &Value, p: &Value, inbox: bool) -> Result<bool> {
             .unwrap_or_else(|| field(&p["author"]).to_uppercase()),
         field(&p["excerpt"])
     );
+    if let Some(note) = p["place_note"].as_str() {
+        body += &format!("{note}\n");
+    }
     if let Some(a) = p.get("against") {
         body += &format!(
             "Paragraph {}\n\nOpposing statement from {} · paragraph {}\n{}\n",
@@ -105,6 +113,9 @@ fn evidence(view: &Value, p: &Value, inbox: bool) -> Result<bool> {
         }
         for d in record["decisions"].as_array().into_iter().flatten() {
             body += &format!("\n{} · {}\n", field(&d["verdict"]), field(&d["evidence"]));
+            if let Some(day) = d["revisit"].as_str() {
+                body += &format!("Revisit {day}\n");
+            }
             if let Some(text) = d["objection"].as_str() {
                 body += &format!("Objection · {text}\n");
             }
@@ -197,7 +208,7 @@ fn age(seconds: i64) -> String {
     }
 }
 
-pub(super) fn waiting(home: &Path) -> Result<Option<(String, String)>> {
+pub(super) fn waiting(home: &Path, native_enabled: bool) -> Result<Option<(String, String)>> {
     let mut cursor = 0;
     loop {
         // Points returned to the operator or implementer wait on them, not on the owner.
@@ -219,10 +230,25 @@ pub(super) fn waiting(home: &Path) -> Result<Option<(String, String)>> {
                 others.len()
             )
         };
-        let list: Vec<Value> = mine.into_iter().chain(others).collect();
+        let mut list: Vec<Value> = mine.into_iter().chain(others).collect();
+        list.sort_by_key(|row| row["due"] != true);
         let items = list
             .iter()
             .map(|row| {
+                let date = match row["revisit"].as_str() {
+                    Some(day) if row["due"] == true => format!("Due {day}   "),
+                    Some(day) => format!("Revisit {day}   "),
+                    None => String::new(),
+                };
+                if row["kind"] == "decision" {
+                    return (
+                        format!("{date}Decision   {}", field(&row["room"])),
+                        format!(
+                            "{}\nEnter to open, continue or change the date",
+                            field(&row["decision"])
+                        ),
+                    );
+                }
                 let age = age(row["age"].as_i64().unwrap_or(0));
                 if matches!(field(&row["kind"]), "assignment" | "forseti" | "reveal") {
                     let (kind, hint) = if row["kind"] == "assignment" {
@@ -266,7 +292,7 @@ pub(super) fn waiting(home: &Path) -> Result<Option<(String, String)>> {
                     _ => "",
                 };
                 let label = format!(
-                    "P{}{}   {}   {age}   {}   {}{with}",
+                    "{date}P{}{}   {}   {age}   {}   {}{with}",
                     row["number"],
                     revision,
                     field(&row["status"]),
@@ -293,6 +319,49 @@ pub(super) fn waiting(home: &Path) -> Result<Option<(String, String)>> {
         cursor = n;
         let item = &list[n];
         let id = field(&item["id"]).to_string();
+        if item["kind"] == "decision" {
+            match setup::choose(
+                "Decision due",
+                vec![
+                    ("Open room".into(), field(&item["room"]).into()),
+                    (
+                        "Continue from decision".into(),
+                        "Preview a linked room.".into(),
+                    ),
+                    ("Change date".into(), "Set a new date or clear it.".into()),
+                ],
+            )? {
+                Some(0) => return Ok(Some((id, String::new()))),
+                Some(1) => {
+                    return follow_up::open(
+                        home,
+                        &call(home, Action::Show { id })?,
+                        native_enabled,
+                    );
+                }
+                Some(2) => {
+                    if let Some(fields) = form(
+                        "Change date",
+                        "Leave blank to clear the date.",
+                        &[("Revisit YYYY-MM-DD", String::new())],
+                    )? {
+                        call(
+                            home,
+                            Action::Revisit {
+                                id,
+                                date: if fields[0].is_empty() {
+                                    "none".into()
+                                } else {
+                                    fields[0].clone()
+                                },
+                            },
+                        )?;
+                    }
+                }
+                _ => (),
+            }
+            continue;
+        }
         if item["kind"] == "assignment" {
             return Ok(Some((id, "Press 8 to inspect the assignment.".into())));
         }
@@ -398,11 +467,15 @@ fn decide(home: &Path, item: &Value) -> Result<()> {
     } else if let Some(fields) = form(
         options[i].0,
         options[i].1,
-        &[("Reason or evidence", String::new())],
+        &[
+            ("Reason or evidence", String::new()),
+            ("Revisit YYYY-MM-DD (optional)", String::new()),
+        ][..if i == 4 { 2 } else { 1 }],
     )? {
         call(
             home,
             Action::Resolve {
+                revisit: fields.get(1).filter(|s| !s.is_empty()).cloned(),
                 id,
                 number,
                 guard,

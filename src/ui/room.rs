@@ -529,7 +529,7 @@ pub(super) fn perform(
             return Ok(Some((id, message)));
         }
         '+' => return compose::supplement(home, view, drafts),
-        '7' => return moderation::waiting(home),
+        '7' => return moderation::waiting(home, native_enabled),
         'R' => {
             repositories::manage(home)?;
             return Ok(None);
@@ -935,10 +935,11 @@ pub(super) fn perform(
             if actions[i] == "Review at a new revision" {
                 let Some(v) = form(
                     "Fresh independent review",
-                    "Replaces this review. Every reviewer sees the selected claim and question. Prior verdicts stay here.",
+                    "Replaces this review. Every reviewer sees the selected claim and question. Type yes to leave out earlier rejections.",
                     &[
                         ("Repository", env::current_dir()?.display().to_string()),
                         ("Revision", "HEAD".into()),
+                        ("Omit rejected points? (yes/no)", empty()),
                     ],
                 )?
                 else {
@@ -955,30 +956,60 @@ pub(super) fn perform(
                 {
                     return Ok(None);
                 }
-                Action::Revise {
+                let omit_rejected = match v[2].trim().to_lowercase().as_str() {
+                    "yes" => true,
+                    "" | "no" => false,
+                    _ => anyhow::bail!("Choose yes or no."),
+                };
+                let repo = Path::new(&v[0]).canonicalize()?;
+                let root = env::var_os("GLADSHEIM_WORK")
+                    .map(fs::canonicalize)
+                    .transpose()?;
+                let revise = |approve| Action::Revise {
+                    approve,
+                    omit_rejected,
                     again: repeat.is_some(),
-                    id,
-                    repo: Path::new(&v[0]).canonicalize()?,
-                    revision: sha,
-                    root: env::var_os("GLADSHEIM_WORK")
-                        .map(fs::canonicalize)
-                        .transpose()?,
+                    id: id.clone(),
+                    repo: repo.clone(),
+                    revision: sha.clone(),
+                    root: root.clone(),
                     question: None,
                     point: Some(number),
+                };
+                let result = call(home, revise(None))?;
+                let Some(code) = result["code"].as_str() else {
+                    return Ok(Some((field(&result["id"]).to_owned(), empty())));
+                };
+                if !setup::confirm_review(
+                    field(&result["preview"]).into(),
+                    format!(
+                        "{}\n{}\n{}",
+                        sha,
+                        field(&result["question"]),
+                        field(&result["context"])
+                    ),
+                )? {
+                    return Ok(None);
                 }
+                revise(Some(code.into()))
             } else {
+                let mut fields = vec![
+                    ("Reason or evidence", empty()),
+                    ("Remaining objection (optional)", empty()),
+                ];
+                if actions[i] == "Defer" {
+                    fields.push(("Revisit YYYY-MM-DD (optional)", empty()));
+                }
                 let Some(v) = form(
                     actions[i],
                     "This records just this point. The conversation stays open.",
-                    &[
-                        ("Reason or evidence", empty()),
-                        ("Remaining objection (optional)", empty()),
-                    ],
+                    &fields,
                 )?
                 else {
                     return Ok(None);
                 };
                 Action::Resolve {
+                    revisit: v.get(2).filter(|s| !s.is_empty()).cloned(),
                     guard: Some(gladsheim_core::inbox::guard(view, point)?),
                     id,
                     number,
@@ -1230,13 +1261,14 @@ pub(super) fn perform(
                     ("Decision", empty()),
                     ("Reason or evidence", empty()),
                     ("Remaining objection (optional)", empty()),
+                    ("Revisit YYYY-MM-DD (optional)", empty()),
                 ],
             )?
             else {
                 return Ok(None);
             };
             let record = serde_json::from_value(
-                json!({"objection":(!v[2].trim().is_empty()).then_some(&v[2])}),
+                json!({"revisit":(!v[3].is_empty()).then_some(&v[3]),"objection":(!v[2].trim().is_empty()).then_some(&v[2])}),
             )?;
             Action::Decide {
                 id,

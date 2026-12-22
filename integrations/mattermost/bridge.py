@@ -64,7 +64,7 @@ MANUAL = [
         ("unrequest", "offene Einzelanfrage zurückziehen"),
         ("interrupt", "nur diese Runde abbrechen"),
         ("stop", "Gespräch beenden"),
-        ("inbox", "Frage, Datum und Link für offene Punkte, fertige Bewertungen und Aufträge"),
+        ("inbox", "fällige Punkte und Beschlüsse zuerst, dazu offene Punkte, fertige Bewertungen und Aufträge"),
         ("waiting", "offene Punkte, Schritte, fertige Bewertungen und Aufträge in diesem Thread"),
         ("tally 30", "Beiträge und Verbrauch je Profil, letzte 30 Tage"),
         ("context", "freigegebene Quellen"),
@@ -75,11 +75,15 @@ MANUAL = [
     ("Aussagen prüfen", [
         ("quote B 2.1", "Absatz auswählen, `quote + 1.1` stellt eine Gegenposition dazu"),
         ("quote A 1.1", "A zu Antwort 1, Absatz 1 befragen, auch wenn sie von A stammt"),
-        ("punkte", "alle Punkte mit Auszug und Stand anzeigen"),
+        ("punkte", "alle Punkte mit Auszug, Stand, früheren Ablehnungen und fehlenden Stellen anzeigen"),
         ("ask Frage", "den gewählten Absatz prüfen lassen"),
         ("fresh Frage", "den gewählten Absatz von einem neuen Modell prüfen lassen"),
         ("recheck P2 kriterium Text", "Punkt erneut prüfen, auch mit `frage` oder `material`"),
         ("defer P1 | Grund", "Punkt vertagen"),
+        ("defer P1 bis 15.01.2027 | Grund", "Punkt mit Wiedervorlage vertagen"),
+        ("decide Beschluss bis 2027-01-15 | Beleg", "mit Wiedervorlage abschließen"),
+        ("revisit 15.01.2027", "Wiedervorlage für den Beschluss ändern"),
+        ("revisit ohne", "Wiedervorlage löschen"),
     ]),
     ("Entscheiden", [
         ("step start B", "Forseti führt dich Frage für Frage zur Entscheidung"),
@@ -109,6 +113,7 @@ MANUAL_CODE = [
         ("source NAME Frage", "Projekt unabhängig prüfen"),
         ("source NAME --base main Frage", "Änderung seit `main` prüfen, Warnung vor möglichen Zugangsdaten beachten"),
         ("source NAME --test Frage", "vorher den freigegebenen Projekttest laufen lassen"),
+        ("source NAME --template Diagnosis Frage", "mögliche Ursachen unabhängig prüfen"),
         ('source NAME --template "Requirements and rules" Frage', "Anforderungen und Projektregeln getrennt prüfen"),
     ]),
     ("Änderungen beauftragen (im Git-Thread)", [
@@ -141,10 +146,30 @@ HIGHLIGHTS = {"Question": "Frage", "Objection": "Einwand", "Proposal": "Vorschla
               "Basis": "Grundlage", "Missing fact": "Fehlender Beleg", "Blocks": "Blockiert", "Back to you": "Zurück an dich"}
 
 
+DATE_HINT = "Bitte heute oder ein späteres Datum wählen, zum Beispiel 15.01.2030 oder 2030-01-15."
+
+
+def iso_day(text):
+    day = re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.(\d{4})", text)
+    return f"{day[3]}-{day[2]:0>2}-{day[1]:0>2}" if day else text
+
+
+def place_note(text):
+    label, sep, reason = text.partition(": ")
+    label = label.replace("place not found in this commit", "Stelle in diesem Commit nicht gefunden")
+    return label.replace("earlier rejected as P", "früher verworfen als P") + sep + reason
+
+
+def revisit_label(item):
+    if not item.get("revisit"):
+        return ""
+    return (" · fällig am " if item.get("due") else " · Wiedervorlage am ") + item["revisit"]
+
+
 def german_record(report):
     """Translate record labels. Leave the quoted evidence and answers intact."""
     labels = {
-        **POINT_STATUS, "Owner": "Verantwortlich", "Objection": "Einwand", "Acceptance": "Abnahme",
+        **POINT_STATUS, "Revisit": "Wiedervorlage", "Owner": "Verantwortlich", "Objection": "Einwand", "Acceptance": "Abnahme",
         "No answer (missing)": "Antwort fehlt", "No answer (passed)": "Ausgelassen", "Session compacted": "Sitzung gekürzt",
         "Criterion": "Kriterium", "Supplement": "Ergänzung", "No response recorded.": "Keine Antwort erfasst.",
         "Supplement omitted from reader copy.": "Ergänzung in der Lesefassung ausgelassen.",
@@ -176,6 +201,10 @@ def german_record(report):
         if line.startswith((" ", "-", "+")):
             return line
         value = line[len(prefix):]
+        if value.startswith(("place not found in this commit", "earlier rejected as P")):
+            return prefix + place_note(value)
+        if value.startswith("Revisit "):
+            return prefix + "Wiedervorlage am " + value[8:]
         if value in labels:
             return prefix + labels[value]
         if value.endswith(" changed"):
@@ -212,7 +241,8 @@ def manual(groups):
 def point_question(item):
     return {"specification":"nicht prüfbar · Spezifikation fehlt",
             "written project rules":"nicht prüfbar · schriftliche Projektregeln fehlen"}.get(
-                item.get("missing_source"), addressing.safe(item.get("question") or ""))
+                item.get("missing_source"), {"Is this finding right, and does it still hold?": "Trifft dieser Befund noch zu?"}.get(
+                    item.get("question"), addressing.safe(item.get("question") or "")))
 
 
 def tally_posts(data):
@@ -905,6 +935,7 @@ class Bridge:
             elif phase == "decided":
                 title += " · beschlossen"
                 here = [("weiter Frage","Folgegespräch zu diesem Beschluss vorschauen"),
+                        ("revisit 15.01.2027","Wiedervorlage ändern oder mit !glad revisit ohne löschen"),
                         ("export lesbar","Lesefassung veröffentlichen")]
                 if revision:
                     here = [("work Codex implementiert, Claude prüft","Umsetzung entwerfen"),
@@ -1669,6 +1700,19 @@ class Bridge:
             if op == "recheck":
                 self.recheck(p, root, msg, room, profiles, question, busy, say)
                 return
+            if op == "revisit":
+                if view["phase"] != "decided":
+                    say("Bitte zuerst einen Beschluss festhalten.")
+                    return
+                self.checked(root,msg,signature(p))
+                date = "none" if question.lower() == "ohne" else iso_day(question)
+                try:
+                    self.call("revisit",room,"--",date)
+                except Blocked:
+                    say(DATE_HINT)
+                    return
+                say("Wiedervorlage gelöscht." if date=="none" else "Wiedervorlage am " + addressing.safe(date))
+                return
             if op in ("decide","why","confirm","reject","defer","fixed"):
                 self.finding(op,question,view,root,msg,signature(p),busy,say)
                 return
@@ -2336,6 +2380,9 @@ class Bridge:
                          choice["pair"][addressing.SEATS.index(j["seat"])])
                 label = label.split()[0] if label.startswith("Sitzung") else label
                 body = steps.published(self, room, j) or addressing.safe(j["answer"]) + self.forseti_note(room, j)
+                for point in view.get("points", []):
+                    if point.get("source") == j["job"] and point.get("place_note"):
+                        body += f"\n\nP{point['number']} · Absatz {point['paragraph']} · " + addressing.safe(place_note(point["place_note"]))
                 body += addressing.details(j)
                 if j.get("tool_issue"):
                     body = TOOL_WARNING + "\n\n" + body
@@ -2377,12 +2424,14 @@ class Bridge:
     def pending_threads(self,page):
         # Only consult rooms with a live channel binding. Ordinary channel
         # follow-ups are aliases and must not multiply a room's entries.
+        bound = [row[0] for row in self.db.execute("SELECT DISTINCT room FROM active_threads")]
+        due = [room for i in range(0,len(bound),100) for room in self.call("due-rooms", *bound[i:i+100])]
         roots = self.db.execute("""
             SELECT a.root,a.room,a.stamp FROM active_threads a
             JOIN rooms i ON i.root=a.topic
             WHERE a.root=a.topic OR a.room IN (SELECT room FROM review_threads)
-            ORDER BY i.rowid DESC,a.root LIMIT 9 OFFSET ?
-        """,((page-1)*8,)).fetchall()
+            ORDER BY a.room IN (SELECT value FROM json_each(?)) DESC,i.rowid DESC,a.root LIMIT 9 OFFSET ?
+        """,(json.dumps(due),(page-1)*8)).fetchall()
         lines = []
         skipped = 0
         for root,room,stamp in roots[:8]:
@@ -2410,7 +2459,11 @@ class Bridge:
             points = []
             # Own points first; returned ones follow, marked, with their occasion too.
             ordered = items + [i for i in every if i.get("with","me")!="me"]
+            ordered.sort(key=lambda i: not i.get("due"))
             for item in ordered[:8]:
+                if item.get("kind") == "decision":
+                    points.append("  Beschluss" + revisit_label(item) + " · `!glad weiter Frage` · `!glad revisit Datum` oder `!glad revisit ohne`")
+                    continue
                 age = since(item.get("age",0))
                 if item.get("kind") == "reveal":
                     points.append(f"  Bewertung abgeschlossen · {age} · `!glad reveal`")
@@ -2427,7 +2480,7 @@ class Bridge:
                 if item["version"] != 1:
                     ref += f"v{item['version']}"
                 if item["status"] == "deferred":
-                    ref += " vertagt"
+                    ref += " vertagt" + revisit_label(item)
                 if not item["ready"]:
                     ref += " (wartet)"
                 question = point_question(item).replace("\n", " ")[:160]
@@ -2660,14 +2713,18 @@ class Bridge:
             self.send(root, "points-"+msg, note + "Bewertung abgeschlossen · "
                       + since(items[0]["age"]) + " · Mit `!glad reveal` gemeinsam aufdecken.")
             return
-        note += ("Belege mit !glad why prüfen. Optionen: !glad confirm (Aussage gilt, Punkt geschlossen), "
-                 "!glad reject (Aussage verworfen, Punkt geschlossen), !glad defer (bleibt offen mit Grund, später erneut), !glad fixed (an einem neueren Commit behoben).")
+        if any(item.get("number") for item in items):
+            note += ("Belege mit !glad why prüfen. Optionen: !glad confirm (Aussage gilt, Punkt geschlossen), "
+                     "!glad reject (Aussage verworfen, Punkt geschlossen), !glad defer (bleibt offen mit Grund, später erneut), !glad fixed (an einem neueren Commit behoben).")
         labels = {"criterion":"Kriterium","material":"Material","question":"Frage","commit":"Git-Stand"}
         for start in range(0,len(items),16):
             rows = items[start:start+16]
-            lines = [note]
+            lines = [note] if note else []
             shown = []
             for item in rows:
+                if item.get("kind") == "decision":
+                    lines.append("Beschluss" + revisit_label(item) + " · `!glad why` · `!glad weiter Frage` · `!glad revisit Datum` oder `!glad revisit ohne`")
+                    continue
                 age = since(item.get("age",0))
                 if item.get("kind") == "assignment":
                     step = assignment.next_step({"state":"complete"}) if item["status"]=="complete" else "`!glad work`"
@@ -2680,7 +2737,9 @@ class Bridge:
                 ref = f"P{n}" if v == 1 else f"P{n}v{v}"
                 state = "vertagt" if item["status"]=="deferred" else "offen"
                 changed = ", ".join(labels.get(x,"Grundlage") for x in item.get("changes",[]))
-                line = f"{ref} · {state} · {age}"
+                line = f"{ref} · {state} · {age}" + revisit_label(item)
+                if item.get("place_note"):
+                    line += " · " + addressing.safe(place_note(item["place_note"]))
                 if item.get("withdrawn"):
                     line += " · Prüfung zurückgezogen"
                 if item.get("question"):
@@ -2796,8 +2855,12 @@ class Bridge:
                 report = "\n\n".join(lines) or "Noch keine hervorgehobenen Beiträge."
             else:
                 recent = self.call("catch-up", room) if op == "neu" else view
-                lines = [f"P{point['number']} · {POINT_STATUS.get(point['status'], 'offen')} · {point['question']}\n{point['excerpt']}"
-                         for point in recent.get("points", [])]
+                lines = []
+                for point in recent.get("points", []):
+                    date = revisit_label((point.get("decisions") or [{}])[-1])
+                    label = f"P{point['number']} · {POINT_STATUS.get(point['status'], 'offen')}{date} · {point_question(point)}"
+                    note = "\n" + place_note(point["place_note"]) if point.get("place_note") else ""
+                    lines.append(f"{label}\n{point['excerpt']}{note}")
                 shared = {j["job"] for j in view["jobs"] if j.get("shared")}
                 # Stop before a private answer. It stays unread in the terminal.
                 for job in itertools.takewhile(lambda j: j["job"] in shared, recent.get("new", [])):
@@ -2841,6 +2904,16 @@ class Bridge:
                 return
             subject, evidence = fields[:2]
             extra = ["--objection="+fields[2]] if len(fields)>=3 else []
+            if op in ("decide", "defer"):
+                # A decision may say "bis Freitag" itself. Only a date makes it a reminder.
+                date = r"\S+" if op == "defer" else r"\d+[.-]\d+[.-]\d+"
+                match = re.fullmatch(rf"(.+?)\s+bis\s+({date})", subject, re.I | re.S)
+                if match:
+                    subject = match[1].strip()
+                    extra.append("--revisit=" + iso_day(match[2]))
+                elif op == "defer" and subject.lower().endswith(" bis"):
+                    say(DATE_HINT)
+                    return
             if op == "decide":
                 if len(fields)>=4:
                     extra.append("--acceptance="+fields[3])
@@ -2863,6 +2936,9 @@ class Bridge:
             try:
                 self.call(*action)
             except Blocked as error:
+                if "Choose today or a later date" in getattr(error,"detail",""):
+                    say(DATE_HINT)
+                    return
                 if op != "decide":
                     self.point_card(root,room,msg,stamp,stale=True)
                     return
@@ -2885,6 +2961,7 @@ class Bridge:
         report = re.sub(r"(?m)^Opposing statement · (\S+) · paragraph (\d+)$", r"Gegenposition · \1 · Absatz \2", report)
         report = re.sub(r"(?m)^Owner addition · Turn (\d+) · ([A-H]) · (waiting|taken in|too late)$",
                         lambda m: f"Ergänzung · Antwort {m[1]} · {m[2]} · {ADDITION[m[3]]}", report)
+        report = re.sub(r"(?m)^Revisit (\d{4}-\d{2}-\d{2})$", r"Wiedervorlage am \1", report)
         if op != "why":
             report = "Gespeichert. Verlauf mit `!glad why` anzeigen.\n\n"+report
         self.post_record(root, msg, stamp, report)

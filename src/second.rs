@@ -22,7 +22,7 @@ pub struct Request {
     #[arg(long, value_name = "ROOM", conflicts_with_all = ["repo", "view"])]
     room: Option<String>,
     /// Who answers: provider:model:effort, or a provider from your defaults.
-    /// Without it, the profile of participant B.
+    /// Without it, the profile of participant B. The preview flags a shared provider.
     #[arg(long)]
     client: Option<String>,
     /// Your own answer for the record. The other agent starts first and does not see it.
@@ -243,6 +243,22 @@ pub fn verify(
     Ok(bases)
 }
 
+fn same_provider(profile: &str, codex: bool, claude: bool) -> bool {
+    matches!(
+        (codex, claude, profile.split(':').next()),
+        (true, false, Some("codex")) | (false, true, Some("claude"))
+    )
+}
+
+#[test]
+fn shared_provider_requires_a_known_session() {
+    assert!(same_provider("codex:model:low", true, false));
+    assert!(same_provider("claude:model:low", false, true));
+    assert!(!same_provider("claude:model:low", true, false));
+    assert!(!same_provider("codex:model:low", false, false));
+    assert!(!same_provider("codex:model:low", true, true));
+}
+
 pub fn run(home: &Path, req: Request) -> Result<Value> {
     check("question", &req.question)?;
     if let Some(view) = &req.view {
@@ -397,12 +413,20 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
                 "sources":v["material"]["shared_sources"],
                 "revision":v["material"]["project_revision"]})
         });
-        return Ok(
-            json!({"sent":false,"client":spec,"question":question,"room":room,"secrets":scan,"secret_notice":scan.notice(),
+        let mut preview = json!({"sent":false,"client":spec,"question":question,"room":room,"secrets":scan,"secret_notice":scan.notice(),
             "view":shown_view,"view_sent":req.challenge,"repo":repo,"revision":revision,"base":base,
             "project_test":test,"edits":edits,"local_edits":repo.as_deref().map(gladsheim_core::local_edits).transpose()?,
-            "code":after.zip(stamp).map_or(code.to_owned(), |(a, s)| format!("{code}:{a}:{s}"))}),
-        );
+            "code":after.zip(stamp).map_or(code.to_owned(), |(a, s)| format!("{code}:{a}:{s}"))});
+        let known = |key| env::var(key).is_ok_and(|s| !s.trim().is_empty());
+        if same_provider(
+            &spec,
+            known("CODEX_THREAD_ID"),
+            known("CLAUDE_CODE_SESSION_ID"),
+        ) {
+            preview["warning"] =
+                json!("Both sessions use the same provider and may share blind spots.");
+        }
+        return Ok(preview);
     };
     // A repeated call after a lost reply finds the same room by its send ID.
     let redeem = |again| approvals::Op::Redeem {
@@ -630,6 +654,9 @@ pub fn text(out: &Value) -> String {
         s("secret_notice").into(),
         format!("\nTo: {}\nQuestion:\n{}\n", s("client"), s("question")),
     ];
+    if let Some(warning) = out["warning"].as_str() {
+        lines.push(warning.into());
+    }
     let room = &out["room"];
     if room.is_object() {
         lines.push(format!(

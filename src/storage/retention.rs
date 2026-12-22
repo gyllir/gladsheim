@@ -200,7 +200,8 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
         statements.extend([
             "UPDATE reviews SET decision=NULL WHERE id=?",
             "UPDATE attribution SET details=NULL WHERE review=?",
-            "UPDATE point_decisions SET verdict='removed',objection=NULL WHERE review=?",
+            "UPDATE point_decisions SET verdict='removed',objection=NULL,revisit=NULL WHERE review=?",
+            "DELETE FROM rejected_context WHERE review=?",
             "UPDATE work_orders SET plan=json_set(plan,'$.task','[removed]','$.instruction','[removed]','$.choices',json_object(),'$.criteria','','$.scope',''),result=json_remove(result,'$.accepted','$.acceptance_reason','$.example.criterion'),state=CASE WHEN state='accepted' THEN 'retired' ELSE state END WHERE review=?",
         ]);
     }
@@ -209,6 +210,7 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
             "UPDATE reviews SET evidence=NULL WHERE id=?",
             "DELETE FROM review_sources WHERE review=?",
             "DELETE FROM review_tests WHERE review=?",
+            "DELETE FROM rejected_context WHERE review=?",
             "DELETE FROM citations WHERE room=?",
             "DELETE FROM counter_statements WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "UPDATE participants SET owner='local-owner' WHERE review=? AND owner LIKE 'session:%'",
@@ -230,6 +232,24 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
     }
     for sql in statements {
         db.execute(sql, [id])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn rejected_context_and_dates_expire() -> Result<()> {
+    for category in ["evidence", "decision"] {
+        let dir = tempfile::tempdir()?;
+        let db = gladsheim_core::open(&dir.path().join("state.sqlite3"))?;
+        db.execute_batch("INSERT INTO reviews(id,question,revision,remaining,deadline) VALUES('r','q','abc',0,0);
+            INSERT INTO rejected_context VALUES('r','old claim');
+            INSERT INTO attribution VALUES('r','a','b',json_object('revisit','2099-01-15'));
+            INSERT INTO point_decisions(review,num,verdict,evidence,revisit) VALUES('r',1,'deferred','reason','2099-02-01');")?;
+        scrub(&db, "r", &[category])?;
+        assert!(!db.prepare("SELECT 1 FROM rejected_context")?.exists([])?);
+        if category == "decision" {
+            assert!(!db.prepare("SELECT 1 FROM point_decisions WHERE revisit IS NOT NULL UNION ALL SELECT 1 FROM attribution WHERE details IS NOT NULL")?.exists([])?);
+        }
     }
     Ok(())
 }

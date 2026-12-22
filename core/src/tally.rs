@@ -83,7 +83,7 @@ impl Counts {
 }
 
 // Only the location immediately after the severity is evidence. Ignore examples in the prose.
-fn location(excerpt: &str) -> Option<(String, u32, u32)> {
+pub(super) fn location(excerpt: &str) -> Option<(String, u32, u32)> {
     let tail = excerpt
         .split_once("FINDING")?
         .1

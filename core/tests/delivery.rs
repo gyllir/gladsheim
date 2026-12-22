@@ -351,6 +351,8 @@ fn repeated_checks_need_confirmation_only_after_an_answer() -> Result<()> {
     let view = run(&mut db, &req)?;
     answer(&mut db, view)?;
     let revise = |again| Revise {
+        omit_rejected: false,
+        approve: None,
         again,
         id: id.clone(),
         repo: d.path().join("repo"),
@@ -1153,6 +1155,7 @@ fn recheck_a_finding_and_choose_the_assignment_base() -> Result<()> {
         "Confirmed",
     )?;
     let confirm = || Resolve {
+        revisit: None,
         id: id.clone(),
         number: 1,
         verdict: Verdict::Confirmed,
@@ -1234,6 +1237,8 @@ fn recheck_a_finding_and_choose_the_assignment_base() -> Result<()> {
     let next = apply(
         &mut db,
         Revise {
+            omit_rejected: false,
+            approve: None,
             again: false,
             id,
             point: Some(1),
@@ -1371,6 +1376,8 @@ fn revised_git_reviews_keep_the_instructions_for_each_seat() -> Result<()> {
     let next = apply(
         &mut db,
         Revise {
+            omit_rejected: false,
+            approve: None,
             again: false,
             id,
             repo,
@@ -1426,6 +1433,8 @@ fn a_carried_finding_keeps_only_its_paragraph_and_needs_a_local_base() -> Result
     let next = apply(
         &mut db,
         Revise {
+            omit_rejected: false,
+            approve: None,
             again: false,
             id,
             point: Some(1),
@@ -1450,6 +1459,7 @@ fn a_carried_finding_keeps_only_its_paragraph_and_needs_a_local_base() -> Result
     apply(
         &mut db,
         Resolve {
+            revisit: None,
             id: id.clone(),
             number: 1,
             verdict: Verdict::Confirmed,
@@ -1538,6 +1548,7 @@ fn a_confirmed_finding_needs_a_descendant_for_fixed() -> Result<()> {
     }
     let initial = apply(&mut db, Reveal { id: id.clone() })?;
     let resolve = |id: &str, verdict| Resolve {
+        revisit: None,
         id: id.into(),
         number: 1,
         verdict,
@@ -1587,6 +1598,8 @@ fn a_confirmed_finding_needs_a_descendant_for_fixed() -> Result<()> {
         let view = apply(
             &mut db,
             Revise {
+                omit_rejected: false,
+                approve: None,
                 again: false,
                 id: previous,
                 point: None,
@@ -1714,6 +1727,8 @@ fn reading_copy_keeps_source_and_recheck_separate_across_rooms() -> Result<()> {
     let v = apply(
         &mut db,
         Revise {
+            omit_rejected: false,
+            approve: None,
             again: false,
             id: id.clone(),
             point: Some(1),
@@ -2690,5 +2705,164 @@ fn additions_exclude_sessions_manual_turns_and_approved_material() -> Result<()>
     let stopped = apply(&mut db, Stop { id: id.clone() })?;
     assert_eq!(stopped["jobs"][1]["additions"][0]["state"], "too late");
     assert!(apply(&mut db, add("b")).is_err());
+    Ok(())
+}
+
+#[test]
+fn rejected_context_needs_approval_and_places_only_match_exactly() -> Result<()> {
+    for omit in [false, true] {
+        let (dir, mut db, id, _) = fixture()?;
+        db.execute("UPDATE reviews SET remaining=8", [])?;
+        db.execute("UPDATE jobs SET state='done',answer=CASE seat WHEN 'a' THEN 'FINDING high file:2 original
+
+FINDING low other:2 later' ELSE 'Nothing' END",[])?;
+        let first = apply(&mut db, Reveal { id: id.clone() })?;
+        assert_eq!(
+            first["points"][0]["place_note"],
+            "place not found in this commit"
+        );
+        for number in [2, 1] {
+            apply(
+                &mut db,
+                Resolve {
+                    id: id.clone(),
+                    number,
+                    verdict: gladsheim_core::Verdict::Rejected,
+                    evidence: format!("reason {number}"),
+                    guard: None,
+                    objection: None,
+                    revisit: None,
+                },
+            )?;
+        }
+        let repo = dir.path().join("repo");
+        std::fs::write(repo.join("file"), "one\ntwo")?;
+        let (revision, _) = gladsheim_core::workspace::snapshot(&repo, true)?;
+        let revise = |omit_rejected, approve| Revise {
+            id: id.clone(),
+            repo: repo.clone(),
+            root: Some(dir.path().into()),
+            revision: revision.clone(),
+            question: None,
+            point: None,
+            again: false,
+            omit_rejected,
+            approve,
+        };
+        let preview = apply(&mut db, revise(omit, None))?;
+        assert_eq!(preview["rejected"], 2);
+        let code = preview["code"].as_str().unwrap().to_owned();
+        assert!(apply(&mut db, revise(!omit, Some(code.clone()))).is_err());
+        let next = apply(&mut db, revise(omit, Some(code)))?;
+        let id = next["id"].as_str().unwrap().to_owned();
+        let asked = apply(
+            &mut db,
+            Prompt {
+                id: id.clone(),
+                seat: "a".into(),
+            },
+        )?;
+        let prompt = asked["prompt"].as_str().unwrap();
+        assert_eq!(prompt.contains("The owner rejected these."), !omit);
+        if !omit {
+            assert!(prompt.find("reason 1").unwrap() < prompt.find("reason 2").unwrap());
+            assert!(prompt.contains("file:2"));
+        }
+        db.execute("UPDATE jobs SET state='done',answer=CASE seat WHEN 'a' THEN 'FINDING low file:2 different
+
+FINDING high file:1 original
+
+FINDING low file:3 beyond
+
+FINDING high No place here' ELSE 'Nothing' END WHERE review=?", [&id])?;
+        let next = apply(&mut db, Reveal { id: id.clone() })?;
+        let points = &next["points"];
+        assert_eq!(points[0]["place_note"], "earlier rejected as P1: reason 1");
+        assert_eq!(points[0]["status"], "open");
+        assert!(points[1]["place_note"].is_null());
+        assert_eq!(points[2]["place_note"], "place not found in this commit");
+        assert!(points[3]["place_note"].is_null());
+        apply(
+            &mut db,
+            Decide {
+                id: id.clone(),
+                decision: "Ship".into(),
+                evidence: "Read".into(),
+                record: Default::default(),
+            },
+        )?;
+        let export = apply(&mut db, Export { id })?;
+        assert!(
+            export
+                .as_str()
+                .unwrap()
+                .contains("place not found in this commit")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn dated_verdict_and_decision_survive_reopening() -> Result<()> {
+    use serde_json::json;
+    let (dir, mut db, id, _) = fixture()?;
+    let today: String = db.query_row("SELECT date('now','localtime')", [], |r| r.get(0))?;
+    db.execute(
+        "UPDATE jobs SET state='done',answer='FINDING low file:1 test'",
+        [],
+    )?;
+    apply(&mut db, Reveal { id: id.clone() })?;
+    let waiting = || Waiting { id: None, after: 0 };
+    let defer = |date: &str| Defer {
+        id: id.clone(),
+        number: 2,
+        evidence: "later".into(),
+        revisit: Some(date.into()),
+        guard: None,
+        objection: None,
+    };
+    for bad in ["1999-01-01", "2099-02-29", "2099-13-01", "15.01.2099"] {
+        assert!(apply(&mut db, defer(bad)).is_err());
+    }
+    apply(&mut db, defer("2099-01-01"))?;
+    let list = apply(&mut db, waiting())?;
+    assert_eq!(list["items"][1]["due"], false);
+    apply(&mut db, defer(&today))?;
+    let list = apply(&mut db, waiting())?;
+    assert_eq!(list["items"][0]["number"], 2);
+    assert_eq!(list["items"][0]["due"], true);
+    let decide = |date: &str| Decide {
+        id: id.clone(),
+        decision: "Ship".into(),
+        evidence: "checked".into(),
+        record: serde_json::from_value(json!({"revisit":date})).unwrap(),
+    };
+    assert!(apply(&mut db, decide("2099-02-30")).is_err());
+    apply(&mut db, decide("2099-03-01"))?;
+    drop(db);
+    let mut db = open(&dir.path().join("db"))?;
+    assert_eq!(apply(&mut db, waiting())?["items"], json!([]));
+    for cmd in [
+        Why { id: id.clone() },
+        Adr {
+            id: id.clone(),
+            points: vec![2],
+        },
+        Export { id: id.clone() },
+    ] {
+        let record = apply(&mut db, cmd)?;
+        for date in ["2099-03-01", "2099-01-01", &today] {
+            assert!(record.as_str().unwrap().contains(date), "{record}");
+        }
+    }
+    let revisit = |day: &str| Revisit {
+        id: id.clone(),
+        date: day.into(),
+    };
+    apply(&mut db, revisit(&today))?;
+    assert_eq!(apply(&mut db, waiting())?["items"][0]["kind"], "decision");
+    assert!(apply(&mut db, revisit("yesterday")).is_err());
+    assert_eq!(apply(&mut db, revisit("none"))?["decision"], "Ship");
+    assert_eq!(apply(&mut db, waiting())?["items"], json!([]));
     Ok(())
 }

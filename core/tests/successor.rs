@@ -95,6 +95,7 @@ fn decided(db: &mut Connection, home: &Path, scope: Option<&str>, via: &str) -> 
     apply(
         db,
         Resolve {
+            revisit: None,
             id: id.clone(),
             number: 1,
             verdict: Verdict::Deferred,

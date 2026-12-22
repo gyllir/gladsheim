@@ -152,6 +152,12 @@ and pause the room. Use `!glad stop` to close it. If the test is interrupted,
 check `!glad status`. Nothing retries automatically. Resume and start the
 ready turns in the terminal to continue without another test.
 
+For a fault, try `!glad source sample --template Diagnosis Why does startup fail?`.
+Two seats independently rank three to five possible causes. Each gives a
+prediction and the cheapest check that could disprove it. Fixes wait for
+evidence of a cause. The **Security** role checks access and data exposure.
+**Documentation** checks for outdated README text, help and examples.
+
 For two independent checks, send
 `!glad source sample --template "Requirements and rules" Does this meet the plan?`.
 You can add `--base main` before the question. The same options work with
@@ -165,7 +171,12 @@ Seat A checks requirements against your question, attached sources and
 specification, issue or plan files. Seat B quotes written project rules
 with their paths. It checks terms against `GLOSSARY.md` when present and
 quotes the line for each conflict. Unwritten design concerns stay ordinary text.
-Use `!glad reveal` to see the findings as numbered points. A missing
+Use `!glad reveal` to see the findings as numbered points. After reveal
+the thread and `!glad punkte` flag places missing from the reviewed commit.
+In a revised review the same path and line show an earlier rejection and
+its reason. Neither note changes the verdict. Start a revision in the
+terminal or with `gladsheim revise`. Its preview lets you omit rejected
+points from the next prompts. A missing
 specification or missing written rules get a point too. The built-in
 roles' fixed paragraphs appear as **nicht prüfbar** with the missing source.
 They stay open in `!glad waiting` and count separately in `!glad tally`.
@@ -698,7 +709,7 @@ copy locally.
 Send `!glad inbox` in the private channel to see pending decisions. Follow
 a thread link, read the evidence with `!glad why` and use `!glad waiting`
 to see the current references. Each page inspects up to eight bound
-threads, newest first. `!glad inbox 2` checks the next page. If a thread
+threads. Rooms with due items come first, then the newest rooms. `!glad inbox 2` checks the next page. If a thread
 cannot be verified, the page reports an incomplete result. A point that
 was deferred stays on the list. Refresh the list after deciding.
 
@@ -710,7 +721,7 @@ Each entry shows its age. Open the thread and use `!glad step`
 or `!glad work` for details.
 Everyone in the channel can also read up to 160 characters of each listed
 point or Forseti question from its thread.
-The bridge never requests a global list from the engine. Resolve points in their
+The bridge checks dates only for bound room IDs. It never requests a global list from the engine. Resolve points in their
 original threads. These commands do not call a model.
 
 - `!glad waiting` shows the current open and deferred points. Review changed
@@ -727,6 +738,15 @@ original threads. These commands do not call a model.
 - `!glad defer P1 | Missing upgrade test | Does Windows require elevation?`
   keeps P1 open. Use `confirm` or `reject` in place of `defer` to settle it, or `fixed`
   once the room reviews a descendant of the commit where the point was reported.
+- `!glad defer P1 bis 15.01.2027 | Grund` keeps the point visible with its date.
+  `!glad decide Beschluss bis 2027-01-15 | Beleg` brings a decision back
+  only when due. Both date formats work for both commands. Use today or a
+  later date on the engine's local calendar. Check dates in `!glad why`,
+  the export or the ADR for the selected points.
+  From that date, look for **fällig** in `!glad inbox` and `!glad waiting`.
+  Follow the link to open the room. Use `!glad weiter Frage` to continue,
+  `!glad revisit 01.03.2027` to move the decision or `!glad revisit ohne`
+  to clear the date. Nothing starts or posts by itself.
 - `!glad decide Document setup | INSTALL.md line 2 | Windows upgrades still open`
   closes the conversation. The last field is optional. Include the evidence
   in the second field. The checked revision comes from the room.

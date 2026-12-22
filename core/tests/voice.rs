@@ -1027,6 +1027,7 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
     apply(
         &mut db,
         Resolve {
+            revisit: None,
             id: id.clone(),
             number: 1,
             verdict: Verdict::Confirmed,

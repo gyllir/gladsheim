@@ -249,6 +249,8 @@ fn pin_and_opening_survive_restart() -> Result<()> {
     let revised = apply(
         &mut db,
         Action::Revise {
+            omit_rejected: false,
+            approve: None,
             again: false,
             id,
             point: None,
