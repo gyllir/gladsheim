@@ -1464,7 +1464,7 @@ fn run() -> Result<()> {
             .output()
             .is_ok_and(|o| o.status.success());
         let note = if !git_ok {
-            "Keep the old installation. Install Git with --no-lazy-fetch support and rerun compatibility."
+            "Keep the old installation. Install Git 2.45 or later and rerun compatibility."
         } else if blocked.is_empty() {
             "No mismatch among supplied reports. Back up the stopped home before upgrade."
         } else {

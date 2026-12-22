@@ -13,21 +13,25 @@ using a signed-in client. Run examples from the root of the ZIP or checkout.
 | macOS on Apple silicon | `gladsheim-macos-arm64.zip` |
 | Windows 11 on x86-64 | `gladsheim-windows-x86_64.zip` |
 
-You need Git supporting `git --no-lazy-fetch --version` and Python 3.11 or
-later. Even conversations without a project need Git for the private
-workspace. On macOS install both, for example with
-`brew install git python@3.13`, because the system Python is older. Use a
-normal account and a private directory.
+You need Git 2.45 or later and Python 3.11 or later. Check with
+`git --version`. Even conversations without a project need Git for the
+private workspace. Use a normal account and a private directory.
 
-Download on Linux or macOS. Set `file` to the name from the table.
+- Ubuntu 24.04 ships Git 2.43. Install a newer one from the
+  [Git maintainers' PPA](https://launchpad.net/~git-core/+archive/ubuntu/ppa).
+- macOS ships an older Python. Run `brew install git python@3.13`.
+- On Windows install [Git for Windows](https://git-scm.com/download/win) and
+  [Python](https://www.python.org/downloads/windows/) with both on PATH.
+
+Download on Linux or macOS. Set `file` to the name from the table. On macOS
+write `shasum -a 256` instead of `sha256sum`.
 
 ```sh
 file=gladsheim-linux-x86_64-musl.zip
 release=https://github.com/gyllir/gladsheim/releases/download/v0.1.0-alpha.1
 mkdir -m 700 gladsheim && cd gladsheim
-curl -fLO "$release/$file" -fLO "$release/SHA256SUMS"
-grep " $file\$" SHA256SUMS | shasum -a 256 -c
-unzip "$file"
+curl -fLO "$release/$file" -fLO "$release/gladsheim-checksums.txt"
+grep " $file\$" gladsheim-checksums.txt | sha256sum -c && unzip "$file"
 ```
 
 On Windows 11 run in PowerShell
@@ -36,8 +40,8 @@ On Windows 11 run in PowerShell
 $file = "gladsheim-windows-x86_64.zip"
 $release = "https://github.com/gyllir/gladsheim/releases/download/v0.1.0-alpha.1"
 mkdir gladsheim; cd gladsheim
-curl.exe -fLO "$release/$file" -fLO "$release/SHA256SUMS"
-(Get-FileHash $file).Hash; Select-String $file SHA256SUMS
+curl.exe -fLO "$release/$file" -fLO "$release/gladsheim-checksums.txt"
+(Get-FileHash $file).Hash; Select-String $file gladsheim-checksums.txt
 Expand-Archive $file .
 ```
 

@@ -532,7 +532,7 @@
 "Check the working directory. Allow creating, writing, renaming and deleting files.": "Arbeitsordner prüfen. Erstellen, Schreiben, Umbenennen und Löschen müssen möglich sein.",
 "Space requirements unknown. Check the disk and local Git objects.": "Platzbedarf unbekannt. Datenträger und lokale Git-Objekte prüfen.",
 "Git LFS content missing. Choose a self-contained revision.": "Git-LFS-Inhalte fehlen. Eine eigenständige Revision wählen.",
-"Update Git on the engine host. Missing --no-lazy-fetch.": "Git auf dem Arbeitsrechner aktualisieren. --no-lazy-fetch fehlt.",
+"Update Git on the engine host to 2.45 or later.": "Git auf dem Arbeitsrechner auf 2.45 oder neuer aktualisieren.",
 "Missing submodules. Choose a self-contained revision.": "Submodule fehlen. Eine eigenständige Revision wählen.",
 "Copy failed. Check source, revision and permissions.": "Kopie fehlgeschlagen. Quelle, Revision und Berechtigungen prüfen.",
 " Copy {copy} of {copies}.": " Kopie {copy} von {copies}.",

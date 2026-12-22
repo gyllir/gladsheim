@@ -253,5 +253,7 @@ if __name__ == "__main__":
         help="Choose a reviewer to challenge and decide how to proceed",
     )
     args = parser.parse_args()
+    if sp.run(["git", "--no-lazy-fetch", "--version"], capture_output=True).returncode:
+        raise SystemExit("Gladsheim needs Git 2.45 or later. Found " + sp.getoutput("git --version"))
     with tempfile.TemporaryDirectory() as work:
         demo(Path(work).resolve(), args.interactive, args.tui)

@@ -63,11 +63,11 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - run: cd dist && sha256sum -- *.zip > SHA256SUMS
+      - run: cd dist && sha256sum -- *.zip > gladsheim-checksums.txt
       - id: sign
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-checksums: dist/SHA256SUMS
+          subject-checksums: dist/gladsheim-checksums.txt
       - env:
           BUNDLE: ${{ steps.sign.outputs.bundle-path }}
         run: cp "$BUNDLE" dist/gladsheim.sigstore.json

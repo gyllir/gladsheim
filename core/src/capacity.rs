@@ -27,7 +27,7 @@ impl fmt::Display for Problem {
                 f,
                 "insufficient space or quota. Free space or change GLADSHEIM_WORK."
             ),
-            "git" => write!(f, "Update Git to a build supporting --no-lazy-fetch."),
+            "git" => write!(f, "Update Git to 2.45 or later."),
             "access" => write!(
                 f,
                 "check create, write, rename and delete permissions or change GLADSHEIM_WORK."

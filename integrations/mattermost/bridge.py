@@ -390,7 +390,7 @@ class PreparationFailed(Blocked):
             "access": t("Check the working directory. Allow creating, writing, renaming and deleting files."),
             "unknown": t("Space requirements unknown. Check the disk and local Git objects."),
             "lfs": t("Git LFS content missing. Choose a self-contained revision."),
-            "git": t("Update Git on the engine host. Missing --no-lazy-fetch."),
+            "git": t("Update Git on the engine host to 2.45 or later."),
             "submodules": t("Missing submodules. Choose a self-contained revision."),
         }.get(info["kind"], t("Copy failed. Check source, revision and permissions."))
         label = f"**{local('host')}** · " + hint

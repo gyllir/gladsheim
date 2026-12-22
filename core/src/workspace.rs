@@ -348,7 +348,7 @@ fn raw_git(dir: &Path, args: &[&str]) -> Result<String> {
         if msg.contains("unknown option: --no-lazy-fetch") {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
-                "Update Git to a build supporting --no-lazy-fetch",
+                "Update Git to 2.45 or later, --no-lazy-fetch is missing",
             )
             .into());
         }
