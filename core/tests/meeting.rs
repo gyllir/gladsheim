@@ -120,6 +120,7 @@ fn saved_group_reuses_only_roles_on_a_new_git_review() -> Result<()> {
             question: "check".into(),
             repo: "new-copy".into(),
             revision: "new-revision".into(),
+            base: None,
             root: None,
             budget: 10,
             seconds: 3600,
@@ -132,6 +133,7 @@ fn saved_group_reuses_only_roles_on_a_new_git_review() -> Result<()> {
             reviewer,
             repo,
             revision,
+            base: None,
             budget,
             ..
         } = action

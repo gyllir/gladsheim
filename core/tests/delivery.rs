@@ -57,6 +57,7 @@ fn fixture() -> Result<(tempfile::TempDir, rusqlite::Connection, String, [String
             repo,
             question: "q".into(),
             revision: "HEAD".into(),
+            base: None,
             root: Some(d.path().into()),
             budget: 2,
             seconds: 3600,
@@ -386,6 +387,7 @@ fn recover_only_a_confirmed_private_review() -> Result<()> {
             repo: d.path().join("repo"),
             question: "install".into(),
             revision: sha.clone(),
+            base: None,
             root: Some(d.path().into()),
             budget: 7,
             seconds: 3600,
@@ -647,6 +649,7 @@ fn held_seat_needs_no_client_and_shows_who_listens() -> Result<()> {
                 id: id.clone(),
                 seat: seat.into(),
                 release: false,
+                session: None,
             },
         )
     };

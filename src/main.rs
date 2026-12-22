@@ -462,7 +462,7 @@ fn call(home: &Path, cmd: Action) -> Result<Value> {
 // v1 clients promised to exclude addressed answers. Neither direction
 // of a rolling upgrade should silently change the scope of a send.
 use gladsheim_core::SCHEMA;
-const CURRENT_PROTOCOL: u8 = 19;
+const CURRENT_PROTOCOL: u8 = 20;
 /// The previewed guide a send is bound to.
 fn guide_of(cmd: &Action) -> Option<&str> {
     match cmd {
@@ -487,6 +487,30 @@ fn check_guide(home: &Path, guide: &str) -> Result<()> {
 }
 
 fn request_version(cmd: &Action) -> u8 {
+    // An older engine would drop the base and send its reviewers off without the diff.
+    let with_base = |cmd: &Action| {
+        matches!(
+            cmd,
+            Action::New { base: Some(_), .. } | Action::ProjectChat { base: Some(_), .. }
+        )
+    };
+    if with_base(cmd)
+        || matches!(cmd, Action::Send(s) | Action::ConfirmReview(s) if with_base(&s.message))
+        || matches!(
+            cmd,
+            Action::Stopped { .. }
+                | Action::Seat {
+                    session: Some(_),
+                    ..
+                }
+                | Action::Resolve {
+                    verdict: gladsheim_core::Verdict::Fixed,
+                    ..
+                }
+        )
+    {
+        return 20;
+    }
     if matches!(cmd, Action::Report { .. }) {
         return 19;
     }
@@ -1510,6 +1534,7 @@ fn run() -> Result<()> {
                         question,
                         repo,
                         revision,
+                        base: None,
                         root: env::var_os("GLADSHEIM_WORK")
                             .map(PathBuf::from)
                             .map(|p| p.canonicalize())
@@ -1616,6 +1641,7 @@ fn run() -> Result<()> {
                             id: id.clone(),
                             seat: seat.clone(),
                             release: false,
+                            session: env::var("CLAUDE_CODE_SESSION_ID").ok(),
                         },
                     )?;
                 }
@@ -1919,6 +1945,15 @@ fn run() -> Result<()> {
                     if brief == "-" {
                         piped(brief)?;
                     }
+                }
+                Action::Seat {
+                    session: session @ None,
+                    ..
+                } => *session = env::var("CLAUDE_CODE_SESSION_ID").ok(),
+                Action::Stopped { session } if session == "-" => {
+                    piped(session)?;
+                    let hook: Value = serde_json::from_str(session)?;
+                    *session = hook["session_id"].as_str().unwrap_or_default().into();
                 }
                 Action::Answer { text, .. } | Action::Report { text, .. } if text == "-" => {
                     piped(text)?

@@ -102,9 +102,17 @@ _Avoid_: moderator, template
 
 ## Outcome
 
+**Finding**:
+One defect a reviewer reports in an independent review. Revealing the review makes it a **Point**.
+_Avoid_: issue, problem
+
 **Point**:
-One claim that can be confirmed, rejected or deferred on its own.
-_Avoid_: finding, flag, issue
+One claim that can be confirmed, rejected, deferred or marked as fixed on its own.
+_Avoid_: flag, issue
+
+**Base**:
+The commit a change under review starts from.
+_Avoid_: parent, target
 
 **Decision**:
 What the owner settled in a room, with its evidence and the objections left open.

@@ -948,7 +948,8 @@ for the room with `gladsheim list` before you ask again. This needs a running
 | `--view "My answer"` | Records your session's own answer. The other agent starts first and does not see it. A later question with `--room` shows it. |
 | `--view "My answer" --challenge` | The other agent reads that answer and can attack it. |
 | `--repo .` | Hands over a copy of the current commit with its history. Uncommitted changes stay out, and the preview counts them. |
-| `--repo . --with-edits` | Also hands over uncommitted edits, deletions and new files, except those Git ignores. The preview names each file. The preview stores nothing. If a file changes before you approve, preview again. Up to 64 MiB; a nested Git repository has to be ignored first. Your checkout, index and branches stay as they are. |
+| `--repo . --with-edits` | Also hands over uncommitted edits, deletions and new files, except those Git ignores. The preview names each file. The preview stores nothing. If a file changes before you approve, preview again. Up to 64 MiB; a nested Git repository has to be ignored first. Your checkout, index and branches stay as they are. The other agent also gets the diff since your last commit. |
+| `--repo . --base main` | Also hands over the diff since the work left that branch or commit. |
 | `--room ROOM` | Asks again in the same room. The other agent reads the room's history and whatever participant B may already read there. |
 
 The other agent knows your question, the room and nothing else from your
@@ -1027,6 +1028,22 @@ Over SSH, wait with `ssh -tt HOST gladsheim turn ROOM a --follow`: without a
 terminal the remote process outlives a lost connection and keeps reporting
 a listener that is gone.
 
+**Hear when it stops without a word.** A client's Stop hook can say so for
+a session that forgets to report. In Claude Code, add to `settings.json`:
+
+```json
+{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "gladsheim stopped || true"}]}]}}
+```
+
+If the session holds a seat in a room linked to Mattermost and has said
+nothing there since its previous turn ended, the thread gets one “Ended its
+turn without a report.” It proves only that: background work may still run.
+Nothing is posted while the session polls with `turn`, and nothing twice in
+a row. The first turn that ends after taking the seat does not count. `seat`
+and `turn` recognize a Claude Code session by themselves. Elsewhere, and if
+Gladsheim runs on another host, name it with `gladsheim seat ROOM a
+--session ID` and use `ssh HOST gladsheim stopped || true` as the command.
+
 A seated session answers from what it already knows. For independent
 opinions start fresh clients with a review instead.
 
@@ -1044,6 +1061,36 @@ gets a `note` line for what others address to its seat without a turn,
 and keeps waiting while the engine restarts. A seat also answers to the
 name of the client that last answered for it, so `@Codex` reaches seat B
 of a new chat.
+
+### Review a change
+
+Name the base and the reviewers get the changed files and the diff along
+with the checkout. Claude has no shell in a review and could not ask Git for it.
+
+```sh
+gladsheim new "Can this lose data?" --repo . --base main
+```
+
+The diff starts where the work left `main`. Up to 100 kB of it go into the
+prompt, whole files only; the rest is named and can be read in the checkout.
+In the terminal write `main..HEAD` as the revision.
+
+In every independent Git review the reviewers write each defect as a
+paragraph starting with `FINDING high path:line`. Revealing the review turns
+these paragraphs into [points](#revisit-a-single-claim) with a number, which
+you confirm, reject or defer. Two reviewers can report the same defect; it
+then has two numbers. After the fix:
+
+```sh
+gladsheim revise "$REVIEW" --revision HEAD
+gladsheim resolve "$NEW_REVIEW" 1 fixed "Covered by the restart test"
+```
+
+The new review takes over every point that is still open, deferred or a
+confirmed finding, shows both reviewers what changed since the last version
+and asks them about each number. `fixed` needs such a newer commit. A
+decision names what is still unresolved and keeps that list in its record.
+It does not stop you from deciding.
 
 ### Move from review to discussion
 
@@ -2014,7 +2061,7 @@ and external paths, then start the engine. Unfinished rooms and queued assignmen
 awaiting publication are held. Verify authority and grant note access again.
 No previous home is overwritten. Verify with show ID before resuming.
 
-This build uses protocol 18 and database schema 15. Check the installed
+This build uses protocol 20 and database schema 16. Check the installed
 binary with `gladsheim compatibility`. Follow the
 [upgrade and rollback guide](docs/update.md) before starting a new
 engine. It migrates older

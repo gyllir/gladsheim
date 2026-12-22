@@ -720,6 +720,9 @@ pub(super) fn perform(
             let mut actions = vec![];
             if matches!(field(&point["status"]), "open" | "deferred") {
                 actions.extend(["Confirm", "Reject", "Defer"]);
+                if point["revision"] != view["revision"] || point["past"].is_array() {
+                    actions.push("Fixed at a newer commit");
+                }
             }
             actions.push("Inspect source and replies");
             if point["check_job"].is_string() {
@@ -790,7 +793,12 @@ pub(super) fn perform(
                     guard: Some(gladsheim_core::inbox::guard(view, point)?),
                     id,
                     number,
-                    verdict: [Verdict::Confirmed, Verdict::Rejected, Verdict::Deferred][i],
+                    verdict: [
+                        Verdict::Confirmed,
+                        Verdict::Rejected,
+                        Verdict::Deferred,
+                        Verdict::Fixed,
+                    ][i],
                     evidence: v[0].clone(),
                     objection: (!v[1].is_empty()).then(|| v[1].clone()),
                 }
@@ -977,9 +985,23 @@ pub(super) fn perform(
         'p' => Action::Pause { id },
         'u' => Action::Resume { id },
         'd' => {
+            let left: Vec<String> = view["unresolved"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|n| format!("P{n}"))
+                .collect();
+            let hint = if left.is_empty() {
+                "This closes the thread. Include the reason or a reference.".to_owned()
+            } else {
+                format!(
+                    "This closes the thread. Still unresolved: {}. Include the reason or a reference.",
+                    left.join(", ")
+                )
+            };
             let Some(v) = form(
                 "Record human decision",
-                "This closes the thread. Include the reason or a reference.",
+                &hint,
                 &[
                     ("Decision", empty()),
                     ("Reason or evidence", empty()),

@@ -31,8 +31,19 @@ fn basis(view: &Value) -> String {
             ),
         })
         .collect();
+    let left: Vec<String> = basis["unresolved"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|n| format!("P{n}"))
+        .collect();
+    let left = if left.is_empty() {
+        String::new()
+    } else {
+        format!("Unresolved when decided · {}\n", left.join(", "))
+    };
     format!(
-        "Evidence basis · {} · commit {} · by {} via {}\n{points}",
+        "Evidence basis · {} · commit {} · by {} via {}\n{points}{left}",
         if sources.is_empty() {
             "no source named".to_owned()
         } else {
@@ -50,7 +61,11 @@ pub(super) fn draft(view: &Value, numbers: &[usize]) -> Result<String> {
         "reveal the review before drafting"
     );
     ensure!(
-        !numbers.is_empty() || (view["phase"] == "decided" && !view["points"].is_array()),
+        !numbers.is_empty()
+            || (view["phase"] == "decided"
+                && view["points"]
+                    .as_array()
+                    .is_none_or(|all| all.iter().all(|p| p["finding"] == true))),
         "select at least one point"
     );
     let mut selected = vec![];

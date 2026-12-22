@@ -1033,7 +1033,7 @@ class Bridge:
             if op == "recheck":
                 self.recheck(p, root, msg, room, profiles, question, busy, say)
                 return
-            if op in ("decide","why","confirm","reject","defer"):
+            if op in ("decide","why","confirm","reject","defer","fixed"):
                 self.finding(op,question,view,root,msg,signature(p),busy,say)
                 return
             if op in ("weiter","continue"):
@@ -1592,7 +1592,7 @@ class Bridge:
             lines.append("Zurück mit !glad inbox")
         return (f"**Wartet auf mich · Seite {page}**\n" + "\n".join(lines)
                 + "\nIm jeweiligen Thread: !glad waiting zeigt Optionen und Folgen, !glad why die Belege, "
-                  "dann !glad confirm, !glad reject oder !glad defer.")
+                  "dann !glad confirm, !glad reject, !glad defer oder !glad fixed.")
 
     def point_guard(self,root,room,point):
         guard = self.one(
@@ -1759,7 +1759,7 @@ class Bridge:
             self.send(root,"points-"+msg,note+"Keine offenen Punkte in diesem Gespräch.")
             return
         note += ("Belege mit !glad why prüfen. Optionen: !glad confirm (Aussage gilt, Punkt geschlossen), "
-                 "!glad reject (Aussage verworfen, Punkt geschlossen), !glad defer (bleibt offen mit Grund, später erneut).")
+                 "!glad reject (Aussage verworfen, Punkt geschlossen), !glad defer (bleibt offen mit Grund, später erneut), !glad fixed (an einem neueren Commit behoben).")
         labels = {"criterion":"Kriterium","material":"Material","question":"Frage","commit":"Git-Stand"}
         for start in range(0,len(items),16):
             rows = items[start:start+16]
@@ -1817,7 +1817,7 @@ class Bridge:
                 if not point:
                     say("Bitte eine Punktnummer angeben, zum Beispiel P1.")
                     return
-                verdict = {"defer":"deferred","confirm":"confirmed","reject":"rejected"}[op]
+                verdict = {"defer":"deferred","confirm":"confirmed","reject":"rejected","fixed":"fixed"}[op]
                 try:
                     guard = self.point_guard(root,room,point)
                 except Blocked:

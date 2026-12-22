@@ -145,7 +145,7 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
     // Bound the projection even on owners' homes with a long running history.
     let mut rooms=db.prepare("SELECT r.rowid,id FROM reviews r WHERE phase='open'
         AND (?1 IS NULL OR id=?1) AND r.rowid>?2 AND
-        (EXISTS(SELECT 1 FROM points WHERE review=id) OR EXISTS(SELECT 1 FROM carried_points WHERE review=id))
+        (EXISTS(SELECT 1 FROM points WHERE review=id) OR EXISTS(SELECT 1 FROM kept_points WHERE review=id))
         ORDER BY r.rowid LIMIT 26")?;
     let mut rows = rooms.query(params![id, after])?;
     let mut items = Vec::new();

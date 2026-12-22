@@ -353,6 +353,7 @@ fn decide(home: &Path, item: &Value) -> Result<()> {
                 "Record why the claim fails and remove only this item.",
             ),
             ("Defer", "Keep this item here and explain what is missing."),
+            ("Fixed", "Record how the newer commit fixes it."),
         ]);
     } else {
         options[0].1 = "Finish or resume the round before deciding.";
@@ -418,7 +419,12 @@ fn decide(home: &Path, item: &Value) -> Result<()> {
                 id,
                 number,
                 guard,
-                verdict: [Verdict::Confirmed, Verdict::Rejected, Verdict::Deferred][i - 2],
+                verdict: [
+                    Verdict::Confirmed,
+                    Verdict::Rejected,
+                    Verdict::Deferred,
+                    Verdict::Fixed,
+                ][i - 2],
                 evidence: fields[0].clone(),
                 objection: None,
             },

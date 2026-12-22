@@ -195,6 +195,7 @@ fn a_discussion_is_narrowed_step_by_step_and_the_owner_decides() -> Result<()> {
             id,
             seat: "b".into(),
             release: false,
+            session: None,
         },
     )?;
     assert!(choices::begin(&held, "b", None).is_err());

@@ -10,6 +10,12 @@ CREATE TABLE IF NOT EXISTS reviews(id TEXT PRIMARY KEY,question TEXT NOT NULL,re
     CREATE TABLE IF NOT EXISTS organization(review TEXT PRIMARY KEY REFERENCES reviews(id),title TEXT,favorite INTEGER DEFAULT 0,archived INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS bookmarks(review TEXT PRIMARY KEY REFERENCES reviews(id),job TEXT NOT NULL REFERENCES jobs(job));
     CREATE TABLE IF NOT EXISTS carried_points(review TEXT PRIMARY KEY REFERENCES reviews(id),num INTEGER NOT NULL,body TEXT NOT NULL);
+    -- Points without a check in this room: reported as findings or carried over.
+    CREATE TABLE IF NOT EXISTS kept_points(review TEXT NOT NULL REFERENCES reviews(id),num INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(review,num));
+    INSERT OR IGNORE INTO kept_points SELECT review,num,body FROM carried_points;
+    DROP TABLE carried_points;
+    -- The commit a review is compared with.
+    CREATE TABLE IF NOT EXISTS bases(review TEXT PRIMARY KEY REFERENCES reviews(id),sha TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS points(review TEXT REFERENCES reviews(id),num INTEGER NOT NULL,
         source TEXT NOT NULL REFERENCES jobs(job),paragraph INTEGER,excerpt TEXT NOT NULL,question TEXT NOT NULL,
         check_job TEXT UNIQUE NOT NULL REFERENCES jobs(job),PRIMARY KEY(review,num));

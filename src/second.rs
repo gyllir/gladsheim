@@ -36,6 +36,9 @@ pub struct Request {
     /// Hand over the uncommitted files of --repo as well. The preview names each one.
     #[arg(long, requires = "repo")]
     with_edits: bool,
+    /// Hand over the diff since this commit or branch too. With --with-edits it starts at HEAD.
+    #[arg(long, value_name = "REV", requires = "repo")]
+    base: Option<String>,
     /// Send exactly what the preview with this code showed.
     #[arg(long, value_name = "CODE")]
     approve: Option<String>,
@@ -111,6 +114,13 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         Some(repo) => Some(gladsheim_core::resolve_commit(repo, "HEAD")?),
         None => None,
     };
+    let base = match (repo.as_deref(), &req.base, &edits) {
+        (Some(repo), Some(base), _) => Some(gladsheim_core::resolve_commit(repo, base)?),
+        (Some(repo), None, Some(files)) if !files.is_empty() => {
+            Some(gladsheim_core::resolve_commit(repo, "HEAD")?)
+        }
+        _ => None,
+    };
     ensure!(
         request(home, Action::LastProfiles)?.1,
         "This engine starts no models. Finish its work, then run gladsheim shutdown and gladsheim engine --enable-native"
@@ -148,7 +158,8 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         req.view,
         req.challenge,
         repo,
-        revision
+        revision,
+        base
     ]))?;
     let Some(code) = code else {
         if let Some(view) = &view {
@@ -178,7 +189,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         });
         return Ok(
             json!({"sent":false,"client":spec,"question":req.question,"room":room,
-            "view":req.view,"view_sent":req.challenge,"repo":repo,"revision":revision,
+            "view":req.view,"view_sent":req.challenge,"repo":repo,"revision":revision,"base":base,
             "edits":edits,"local_edits":repo.as_deref().map(gladsheim_core::local_edits).transpose()?,
             "code":after.map_or(code.to_owned(), |a| format!("{code}:{a}"))}),
         );
@@ -227,6 +238,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
             question,
             repo,
             revision,
+            base,
             order: Order::Together,
             root,
             budget,
@@ -325,6 +337,7 @@ fn open(home: &Path, req: &Request, id: &str, job: &str, spec: &str) -> Result<(
                 id: id.into(),
                 seat: "a".into(),
                 release: false,
+                session: None,
             },
         )?;
     }
@@ -423,6 +436,9 @@ pub fn text(out: &Value) -> String {
             s("revision"),
             out["local_edits"]
         ));
+    }
+    if out["base"].is_string() {
+        lines.push(format!("Also the diff since {}.", s("base")));
     }
     if let Some(view) = out["view"].as_str() {
         lines.push(if out["view_sent"] == true {

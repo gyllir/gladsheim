@@ -23,7 +23,7 @@ pub fn hear(id: &str, seat: &str) {
         heard.push((id.into(), seat.into(), std::time::Instant::now()));
     }
 }
-fn listening(id: &str, seat: &str) -> bool {
+pub(super) fn listening(id: &str, seat: &str) -> bool {
     HEARD.lock().is_ok_and(|heard| {
         heard
             .iter()

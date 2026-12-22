@@ -14,7 +14,7 @@ PATH and `legacy` for a client without this command. All three block.
 
 ## Check the versions before switching
 
-Expect **protocol 19 and schema 15** (`19/15`) from this build. The report
+Expect **protocol 20 and schema 16** (`20/16`) from this build. The report
 describes the binary. Use `gladsheim --json doctor` to inspect the selected
 home's database header. A new home may have no database yet.
 
@@ -38,6 +38,10 @@ threads, cards and wording. Let the running round finish before updating:
 a waiting question, an open quote and an open preview from the old bridge
 are not taken over. The new bridge hands the recipients, limits and project
 of its older rooms to the engine on its first run.
+
+Schema 16 lets a room take over more than one point from the previous
+version and stores the base of a review. Older programs refuse the migrated
+database, so a rollback needs the backup made before the update.
 The bridge now requires `shared_defaults` in `room.json`; see
 [one settings file](../integrations/mattermost/README.md#one-settings-file-for-the-terminal-and-chat).
 

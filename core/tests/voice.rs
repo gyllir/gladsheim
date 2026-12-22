@@ -199,6 +199,7 @@ fn held_room(home: &std::path::Path, db: &mut Connection, count: usize) -> Resul
                 id: id.clone(),
                 seat: seat.to_string(),
                 release: false,
+                session: None,
             },
         )?;
     }
@@ -280,6 +281,7 @@ fn forseti_moderates_rooms_whose_seats_are_all_held() -> Result<()> {
             id: id.clone(),
             seat: "forseti1".into(),
             release: false,
+            session: None,
         };
         assert!(apply(&mut db, take).is_err());
         assert!(reserve(&mut db, &job, "claude:fixture:high").is_err());
@@ -605,6 +607,7 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
             question: "Is the claim right?".into(),
             repo,
             revision: "HEAD".into(),
+            base: None,
             root: Some(home.path().to_owned()),
             budget: 12,
             seconds: 3600,
@@ -649,6 +652,7 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
                 id: id.clone(),
                 seat: seat.into(),
                 release: false,
+                session: None,
             },
         )?;
     }

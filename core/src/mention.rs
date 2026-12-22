@@ -263,6 +263,52 @@ pub(super) fn report(tx: &Connection, id: &str, seat: &str, text: &str) -> Resul
     Ok(json!({"id":id,"job":new,"seat":seat}))
 }
 
+const SILENT: &str = "Ended its turn without a report.";
+
+/// The client says that this session ended a turn. Where it holds a seat in a linked room and
+/// has said nothing there since its last turn ended, the thread hears about it, once.
+/// The event log keeps the end of each turn as `stop a`, or `silent a` once that was noted.
+pub(super) fn stopped(tx: &Connection, session: &str) -> Result<Value> {
+    ensure!(!session.is_empty(), "missing session ID");
+    let mut q = tx.prepare(
+        "SELECT review,seat FROM participants JOIN reviews ON id=review
+         WHERE phase='open' AND owner LIKE 'session:%' AND substr(owner,instr(substr(owner,9),':')+9)=?",
+    )?;
+    let held: Vec<(String, String)> = q
+        .query_map([session], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut noted = vec![];
+    for (id, seat) in held {
+        if dispatch::origin(tx, &id)?.is_none() {
+            continue;
+        }
+        let last: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT seq,kind FROM events WHERE review=?1 AND kind IN ('stop '||?2,'silent '||?2) ORDER BY seq DESC LIMIT 1",
+                [&id, &seat],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        // Taking the seat counts: the first turn that ends after it only starts the watch.
+        let spoke: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events e LEFT JOIN jobs j ON j.job=e.job WHERE e.review=?1 AND seq>?3
+             AND (e.kind='seat '||?2 OR (j.seat=?2 AND j.answer IS NOT NULL)))",
+            params![id, seat, last.as_ref().map_or(0, |l| l.0)],
+            |r| r.get(0),
+        )?;
+        // A session that polls for its turn in the background has not gone quiet.
+        if spoke || participants::listening(&id, &seat) {
+            event(tx, &id, &format!("stop {seat}"), None, "adapter")?;
+        } else if last.is_none_or(|l| l.1.starts_with("stop"))
+            && report(tx, &id, &seat, SILENT).is_ok()
+        {
+            event(tx, &id, &format!("silent {seat}"), None, "adapter")?;
+            noted.push(json!({"id":id,"seat":seat}));
+        }
+    }
+    Ok(json!({ "noted": noted }))
+}
+
 /// The owner has the last word: a question among participants that nobody
 /// started gives way to the owner's next message.
 pub(super) fn give_way(tx: &Connection, id: &str) -> Result<()> {

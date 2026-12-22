@@ -196,7 +196,7 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
             "UPDATE points SET excerpt='[removed]',question='[removed]' WHERE review=?",
             "UPDATE point_decisions SET evidence='[removed]' WHERE review=?",
             "UPDATE reassessments SET body='{}' WHERE review=?",
-            "UPDATE carried_points SET body=json_object('number',num) WHERE review=?",
+            "UPDATE kept_points SET body=json_object('number',num) WHERE review=?",
             "DELETE FROM point_requests WHERE review=?",
             "UPDATE room_settings SET body=json_set(body,'$.sources',json_array()) WHERE review=?",
             "DELETE FROM note_grants WHERE review=?",

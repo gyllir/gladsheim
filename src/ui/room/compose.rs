@@ -623,7 +623,7 @@ pub(super) fn write(
                     (repo, revision) = selection;
                 }
                 fields.push(("Local Git repository", repo));
-                fields.push(("Revision", revision));
+                fields.push(("Revision   ·   BASE..REV adds the diff", revision));
             }
             '3' | 'g' | 'i' => fields.push((
                 "First speaker   ·   together / rotate / d20",
@@ -831,47 +831,59 @@ pub(super) fn write(
             call(home, Action::RoomSetup { id: id.clone() })
                 .context("Room setup requires an updated engine. Restart Gladsheim")?;
         }
+        let ranged = |text: &str| match text.split_once("..") {
+            Some((base, rev)) => (rev.trim().to_owned(), Some(base.trim().to_owned())),
+            None => (text.to_owned(), None),
+        };
         let action = if opening {
             let root = work_root()?;
             let budget = v[v.len() - 2].parse()?;
             let seconds = v[v.len() - 1].parse::<i64>()? * 3600;
             match key {
-                'G' => Action::ProjectChat {
-                    setup,
-                    question,
-                    order: if v[settings] == "rotate" {
-                        Order::RoundRobin
-                    } else {
-                        Order::D20
-                    },
-                    repo: Path::new(&v[settings + 1])
-                        .canonicalize()
-                        .context("Cannot open repository")?,
-                    revision: v[settings + 2].clone(),
-                    root,
-                    budget,
-                    seconds,
-                },
-                'n' => Action::New {
-                    question,
-                    repo: Path::new(&v[settings])
-                        .canonicalize()
-                        .context("Cannot open repository")?,
-                    revision: v[settings + 1].clone(),
-                    root,
-                    budget,
-                    seconds,
-                    checkpoints: gladsheim_core::Mode::Off,
-                    reviewer: if count == 2 {
-                        vec![]
-                    } else {
-                        gladsheim_core::participants::SEATS[..count]
-                            .iter()
-                            .map(|s| s.to_uppercase())
-                            .collect()
-                    },
-                    setup,
-                },
+                'G' => {
+                    let (revision, base) = ranged(&v[settings + 2]);
+                    Action::ProjectChat {
+                        setup,
+                        question,
+                        order: if v[settings] == "rotate" {
+                            Order::RoundRobin
+                        } else {
+                            Order::D20
+                        },
+                        repo: Path::new(&v[settings + 1])
+                            .canonicalize()
+                            .context("Cannot open repository")?,
+                        revision,
+                        base,
+                        root,
+                        budget,
+                        seconds,
+                    }
+                }
+                'n' => {
+                    let (revision, base) = ranged(&v[settings + 1]);
+                    Action::New {
+                        question,
+                        repo: Path::new(&v[settings])
+                            .canonicalize()
+                            .context("Cannot open repository")?,
+                        revision,
+                        base,
+                        root,
+                        budget,
+                        seconds,
+                        checkpoints: gladsheim_core::Mode::Off,
+                        reviewer: if count == 2 {
+                            vec![]
+                        } else {
+                            gladsheim_core::participants::SEATS[..count]
+                                .iter()
+                                .map(|s| s.to_uppercase())
+                                .collect()
+                        },
+                        setup,
+                    }
+                }
                 't' => Action::Topic {
                     setup,
                     brief: question.clone(),

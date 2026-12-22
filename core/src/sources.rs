@@ -2338,6 +2338,7 @@ mod tests {
                 question: "discuss".into(),
                 repo: copy.clone(),
                 revision: second.clone(),
+                base: None,
                 root: Some(rooms.clone()),
                 budget: 7,
                 seconds: 3600,

@@ -260,6 +260,71 @@ pub fn verify(path: &Path, sha: &str) -> Result<()> {
     );
     Ok(())
 }
+/// Where the work under review began: the last commit it shares with `base`.
+/// It is part of the revision's own history, so every copy of it has it too.
+pub(crate) fn fork(repo: &Path, base: &str, sha: &str) -> Result<Option<String>> {
+    let base = resolve_commit(repo, base)?;
+    let (code, out) = git_code(repo, &["merge-base", &base, sha])?;
+    match code {
+        Some(0) => Ok(Some(out.trim().to_owned())),
+        Some(1) => Ok(None),
+        _ => bail!("git merge-base failed"),
+    }
+}
+/// The change from `base` to `sha` for a reader without a shell: every changed path, then
+/// the diff file by file as far as `limit` bytes reach.
+pub(crate) fn changes(repo: &Path, base: &str, sha: &str, limit: usize) -> Result<String> {
+    let diff = |args: &[&str]| -> Result<String> {
+        let mut all = vec![
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--no-color",
+        ];
+        all.extend(args);
+        all.extend([base, sha, "--"]);
+        let out = local_git(repo)?.args(all).output()?;
+        ensure!(out.status.success(), "git diff failed");
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let names = diff(&["--name-status"])?;
+    // ponytail: the path list is cut too; a change of thousands of files needs a narrower question.
+    let mut text: String = names
+        .lines()
+        .take(400)
+        .map(|l| l.to_owned() + "\n")
+        .collect();
+    let more = names.lines().count().saturating_sub(400);
+    if more > 0 {
+        text += &format!("and {more} more files\n");
+    }
+    if limit == 0 {
+        return Ok(text);
+    }
+    let (mut left_out, mut room) = (0, limit);
+    text.push('\n');
+    let patch = diff(&["--patch"])?;
+    // Every line of a diff body starts with a space, +, -, @ or \\, so this only cuts at files.
+    for file in patch.split("\ndiff --git ") {
+        let file = file.trim_start_matches("diff --git ").trim_end();
+        if file.is_empty() {
+            continue;
+        }
+        if file.len() > room {
+            left_out += 1;
+            continue;
+        }
+        room -= file.len();
+        text += &format!("diff --git {file}\n");
+    }
+    if left_out > 0 {
+        text += &format!(
+            "Too long to include: the diff of {left_out} files. Read them in the checkout.\n"
+        );
+    }
+    Ok(text)
+}
 /// Use Git's relative path so checkout names with whitespace survive intact.
 pub fn repository_root(directory: &Path) -> Result<std::path::PathBuf> {
     let directory = directory.canonicalize()?;

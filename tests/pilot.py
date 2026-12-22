@@ -1791,6 +1791,8 @@ class Pilot(unittest.TestCase):
         coded=("second","lineup-receipt: and this draft?","--repo",".","--with-edits")
         shown=self.ok(*coded)
         self.assertEqual(shown["edits"],["A  .gitignore","A  draft","M  example"])
+        self.assertEqual(shown["base"],self.sha)
+        self.reject(*coded,"--base","HEAD","--approve","x")
         self.assertIn("  A  draft",sp.run([BIN,*coded],cwd=self.repo,env=self.env,text=True,capture_output=True,timeout=10).stdout)
         (self.repo/"draft").write_text("changed since")
         objects=lambda:sorted(p for p in (self.repo/".git/objects").rglob("*") if p.is_file())
@@ -1929,6 +1931,31 @@ class Pilot(unittest.TestCase):
         blind=self.ok("topic","q","A proposal")["id"]
         self.ok("seat",blind,"a")
         self.assertIn("open room",self.exec("report",blind,"a","my view").stderr)
+
+    def test_stopped_without_report(self):
+        # A client's Stop hook: the thread hears once that a session ended its turn silently.
+        def stop(session="s-1",ok=True):
+            p=sp.run([BIN,"--json","stopped"],input=json.dumps(dict(session_id=session)),env=self.env,text=True,capture_output=True,timeout=10)
+            self.assertEqual(p.returncode,0,p.stderr)
+            return [n["seat"] for n in json.loads(p.stdout)["data"]["noted"]]
+        i=self.ok("chat","one","--order","together")["id"]
+        self.reject("seat",i,"a","--session","s:1")
+        self.ok("seat",i,"a","--session","s-1")
+        self.assertEqual((stop(),stop()),([],[]),"not linked to a thread")
+        self.ok("stop",i)
+        i=self.ok("--send-id","linked","--channel-origin","f"*64,"chat","one","--order","together")["id"]
+        self.ok("seat",i,"a","--session","s-1")
+        self.assertEqual(stop(),[],"it has just taken the seat")
+        self.assertEqual(stop("s-2"),[])
+        self.assertEqual(stop(),["a"])
+        last=self.ok("show",i)["jobs"][-1]
+        self.assertEqual((last["seat"],last["asked_by"],last["answer"]),("a","a","Ended its turn without a report."))
+        self.assertEqual(stop(),[],"said once")
+        self.ok("report",i,"a","Tests are green")
+        self.assertEqual((stop(),stop(),stop()),([],["a"],[]))
+        # What the session answered is remembered as before.
+        self.ok("seat",i,"a","--release")
+        self.assertEqual(stop(),[])
 
     def test_report_leaves_turns_asked_for(self):
         i=self.ok("chat","one","--order","together","--budget","2")["id"]
@@ -4238,7 +4265,7 @@ esac
 
     def test_schema_refusal(self):
         import sqlite3
-        expected_schema = 15
+        expected_schema = 16
         self.ok("shutdown")
         self.engine.wait(timeout=5)
         path=self.home/"state.sqlite3"
@@ -7212,7 +7239,7 @@ b="Entwicklung"
             self.assertEqual(result["atuin"],["no match","matching request"][n])
             self.assertFalse(result["automatic_retry"])
         self.assertEqual(len((self.root/"calls").read_text().splitlines()),1)
-        args=["excerpt",sid,"2","2-2"]
+        args=["excerpt",sid,"2","3-3"]
         preview=self.ok(*args)
         self.assertEqual(preview["preview"],"base")
         self.assertNotIn("private text",str(preview))
@@ -7324,6 +7351,75 @@ b="Entwicklung"
         self.reject("decide",i,"stale","proof")
         self.reject("revise",i,"--question","again")
         self.reject("decide",fresh["id"],"stale","proof")
+
+    def commit(self,message,**files):
+        for name,text in files.items():(self.repo/name).write_text(text)
+        sp.check_call(["git","add",*files],cwd=self.repo)
+        sp.check_call(["git","-c","user.name=Sample","-c","user.email=t@example.invalid","-c","commit.gpgSign=false",
+                       "commit","-qm",message,"--",*files],cwd=self.repo)
+        return sp.check_output(["git","rev-parse","HEAD"],cwd=self.repo,text=True).strip()
+
+    def test_review_of_a_change(self):
+        # Reviewers get the change itself, their findings become points and stay until they are settled.
+        def answers(view,a,b):
+            for seat,text in (("a",a),("b",b)):
+                job=next(j["job"] for j in view["jobs"] if j["seat"]==seat)
+                self.ok("start",job);self.ok("answer","--",job,text)
+            return self.ok("reveal",view["id"])
+        prompt=lambda view,seat="a":self.ok("prompt",view["id"],seat)["prompt"]
+        self.assertNotIn("<change>",prompt(self.ok("new","whole project?")))
+        self.commit("feature",example="return 4\n",extra="diff --git a/x b/x\n",large="y"*120000)
+        self.reject("new","safe?","--base","HEAD")
+        self.reject("new","safe?","--base","missing")
+        room=self.ok("new","safe?","--base",self.sha,"--budget","9")
+        self.assertEqual(room["base"],self.sha)
+        text=prompt(room)
+        for part in ("M\texample","-return 3","+return 4","A\tlarge","+diff --git a/x b/x","the diff of 1 files","begins with FINDING","safe?"):
+            self.assertIn(part,text)
+        self.assertNotIn("yyyy",text)
+        # A session that holds the seat can ask Git itself and gets only the paths.
+        self.ok("seat",room["id"],"b")
+        self.assertIn("M\texample",prompt(room,"b"))
+        self.assertNotIn("+return 4",prompt(room,"b"))
+        view=answers(room,"Read all.\n\n**FINDING high** example:1 returns 4.\n\nFINDING: none otherwise.",
+                     "- FINDING low extra:1 looks like a header.\n\nFINDING medium large:1 is too long.\n\nThe FINDING high above is quoted.")
+        i=view["id"]
+        self.assertEqual([(p["number"],p["author"],p["paragraph"],p["status"]) for p in view["points"]],
+                         [(1,"a",2,"open"),(2,"b",1,"open"),(3,"b",2,"open")])
+        self.assertEqual(view["points"][0]["excerpt"],"**FINDING high** example:1 returns 4.")
+        self.assertEqual(view["unresolved"],[1,2,3])
+        self.ok("resolve",i,"1","confirmed","seen it")
+        self.assertIn("reported on this commit",self.exec("resolve",i,"2","fixed","no").stderr)
+        self.assertEqual(self.ok("resolve",i,"3","rejected","length is fine")["unresolved"],[1,2])
+        # The next checked claim is numbered after the findings.
+        check=self.ok("check",i,view["jobs"][0]["job"],"b","Really?","--paragraph","1")["jobs"][-1]
+        self.assertEqual(check["point"]["number"],4)
+        self.ok("start",check["job"]);self.ok("answer",check["job"],"yes")
+        self.ok("resolve",i,"4","confirmed","read")
+        # A new version takes along what is unsettled and shows only what changed since.
+        self.commit("fix",example="return 3\n")
+        fresh=self.ok("revise",i)
+        self.assertEqual(fresh["base"],view["revision"])
+        text=prompt(fresh)
+        for part in ("+return 3","still open from the review","P1","P2","returns 4."):
+            self.assertIn(part,text)
+        for gone in ("A\tlarge","is too long","seen it","Really?"):
+            self.assertNotIn(gone,text)
+        view=answers(fresh,"P1 no longer holds, example:1.\n\nFINDING medium example:1 has no test.","P2 holds.")
+        i=view["id"]
+        self.assertEqual([(p["number"],p["status"]) for p in view["points"]],[(1,"open"),(2,"open"),(3,"open")])
+        self.ok("resolve",i,"1","fixed","returns 3 again")
+        self.assertIn("reported on this commit",self.exec("resolve",i,"3","fixed","no").stderr)
+        done=self.ok("decide",i,"ship","tests")
+        self.assertEqual(done["record"]["basis"]["unresolved"],[2,3])
+        self.assertIn("Unresolved when decided · P2, P3",self.ok("why",i))
+        self.assertIn("Unresolved when decided · P2, P3",self.ok("adr",i))
+
+    def test_partial_review_keeps_findings(self):
+        room=self.ok("new","safe?")
+        self.ok("start",room["jobs"][0]["job"]);self.ok("answer",room["jobs"][0]["job"],"FINDING high example:1 broken")
+        self.assertNotIn("points",self.ok("show",room["id"]))
+        self.assertEqual(self.ok("reveal-partial",room["id"])["unresolved"],[1])
 
     def test_round(self):
         self.reject("engine")

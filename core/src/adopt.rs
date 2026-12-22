@@ -945,6 +945,7 @@ mod tests {
                 question: "discuss".into(),
                 repo: project.clone(),
                 revision: base.clone(),
+                base: None,
                 root: Some(root.join("rooms")),
                 budget: 7,
                 seconds: 3600,

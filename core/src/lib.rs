@@ -204,6 +204,10 @@ pub enum Action {
         repo: PathBuf,
         #[arg(long, default_value = "HEAD")]
         revision: String,
+        /// Compare with this commit or branch: reviewers get the changed files and the diff since then.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
         #[arg(long)]
         root: Option<PathBuf>,
         #[arg(long, default_value_t = 4)]
@@ -228,6 +232,10 @@ pub enum Action {
         repo: PathBuf,
         #[arg(long)]
         revision: String,
+        /// Compare with this commit or branch: reviewers get the changed files and the diff since then.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
         #[arg(long, value_enum, default_value = "round-robin")]
         order: Order,
         #[arg(long)]
@@ -472,6 +480,12 @@ pub enum Action {
         #[arg(allow_hyphen_values = true)]
         text: String,
     },
+    /// For a client's Stop hook: note in linked rooms that this session ended its turn without
+    /// a word. Reads the hook's JSON from stdin.
+    Stopped {
+        #[arg(default_value = "-")]
+        session: String,
+    },
     /// Delete an idle chat or brainstorm with all its messages. Reviews and decisions stay.
     Delete {
         id: String,
@@ -489,6 +503,10 @@ pub enum Action {
         /// Hand the seat back, so fresh clients are started for it again.
         #[arg(long)]
         release: bool,
+        /// The client's own session ID, so its Stop hook finds this seat. Claude Code names it by itself.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
     },
     /// Add turns or time without starting jobs or resuming a paused room.
     Extend {
@@ -739,7 +757,7 @@ pub enum Action {
     Shutdown,
 }
 
-pub const SCHEMA: i64 = 15;
+pub const SCHEMA: i64 = 16;
 
 pub fn open(path: &Path) -> Result<Connection> {
     let db = Connection::open(path)?;
@@ -844,6 +862,14 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
         if let Some(body) = record {
             view["record"] = serde_json::from_str(&body)?;
         }
+    }
+    let base = db
+        .query_row("SELECT sha FROM bases WHERE review=?", [id], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?;
+    if let Some(base) = base {
+        view["base"] = json!(base);
     }
     if let Some((previous, commit)) = db
         .query_row(
@@ -987,6 +1013,10 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
         let records = points::records(db, id, &jobs)?;
         if !records.is_empty() {
             view["points"] = json!(records);
+            let left = points::unresolved(&view);
+            if !left.is_empty() {
+                view["unresolved"] = left.iter().map(|p| p["number"].clone()).collect();
+            }
         }
     }
     view["material"] = json!(material::Material::new(
@@ -1316,6 +1346,7 @@ fn apply_room(
             question,
             repo,
             revision,
+            base,
             order,
             root,
             budget,
@@ -1327,6 +1358,7 @@ fn apply_room(
                 question,
                 repo,
                 revision,
+                base,
                 root,
                 budget,
                 seconds,
@@ -1388,6 +1420,7 @@ fn apply_room(
                 question,
                 repo: source.path().to_owned(),
                 revision: "HEAD".into(),
+                base: None,
                 root,
                 budget,
                 seconds,
@@ -1402,6 +1435,7 @@ fn apply_room(
         question,
         repo,
         revision,
+        base,
         root,
         budget,
         seconds,
@@ -1441,6 +1475,18 @@ fn apply_room(
         }
         let (sha, dirs, source) =
             workspace::prepare_source(&repo, &revision, root.as_deref(), labels.len())?;
+        let base = match base {
+            Some(base) => {
+                let fork = workspace::fork(&source, &base, &sha)?
+                    .context("The base shares no history with this revision")?;
+                ensure!(
+                    fork != sha,
+                    "Nothing changed since {base}. Choose an older base"
+                );
+                Some(fork)
+            }
+            None => None,
+        };
         let tx = db.transaction()?;
         let id = fresh();
         tx.execute("INSERT INTO reviews(id,question,revision,remaining,deadline) VALUES(?,?,?,?,unixepoch()+?)",params![id,question,sha,budget,seconds])?;
@@ -1456,6 +1502,9 @@ fn apply_room(
         tx.execute("INSERT INTO purposes VALUES(?,?)", params![id, purpose])?;
         if purpose == "review" {
             project::remember(&tx, &id, &source)?;
+        }
+        if let Some(base) = base {
+            tx.execute("INSERT INTO bases VALUES(?,?)", params![id, base])?;
         }
         if advice_only {
             event(&tx, &id, "role advice", None, "owner")?;
@@ -1501,6 +1550,18 @@ fn apply_room(
         ensure!(tx.execute("UPDATE reviews SET phase='superseded' WHERE id=? AND phase='open' AND paused=0 AND deadline>unixepoch() AND remaining>=2 AND NOT EXISTS(SELECT 1 FROM jobs WHERE review=reviews.id AND state!='done')",[&previous])?==1,"finish outstanding work before revising");
         tx.execute("INSERT INTO reviews(id,question,revision,remaining,deadline) SELECT ?,?,?,remaining,deadline FROM reviews WHERE id=?",params![id,question,sha,previous])?;
         project::remember(&tx, &id, &source)?;
+        // What changed since the previous version; the same commit again keeps its base.
+        let reviewed = old["revision"].as_str().context("missing revision")?;
+        if reviewed == sha {
+            tx.execute(
+                "INSERT INTO bases SELECT ?,sha FROM bases WHERE review=?",
+                params![id, previous],
+            )?;
+        } else if let Some(fork) = workspace::fork(&source, reviewed, &sha).ok().flatten()
+            && fork != sha
+        {
+            tx.execute("INSERT INTO bases VALUES(?,?)", params![id, fork])?;
+        }
         tx.execute("INSERT INTO lineage VALUES(?,?)", params![id, previous])?;
         tx.execute(
             "INSERT INTO modes SELECT ?,mode FROM modes WHERE review=?",
@@ -1522,8 +1583,15 @@ fn apply_room(
                 old["reviewers"]["b"].as_str().unwrap(),
             ],
         )?;
-        if let Some(n) = point {
-            points::carry(&tx, &old, &id, n)?;
+        let mut taken: Vec<u64> = points::unresolved(&old)
+            .iter()
+            .filter_map(|p| p["number"].as_u64())
+            .chain(point.map(|n| n as u64))
+            .collect();
+        taken.sort();
+        taken.dedup();
+        for n in taken {
+            points::carry(&tx, &old, &id, n as usize)?;
         }
         event(&tx, &previous, "superseded", None, "owner")?;
         return publish_round(tx, id, question, dirs, None, receipt);
@@ -1781,7 +1849,7 @@ fn apply_room(
                  ,(SELECT title FROM organization WHERE review=id),coalesce((SELECT favorite FROM organization WHERE review=id),0),
                   coalesce((SELECT archived FROM organization WHERE review=id),0),
                   EXISTS(SELECT 1 FROM points WHERE review=reviews.id)
-                  OR EXISTS(SELECT 1 FROM carried_points WHERE review=reviews.id)
+                  OR EXISTS(SELECT 1 FROM kept_points WHERE review=reviews.id)
                  FROM reviews WHERE rowid < coalesce(?,9223372036854775807)
                  ORDER BY rowid DESC LIMIT 51 OFFSET ?",
             )?;
@@ -1893,6 +1961,9 @@ fn apply_room(
                 "UPDATE jobs SET state='done' WHERE review=? AND state='ready'",
                 [&id],
             )?;
+            if discussion::purpose(&tx, &id)? == "review" {
+                points::collect(&tx, &id)?;
+            }
             event(&tx, &id, "partial reveal", None, "owner")?;
             state(&tx, &id)?
         }
@@ -2043,12 +2114,26 @@ fn apply_room(
             event(&tx, &id, &format!("exchanges {count}"), None, "owner")?;
             state(&tx, &id)?
         }
+        Stopped { session } => mention::stopped(&tx, &session)?,
         Report { id, seat, text } => mention::report(&tx, &id, &seat, &text)?,
         Hear { id, seat } => {
             participants::hear(&id, &seat);
             state(&tx, &id)?
         }
-        Seat { id, seat, release } => {
+        Seat {
+            id,
+            seat,
+            release,
+            session,
+        } => {
+            let session = session.filter(|s| !s.is_empty());
+            ensure!(
+                session
+                    .as_ref()
+                    .is_none_or(|s| s.len() <= 128
+                        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
+                "invalid session ID"
+            );
             // A session that died keeps its seat until `seat --release`; whether one
             // listens right now is participants::hear.
             // The number is the seat's last finished turn: what the session answers after
@@ -2056,13 +2141,18 @@ fn apply_room(
             ensure!(
                 tx.execute(
                     "UPDATE participants SET owner=CASE WHEN ?3 THEN 'local-owner' ELSE 'session:'||
-                     (SELECT coalesce(max(rowid),0) FROM jobs WHERE review=?1 AND seat=?2 AND state='done') END
+                     (SELECT coalesce(max(rowid),0) FROM jobs WHERE review=?1 AND seat=?2 AND state='done')||?4 END
                      WHERE review=?1 AND seat=?2",
-                    params![id, seat, release]
+                    params![
+                        id,
+                        seat,
+                        release,
+                        session.map(|s| format!(":{s}")).unwrap_or_default()
+                    ]
                 )? == 1,
                 "unknown participant"
             );
-            event(&tx, &id, "seat", None, "owner")?;
+            event(&tx, &id, &format!("seat {seat}"), None, "owner")?;
             state(&tx, &id)?
         }
         SetOrder { id, order } => {
@@ -2201,6 +2291,9 @@ fn apply_room(
                         )? == 1,
                         "paused"
                     );
+                    if discussion::purpose(&tx, id)? == "review" {
+                        points::collect(&tx, id)?;
+                    }
                     "reveal"
                 }
                 Discuss {
@@ -2360,6 +2453,7 @@ fn apply_room(
                         "revision": now["material"]["project_revision"],
                         "points": points,
                         "sources": sources,
+                        "unresolved": now["unresolved"],
                         "via": record.via.clone().unwrap_or_else(|| "terminal".into()),
                         "by": "owner",
                     }));
