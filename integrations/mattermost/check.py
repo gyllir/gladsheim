@@ -139,9 +139,11 @@ def proposal(call, pair, args):
             pin.update(acquire=plan["approval"], download=plan["download"], host=plan["host"])
         else:
             call("offer-commit", pin["revision"])
+            if value("--base"):
+                pin["base"] = call("offer-commit", value("--base"))["revision"]
         old = json.loads(value("--before") or "null")
         if old:
-            pin["changed"] = [k for k in ("revision", "request", "choice") if old[k] != pin[k]]
+            pin["changed"] = [k for k in ("revision", "base", "request", "choice") if old.get(k) != pin.get(k)]
         return dict(pin, code=Ledger().grant(scope, json.dumps(facts, sort_keys=True), replace=True))
     pin = json.loads(value("--pin"))
     if any(pin[k] != v for k, v in facts.items()):
@@ -866,6 +868,32 @@ class Test(unittest.TestCase):
                 self.assertEqual(len(sent),3)
                 b.db.close()
 
+    def test_review_base(self):
+        wire = Wire()
+        base, tip = "a"*40, "b"*40
+        cfg = dict(desktop=False, projects=dict(sample=dict(path=str(Path.cwd()), revision=tip)))
+        starts = []
+        def local(*args):
+            if args[0] == "offer-commit":
+                return dict(revision=base if args[1] == "main" else tip)
+            if args[0] == "--send-id":
+                starts.append(args)
+            return dict(id="room", phase="blind", jobs=[dict(job="turn", seat="a", state="reserved")])
+        b = Bridge(wire, cfg, ":memory:", local)
+        self.addCleanup(b.db.close)
+        root = wire.post("Question")
+        wire.post("!glad source sample --base main What changed?", root)
+        b.tick()
+        card = wire.out[-1][1]
+        self.assertIn(base, card)
+        self.assertIn(tip, card)
+        self.assertFalse(starts)
+        wire.post(approve(card), root)
+        b.tick()
+        args, = starts
+        self.assertEqual(args[args.index("--base")+1], base)
+        self.assertEqual(args[-1], "What changed?")
+
     def test_late_approval(self):
         wire=Wire()
         cfg=dict(desktop=False,profiles=["claude:fixture:low","codex:fixture:low"],
@@ -984,6 +1012,170 @@ class Test(unittest.TestCase):
             self.assertEqual(wire.readers, {reader})
             self.assertEqual(len(wire.out), 1)
             self.assertIn("Mitlesende", wire.out[0][1])
+
+    def test_turn_material(self):
+        wire = Wire()
+        old, new = "a"*40, "b"*40
+        jobs = [dict(job="quote", seat="a", state="done", answer="Excerpt",
+                     point=dict(material="argument", input_revision="c"*40)),
+                dict(job="again", seat="b", state="done", answer="Change", reassessment=True)]
+        view = dict(id="room", jobs=jobs, phase="open",
+                    launch=dict(pair=["a","b"], source="home", project=dict(name="sample", revision=old)),
+                    points=[dict(check_job="again", material="original", input_revision=new)])
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: view)
+        self.addCleanup(b.db.close)
+        wire.post("!glad chat Question")
+        b.tick()
+        progress, excerpt, change = [body for _, body in wire.out]
+        self.assertNotIn(old[:12], str(wire.out))
+        self.assertNotIn("c"*12, str(wire.out))
+        for body in (progress, excerpt):
+            self.assertIn("nur die Aussage, keine Git-Kopie", body)
+        for body in (progress, change):
+            self.assertIn(new[:12], body)
+        view["points"] = [dict(check_job="later", material="argument", input_revision=None,
+                               past=[dict(check_job="again", basis=dict(commit=new))])]
+        self.assertIn(new[:12], b.turn_material(b.launched(view), jobs[1]))
+
+    def test_retry_before_start(self):
+        wire = Wire()
+        starts = []
+        def call(*args):
+            if args[0] == "--send-id":
+                starts.append(args[1])
+                raise TimeoutError("Lost start reply")
+            self.fail(args)
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp)/"bridge"
+            cfg = dict(desktop=False)
+            b = Bridge(wire, cfg, db, call)
+            wire.allowed = False
+            expired = wire.post("!glad chat Too late")
+            wire.posts[expired]["create_at"] -= 60000
+            b.db.execute("UPDATE cursor SET ts=?", (wire.posts[expired]["create_at"],))
+            msg = wire.post("!glad chat Start once")
+            edited = wire.post("!glad chat Keep original")
+            wire.posts[wire.post("Unrelated")]["create_at"] += 1000
+            b.tick()
+            self.assertFalse(starts)
+            b.db.close()
+            wire.allowed = True
+            wire.posts[edited]["message"] = "!glad chat Changed"
+            b = Bridge(wire, cfg, db, call)
+            self.addCleanup(b.db.close)
+            with patch("bridge.now", return_value=now()+65000):
+                b.tick()
+                b.db.execute("UPDATE cursor SET ts=0")
+                b.tick()
+            self.assertEqual(starts, ["mm-"+msg])
+            self.assertFalse(b.one("SELECT count(*) FROM received"))
+
+    def test_controls_after_reconnect(self):
+        for op in ("pause", "stop"):
+            for changed in (False, True):
+                with self.subTest(op=op, changed=changed):
+                    wire = Wire()
+                    controls = []
+                    jobs = [dict(job="first", seat="a", state="reserved")]
+                    def call(*args):
+                        if args[0] == op:
+                            controls.append(args)
+                        return dict(id="room", jobs=jobs)
+                    b = Bridge(wire, dict(desktop=False, conversation=True), ":memory:", call)
+                    self.addCleanup(b.db.close)
+                    root = wire.post("!glad chat First")
+                    b.tick()
+                    wire.allowed = False
+                    wire.post("!glad "+op, root if op == "stop" else "")
+                    b.tick()
+                    if changed:
+                        jobs.append(dict(job="next", seat="b", state="reserved"))
+                    wire.allowed = True
+                    b.tick()
+                    b.tick()
+                    self.assertEqual(controls, [] if changed else [(op, "room")])
+
+    def test_round_notice_receipt(self):
+        for failed in (False, True):
+            with self.subTest(failed=failed):
+                wire = Wire()
+                jobs = [dict(job="a", seat="a", state="uncertain" if failed else "done", answer="Hidden")]
+                view = dict(id="room", jobs=jobs, phase="blind")
+                def call(*args):
+                    if args[0] == "reveal":
+                        view["phase"] = "open"
+                    return view
+                b = Bridge(wire, dict(desktop=False), ":memory:", call)
+                self.addCleanup(b.db.close)
+                root = wire.post("!glad review Check")
+                key = ("failed-" if failed else "ready-")+root
+                def lose(target, body, receipt):
+                    post = Wire.reply(wire, target, body, receipt)
+                    if receipt == key:
+                        raise TimeoutError("Lost receipt")
+                    return post
+                wire.reply = lose
+                b.tick()
+                self.assertFalse(b.one("SELECT count(*) FROM pending"))
+                self.assertNotIn("Hidden", str(wire.out))
+                if not failed:
+                    wire.post("!glad reveal", root)
+                    with patch.object(wire, "recover", side_effect=Blocked()):
+                        b.tick()
+                    self.assertEqual(view["phase"], "open")
+                b.tick()
+                self.assertEqual(b.one("SELECT receipt FROM outbox WHERE id=?", key), key)
+                self.assertEqual(wire.out.count(wire.out[wire.positions[key]]), 1)
+
+    def test_backlog(self):
+        from urllib.parse import parse_qs, urlsplit
+        wire = Wire()
+        wire.route = "/channels/"+wire.channel
+        wire.recent = lambda since: Channel.recent(wire, since)
+        start = now()
+        for i in range(215):
+            wire.posts[wire.post("!glad" if i%10 == 0 else "Other")]["create_at"] = start + i//3
+        ids = list(wire.posts)
+        def api(url):
+            query = parse_qs(urlsplit(url).query)
+            page = int(query.get("page", ["0"])[0])
+            rows = ids[::-1]
+            if "after" in query:
+                stamp = wire.get(query["after"][0])["create_at"]
+                if start < stamp < start+50 and not interrupted:
+                    interrupted.append(stamp)
+                    raise Blocked("Disconnected")
+                rows = [key for key in ids if wire.get(key)["create_at"] > stamp]
+            page_ids = rows[page*100:page*100+100]
+            return dict(order=page_ids, posts={key:wire.get(key) for key in reversed(page_ids)},
+                        has_next=len(rows) > (page+1)*100)
+        interrupted = []
+        wire.api = api
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp)/"bridge"
+            b = Bridge(wire, dict(desktop=False), db)
+            b.db.execute("UPDATE cursor SET ts=?", (start,))
+            self.assertRaises(Blocked, b.tick)
+            self.assertGreater(b.one("SELECT ts FROM cursor"), start)
+            b.db.close()
+            b = Bridge(wire, dict(desktop=False), db)
+            self.addCleanup(b.db.close)
+            b.tick()
+            b.tick()
+            self.assertEqual([root for root, _ in wire.out], ids[::10])
+            self.assertEqual(b.one("SELECT ts FROM cursor"), wire.get(ids[-1])["create_at"])
+
+    def test_attached_command(self):
+        wire = Wire()
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: self.fail(args))
+        self.addCleanup(b.db.close)
+        root = wire.post("Question")
+        for extra in ({}, dict(user_id=wire.bot), dict(edit_at=now()), dict(props={"from_webhook":True})):
+            msg = wire.post("!glad next Check the log", root)
+            wire.posts[msg].update(file_ids=["private"], **extra)
+        b.tick()
+        b.tick()
+        self.assertEqual(wire.out, [(root, "Dateien nimmt Gladsheim nicht an. Nichts gestartet.")])
 
     def test_lost_receipt(self):
         wire = Wire()

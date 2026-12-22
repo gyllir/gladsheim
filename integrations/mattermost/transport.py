@@ -106,13 +106,60 @@ class Channel:
         return post
 
     def recent(self, since):
-        # Overlap requests to include posts sharing a timestamp. Never advance
-        # past an ambiguous gap or silently follow a redirect with credentials.
-        response = self.api(f"{self.route}/posts?since={max(1,since-1000)}")
-        posts = list(response["posts"].values())
-        if len(posts) >= 100 or response.get("has_next"):
-            raise Blocked("Too many posts to recover in one poll")
-        return sorted(posts, key=lambda p: (p["create_at"], p["id"]))
+        # Channel pages start at the newest post. Find the first timestamp
+        # we still need. Thread roots outside the page are absent from order.
+        page = 0
+        batch = {}
+        previous = None
+        while True:
+            data = self.api(f"{self.route}/posts?page={page}&per_page=100")
+            ids = data.get("order", data["posts"])
+            if ids == previous:
+                raise Blocked("Repeated channel page")
+            previous = ids
+            posts = [data["posts"][key] for key in ids]
+            more = len(posts) >= 100 or data.get("has_next")
+            for post in posts:
+                if post["create_at"] >= since:
+                    batch[post["id"]] = post
+            if not posts or not more or any(p["create_at"] < since for p in posts):
+                if not page:
+                    yield from sorted(batch.values(), key=lambda p: (p["create_at"], p["id"]))
+                    return
+                break
+            earliest = min(p["create_at"] for p in posts)
+            batch = {key:p for key,p in batch.items() if p["create_at"] == earliest}
+            page += 1
+        if not batch:
+            return
+
+        # An after query can skip other posts from the same millisecond.
+        # Finish that timestamp before using its last post as the anchor.
+        earliest = min(p["create_at"] for p in batch.values())
+        first = sorted(key for key,p in batch.items() if p["create_at"] == earliest)
+        for key in first:
+            yield batch[key]
+        anchor = identifier(first[-1])
+        page = 0
+        batch.clear()
+        while True:
+            data = self.api(f"{self.route}/posts?after={anchor}&page={page}&per_page=100")
+            ids = data.get("order", data["posts"])
+            if anchor in ids or (ids and batch.keys() >= set(ids)):
+                raise Blocked("Repeated channel page")
+            batch.update((key, data["posts"][key]) for key in ids)
+            posts = sorted(batch.values(), key=lambda p: (p["create_at"], p["id"]))
+            if not ids or (len(ids) < 100 and not data.get("has_next")):
+                yield from posts
+                return
+            complete = [p for p in posts if p["create_at"] < posts[-1]["create_at"]]
+            if not complete:
+                page += 1
+                continue
+            yield from complete
+            anchor = identifier(complete[-1]["id"])
+            page = 0
+            batch.clear()
 
     def published(self,root):
         self.check()
@@ -185,5 +232,5 @@ if __name__ == "__main__":
     channel = Channel(json.loads(Path(sys.argv[1]).read_text()), sys.argv[2])
     channel.readers = channel.members()
     channel.check()
-    channel.recent(int(time.time()*1000))
+    list(channel.recent(int(time.time()*1000)))
     print(f"Private channel, operator, service identity and read access verified. Further members: {len(channel.readers)}.")

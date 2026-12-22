@@ -215,10 +215,11 @@ def deadline(bridge, ticket, kind="valid"):
     return created + seconds*1000 if created and seconds else 0
 
 
-def preview(bridge, root, name, request, *, live, before):
+def preview(bridge, root, name, request, *, live, before, base=None):
     """The engine resolves commit, recipients and limits and binds one approval to them."""
     pin = bridge.call("offer","preview","--scope","mm:"+root,
                       "--source",json.dumps(bridge.projects[name],sort_keys=True),
+                      *(["--base",base] if base else []),
                       *(["--live"] if live else []),
                       *(["--before",json.dumps(before)] if before else []),"--",request)
     return dict(pin,name=name)
@@ -304,8 +305,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             origin=origin["id"], stamp=signature(origin), room=room, remote=op == "link"
         )
         if op == "source":
-            name, _, question = question.partition(" ")
-            ticket["name"] = name
+            ticket["name"] = question.split()[0] if question else ""
         db.execute("DELETE FROM proposals WHERE root=?", (root,))
     elif not ticket or ticket["room"] != room:
         say(
@@ -331,6 +331,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             ticket["name"]=words[2]
     bridge.checked(root, ticket["origin"], ticket["stamp"])
     text = original["message"].strip()
+    base = None
     if ticket.get("renewal"):
         names = [ticket["name"]] if ticket["name"] in bridge.projects else []
         request = re.sub(r"^!glad\s+(?:next|w20|d20)\s+", "", text, flags=re.I)
@@ -355,6 +356,13 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
     else:
         names = [ticket["name"]] if ticket["name"] in bridge.projects else []
         request = text.split(None, 3)[3] if len(text.split(None, 3)) == 4 else ""
+        fields = request.split(None, 2)
+        if fields[:1] == ["--base"]:
+            if len(fields) < 2 or fields[1].startswith("-"):
+                say("Beispiel `!glad source NAME --base main Frage`.")
+                return
+            base = fields[1]
+            request = fields[2] if len(fields) == 3 else ""
     if not names:
         # Keep a reference to the original post, never an old approval or its contents.
         waiting = {k: ticket[k] for k in ("origin", "stamp", "remote", "room", "name") if k in ticket}
@@ -518,10 +526,13 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
     previous=ticket.pop("pin", None)
     save()
     try:
-        pin = preview(bridge, root, name, request, live=ticket["remote"], before=previous)
+        pin = preview(bridge, root, name, request, live=ticket["remote"], before=previous, base=base)
     except (Blocked, OSError, subprocess.SubprocessError) as error:
         if hasattr(error,"describe"):
             say(error.describe() + f" Mit !glad pick {names.index(name)+1} erneut prüfen.")
+            return
+        if base:
+            say("Vorschau der Änderung nicht möglich. Lokales Projekt, Basis und Profile prüfen. Nichts gestartet.")
             return
         say(
             f"Quelle {name} nicht verfügbar. Zugriff, lokalen Git-Stand und Profile prüfen. "
@@ -540,6 +551,8 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         changes=[]
         if "revision" in pin["changed"]:
             changes.append("Commit "+previous["revision"][:12]+" → "+pin["revision"][:12])
+        if "base" in pin["changed"]:
+            changes.append("Basis")
         if "request" in pin["changed"]:
             changes.append("Frage")
         if "choice" in pin["changed"]:
@@ -557,8 +570,12 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         delta += f"Lokale Kopie von {source['github_pinned']} · festgelegter Commit, kein Abruf von GitHub.\n"
     copy = "Git-Kopie dieses Commits" if "acquire" in pin else "Git-Kopie samt Historie"
     history = "" if "acquire" in pin else "Bei Fragen zu Änderungen erhalten beide bis zu 40 Commit-Titel mit Datum."
+    revision = pin["revision"]
+    if "base" in pin:
+        revision = (f"Basis `{pin['base']}`\nStand `{revision}`\n"
+                    "Die Änderung beginnt beim letzten gemeinsamen Commit.")
     body = delta + (
-        f"**Git-Review · {name}**\n{pin['revision']}\n{bridge.describe(pin['choice'])}\n"
+        f"**Git-Review · {name}**\n{revision}\n{bridge.describe(pin['choice'])}\n"
         f"Frage\n{summary}\n"
         f"Beide erhalten die Frage und je eine {copy}. Kein bisheriger Chatverlauf.\n"
         "Lokale Änderungen bleiben draußen. Gladsheim hält Entwürfe bis zur Freigabe zurück. Betriebssystemzugriffe sind ungeprüft.\n"

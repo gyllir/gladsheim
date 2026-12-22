@@ -1,6 +1,7 @@
 """Private one-owner Mattermost pilot. The local engine owns every turn."""
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -192,10 +193,12 @@ class Bridge:
             CREATE TABLE IF NOT EXISTS preparation(root TEXT PRIMARY KEY,stamp TEXT,request TEXT);
             CREATE TABLE IF NOT EXISTS cursor(scope TEXT PRIMARY KEY,ts INTEGER);
             CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS received(id TEXT PRIMARY KEY,stamp TEXT,created INTEGER,room TEXT,last_job TEXT);
             CREATE TABLE IF NOT EXISTS rooms(root TEXT PRIMARY KEY,room TEXT UNIQUE,stamp TEXT);
             CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY,root TEXT UNIQUE,
                 stamp TEXT,jobs TEXT,stage TEXT);
             CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,receipt TEXT);
+            CREATE TABLE IF NOT EXISTS notices(id TEXT PRIMARY KEY,root TEXT,msg TEXT,stamp TEXT,body TEXT,tries INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS conversation(singleton INTEGER PRIMARY KEY,since INTEGER);
             CREATE TABLE IF NOT EXISTS links(root TEXT PRIMARY KEY,topic TEXT,stamp TEXT);
             CREATE VIEW IF NOT EXISTS threads AS
@@ -431,8 +434,9 @@ class Bridge:
                     index = view["jobs"].index(entry)+1
                     answer = steps.published(self, room, entry) or entry["answer"]
                     report = entry.get("asked_by") == entry["seat"]
-                    text = (f"**{seat} meldet**\n{answer}" if report else
-                            f"**Am Rechner** · Antwort {index} · {question}\n\n**{seat}**\n{answer}")
+                    material = self.turn_material(self.launched(view), entry)
+                    text = (f"**{seat} meldet**{material}\n{answer}" if report else
+                            f"**Am Rechner** · Antwort {index} · {question}\n\n**{seat}**{material}\n{answer}")
                     if entry.get("tool_issue"):
                         text = TOOL_WARNING + "\n" + text
                     if entry.get("limits"):
@@ -469,9 +473,35 @@ class Bridge:
         source = launch.get("source") or "Raum"
         choice = dict(launch, source={"successor":"Weiterberatung"}.get(source,source),
                       pair=[p or "Sitzung" for p in launch["pair"]])
-        if launch.get("project"):
-            choice["checkout"] = f"{launch['project']['name']} · {launch['project']['revision'][:12]} · {choice['source']}"
+        project = launch.get("project") or {}
+        choice["revision"] = (view.get("material") or {}).get("project_revision", project.get("revision"))
+        # A recheck has its own turn. A later recheck moves its input into the point's history.
+        inputs = {}
+        for point in view.get("points", []):
+            if point.get("material") and point.get("check_job"):
+                inputs[point["check_job"]] = point["input_revision"] if point["material"] == "original" else None
+            for old in point.get("past", []):
+                if old.get("check_job"):
+                    inputs[old["check_job"]] = old["basis"]["commit"]
+        choice["inputs"] = inputs
         return choice
+
+    @staticmethod
+    def turn_material(choice, job):
+        revision = choice["revision"]
+        point = job.get("point") or {}
+        if point.get("material"):
+            revision = point["input_revision"] if point["material"] == "original" else None
+        elif job["job"] in choice["inputs"]:
+            revision = choice["inputs"][job["job"]]
+        elif job.get("reassessment"):
+            return " · Grundlage unbekannt"
+        elif not revision:
+            return ""
+        if not revision:
+            return " · nur die Aussage, keine Git-Kopie"
+        name = (choice.get("project") or {}).get("name")
+        return " · Git · " + (name + " · " if name else "") + revision[:12]
 
     @staticmethod
     def describe(choice):
@@ -551,27 +581,26 @@ class Bridge:
         steps.append("Neues Textgespräch im Kanal mit `!glad chat Frage`. Auch `!glad solo Frage`, `!glad brainstorm Thema` und `!glad groups`.")
         if self.projects:
             steps.append("Über Code sprechen mit `!glad repos`, ✅ und deiner Frage. "
-                         "Unabhängig prüfen mit `!glad source NAME Frage`.")
+                         "Unabhängig prüfen mit `!glad source NAME Frage`, nur eine Änderung mit `!glad source NAME --base main Frage`.")
         else:
             steps.append("Kein Git-Projekt freigegeben.")
         steps.append("`!glad context` zeigt die Quellen. `!glad help all` zeigt weitere Befehle.")
         return "\n".join(steps)
 
     def send(self, root, key, text):
-        # Record intent before network I/O. A lost acknowledgement needs
-        # operator reconciliation, never an automatic second publication.
+        # Record intent before network I/O. Only recover an exact match.
         if self.db.execute("INSERT OR IGNORE INTO outbox VALUES(?,NULL)", (key,)).rowcount:
             receipt = self.channel.reply(root, text, key)
-            self.db.execute("UPDATE outbox SET receipt=? WHERE id=?", (receipt, key))
-        if not self.one("SELECT receipt FROM outbox WHERE id=?", key):
-            raise Blocked("Delivery uncertain")
-        return self.one("SELECT receipt FROM outbox WHERE id=?", key)
+        else:
+            receipt = self.one("SELECT receipt FROM outbox WHERE id=?", key)
+            if receipt:
+                return receipt
+            receipt = self.channel.recover(root, key, text)
+        self.db.execute("UPDATE outbox SET receipt=? WHERE id=?", (receipt, key))
+        return receipt
 
     def publish_answer(self,root,room,job,key,body):
         self.db.execute("INSERT OR IGNORE INTO sent_answers VALUES(?,?,?,?)",(room,root,job,key))
-        if self.db.execute("SELECT 1 FROM outbox WHERE id=? AND receipt IS NULL",(key,)).fetchone():
-            receipt=self.channel.recover(root,key,body)
-            self.db.execute("UPDATE outbox SET receipt=? WHERE id=?", (receipt,key))
         self.send(root,key,body)
 
     def publication_status(self,root,room,view):
@@ -660,7 +689,8 @@ class Bridge:
                          }.get(profile, "startet …")
             profile = profile.split()[0] if profile.startswith("Sitzung") else profile
             role = " · "+addressing.safe(j["role"]) if j.get("role") else ""
-            lines.append(f"{icon} **{addressing.name(j)}**{role} · `{profile}` · {label}")
+            material = self.turn_material(choice, j)
+            lines.append(f"{icon} **{addressing.name(j)}**{role} · `{profile}`{material} · {label}")
             if j.get("limits"):
                 lines.append(addressing.limit_text(j["limits"]))
         title = "Unabhängige Bewertungen" if stage == "blind" else " → ".join(
@@ -676,7 +706,7 @@ class Bridge:
                          "Kein neuer Auftrag. Schon gesendete Fragen bleiben unverändert.")
             if stage!="blind" and not paused:
                 lines.append("Nur diese Runde abbrechen mit `!glad interrupt`. Verbrauchte Antworten bleiben gezählt.")
-        title += " · " + choice.get("checkout",choice["source"])
+        title += " · " + choice["source"]
         return "**"+title+"**\n"+"\n".join(lines), active
 
     def update(self, msg, root, stamp, body, active):
@@ -694,25 +724,66 @@ class Bridge:
             print("Progress unavailable. Check channel and service permissions.", file=sys.stderr)
             return False
 
+    def handled(self, msg):
+        # All inbox IDs from older bridges count as handled too.
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("DELETE FROM received WHERE id=?", (msg,))
+            return self.db.execute("INSERT OR IGNORE INTO inbox VALUES(?)", (msg,)).rowcount
+
     def incoming(self, p, *, deferred=False):
         text = p.get("message", "").strip()
         if (p.get("user_id") != self.channel.owner or p.get("channel_id") != self.channel.channel
-                or p.get("type") or p.get("file_ids") or p.get("edit_at") or p.get("delete_at")
+                or p.get("type") or p.get("edit_at") or p.get("delete_at")
                 or p.get("props", {}).get("from_webhook") or not text):
             return
         plain = text.split()[:1] != ["!glad"]
-        if plain and (not self.conversation or p["create_at"] <= self.since
+        if plain and (p.get("file_ids") or not self.conversation or p["create_at"] <= self.since
                       or text.startswith(("!glad", "/"))):
             return
         msg = identifier(p["id"])
         root = identifier(p.get("root_id") or msg)
-        if not deferred and not self.db.execute("INSERT OR IGNORE INTO inbox VALUES(?)", (msg,)).rowcount:
-            return
+        words = text.split(None, 2)
+        op = words[1].lower() if len(words) >= 2 else "help"
+        question = words[2].strip() if len(words) > 2 else ""
+        if op == "w20":
+            op = "d20"
+        follow_ups = ("next", "d20", "mention", *addressing.SEATS, "link", "source", "context",
+                      "status", "order", "pause", "resume", "stop", "reveal", "waiting", "why",
+                      "work", "fix", "correct", "guide", "recheck")
+        retry_job = None
+        if not deferred:
+            if self.one("SELECT 1 FROM inbox WHERE id=?", msg):
+                return
+            follow = self.conversation and msg == root and (plain or op in follow_ups or op.startswith("@"))
+            topic = projects.current_topic(self) if follow else root
+            target = self.one("SELECT room FROM active_threads WHERE root=?", topic)
+            last = self.one("SELECT json_extract(jobs,'$[#-1]') FROM pending "
+                            "JOIN active_threads USING(root) WHERE room=?", target)
+            saved = self.db.execute("SELECT stamp,room,last_job FROM received WHERE id=?", (msg,)).fetchone()
+            if saved:
+                if saved[0] != signature(p) or saved[1] != target or (last and last != saved[2]):
+                    raise InvalidPost("Message, room or round changed")
+                retry_job = saved[2]
+            else:
+                self.db.execute("INSERT INTO received VALUES(?,?,?,?,?)",
+                                (msg, signature(p), p["create_at"], target, last))
 
-        if text.split() == ["!glad", "readers"] and -30000 <= now()-p["create_at"] <= 120000:
+        found = None
+        if not p.get("file_ids") and text.split() == ["!glad", "readers"] and -30000 <= now()-p["create_at"] <= 120000:
             # The owner changed the members in Mattermost and accepts the channel as it is now.
             found = self.channel.members()
-            self.checked(root, msg, signature(p), found)
+        self.checked(root, msg, signature(p), found)
+        if not deferred:
+            # Commit before the first engine call, even if its reply never arrives.
+            if not self.handled(msg):
+                return
+            if saved and not -30000 <= now()-p["create_at"] <= 120000:
+                return
+        if p.get("file_ids"):
+            self.send(root, "notice-"+msg, "Dateien nimmt Gladsheim nicht an. Nichts gestartet.")
+            return
+        if found is not None:
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 self.db.execute("DELETE FROM readers")
@@ -722,8 +793,6 @@ class Bridge:
                 self.db.rollback()
                 raise
             self.channel.readers = found
-        else:
-            self.checked(root, msg, signature(p))
 
         def say(body):
             if deferred:
@@ -732,11 +801,6 @@ class Bridge:
             else:
                 return self.send(root, "notice-"+msg, body)
 
-        words = text.split(None, 2)
-        op = words[1].lower() if len(words) >= 2 else "help"
-        question = words[2].strip() if len(words) > 2 else ""
-        if op=="w20":
-            op="d20"
         if not plain and op == "readers":
             names = ", ".join(addressing.safe("@"+self.channel.api("/users/"+i)["username"])
                               for i in sorted(self.channel.readers)[:20])
@@ -896,7 +960,7 @@ class Bridge:
                              + ("Änderungen beauftragen: " + ", ".join(writable) + ". " if writable else
                                 "Kein Projekt für Änderungen freigegeben, Aufträge bleiben Probeläufe. "
                                 "Betreiber: `gladsheim source allow NAME --profile ...`. "))
-                hint += "Projekt vorschauen mit `!glad source NAME Frage`. Verfügbar: " + ", ".join(self.projects) + ". "
+                hint += "Projekt vorschauen mit `!glad source NAME Frage`, eine Änderung mit `--base main` vor der Frage. Verfügbar: " + ", ".join(self.projects) + ". "
             else:
                 hint += ("Hier sind Textgespräche und Textreviews verfügbar. Kein Git-Projekt freigegeben. "
                          "Für ein Code-Review muss der Betreiber eine Kopie und einen Commit einrichten. "
@@ -919,9 +983,7 @@ class Bridge:
             return
         # The newest *topic* stays current. Replies in older threads never
         # change that choice. Each channel follow-up gets its own reply thread.
-        if (self.conversation and msg == root and not deferred
-                and op in ("next", "d20", "mention", *addressing.SEATS, "link", "source", "context", "status", "order", "pause", "resume", "stop", "reveal",
-                           "waiting", "why", "work", "fix", "correct", "guide", "recheck")):
+        if self.conversation and msg == root and not deferred and op in follow_ups:
             topic = projects.current_topic(self)
             if topic:
                 self.db.execute("INSERT INTO links VALUES(?,?,?)", (msg, topic, signature(p)))
@@ -967,9 +1029,10 @@ class Bridge:
             self.checked(root,msg,signature(p))
             say(body)
             return
-        if op == "project" and msg==root and question:
-            project = self.projects.get(question.split()[0],{})
-            if "github_snapshot" in project:
+        if op == "project" and question:
+            parts = question.split()
+            project = self.projects.get(parts[0],{})
+            if parts[1:2] == ["--base"] or (msg == root and "github_snapshot" in project):
                 op = "source"
         if op in ("link","source","pick","start","refresh","cancel","back"):
             approved=projects.prepare(self,p,root,room,op,question,say,signature)
@@ -1025,6 +1088,9 @@ class Bridge:
         busy = self.one("SELECT id FROM pending JOIN active_threads USING(root) WHERE room=?", room)
         if room:
             view = self.call("show", room)
+            if retry_job and (not view["jobs"] or view["jobs"][-1]["job"] != retry_job):
+                say("Die Runde hat inzwischen gewechselt. Nichts gesendet. `!glad status` zeigt den Stand.")
+                return
             choice = self.launched(view)
             profiles = choice["pair"]
             can = view["can"]
@@ -1118,8 +1184,8 @@ class Bridge:
                 except Blocked:
                     details+="\nKorrektur fehlt oder gehört zum vorherigen Stand. Mit !glad correct Text aktualisieren."
                 revision = (view.get("material") or {}).get("project_revision")
-                if revision:
-                    details += "\n" + (choice.get("checkout") or "Git · " + revision[:12])
+                if revision and not shown:
+                    details += "\nGit · " + revision[:12]
                 if can["edit"] == "ok" and view["phase"] == "open" and view.get("first"):
                     details += "\nReihenfolge · " + standing(view)
                 say(checkpoint+"\n"+self.describe(choice)+details+"\n"+build())
@@ -1383,6 +1449,7 @@ class Bridge:
         if self.desktop:
             opts.extend(["--channel-origin",self.scope])
         args=["--send-id","mm-"+ticket["preview"],*opts,*opening,"--repo",path,
+              *(["--base",pin["base"]] if "base" in pin else []),
               "--revision",pin["revision"],"--budget",str(choice["turns"]),
               "--seconds",str(choice["hours"]*3600),"--",question]
         try:
@@ -1521,8 +1588,6 @@ class Bridge:
                     self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
                 raise
 
-        if failed or stage == "blind":
-            check_source()
         limits = [dict(n, seat=addressing.name(job))
                   for job in jobs for n in job.get("limits", [])]
         if failed:
@@ -1543,10 +1608,11 @@ class Bridge:
                 note = "\n".join(problems + [note])
             if limits:
                 note = addressing.limit_text(limits) + "\n" + note
-            self.send(root, "failed-"+msg, note)
+            key = "failed-"+msg
         elif stage == "blind":
             fallback = addressing.limit_text(limits) + "\n" if limits and not visible else ""
-            self.send(root, "ready-"+msg, fallback + "Bewertung abgeschlossen. Mit `!glad reveal` gemeinsam aufdecken."
+            key = "ready-"+msg
+            note = (fallback + "Bewertung abgeschlossen. Mit `!glad reveal` gemeinsam aufdecken."
                       + (" Mit !glad back zurück zur Diskussion." if self.one("SELECT room FROM review_threads WHERE root=?",root) else ""))
         else:
             if view["phase"] != "open" or not all(j.get("answer") for j in ready):
@@ -1566,7 +1632,7 @@ class Bridge:
                     if self.one("SELECT receipt FROM outbox WHERE id=?", key):
                         continue
                     check_source()
-                    checkout = " · " + choice["checkout"] if choice.get("checkout") else ""
+                    checkout = self.turn_material(choice, j)
                     fallback = ""
                     if not visible and not i and j.get("limits"):
                         fallback = addressing.limit_text(j["limits"]) + "\n"
@@ -1574,7 +1640,12 @@ class Bridge:
                               f"**{seat}**{role} · `{label}`{checkout} · Antwort {index}\n\n"+fallback+body[i:i+3500])
         if failed or finished:
             self.last.pop(msg, None)
-            self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
+            # A missing notice receipt must never keep a finished round busy.
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                if failed or stage == "blind":
+                    self.db.execute("INSERT INTO notices(id,root,msg,stamp,body) VALUES(?,?,?,?,?)", (key, root, msg, stamp, note))
+                self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
 
     def pending_threads(self,page):
         # Only consult rooms with a live channel binding. Ordinary channel
@@ -1934,22 +2005,35 @@ class Bridge:
             sources.refresh(self)
         self.hand_over()
         before = self.one("SELECT ts FROM cursor")
-        posts = self.channel.recent(before)
-        for p in posts:
-            if p["create_at"] < before:
-                continue
+        waiting = {msg:(created, stamp) for msg, created, stamp in
+                   self.db.execute("SELECT id,created,stamp FROM received ORDER BY created,id")}
+        posts = ((p["id"], p) for p in self.channel.recent(before)
+                 if p["create_at"] >= before and p["id"] not in waiting)
+        retries = ((msg, None) for msg in waiting)
+        for msg, p in itertools.chain(retries, posts):
             try:
+                if p is None:
+                    created, stamp = waiting[msg]
+                    if not -30000 <= now()-created <= 120000:
+                        self.handled(msg)
+                        continue
+                    p = self.channel.get(msg)
+                    if signature(p) != stamp:
+                        raise InvalidPost("Changed source")
                 self.incoming(p)
-            except Blocked as error:
-                if "room was deleted" in getattr(error, "detail", ""):
+            except InvalidPost:
+                self.handled(msg)
+            except (Blocked, OSError, ValueError) as error:
+                if p and "room was deleted" in getattr(error, "detail", ""):
                     # A late reply neither revives the room nor moves to another one.
                     msg = identifier(p["id"])
                     self.send(identifier(p.get("root_id") or msg), "notice-"+msg,
                               "Dieser Raum wurde gelöscht. Deine Nachricht wurde nicht gesendet.")
-                    continue
-                print("Command blocked. Check source, audience and engine.", file=sys.stderr)
-        if posts:
-            self.db.execute("UPDATE cursor SET ts=max(ts,?)", (posts[-1]["create_at"],))
+                else:
+                    print("Command blocked. Check source, audience and engine.", file=sys.stderr)
+            if msg not in waiting and p["create_at"] > before:
+                before = p["create_at"]
+                self.db.execute("UPDATE cursor SET ts=?", (before,))
         try:
             self.channel.check()
         except Blocked:
@@ -1966,6 +2050,19 @@ class Bridge:
                 self.deliver(*args)
             except Blocked:
                 print("Delivery held. Check source, audience and local state.", file=sys.stderr)
+        for key, root, msg, stamp, body, tries in self.db.execute("SELECT * FROM notices").fetchall():
+            try:
+                self.checked(root, msg, stamp)
+                self.send(root, key, body)
+            except InvalidPost:
+                pass
+            except (Blocked, OSError, ValueError):
+                print("Round notice unconfirmed. Check the thread.", file=sys.stderr)
+                # About a minute. `!glad status` shows the round without the notice.
+                if tries < 20:
+                    self.db.execute("UPDATE notices SET tries=tries+1 WHERE id=?", (key,))
+                    continue
+            self.db.execute("DELETE FROM notices WHERE id=?", (key,))
         # Also after a restart, and once participants have answered each other.
         for (room,) in self.db.execute("""SELECT room FROM queued WHERE room NOT IN
                 (SELECT room FROM active_threads JOIN pending USING(root))""").fetchall():

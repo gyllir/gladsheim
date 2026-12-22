@@ -35,6 +35,9 @@ pub enum Op {
         /// Follow the public HEAD if the source allows it.
         #[arg(long)]
         live: bool,
+        /// Compare the pinned revision with this local Git revision.
+        #[arg(long)]
+        base: Option<String>,
         /// The pin shown before, to name what changed since.
         #[arg(long)]
         before: Option<String>,
@@ -110,12 +113,16 @@ pub fn defaults(home: &Path, source: &str, seats: &str) -> Result<Value> {
 
 /// What an approval covers: source settings, commit, recipients, limits and question.
 fn binding(pin: &Value) -> Result<String> {
-    rounds::digest(&json!([
-        pin["config"],
-        pin["revision"],
-        pin["choice"],
-        pin["request"]
-    ]))
+    let mut fields = vec![
+        &pin["config"],
+        &pin["revision"],
+        &pin["choice"],
+        &pin["request"],
+    ];
+    if let Some(base) = pin.get("base") {
+        fields.push(base);
+    }
+    rounds::digest(&json!(fields))
 }
 
 fn facts(source: &str, request: &str) -> Result<(Value, Value)> {
@@ -132,6 +139,7 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
             scope,
             source,
             live,
+            base,
             before,
             request,
         } => {
@@ -141,6 +149,7 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
                 "choice":recipients(&spec.config(home)?, "ab")?,
                 "valid":VALID,"renewable":RENEWABLE});
             if let Some(snapshot) = spec.snapshot()? {
+                ensure!(base.is_none(), "A single commit snapshot has no base");
                 let plan = snapshot.preview()?;
                 pin["revision"] = json!(plan.revision);
                 pin["acquire"] = json!(plan.approval);
@@ -154,12 +163,17 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
                 let repo = gladsheim_core::repository_root(&spec.path)?;
                 let found = gladsheim_core::resolve_commit(&repo, &wanted)?;
                 ensure!(found == wanted, "Name the full commit of this source");
+                if let Some(base) = base {
+                    let base = gladsheim_core::resolve_commit(&repo, &base)?;
+                    ensure!(base != found, "Choose an older base");
+                    pin["base"] = json!(base);
+                }
                 pin["revision"] = json!(found);
             }
             if let Some(old) = before {
                 let old: Value = serde_json::from_str(&old).context("invalid pin")?;
                 pin["changed"] = json!(
-                    ["revision", "request", "choice"]
+                    ["revision", "base", "request", "choice"]
                         .into_iter()
                         .filter(|k| old[*k] != pin[*k])
                         .collect::<Vec<_>>()
@@ -200,11 +214,17 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
             }
             let revision = pin["revision"].as_str().unwrap_or_default();
             let snapshot = spec.snapshot()?;
-            if snapshot.is_none()
-                && !gladsheim_core::repository_root(&spec.path)
-                    .and_then(|repo| gladsheim_core::resolve_commit(&repo, revision))
-                    .is_ok_and(|found| found == revision)
-            {
+            if snapshot.is_none() {
+                let Ok(repo) = gladsheim_core::repository_root(&spec.path) else {
+                    return Ok(json!({"refused":"source"}));
+                };
+                for sha in std::iter::once(&pin["revision"]).chain(pin.get("base")) {
+                    let sha = sha.as_str().unwrap_or_default();
+                    if !gladsheim_core::resolve_commit(&repo, sha).is_ok_and(|found| found == sha) {
+                        return Ok(json!({"refused":"source"}));
+                    }
+                }
+            } else if pin.get("base").is_some() {
                 return Ok(json!({"refused":"source"}));
             }
             // Selected and held: a started conversation is only compared again.
@@ -231,7 +251,27 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
                     return Ok(json!({"refused":"approval"}));
                 }
             }
-            Ok(json!({"path":spec.path,"revision":revision}))
+            let mut selected = json!({"path":spec.path,"revision":revision});
+            if let Some(base) = pin.get("base") {
+                selected["base"] = base.clone();
+            }
+            Ok(selected)
         }
     }
+}
+
+#[test]
+fn approval_covers_the_base() -> Result<()> {
+    let mut pin = json!({"config":"project","revision":"tip","choice":"pair","request":"why"});
+    let original = binding(&pin)?;
+    assert_eq!(
+        original,
+        rounds::digest(&json!(["project", "tip", "pair", "why"]))?
+    );
+    pin["base"] = json!("one");
+    let change = binding(&pin)?;
+    assert_ne!(original, change);
+    pin["base"] = json!("two");
+    assert_ne!(change, binding(&pin)?);
+    Ok(())
 }

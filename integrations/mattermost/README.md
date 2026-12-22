@@ -106,6 +106,14 @@ a profile, check the draft in the terminal. Changes invalidate earlier
 approval cards. The final preview still describes two work roles.
 
 For an independent blind review stay in the proposal thread and use `!glad source NAME QUESTION`.
+To review a change, use `!glad source NAME --base BASE QUESTION`.
+For example, send `!glad source sample --base main What changed in the installer?`.
+The preview shows the full commit IDs for the base and the project revision.
+Approval covers both. Moving a branch after approval cannot change either commit.
+As in the terminal, the change starts at the last common commit.
+This needs local history. A single commit snapshot has none.
+`!glad project NAME --base BASE QUESTION` opens the same preview.
+
 The equivalent CLI for an ordered Git discussion is
 `gladsheim project-chat --repo PATH --revision SHA --order d20 -- QUESTION`.
 Upgrade the bridge, CLI and engine together before using project discussions.
@@ -296,6 +304,9 @@ answers can still arrive. Use `!glad status` for a fresh snapshot.
 The bridge names empty answers, timeouts and sign-in failures when known.
 A tool error adds a warning to the published answer. It can limit the
 review. The bridge never retries the turn automatically.
+The status post and each answer show the Git revision supplied to that turn.
+A recheck can use a different commit. An excerpt alone is marked
+“nur die Aussage, keine Git-Kopie”.
 
 The progress post and `!glad status` show provider warnings for the current
 round, including a reported reset in UTC. A warning allows an answer to
@@ -307,7 +318,9 @@ entire notice. The bridge receives no account balance in these notices.
 Send the following as **thread replies**. With conversation enabled, you
 can also send them in the channel for the current topic. Attachments,
 webhooks and edited messages do not start turns. The command prefix is literal.
-The pilot's messages are in German.
+If the owner attaches a file to a `!glad` command, the bridge replies once
+in the thread. It takes no file and starts nothing. Plain messages with
+files get no reply. The pilot's messages are in German.
 
 | Thread reply | Result |
 |---|---|
@@ -747,11 +760,18 @@ their choices across restarts.
   the protected access file, then restart the bridge and verify access.
 - Check `journalctl --user -u gladsheim-mattermost` and the engine view after
   interruptions. The local bridge.db records incoming IDs and outbound
-  intents. A missing receipt is ambiguous. Check the thread and engine before
-  retrying. An interrupted or blocked command may require a new message.
+  intents. The bridge looks for an exact match when a round notice loses
+  its receipt. It never posts a second copy. A missing notice does not
+  block reveal. Check the thread and engine before retrying.
+  An interrupted or blocked command may require a new message.
   Avoid replaying an old database. There is no guaranteed delivery.
-- A gap of 100 or more posts holds polling for inspection. The bridge
-  refuses model commands older than two minutes when it first reads them.
+- The bridge reads the backlog in pages, oldest first. It saves its place
+  and skips handled posts. If a channel or post check fails before the
+  first engine call, the bridge can retry within two minutes of the post.
+  It checks the original message and room again. A delayed `!glad stop`
+  or `!glad pause` cannot target a newer pending round. The bridge never
+  repeats a start after an uncertain reply.
+  It refuses model commands older than two minutes when it first reads them.
   A question accepted in time can wait longer than two minutes. The bridge
   checks the post again and sends it when the running round finishes.
   Keep both host clocks synchronized.
