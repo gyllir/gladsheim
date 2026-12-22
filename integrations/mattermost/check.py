@@ -1928,6 +1928,8 @@ exec """ + shlex.quote(git) + ' "$@"\n')
         wire.allowed = False
         wire.post("!glad chat forbidden")
         b.tick()
+        # Within two minutes it would still be sent, see test_retry_before_start.
+        b.db.execute("UPDATE received SET created=created-180000")
         wire.allowed = True
         b.tick()
         self.assertEqual(len(engine("list")),2)

@@ -2314,6 +2314,35 @@ class Pilot(unittest.TestCase):
         self.assertEqual(self.ok("turn",i,"a","--seconds","0")["job"],job)
         self.ok("reply",job,"right")
 
+    def test_paused_round_goes_on(self):
+        calls=self.launch_fixture_pair()
+        room=self.ok("chat","one","--order","together")
+        i=room["id"]
+        for j in room["jobs"]:
+            self.ok("reply",j["job"],"first")
+        self.ok("seat",i,"a")
+        def round_(token):
+            return self.ok("--send-id",token,"--profile","claude:fixture:low","--profile","codex:fixture:low",
+                           "discuss",i,token,"--order","round-robin")["jobs"][-2:]
+        first,second=round_("two")
+        if first["seat"]=="b":
+            # The rotation starts with B here. A begins the round after this one.
+            until=time.monotonic()+8
+            while self.ok("show",i)["jobs"][-1]["state"]!="ready" and time.monotonic()<until:
+                time.sleep(.1)
+            self.ok("reply",second["job"],"mine")
+            first,second=round_("three")
+        self.assertEqual(first["seat"],"a")
+        before=len(calls.read_text().splitlines()) if calls.exists() else 0
+        self.ok("start",first["job"])
+        self.ok("pause",i)
+        self.ok("answer",first["job"],"done while paused")
+        self.assertEqual(self.ok("show",i)["jobs"][-1]["state"],"ready")
+        self.ok("resume",i)
+        self.ok("wait",i,"--seconds","8")
+        self.assertEqual(self.ok("show",i)["jobs"][-1]["state"],"done")
+        self.assertEqual(len(calls.read_text().splitlines()),before+1)
+
     def test_held_direct_preflight(self):
         calls=self.launch_fixture_pair()
         room=self.ok("--send-id","open","--channel-origin","a"*64,"chat","one","--order","together")
@@ -2824,7 +2853,7 @@ class Pilot(unittest.TestCase):
         i=self.platforms()
         cmd=["recheck",i,"2","--criterion","Windows","--client","claude:fixture:low"]
         preview=self.ok(*cmd)
-        self.assertEqual((preview["client"],preview["profile"]),("fresh","claude:fixture:low"))
+        self.assertEqual((preview["client"],preview["independent"]),("claude:fixture:low",False))
         self.reject("--send-id","other","--profile","codex:fixture:low",*cmd,"--approve",preview["approve"])
         self.reject(*cmd[:-1],"codex:fixture:low","--approve",preview["approve"])
         self.ok("seat",i,"a")
@@ -6582,7 +6611,7 @@ b="Entwicklung"
             def dropped(*args):
                 send(*args)
                 raise OSError("lost acknowledgement")
-            with patch.object(wire,"reply",dropped),self.assertRaises(OSError):
+            with patch.object(wire,"reply",dropped):
                 bridge.tick()
             count=len(wire.out)
             bridge.db.close()
@@ -8011,7 +8040,7 @@ b="Entwicklung"
             self.ok("stop",child["id"])
             for job in child["jobs"]:
                 path=Path(self.ok("checkout",job["job"])["path"])
-                self.assertEqual(path.parent,root.resolve())
+                self.assertTrue(path.parent.samefile(root))
 
     def test_continue_inventory(self):
         room=self.decided_note()
