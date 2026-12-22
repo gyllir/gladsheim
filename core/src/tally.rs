@@ -26,14 +26,21 @@ struct Counts {
     no_location: u64,
 }
 
-fn add(sum: &mut Option<u64>, value: &Value) {
+/// `before` is the same counter at the end of the session's previous turn.
+/// A smaller value now means the client started counting again.
+fn add(sum: &mut Option<u64>, value: &Value, before: &Value) {
     if let Some(n) = value.as_u64() {
+        let n = n
+            .checked_sub(before.as_u64().unwrap_or_default())
+            .unwrap_or(n);
         *sum = Some(sum.unwrap_or_default().saturating_add(n));
     }
 }
 
 impl Counts {
-    fn usage(&mut self, profile: &str, data: &Value) {
+    // A resumed session goes on counting: all Codex totals, and the cost for Claude.
+    // Claude reports tokens for each turn.
+    fn usage(&mut self, profile: &str, data: &Value, before: &Value) {
         if profile.starts_with("claude:") {
             // Input includes cache writes and reads, as it does in Codex totals.
             for field in [
@@ -41,18 +48,35 @@ impl Counts {
                 "cache_creation_input_tokens",
                 "cache_read_input_tokens",
             ] {
-                add(&mut self.input, &data[field]);
+                add(&mut self.input, &data[field], &Value::Null);
             }
-            add(&mut self.cached, &data["cache_read_input_tokens"]);
-            add(&mut self.output, &data["output_tokens"]);
+            add(
+                &mut self.cached,
+                &data["cache_read_input_tokens"],
+                &Value::Null,
+            );
+            add(&mut self.output, &data["output_tokens"], &Value::Null);
             if let Some(cost) = data["total_cost_usd"].as_f64().filter(|v| *v >= 0.) {
-                *self.reported_usd.get_or_insert(0.) += cost;
+                let before = before["total_cost_usd"].as_f64().filter(|v| *v <= cost);
+                *self.reported_usd.get_or_insert(0.) += cost - before.unwrap_or_default();
             }
         } else {
-            let total = &data["total"];
-            add(&mut self.input, &total["inputTokens"]);
-            add(&mut self.cached, &total["cachedInputTokens"]);
-            add(&mut self.output, &total["outputTokens"]);
+            let (total, before) = (&data["total"], &before["total"]);
+            add(
+                &mut self.input,
+                &total["inputTokens"],
+                &before["inputTokens"],
+            );
+            add(
+                &mut self.cached,
+                &total["cachedInputTokens"],
+                &before["cachedInputTokens"],
+            );
+            add(
+                &mut self.output,
+                &total["outputTokens"],
+                &before["outputTokens"],
+            );
         }
     }
 }
@@ -86,7 +110,9 @@ pub(super) fn report(db: &Connection, days: Option<u32>) -> Result<Value> {
     let mut turns = db.prepare(
         "SELECT provider||':'||model||':'||effort, 'room', usage, t.job IS NOT NULL,
                 state='done' AND answer IS NOT NULL, NULL,
-                answer IS NULL AND state IN ('uncertain','cancelled','done')
+                answer IS NULL AND state IN ('uncertain','cancelled','done'),
+                (SELECT p.usage FROM native_runs p WHERE p.session=native_runs.session
+                 AND p.rowid<native_runs.rowid AND p.usage IS NOT NULL ORDER BY p.rowid DESC LIMIT 1)
          FROM native_runs JOIN jobs USING(job) LEFT JOIN tool_issues t USING(job)
          WHERE ?1 IS NULL OR (SELECT at FROM events e WHERE e.job=jobs.job
              AND kind IN ('reserved','done','uncertain','manual_recovery')
@@ -95,7 +121,7 @@ pub(super) fn report(db: &Connection, days: Option<u32>) -> Result<Value> {
          SELECT profile,role,usage,tool_issue,0,
                 json_extract(result,'$.history['||(seq-1)||'].verdict'),
                 outcome IN ('uncertain','cancelled') OR (outcome='held'
-                    AND json_array_length(result,'$.history')<seq)
+                    AND json_array_length(result,'$.history')<seq), NULL
          FROM work_steps JOIN work_orders USING(ticket)
          WHERE ?1 IS NULL OR coalesce(deadline-60*json_extract(plan,'$.minutes'),changed)>=?1",
     )?;
@@ -121,7 +147,11 @@ pub(super) fn report(db: &Connection, days: Option<u32>) -> Result<Value> {
         if let Some(raw) = row.get::<_, Option<String>>(2)?
             && let Ok(data) = serde_json::from_str(&raw)
         {
-            c.usage(&profile, &data);
+            let before = row
+                .get::<_, Option<String>>(7)?
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            c.usage(&profile, &data, &before);
         }
     }
 
@@ -246,4 +276,19 @@ fn explicit_places_only() {
     ] {
         assert_eq!(location(text), None);
     }
+}
+
+#[test]
+fn resumed_sessions_count_once() {
+    let mut codex = Counts::default();
+    let at = |n: u64| json!({"total":{"inputTokens":n,"cachedInputTokens":n,"outputTokens":n}});
+    codex.usage("codex:a:low", &at(10), &Value::Null);
+    codex.usage("codex:a:low", &at(25), &at(10));
+    codex.usage("codex:a:low", &at(4), &at(25)); // counting started again
+    assert_eq!(codex.input, Some(29));
+    let mut claude = Counts::default();
+    let at = |usd: f64| json!({"input_tokens":2,"total_cost_usd":usd});
+    claude.usage("claude:a:low", &at(1.), &Value::Null);
+    claude.usage("claude:a:low", &at(1.5), &at(1.));
+    assert_eq!((claude.input, claude.reported_usd), (Some(4), Some(1.5)));
 }

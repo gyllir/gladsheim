@@ -24,7 +24,9 @@ fn tally_follows_the_original_turn() -> Result<()> {
           ('a','claude','one','high','{"input_tokens":10,"cache_creation_input_tokens":3,"cache_read_input_tokens":5,"output_tokens":7,"total_cost_usd":0.25}'),
           ('b','codex','two','low','{"total":{"inputTokens":18,"cachedInputTokens":5,"outputTokens":7},"last":{"inputTokens":2}}'),
           ('d','codex','two','low',NULL),('e','codex','two','high','{"total":{"outputTokens":9}}'),
-          ('f','claude','gone','low',NULL),('g','codex','two','low',NULL);
+          ('f','claude','gone','low',NULL),('g','codex','two','low','{"total":{"inputTokens":30,"cachedInputTokens":9,"outputTokens":10}}');
+        -- g resumed the session of b, so its totals include b.
+        UPDATE native_runs SET session='s' WHERE job IN ('b','g');
         INSERT INTO tool_issues VALUES('e');
         INSERT INTO events(review,job,kind) SELECT review,job,'reserved' FROM jobs;
         UPDATE events SET at=unixepoch()-172800 WHERE job='a';
@@ -84,7 +86,7 @@ fn tally_follows_the_original_turn() -> Result<()> {
         b,
         &json!({"profile":"codex:two:low","turns":3,"writer":0,"reviewer":2,
         "findings":2,"confirmed":1,"fixed":0,"alone":0,"rejected":1,"open":0,"deferred":0,"no_location":0,
-        "input":18,"cached":5,"output":15,"reported_usd":null,"pass":1,"fix":1,"question":0,"unanswered":0,"tool_issues":1})
+        "input":30,"cached":9,"output":18,"reported_usd":null,"pass":1,"fix":1,"question":0,"unanswered":0,"tool_issues":1})
     );
     assert_eq!(rows[3]["profile"], "running session");
     assert_eq!(rows[3]["no_location"], 1);

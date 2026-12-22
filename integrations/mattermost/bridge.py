@@ -50,7 +50,8 @@ def tally_posts(data):
                 if "turns" in fields:
                     continue
                 profile = "Laufende Sitzung"
-            cells = ["–" if row[k] is None else str(row[k]) for k in fields]
+            cells = ["–" if row[k] is None else f"{row[k]:.4f}".replace(".", ",") if k == "reported_usd"
+                     else str(row[k]) for k in fields]
             line = f"\n|`{profile}`|" + "|".join(cells) + "|"
             if len((post + (header if first else "") + line).encode()) > 3500:
                 yield post
@@ -64,7 +65,7 @@ def tally_posts(data):
            "Antworten zählen im Raum. Die drei Prüfurteile gelten für Aufträge. Werkzeugprobleme zählen je Aufruf. "
            "Der Verbrauch enthält auch unterbrochene Aufrufe sowie ersetzte und gestoppte Räume. "
            "Die Eingabe enthält auch zwischengespeicherte Token. Nur gemeldete Werte zählen. Ein Strich steht für fehlende Angaben. "
-           "Bei fortgesetzten Sitzungen können sich Summen überschneiden. "
+           "In fortgesetzten Sitzungen zählt jeder Aufruf einmal. "
            "Für den Zeitraum gilt der ursprüngliche Aufruf, bei Auftragsschritten der Auftragsbeginn.")
     if len((post + "\n\n" + legend).encode()) > 3500:
         yield post

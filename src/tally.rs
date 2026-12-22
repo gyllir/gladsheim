@@ -40,6 +40,7 @@ pub fn text(data: &Value) -> String {
                     .split_whitespace()
                     .map(|field| match &row[field] {
                         Value::Null => "-".into(),
+                        Value::Number(n) if n.is_f64() => format!("{:.4}", n.as_f64().unwrap()),
                         value => value.to_string(),
                     })
                     .collect(),
@@ -87,7 +88,7 @@ pub fn text(data: &Value) -> String {
         Turns count room answers. Pass, fix and question are assignment verdicts. Tools shows turns with tool problems.\n\
         Usage includes interrupted turns and superseded or stopped rooms. Input includes cached tokens.\n\
         Unanswered counts ended turns without a recorded answer.\n\
-        Only reported amounts are added. A dash means unavailable. Resumed session totals can overlap.\n\
+        Only reported amounts are added. A dash means unavailable. A resumed session counts each turn once.\n\
         Days use the original turn time. Assignment steps share the assignment start time.\n");
     out
 }

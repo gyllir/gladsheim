@@ -253,7 +253,8 @@ class Test(unittest.TestCase):
         row=dict(turns=3,writer=1,reviewer=2,findings=2,confirmed=1,fixed=1,rejected=0,
                  deferred=0,open=1,alone=1,no_location=1,tool_issues=0,unanswered=0,
                  input=100,cached=31,output=5,reported_usd=None,**{"pass":1,"fix":1,"question":0})
-        rows=[dict(row,profile="running session"),dict(row,profile="codex:small:low",path="private")]
+        rows=[dict(row,profile="running session"),dict(row,profile="codex:small:low",path="private"),
+              dict(row,profile="claude:small:low",reported_usd=.0029057)]
         def local(*args):
             calls.append(args)
             return dict(rows=rows,days=30 if len(args)>1 else None)
@@ -271,7 +272,7 @@ class Test(unittest.TestCase):
         b.incoming(wire.get(wire.post("!glad tally")))
         body=wire.out[-1][1]
         for expected in ("|Profil|Befunde|Bestätigt|","Behoben zählt auch als bestätigt",
-                         "Gelöschte Räume","|100|31|5|–|","Werkzeugprobleme"):
+                         "Gelöschte Räume","|100|31|5|–|","|100|31|5|0,0029|","Werkzeugprobleme"):
             self.assertIn(expected,body)
         self.assertEqual(body.count("Laufende Sitzung"),1)
         self.assertNotIn("private",body)

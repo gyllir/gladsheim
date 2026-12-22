@@ -2332,6 +2332,8 @@ because the record has no individual step times.
 Usage includes interrupted turns and superseded or stopped rooms. Input
 includes cached input. For Claude it adds ordinary input, cache writes and
 cache reads. For Codex it uses the reported total. Cached counts reads only.
+A resumed session keeps counting in the client: Codex tokens and the
+Claude cost. The tally subtracts the previous turn of that session.
 Only reported values contribute. A dash means unavailable (`null` in JSON).
 Gladsheim never estimates a price.
 
