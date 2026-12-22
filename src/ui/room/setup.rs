@@ -27,6 +27,7 @@ pub(super) struct Editor<'a> {
     pub native: bool,
     pub purpose: &'a str,
     pub git_chat: bool,
+    pub together: bool,
     pub keep_draft: bool,
     pub revision: Option<&'a str>,
 }
@@ -1003,6 +1004,8 @@ impl Editor<'_> {
                         && matches!(self.purpose, "topic" | "review")
                     {
                         "Independent first answers stay hidden until reveal."
+                    } else if self.together {
+                        "Everyone answers at the same time. No one sees another answer from this round."
                     } else {
                         "Later speakers also see earlier replies in this round."
                     }

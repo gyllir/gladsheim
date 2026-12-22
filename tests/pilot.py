@@ -1813,6 +1813,134 @@ class Pilot(unittest.TestCase):
         self.assertEqual(len(self.ok("show",topic["id"])["jobs"]),2)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_attach_search_is_read_only(self):
+        i=self.answered_chat()
+        before=self.ok("browse")["items"]
+        ui,step,master=self.open_room(command="attach")
+        step(b"Enter read",b"/")
+        page=step(b"Find a thread",b"\x1bOQ\x1bOR\x1bOS\x1b[3~hello\x1b[15~")
+        self.assertNotIn(b"Del delete",page)
+        step(b"Full text",b"\r")
+        step(b"Esc back")
+        self.assertEqual(self.ok("browse")["items"],before)
+        self.assertEqual(len(self.ok("show",i)["jobs"]),2)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_picker_uses_seat_for_legacy_name(self):
+        i=self.answered_chat()
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db, db:
+            db.execute("UPDATE participants SET label='all:' WHERE review=? AND seat='a'",(i,))
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        ui,step,master=self.open_room()
+        step(b"Esc commands",b"\x1b@")
+        step(b"Ask one participant",b"\r")
+        step(b"@A ",b"one answer\r")
+        step(b"Pass turn")
+        jobs=self.ok("show",i)["jobs"]
+        self.assertEqual((len(jobs),jobs[-1]["seat"]),(3,"a"))
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_message_line_and_form_share_text(self):
+        i=self.answered_chat()
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        ui,step,master=self.open_room()
+        step(b"Esc commands",b"old text\x1bOQ")
+        step((b"Esc keep",b"old text"),b"\x15new text\x1b")
+        step((b"Esc commands",b"new text"),b"\x1bOQ")
+        step((b"Esc keep",b"new text"),b"\x04")
+        page=step(b"Esc commands",b"send this\x1bOQ")
+        self.assertNotIn(b"new text",page)
+        step((b"Esc keep",b"send this"),b" too\x1b")
+        step((b"Esc commands",b"send this too"),b"\r")
+        step(b"Pass turn")
+        self.assertEqual(self.ok("show",i)["jobs"][-1]["question"],"send this too")
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_retry_room_after_index(self):
+        i=self.answered_chat()
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        ui,step,master=self.open_room()
+        step(b"Esc commands",b"draft to keep")
+        step(b"draft to keep")
+        # A temporary read error in Show only. Browse does not read the scope.
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+            with db:
+                db.execute("INSERT INTO chat_origins VALUES(?,?)",(i,b"bad scope"))
+            self.assertEqual(self.ok("browse")["items"][0]["id"],i)
+            self.reject("show",i)
+            step(b"Engine unreachable")
+            with db:
+                db.execute("DELETE FROM chat_origins WHERE review=?",(i,))
+        step(b"draft to keep")
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_pass_stays_in_room(self):
+        room=self.ok("chat","pass this","--order","together")
+        ui,step,master=self.open_room()
+        step(b"Pass turn",b"k")
+        page=step(b"Pass turn")
+        self.assertNotIn(b"missing review id",page)
+        self.assertEqual(self.ok("show",room["id"])["jobs"][0]["omission"],"passed")
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_start_ready_round(self):
+        self.launch_fixture_pair()
+        (self.home/"config.toml").write_text(
+            '[profiles]\na="claude:fixture:low"\nb="codex:fixture:low"\nc="codex:fixture:low"\n')
+        for seats,held in (("ab",False),("abc",False),("abc",True)):
+            args=[arg for seat in seats for arg in ("--member",seat.upper())]
+            i=self.ok("chat","ready","--order","together",*args)["id"]
+            if held:
+                self.ok("seat",i,"b")
+            ui,step,master=self.open_room()
+            step(b"Start group" if len(seats)==3 and not held else b"Start pair",b"s")
+            step(b"F5  Start",b"\x1b[15~")
+            step((b"Claude fixture",b"Codex fixture"))
+            if not held:
+                self.ok("wait",i,"--seconds","5")
+            jobs=self.ok("show",i)["jobs"]
+            self.assertEqual(jobs[0]["native"]["provider"],"claude")
+            self.assertEqual(jobs[-1]["native"]["provider"],"codex")
+            if held:
+                self.assertEqual(jobs[1]["state"],"ready")
+            else:
+                self.assertEqual(jobs[1]["native"]["provider"],"codex")
+            ui.kill()
+            ui.wait(timeout=3)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_git_conversation_together(self):
+        ui,step,master=self.open_room()
+        step(b"[G] Git chat",b"G")
+        step(b"Question about this checkout",b"Check this\t\x15together\r\r")
+        step(b"Pass turn")
+        i=self.ok("list")[0]["id"]
+        self.assertEqual([j["state"] for j in self.ok("show",i)["jobs"]],["ready","ready"])
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_message_order_preview(self):
+        i=self.answered_chat()
+        ui,step,master=self.open_room()
+        step(b"Ask both",b"m")
+        step((b"Together",b"at the same time"),b"\x04")
+        step(b"Ask both")
+        self.ok("order",i,"d20")
+        step(b"D20 each round",b"m")
+        step(b"A D20 roll sets the order",b"another round\r")
+        step(b"Pass turn")
+        self.assertIn("D20",self.ok("show",i)["jobs"][-1]["discussion"]["summary"])
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_address_keeps_thread_visible(self):
+        i=self.answered_chat()
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db, db:
+            db.execute("INSERT INTO chat_origins VALUES(?,?)",(i,"a"*64))
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        ui,step,master=self.open_room()
+        step(b"Esc commands",b"@B hello")
+        step("Mattermost thread · Message to B".encode())
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_turn_limit_is_named(self):
         # One turn left cannot reach two seats: the room says so and points at Limits.
         i=self.ok("chat","hello","--order","together","--budget","3")["id"]
@@ -1822,8 +1950,12 @@ class Pilot(unittest.TestCase):
         del self.env["GLADSHEIM_ROOM_INPUT"]
         ui,step,master=self.open_room()
         step(b"Esc commands",b"more\r")
-        step(b"Esc, then l adds turns")
+        step(b"Esc, then l adds turns",b"\x1bOQ")
         self.assertEqual(len(self.ok("show",i)["jobs"]),2)
+        step((b"Esc keep",b"more"),b"\x15@B last turn\r")
+        step(b"Pass turn")
+        jobs=self.ok("show",i)["jobs"]
+        self.assertEqual((len(jobs),jobs[-1]["seat"],jobs[-1]["question"]),(3,"b","last turn"))
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_order_switch(self):
@@ -2349,12 +2481,12 @@ class Pilot(unittest.TestCase):
         step(b"You to Munin")
         jobs=self.ok("show",i)["jobs"]
         self.assertEqual((jobs[-1]["seat"],jobs[-1]["question"]),("b","only you"))
-        # One Ask button for any group size: the roster puts the name into the field.
+        # One Ask button for any group size: the roster puts the seat into the field.
         self.ok("start",jobs[-1]["job"])
         self.ok("answer",jobs[-1]["job"],"fifth b")
         step(b"fifth b",b"\x1b@")
         step(b"Ask one participant",b"\r")
-        step(b"@Hugin",b"hi")
+        step(b"@A ",b"hi")
         step(b"Message to Hugin")
         # A console that delivers a paste as keystrokes: Enter opens the form, F2 sends.
         self.env["GLADSHEIM_UNFRAMED_INPUT"]="1"
@@ -2561,7 +2693,7 @@ class Pilot(unittest.TestCase):
         step(b"F6 context",b"\x1b[17~")
         step(b"History   3/3",b"\x1b[C\x1b[C")
         page=step(b"History   1/3",b"\x1b")
-        step(b"Message to both reviewers",b"\x1b")
+        step(b"Message to both participants",b"\x1b")
         self.assertIn(b"quoted from",page)
         self.assertIn(b"second line",page)
         for hidden in (b"Published contribution",b"JSON string",b"skip this",b"claim\\nsecond"):

@@ -673,6 +673,12 @@ pub(super) fn edit_fields(
         if key.code == KeyCode::F(6)
             && let Some(e) = editor.as_mut()
         {
+            if let Some(i) = fields
+                .iter()
+                .position(|(label, _)| label.starts_with("First speaker"))
+            {
+                e.together = values[i] == "together";
+            }
             e.context(&values)?;
             continue;
         }
@@ -772,11 +778,7 @@ pub(super) fn edit_fields(
                 warning = Some("Text too long. Fields accept up to 8192 bytes.");
             }
             KeyCode::Char(c)
-                if !c.is_control()
-                    && !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                    && value.len() + c.len_utf8() <= 8192 =>
+                if !c.is_control() && !chord(&key) && value.len() + c.len_utf8() <= 8192 =>
             {
                 value.insert(at, c);
                 pos += 1;

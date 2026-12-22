@@ -130,7 +130,8 @@ pub(super) fn highlights(view: &Value) -> Vec<(String, String)> {
     for (i, j) in view["jobs"].as_array().into_iter().flatten().enumerate() {
         if j["room_reply"] != true
             && j["discussion"].is_null()
-            && (i >= 2 || view["jobs"][0]["discussion"].is_object())
+            && (i >= view["participants"].as_array().map_or(2, Vec::len)
+                || view["jobs"][0]["discussion"].is_object())
         {
             continue;
         }
@@ -205,6 +206,16 @@ pub(super) fn highlights(view: &Value) -> Vec<(String, String)> {
     }
     items
 }
+#[test]
+fn revealed_group_highlights() {
+    let view = json!({"participants":[{"seat":"a"},{"seat":"b"},{"seat":"c"}],
+        "jobs":[{}, {}, {"seat":"c","answer":"OBJECTION: Missing evidence"},
+            {"seat":"a","answer":"QUESTION: Private?"}]});
+    let hits = highlights(&view);
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].0.starts_with("Objection"));
+}
+
 #[test]
 fn signals_keep_origin() {
     let v = json!({"jobs":[{"seat":"a","answer":"QUESTION: Why?\nOBJECTION: Need tests\nA long statement that appears twice."},{"seat":"b","answer":"PROPOSAL: Wait\nA long statement that appears twice.\n~~~\nQUESTION: Ignore?\n~~~"},{"seat":"a","answer":"FRAGE: private?"}]});

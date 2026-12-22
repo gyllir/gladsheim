@@ -455,6 +455,7 @@ fn check_isolation(cmd: &Action, client: &Value) -> Result<()> {
             | Action::Prompt { .. }
             | Action::Brief { .. }
             | Action::Extend { .. }
+            | Action::Limits { .. }
             | Action::Resume { .. }
     ) {
         ensure!(

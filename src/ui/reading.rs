@@ -202,6 +202,10 @@ pub(super) fn guidance(view: &Value, native: bool) -> (&'static str, &'static st
             "Delivery uncertain",
             "Check the affected turn before retrying. Use the recovery command shown in the thread.",
         ),
+        '@' if view["can"]["ask"] == "budget" => (
+            "Ask one participant",
+            "Use @name for one turn. Press l to add enough turns for everyone.",
+        ),
         '@' if view["remaining"].as_u64().unwrap_or(0) >= 2
             && matches!(field(&view["purpose"]), "chat" | "brainstorm") =>
         {

@@ -4,6 +4,8 @@ use super::*;
 use gladsheim_core::{Order, guide, meeting::Setup};
 
 struct Draft {
+    // Only a saved form or a supplement needs the review prompt on m.
+    inline: bool,
     target: Option<repositories::Target>,
     values: Vec<String>,
     setup: Setup,
@@ -12,8 +14,7 @@ struct Draft {
 }
 #[derive(Default)]
 pub(in crate::ui) struct Drafts {
-    /// Text typed in the room's input field, and whether to send it without the form.
-    pub(in crate::ui) quick: Option<(String, bool)>,
+    pub(in crate::ui) direct: bool,
     text: std::collections::BTreeMap<(String, char, String), Draft>,
     pub(super) retries: std::collections::BTreeMap<String, String>,
 }
@@ -23,7 +24,29 @@ pub(in crate::ui) struct Drafts {
 impl Drafts {
     pub(in crate::ui) fn pending(&self, view: &Value) -> bool {
         self.text
-            .contains_key(&(field(&view["id"]).to_owned(), 'm', String::new()))
+            .get(&(field(&view["id"]).to_owned(), 'm', String::new()))
+            .is_some_and(|draft| !draft.inline)
+    }
+
+    pub(in crate::ui) fn message(&self, id: &str) -> &str {
+        self.text
+            .get(&(id.to_owned(), 'm', String::new()))
+            .map_or("", |draft| &draft.values[0])
+    }
+
+    pub(in crate::ui) fn input(&mut self, id: &str) -> &mut String {
+        let draft = self
+            .text
+            .entry((id.to_owned(), 'm', String::new()))
+            .or_insert_with(|| Draft {
+                inline: true,
+                target: None,
+                values: vec![String::new()],
+                setup: Setup::default(),
+                check: None,
+                after: None,
+            });
+        &mut draft.values[0]
     }
 }
 
@@ -34,11 +57,7 @@ pub(super) fn supplement(
 ) -> Result<Option<(String, String)>> {
     let id = field(&view["id"]).to_owned();
     let key = (id.clone(), 'm', String::new());
-    let initial = drafts
-        .text
-        .get(&key)
-        .map(|d| d.values[0].clone())
-        .unwrap_or_default();
+    let initial = drafts.message(&id).to_owned();
     let Some(values) = edit_fields(
         "Add detail   ·   Next round",
         "This turn cannot take edits. Keep a draft for the room. Nothing is sent.",
@@ -53,6 +72,7 @@ pub(super) fn supplement(
     drafts.text.insert(
         key,
         Draft {
+            inline: false,
             target: None,
             values,
             setup: Setup::default(),
@@ -225,6 +245,12 @@ pub(super) fn write(
         }),
         _ => None,
     };
+    let one_only = key == 'm' && view["remaining"].as_u64().unwrap_or(0) < count as u64;
+    let order = match (key, reading::order(view)) {
+        ('w', _) | (_, "d20") => Order::D20,
+        (_, "together") => Order::Together,
+        _ => Order::RoundRobin,
+    };
     let (title, hint, label) = match key {
         '!' if step.is_some() => decide::form(step.as_ref().unwrap()),
         '!' => (
@@ -247,7 +273,7 @@ pub(super) fn write(
             "Everyone sees the replies. Adjust each profile before sending.",
             "Message to all",
         ),
-        'm' | 'w' | 'h' if count != 2 => (
+        'h' if count != 2 => (
             "Conversation",
             "Replies stay in this room.",
             if count == 1 {
@@ -273,7 +299,7 @@ pub(super) fn write(
         ),
         'G' => (
             "Git chat",
-            "Both see committed files. The second sees the first reply.",
+            "Both see committed files. Choose together for simultaneous answers.",
             "Question about this checkout",
         ),
         'n' => (
@@ -281,20 +307,39 @@ pub(super) fn write(
             "Independent opinions on this checkout. Only committed files are included.",
             "Review question",
         ),
-        'w' => (
-            "Ask both   ·   Roll D20 for first reply",
-            "Both see room history, including mentions. The second sees the first reply.",
-            "Message to both reviewers",
-        ),
         'h' => (
             "Moderator   ·   edit the next question",
             "Both participants reply. Send only if the question is useful.",
             "Suggested question   ·   Ctrl-U clear",
         ),
-        'm' => (
-            "Ask both   ·   Round robin",
-            "Both see room history, including mentions. The second sees the first reply.",
-            "Message to both reviewers",
+        'm' if one_only => (
+            "Ask one participant",
+            "Use @name to ask one participant. There are too few turns left to ask everyone.",
+            "Message",
+        ),
+        'm' if count == 1 => ("Conversation", "Replies stay in this room.", "Reply"),
+        'm' | 'w' => (
+            match order {
+                Order::Together => "Together",
+                Order::RoundRobin => "Round robin",
+                Order::D20 => "D20",
+            },
+            match order {
+                Order::Together => {
+                    "Everyone answers at the same time. No one sees another answer from this round."
+                }
+                Order::RoundRobin => {
+                    "Participants take turns. Each sees the earlier answers in this round."
+                }
+                Order::D20 => {
+                    "A D20 roll sets the order. Each participant sees the earlier answers in this round."
+                }
+            },
+            if count == 2 {
+                "Message to both participants"
+            } else {
+                "Message to all"
+            },
         ),
         'c' => (
             "Cross-check",
@@ -467,6 +512,7 @@ pub(super) fn write(
             && native
             && saved.is_none_or(|g| g.get("name").is_none() && g.get("from").is_none()),
         git_chat: key == 'G' || (!opening && reading::title(view) == "Git chat"),
+        together: matches!(order, Order::Together),
         keep_draft: false,
         jobs,
         editable: can_edit,
@@ -604,7 +650,7 @@ pub(super) fn write(
             'n' | 'G' => {
                 if key == 'G' {
                     fields.push((
-                        "First speaker   ·   rotate / d20",
+                        "First speaker   ·   together / rotate / d20",
                         group["order"].as_str().unwrap_or("rotate").into(),
                     ));
                 }
@@ -638,9 +684,8 @@ pub(super) fn write(
         fields.push(("Hours", choices.limits.hours.to_string()));
     }
     let after = jobs.last().map(|j| field(&j["job"]).to_owned());
-    let quick = drafts.quick.take().filter(|_| key == 'm');
     // A message sent from the input field never inherits unseen form edits.
-    let direct = quick.as_ref().is_some_and(|(_, send)| *send);
+    let direct = key == 'm' && drafts.direct;
     if let Some(draft) = drafts.text.get(&draft_key)
         && !direct
         && (key != 'h' || draft.setup == editor.plan)
@@ -669,6 +714,8 @@ pub(super) fn write(
     }
     let help = if !native {
         "Enter queue for CLI"
+    } else if one_only {
+        "Enter send to one"
     } else if count >= 3 && recipient.is_none() {
         "Enter send to all"
     } else if count == 1 || recipient.is_some() {
@@ -733,15 +780,16 @@ pub(super) fn write(
     let submit = Submit::Message(help, Some(&mut editor));
     let heading = audience.as_deref().unwrap_or(title);
     let draft_heading;
-    let heading = if drafts.text.contains_key(&draft_key) {
+    let heading = if drafts
+        .text
+        .get(&draft_key)
+        .is_some_and(|draft| !draft.inline)
+    {
         draft_heading = format!("{heading}   ·   Unsent draft");
         &draft_heading
     } else {
         heading
     };
-    if let Some((text, _)) = &quick {
-        fields[0].1.clone_from(text);
-    }
     let v = if direct {
         // Sent from the room's input field: the form's current values, unseen.
         fields.iter().map(|(_, value)| value.clone()).collect()
@@ -763,6 +811,7 @@ pub(super) fn write(
     drafts.text.insert(
         draft_key.clone(),
         Draft {
+            inline: false,
             target: editor.target.clone(),
             values: v.clone(),
             setup: editor.plan.clone(),
@@ -784,6 +833,10 @@ pub(super) fn write(
     } else {
         (None, v[0].clone())
     };
+    ensure!(
+        !one_only || addressed.is_some(),
+        "Too few turns left to ask everyone. Esc, then l adds turns. Your text stays here."
+    );
     if addressed.is_some() {
         let original: Setup = if view["setup"].is_object() {
             serde_json::from_value(call(home, Action::RoomSetup { id: id.clone() })?)?
@@ -845,10 +898,10 @@ pub(super) fn write(
                     Action::ProjectChat {
                         setup,
                         question,
-                        order: if v[settings] == "rotate" {
-                            Order::RoundRobin
-                        } else {
-                            Order::D20
+                        order: match v[settings].as_str() {
+                            "together" => Order::Together,
+                            "rotate" => Order::RoundRobin,
+                            _ => Order::D20,
                         },
                         repo: Path::new(&v[settings + 1])
                             .canonicalize()
@@ -949,17 +1002,7 @@ pub(super) fn write(
                 id,
                 question,
                 after,
-                order: if key == 'w' {
-                    Some(Order::D20)
-                } else if view["order"].is_string() {
-                    // The room's switch decides in the engine.
-                    None
-                } else if matches!(field(&view["purpose"]), "chat" | "brainstorm") {
-                    // A conversation: both answer at once. Reviews keep their order.
-                    Some(Order::Together)
-                } else {
-                    Some(Order::RoundRobin)
-                },
+                order: Some(order),
             }
         };
         let mut submission = gladsheim_core::send::Submission {

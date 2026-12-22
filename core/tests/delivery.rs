@@ -1212,3 +1212,60 @@ fn private_and_approved_answers_give_no_extra_turn() -> Result<()> {
     assert_eq!(view["remaining"], 5);
     Ok(())
 }
+
+#[test]
+fn limits_change_together() -> Result<()> {
+    let (_dir, mut db, id, _) = fixture()?;
+    apply(
+        &mut db,
+        Exchanges {
+            id: id.clone(),
+            count: 0,
+        },
+    )?;
+    let limits = |turns| Limits {
+        id: id.clone(),
+        turns,
+        hours: 0,
+        exchanges: Some(8),
+    };
+    assert!(apply(&mut db, limits(100)).is_err());
+    let view = apply(&mut db, Show { id: id.clone() })?;
+    assert_eq!(view["exchanges"], 0);
+    assert_eq!(view["remaining"], 2);
+    let view = apply(&mut db, limits(1))?;
+    assert_eq!(view["exchanges"], 8);
+    assert_eq!(view["remaining"], 3);
+    Ok(())
+}
+
+#[test]
+fn names_change_together() -> Result<()> {
+    let (_dir, mut db, id, _) = fixture()?;
+    let names = |a: &str, b: &str| Names {
+        id: id.clone(),
+        labels: [("a".into(), a.into()), ("b".into(), b.into())].into(),
+    };
+    assert!(apply(&mut db, names("North", "north")).is_err());
+    let view = apply(&mut db, Show { id: id.clone() })?;
+    assert_eq!(view["reviewers"]["a"], "A");
+    apply(&mut db, names("North", "South"))?;
+    let view = apply(&mut db, names("South", "North"))?;
+    assert_eq!(view["reviewers"]["a"], "South");
+    assert_eq!(view["reviewers"]["b"], "North");
+    Ok(())
+}
+
+#[test]
+fn names_cannot_redirect_a_question() -> Result<()> {
+    let (_dir, mut db, id, _) = fixture()?;
+    for label in ["all:", "ALL,:", "B,", "b:"] {
+        let rename = Name {
+            id: id.clone(),
+            seat: "a".into(),
+            label: label.into(),
+        };
+        assert!(apply(&mut db, rename).is_err());
+    }
+    Ok(())
+}

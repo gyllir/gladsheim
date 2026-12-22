@@ -476,6 +476,18 @@ pub enum Action {
         seat: String,
         label: String,
     },
+    #[command(skip)]
+    Names {
+        id: String,
+        labels: std::collections::BTreeMap<String, String>,
+    },
+    #[command(skip)]
+    Limits {
+        id: String,
+        turns: i64,
+        hours: i64,
+        exchanges: Option<u8>,
+    },
     /// Set how many turns participants may give each other per owner message (0 to 8).
     Exchanges {
         id: String,
@@ -849,6 +861,28 @@ fn valid(text: &str) -> Result<()> {
     );
     Ok(())
 }
+fn validate_names(labels: &[&str]) -> Result<()> {
+    let mut names = std::collections::BTreeSet::new();
+    for (i, label) in labels.iter().enumerate() {
+        valid(label)?;
+        let name = label.to_lowercase();
+        // The address parser strips these separators before looking up a name.
+        ensure!(
+            !label.chars().any(char::is_control) && !label.ends_with([':', ',']) && name != "all",
+            "Choose a name other than all. Leave off trailing colons and commas."
+        );
+        ensure!(
+            !participants::SEATS[..labels.len()]
+                .iter()
+                .enumerate()
+                .any(|(j, seat)| i != j && *seat == name)
+                && names.insert(name),
+            "supply distinct participant names"
+        );
+    }
+    Ok(())
+}
+
 fn enabled(db: &Connection, id: &str) -> Result<()> {
     let ok:bool=db.query_row("SELECT paused=0 AND phase IN ('blind','open') AND deadline>unixepoch() FROM reviews WHERE id=?",[id],|r|r.get(0))?;
     ensure!(ok, "review paused, expired or closed");
@@ -1494,18 +1528,9 @@ fn apply_room(
             (labels.len() as i64..=100).contains(&budget) && (1..=2592000).contains(&seconds),
             "budget must cover all participants (max 100), duration 1..2592000 seconds"
         );
-        for (i, label) in labels.iter().enumerate() {
-            ensure!(
-                !labels[..i]
-                    .iter()
-                    .any(|other| other.eq_ignore_ascii_case(label)),
-                "supply distinct participant names"
-            );
-            valid(label)?;
-            ensure!(
-                label.len() <= 80 && !label.chars().any(char::is_control),
-                "invalid reviewer label"
-            );
+        validate_names(&labels)?;
+        for label in &labels {
+            ensure!(label.len() <= 80, "invalid reviewer label");
         }
         let (sha, dirs, source) =
             workspace::prepare_source(&repo, &revision, root.as_deref(), labels.len())?;
@@ -2140,47 +2165,45 @@ fn apply_room(
             )?;
             result
         }
-        Name { id, seat, label } => {
-            let label = label.trim();
-            valid(label)?;
+        Name { .. } | Names { .. } => {
+            let (id, mut labels) = match cmd {
+                Name { id, seat, label } => (id, [(seat, label)].into()),
+                Names { id, labels } => (id, labels),
+                _ => unreachable!(),
+            };
+            let people = participants::list(&tx, &id)?;
             ensure!(
-                label.chars().count() <= 24
-                    && !label.chars().any(char::is_control)
-                    && !label.eq_ignore_ascii_case("all"),
-                "choose a name of up to 24 characters"
-            );
-            // A name may repeat the own seat letter, never another seat or name.
-            let taken: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM participants WHERE review=?1 AND seat<>?2
-                 AND (lower(label)=lower(?3) OR seat=lower(?3)))",
-                params![id, seat, label],
-                |r| r.get(0),
-            )?;
-            ensure!(!taken, "supply distinct participant names");
-            ensure!(
-                tx.execute(
-                    "UPDATE participants SET label=? WHERE review=? AND seat=?",
-                    params![label, id, seat]
-                )? == 1,
+                labels
+                    .keys()
+                    .all(|seat| people.iter().any(|p| p["seat"] == *seat)),
                 "unknown participant"
             );
+            for label in labels.values_mut() {
+                *label = label.trim().to_owned();
+                ensure!(
+                    label.chars().count() <= 24,
+                    "choose a name of up to 24 characters"
+                );
+            }
+            let roster = people
+                .iter()
+                .map(|p| {
+                    labels
+                        .get(p["seat"].as_str().unwrap())
+                        .map_or_else(|| p["label"].as_str().unwrap(), String::as_str)
+                })
+                .collect::<Vec<_>>();
+            validate_names(&roster)?;
+            for (seat, label) in labels {
+                tx.execute(
+                    "UPDATE participants SET label=? WHERE review=? AND seat=?",
+                    params![label, id, seat],
+                )?;
+            }
             event(&tx, &id, "name", None, "owner")?;
             state(&tx, &id)?
         }
         Delete { id } => erase::room(&tx, &id)?,
-        Exchanges { id, count } => {
-            ensure!(count <= 8, "choose 0 to 8");
-            ensure!(
-                tx.query_row(
-                    "SELECT phase IN ('open','blind') FROM reviews WHERE id=?",
-                    [&id],
-                    |r| r.get::<_, bool>(0)
-                )?,
-                "review closed"
-            );
-            event(&tx, &id, &format!("exchanges {count}"), None, "owner")?;
-            state(&tx, &id)?
-        }
         Stopped { session } => mention::stopped(&tx, &session)?,
         Report { id, seat, text } => mention::report(&tx, &id, &seat, &text)?,
         Hear { id, seat } => {
@@ -2231,26 +2254,51 @@ fn apply_room(
             discussion::switch(&tx, &id, order)?;
             state(&tx, &id)?
         }
-        Extend { id, turns, hours } => {
-            ensure!(
-                (0..=100).contains(&turns)
-                    && (0..=720).contains(&hours)
-                    && (turns > 0 || hours > 0),
-                "add turns or hours"
-            );
-            ensure!(tx.execute("UPDATE reviews SET remaining=remaining+?2,
+        Extend { .. } | Exchanges { .. } | Limits { .. } => {
+            let (id, turns, hours, exchanges) = match cmd {
+                Extend { id, turns, hours } => (id, turns, hours, None),
+                Exchanges { id, count } => (id, 0, 0, Some(count)),
+                Limits {
+                    id,
+                    turns,
+                    hours,
+                    exchanges,
+                } => (id, turns, hours, exchanges),
+                _ => unreachable!(),
+            };
+            if let Some(count) = exchanges {
+                ensure!(count <= 8, "choose 0 to 8");
+                ensure!(
+                    tx.query_row(
+                        "SELECT phase IN ('open','blind') FROM reviews WHERE id=?",
+                        [&id],
+                        |r| r.get::<_, bool>(0)
+                    )?,
+                    "review closed"
+                );
+                event(&tx, &id, &format!("exchanges {count}"), None, "owner")?;
+            }
+            if exchanges.is_none() || turns != 0 || hours != 0 {
+                ensure!(
+                    (0..=100).contains(&turns)
+                        && (0..=720).contains(&hours)
+                        && (turns > 0 || hours > 0),
+                    "add turns or hours"
+                );
+                ensure!(tx.execute("UPDATE reviews SET remaining=remaining+?2,
                 deadline=CASE WHEN ?3=0 THEN deadline ELSE max(deadline,unixepoch())+?3*3600 END
                 WHERE id=?1 AND phase IN ('open','blind') AND remaining+?2<=100
                 AND max(deadline,unixepoch())+?3*3600<=unixepoch()+2592000
                 AND NOT EXISTS(SELECT 1 FROM jobs WHERE review=?1 AND state NOT IN ('ready','waiting','done'))",
                 params![id,turns,hours])?==1,"only idle, unfinished rooms can be extended (max 100 remaining turns and 30 days)");
-            event(
-                &tx,
-                &id,
-                &format!("extend +{turns} turns +{hours} hours"),
-                None,
-                "owner",
-            )?;
+                event(
+                    &tx,
+                    &id,
+                    &format!("extend +{turns} turns +{hours} hours"),
+                    None,
+                    "owner",
+                )?;
+            }
             state(&tx, &id)?
         }
         action @ (Interrupt { .. }

@@ -21,13 +21,7 @@ fn character(e: &Event) -> Option<char> {
         KeyCode::Esc => '\x1b',
         KeyCode::Char('n') if ctrl => '\n',
         KeyCode::Char(c) if ctrl && c.is_ascii_alphabetic() => (c as u8 & 31) as char,
-        KeyCode::Char(c)
-            if !k
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-        {
-            c
-        }
+        KeyCode::Char(c) if !c.is_control() && !chord(k) => c,
         _ => return None,
     })
 }
@@ -62,4 +56,13 @@ pub(super) fn read(pending: &mut Option<Event>, unframed: bool) -> io::Result<Ev
     } else {
         Ok(Event::Paste(text))
     }
+}
+
+#[test]
+fn altgr_keeps_the_address() {
+    let key = event::KeyEvent::new(
+        KeyCode::Char('@'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    );
+    assert_eq!(character(&Event::Key(key)), Some('@'));
 }

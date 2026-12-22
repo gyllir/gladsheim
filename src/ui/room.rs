@@ -58,25 +58,30 @@ pub(super) fn ask(view: &Value) -> Result<Option<String>> {
             let seat = field(&p["seat"]);
             (
                 reading::name(view, seat),
-                "Enter puts the name in the input field. Everyone reads the exchange.".into(),
+                "Enter puts the seat letter in the input field. Everyone reads the exchange."
+                    .into(),
             )
         })
         .collect();
     let Some(i) = setup::choose("Ask one participant", items)? else {
         return Ok(None);
     };
-    let label = field(&people[i]["label"]);
-    Ok(Some(if label.contains(char::is_whitespace) {
-        format!("@\"{label}\" ")
-    } else {
-        format!("@{label} ")
-    }))
+    let seat = people[i]["seat"].as_str().context("missing seat")?;
+    Ok(Some(format!("@{} ", seat.to_uppercase())))
 }
 
 /// The participant a typed `@name message` will go to, once it resolves.
 pub(super) fn addressee(view: &Value, text: &str) -> Option<String> {
     let (_, seat) = address::resolve(view, text).ok()?.0?;
     Some(reading::name(view, seat))
+}
+
+fn free_seat(view: &Value, job: &Value) -> bool {
+    !view["participants"].as_array().is_some_and(|people| {
+        people
+            .iter()
+            .any(|p| p["seat"] == job["seat"] && p["session"] == true)
+    })
 }
 
 pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'static str)> {
@@ -145,7 +150,10 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
                 }
                 keys.push(('p', "Pause"));
             } else {
-                let ready = jobs.iter().filter(|j| j["state"] == "ready").count();
+                let ready = jobs
+                    .iter()
+                    .filter(|j| j["state"] == "ready" && free_seat(view, j))
+                    .count();
                 if ready > 0
                     && native_enabled
                     && !jobs
@@ -193,6 +201,9 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
                             } else if matches!(field(&view["purpose"]), "chat" | "brainstorm") {
                                 // One button for any group size; the roster names the seats.
                                 keys.push(('@', "Ask..."));
+                                if view["remaining"].as_u64().unwrap_or(0) < count as u64 {
+                                    keys.push(('m', "Ask one with @"));
+                                }
                                 if jobs.iter().any(|j| j["answer"].is_string()) {
                                     keys.push(('c', "Cross-check"));
                                 }
@@ -833,9 +844,13 @@ pub(super) fn perform(
                     j["state"] == "ready" || j["state"] == "uncertain" && j["voice"].is_object()
                 })
                 .context("No pending turn")?;
-            Action::Pass {
-                job: field(&job["job"]).to_string(),
-            }
+            call(
+                home,
+                Action::Pass {
+                    job: field(&job["job"]).to_string(),
+                },
+            )?;
+            return Ok(Some((id, String::new())));
         }
         's' => return launch(home, view),
         'x' if view["phase"] == "open" && view["paused"] == false => {
@@ -915,22 +930,16 @@ pub(super) fn perform(
                 return Ok(None);
             };
             let (turns, hours): (i64, i64) = (v[0].parse()?, v[1].parse()?);
-            match v.get(2).map(|count| count.parse::<u8>()).transpose()? {
-                Some(count) if view["exchanges"] != count => {
-                    if turns == 0 && hours == 0 {
-                        Action::Exchanges { id, count }
-                    } else {
-                        call(
-                            home,
-                            Action::Exchanges {
-                                id: id.clone(),
-                                count,
-                            },
-                        )?;
-                        Action::Extend { id, turns, hours }
-                    }
-                }
-                _ => Action::Extend { id, turns, hours },
+            let exchanges = v
+                .get(2)
+                .map(|count| count.parse::<u8>())
+                .transpose()?
+                .filter(|&count| view["exchanges"] != count);
+            Action::Limits {
+                id,
+                turns,
+                hours,
+                exchanges,
             }
         }
         'N' => {
@@ -947,18 +956,19 @@ pub(super) fn perform(
             else {
                 return Ok(None);
             };
-            for ((seat, old), label) in fields.iter().zip(v) {
-                if *old != label {
-                    call(
-                        home,
-                        Action::Name {
-                            id: id.clone(),
-                            seat: (*seat).into(),
-                            label,
-                        },
-                    )?;
-                }
-            }
+            let labels = fields
+                .into_iter()
+                .zip(v)
+                .filter(|((_, old), label)| old != label)
+                .map(|((seat, _), label)| (seat.to_owned(), label))
+                .collect();
+            call(
+                home,
+                Action::Names {
+                    id: id.clone(),
+                    labels,
+                },
+            )?;
             return Ok(Some((id, "Names saved".into())));
         }
         'O' => {
@@ -1100,7 +1110,10 @@ use gladsheim_core::channel::{previous_native, profile_spec};
 fn launch(home: &Path, view: &Value) -> Result<Option<(String, String)>> {
     let id = field(&view["id"]).to_owned();
     let jobs = view["jobs"].as_array().context("missing jobs")?;
-    let mut ready: Vec<_> = jobs.iter().filter(|j| j["state"] == "ready").collect();
+    let mut ready: Vec<_> = jobs
+        .iter()
+        .filter(|j| j["state"] == "ready" && free_seat(view, j))
+        .collect();
     let shared = ready
         .first()
         .is_some_and(|job| job["discussion"].is_object());
@@ -1108,8 +1121,8 @@ fn launch(home: &Path, view: &Value) -> Result<Option<(String, String)>> {
         && view["participants"]
             .as_array()
             .is_some_and(|p| p.len() == 2)
-        && let Some(next) =
-            gladsheim_core::mention::latest(jobs).filter(|j| j["state"] == "waiting")
+        && let Some(next) = gladsheim_core::mention::latest(jobs)
+            .filter(|j| j["state"] == "waiting" && free_seat(view, j))
     {
         ready.push(next);
         ready.sort_by_key(|j| field(&j["seat"]));
@@ -1198,11 +1211,15 @@ fn launch(home: &Path, view: &Value) -> Result<Option<(String, String)>> {
             };
             call(home, run_request(field(&job["job"]), &values[0], resume)?)?;
         }
-        [_, _] if shared || jobs.len() == 2 => {
+        [a, b]
+            if a["state"] == "waiting"
+                || b["state"] == "waiting"
+                || (view["phase"] == "blind" && jobs.len() == 2) =>
+        {
             // Bind the launch to the job IDs displayed before confirmation.
             run_pair(home, view, &values[0], &values[1])?;
         }
-        batch if !batch.is_empty() && view["phase"] == "blind" => {
+        batch if !batch.is_empty() && (view["phase"] == "blind" || shared) => {
             let requests = batch
                 .iter()
                 .zip(values.iter())

@@ -420,7 +420,8 @@ reading position when you select the thread again. Use / for a new search.
 Press F5 after typing to include published replies and decisions. Editing the
 query returns to quick filtering. `gladsheim search TEXT` prints matching IDs.
 Tab cycles through current threads, open, closed, favorites and archive.
-Use F2 to rename, F3 to mark a favorite and F4 to archive or restore.
+In `gladsheim attach`, search is read-only. In the owner room, use F2 to
+rename, F3 to mark a favorite and F4 to archive or restore.
 **Delete** removes a chat or brainstorm from this computer with all its
 messages, after a confirmation where Keep is the default. There is no undo.
 Reviews and rooms with a decision or an assignment stay; archive them
@@ -461,7 +462,7 @@ F12 can alias action letters. The original bindings stay available.
 | **g** Chat | “How do we welcome a new neighbour?” | Both answer together by default. Choose rotate or D20 for an ordered opening. |
 | **i** Brainstorm | “Four friends, a rainy afternoon, no money. What could we do?” | Both build ideas together from the first message. |
 | **t** Topic review | Paste a proposal and the question you want answered. | Both assess it independently. Press **r** to reveal their replies together. |
-| **Shift+G** Git chat | “What changed since the last release?” | Both read a commit and reply in order. |
+| **Shift+G** Git chat | “What changed since the last release?” | Both read a commit. Choose `rotate` (default), `d20` or `together`. |
 | **n** Git review | Choose a repository and revision, then ask a question about the code. | Two independent reviews of the same commit. Press **r** to compare. |
 
 Git chats and Git reviews import the entire repository at the chosen
@@ -899,8 +900,10 @@ Windows, **Enter** opens the full form and **F2** sends. By default,
 participants answer chat and brainstorm follow-ups simultaneously.
 For sequential replies, press **Esc** then **Shift+O** to select round
 robin or D20. Type `@name` to ask one participant with the shared history.
-The frame names the addressee. **@** in the command keys
-lists the participants and puts the chosen name into the field. The history stays visible while you write. **PgUp** and
+One turn left is enough to ask one participant. The frame names the
+participant and shows the Mattermost thread as the destination if the room
+is shared. **@** in the command keys lists the participants and inserts the
+chosen seat letter. The history stays visible while you write. **PgUp** and
 **PgDn** scroll it, and at the end it follows new answers.
 
 **Esc** switches to the command keys and **m** returns to the input field.
@@ -919,11 +922,14 @@ list opens the form with your text and sends nothing. In the room, Ctrl or
 Alt with a letter is never a command key, so Ctrl+P cannot pause.
 
 **F2** opens the full form with the typed text, for profiles, roles and
-[F6](#limit-what-you-share). On Windows 11, and with
+[F6](#limit-what-you-share). **Esc** keeps the edited text in the input
+field. **Ctrl-D** in the form discards it in both places. On Windows 11, and with
 `GLADSHEIM_UNFRAMED_INPUT=1`, **Enter** opens that form and **F2** sends,
 because a pasted line ending arrives there as Enter. If the engine stops while
 a room is open, the window says so, tries again every second and keeps
-what you typed. **Shift+N** renames participants (up to 24 characters). Names replace
+what you typed. **Shift+N** saves all names at once, so you can swap two
+names. Use distinct names of up to 24 characters. Avoid `all`, another
+participant's seat letter and trailing colons or commas. Names replace
 the seat letters in the history and work in `@name`. Set
 `GLADSHEIM_ROOM_INPUT=commands` to open conversations with the command keys
 active. Reviews are unchanged: **m** opens the form and keeps the speaking order.
@@ -1363,6 +1369,7 @@ or assignment deadline. It also times out after 30 minutes without an event.
 Each event resets that timer. **l** adds turns or hours to an idle,
 unfinished room, even after expiry. This never starts a model.
 Limits are 100 remaining turns and 30 days ahead.
+The form saves all limits together. If any value fails, all limits stay as they were.
 **p** pauses new starts and **u** resumes. Work in progress may finish.
 
 Press **q** then **k** to keep an active thread and leave. **b** returns to
