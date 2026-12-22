@@ -63,6 +63,25 @@ its implementation commands. Keep using the previous installation for work
 until the named devices have matching clients. Never share SQLite over a
 network.
 
+## Recover from a failed rollout
+
+`scripts/rollout.sh` stops both units before it backs up the databases
+with SQLite. It checks both copies before installing the new programs.
+If the engine unit fails to start or `gladsheim --json list` fails, the
+script restores both copies and the previous programs. It removes stale
+WAL, shared memory and rollback journal files before restarting.
+
+The script starts the bridge only after the engine passes its checks.
+It waits for the bridge to replace `mattermost.json` after checking the
+private channel. It checks each unit separately. If this fails, the script
+stops the bridge and keeps the new programs and both databases. The bridge
+may already have sent messages or started turns. Keep their receipts.
+
+    journalctl --user -u gladsheim-mattermost.service -u gladsheim-engine.service
+
+Check the channel and delivery records. Fix the cause of the failure.
+Then run `systemctl --user start gladsheim-mattermost.service`.
+
 ## Verify the build before extraction
 
 For an internal build the operator pins an OpenSSH allowed-signers file
@@ -101,8 +120,9 @@ on the Unix binary if extraction dropped the mode. Keep executables and their br
    upgraded data with the old executable. Changes made in the new home
    remain there. Review and reconcile them before resuming the earlier copy.
 
-Run the rehearsal in scripts/check-update.py on each target with the prior
-executable, signed archive, pinned signers file and target label. Use a
-prior build with support for work requests. The probe checks the v12
-channel preview and distinguishes the earlier work protocol from v10. It uses
-a disposable discussion, exercises mixed clients and checks rollback.
+Run `scripts/check-update.py` on each target with the prior executable,
+signed archive, pinned signers file and target label. The rehearsal uses
+a disposable conversation to test mixed clients, the v12 channel preview
+and rollback. It distinguishes legacy builds from protocol 10 and later.
+It asks the prior client to check assignment status and try a plan only
+if its help lists the `work` command.

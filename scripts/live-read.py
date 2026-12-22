@@ -59,8 +59,7 @@ with tempfile.TemporaryDirectory() as tmp:
     env = {
         k: v
         for k, v in os.environ.items()
-        if k
-        not in {
+        if not k.startswith("GIT_") and k not in {
             "ANTHROPIC_AUTH_TOKEN",
             "ANTHROPIC_API_KEY",
             "OPENAI_API_KEY",
@@ -68,6 +67,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "CLAUDE_MODEL",
         }
     }
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     env.update(GLADSHEIM_HOME=str(work / "state"), GLADSHEIM_WORK=str(work))
     checkout_root = work
     if args.system_temp:

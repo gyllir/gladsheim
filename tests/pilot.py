@@ -118,6 +118,187 @@ class Demo(unittest.TestCase):
                 self.assertNotIn("accepts zero",p.stderr)
 
 
+class Scripts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def rollout(self, scenario):
+        root = self.root/scenario
+        lib = root/"lib"
+        home = root/"data/home"
+        home.mkdir(parents=True)
+        lib.mkdir()
+        (home/"mattermost.json").write_text("{}")
+        source = root/"source"
+        sp.run(["git", "clone", "-q", "--no-hardlinks", ROOT, source], check=True)
+        script = source/"scripts/test-rollout.sh"
+        shutil.copyfile(ROOT/"scripts/rollout.sh", script)
+        (source/"integrations/mattermost/extra.py").touch()
+        env = dict(HOME=str(root), GLADSHEIM_LIB=str(lib), GLADSHEIM_DATA=str(home.parent),
+                   PATH=str(root)+os.pathsep+os.environ["PATH"], CASE=scenario)
+        # Leave committed changes in the WAL as a stopped process might.
+        sp.run([sys.executable, "-c", """
+import os, sqlite3, sys
+connections = []
+for path in sys.argv[1:]:
+    db = sqlite3.connect(path)
+    connections.append(db)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA user_version=1")
+os._exit(0)
+""", home/"state.sqlite3", home.parent/"bridge.db"], check=True)
+
+        def executable(path, commands):
+            path.write_text("#!/usr/bin/env bash\nset -eu\n"+commands)
+            path.chmod(0o700)
+
+        if scenario == "backup":
+            (home/"state.sqlite3-wal").unlink()
+            (home/"state.sqlite3").write_bytes(b"not a database"*100)
+        executable(root/"sleep", "exit 0")
+        executable(root/"cc", "exit 0")
+        executable(root/"cargo", "exit 0")
+        executable(lib/"gladsheim", "exit 0")
+        (source/"target/release").mkdir(parents=True)
+        executable(source/"target/release/gladsheim", """
+if [[ $1 == --version ]]; then git rev-parse --short HEAD; exit; fi
+echo list >> "$HOME/log"
+[[ $CASE != engine && ! -e $HOME/disconnected ]]
+""")
+        executable(root/"systemctl", """
+shift
+echo "$*" >> "$HOME/log"
+case "$1" in
+    is-active)
+        [[ $CASE != inactive || "$*" != "is-active -q gladsheim-mattermost.service" ]]
+        ;;
+    start)
+        [[ -f $GLADSHEIM_LIB/bridge.py ]] || exit 0
+        if [[ $CASE == engine || ( $CASE == delivery && $* == *mattermost.service* ) ]]; then
+            python3 -c 'import sqlite3, sys
+for path in sys.argv[1:]:
+    sqlite3.connect(path).execute("PRAGMA user_version=2")' "$GLADSHEIM_HOME/state.sqlite3" "$GLADSHEIM_DATA/bridge.db"
+        fi
+        if [[ $* == *engine.service* && $CASE == engine ]]; then
+            for db in "$GLADSHEIM_HOME/state.sqlite3" "$GLADSHEIM_DATA/bridge.db"; do
+                touch "$db"{-wal,-shm,-journal}
+            done
+        fi
+        if [[ $* == *mattermost.service* ]]; then
+            if [[ $CASE == delivery ]]; then touch "$HOME/disconnected"; fi
+            if [[ $CASE != stale ]]; then
+                echo '{}' > "$GLADSHEIM_HOME/new"
+                mv "$GLADSHEIM_HOME/new" "$GLADSHEIM_HOME/mattermost.json"
+            fi
+            if [[ $CASE == start ]]; then exit 1; fi
+        fi
+        ;;
+esac
+""")
+        result = sp.run(["bash", script], env=env, text=True, capture_output=True, timeout=20)
+        return result, root, (root/"log").read_text().splitlines()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux user units")
+    def test_rollout_keeps_delivery(self):
+        result, root, log = self.rollout("delivery")
+        self.assertNotEqual(result.returncode, 0)
+        for db in (root/"data/home/state.sqlite3", root/"data/bridge.db"):
+            with closing(sqlite3.connect(db)) as conn:
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone(), (2,))
+        self.assertLess(log.index("list"), log.index("start gladsheim-mattermost.service"))
+        self.assertEqual(log[-1], "stop gladsheim-mattermost.service")
+        self.assertIn("journalctl", result.stderr)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux user units")
+    def test_rollout_restores_wal(self):
+        result, root, log = self.rollout("engine")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((root/"lib/bridge.py").exists())
+        for db in (root/"data/home/state.sqlite3", root/"data/bridge.db"):
+            self.assertFalse(list(db.parent.glob(db.name+"-*")))
+            with closing(sqlite3.connect(db)) as conn:
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone(), (1,))
+        self.assertEqual(log[-1], "start gladsheim-mattermost.service")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux user units")
+    def test_rollout_goes_on_without_backup(self):
+        result, root, log = self.rollout("backup")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((root/"lib/bridge.py").exists())
+        self.assertEqual(log[-1], "start gladsheim-engine.service gladsheim-mattermost.service")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux user units")
+    def test_rollout_checks_bridge(self):
+        for scenario in ("inactive", "stale", "start"):
+            with self.subTest(scenario=scenario):
+                result, root, log = self.rollout(scenario)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(log[-1], "stop gladsheim-mattermost.service")
+                self.assertTrue((root/"lib/bridge.py").is_file())
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux user units")
+    def test_rollout_installs_committed_bridge(self):
+        result, root, log = self.rollout("success")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((root/"lib/extra.py").exists())
+        self.assertTrue((root/"lib/bridge.py").is_file())
+        for service in ("engine", "mattermost"):
+            self.assertIn(f"is-active -q gladsheim-{service}.service", log)
+
+    def test_sample_repositories_ignore_git_environment(self):
+        import runpy
+        from unittest.mock import patch
+        original = sp.Popen
+
+        def launch(cmd, **kwargs):
+            if cmd[0] == "git":
+                return original(cmd, **kwargs)
+            # Stop after the sample commit, before starting any engine.
+            raise SystemExit("sample ready")
+
+        for script, args in [("demo.py", []), ("live-read.py", ["--authorize-owner-test", "--codex", "test"])]:
+            index = self.root/(script + ".index")
+            with self.subTest(script=script), patch.dict(os.environ, GIT_INDEX_FILE=str(index)), \
+                    patch.object(sys, "argv", [script, *args]), patch.object(sp, "Popen", launch):
+                with self.assertRaisesRegex(SystemExit, "sample ready"):
+                    runpy.run_path(str(ROOT/"scripts"/script), run_name="__main__")
+                self.assertFalse(index.exists())
+
+    def test_legacy_update_without_work(self):
+        import runpy
+        from unittest.mock import patch
+        rehearse = runpy.run_path(str(ROOT/"scripts/check-update.py"))["rehearse"]
+        receipt = dict(protocol=20, schema=16, target="test")
+        room = dict(id="room", jobs=[dict(job="turn", seat="a")], phase="open",
+                    remaining=4, question="test", revision=None, deadline=None, paused=True)
+        (self.root/"old").mkdir()
+
+        def run(cmd, **kwargs):
+            if cmd == ["old", "--help"]:
+                return sp.CompletedProcess(cmd, 0, b"  backup  Save work offline\n")
+            action = cmd[2]
+            if cmd[0] == "old":
+                self.assertNotIn(action, ("work", "compatibility"))
+            if action in ("chat-preview", "reading-copy", "project-chat") or cmd[4:5] == ["plan"]:
+                return sp.CompletedProcess(cmd, 1, b"", b"Older engine")
+            data = {
+                "compatibility": dict(receipt, incompatible=["other-laptop"], ready=False,
+                                      guidance="legacy", git_ready=True),
+                "chat": room, "show": room, "work": {"state": "none"},
+                "backup": dict(directory="backup", sha256="test"),
+                "restore-home": {"home": str(self.root/"old")},
+                "retention": dict(room="room", checkouts=["a", "b"]),
+            }.get(action, {})
+            return sp.CompletedProcess(cmd, 0, json.dumps({"data": data}).encode())
+
+        with patch.object(sp, "run", run), patch.object(sp, "Popen") as engine, patch("builtins.print"):
+            engine.return_value.poll.return_value = None
+            engine.return_value.wait.return_value = 0
+            rehearse(self.root, "old", "new", receipt)
+
+
 def windows_gap(test):
     """Known gap: Windows shows checkout paths with the \\\\?\\ prefix. Fails loudly once that is fixed."""
     return unittest.expectedFailure(test) if os.name=="nt" else test

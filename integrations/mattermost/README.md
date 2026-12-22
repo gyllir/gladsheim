@@ -430,10 +430,18 @@ run the rollout script. It is only available in the source tree.
 
     scripts/rollout.sh
 
-It builds the checkout, stops the bridge, waits up to 15 minutes until the
-engine is idle, keeps the previous programs and both databases under
-`~/.local/state/gladsheim-rollouts/`, installs and restarts. A failed
-start restores the previous state. With `--detach` it runs as its own user
+It builds the checkout, stops the bridge and waits up to 15 minutes for
+the engine to become idle. With both units stopped, it saves the programs
+and checks SQLite backups of both databases under
+`~/.local/state/gladsheim-rollouts/`. It installs the bridge files from the
+commit. If the engine fails its checks, the script restores the previous
+programs and databases before starting the bridge.
+
+Once the bridge starts, it can send messages. If the bridge check fails,
+the script stops the bridge and keeps the new state. Check the [rollout
+recovery steps](../../docs/update.md#recover-from-a-failed-rollout).
+
+With `--detach` the script runs as its own user
 unit, so a turn inside the engine can ask for the rollout and end before
 the engine restarts. Clients that wait with `turn --follow` keep waiting.
 

@@ -59,7 +59,9 @@ def choose(prompt, choices):
 def demo(tmp, interactive=False, tui=False):
     source = tmp / "sample"
     source.mkdir()
-    env = dict(os.environ, GLADSHEIM_HOME=str(tmp / "state"), GLADSHEIM_WORK=str(tmp))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    env.update(GLADSHEIM_HOME=str(tmp / "state"), GLADSHEIM_WORK=str(tmp))
 
     def git(*args):
         return sp.check_output(

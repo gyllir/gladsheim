@@ -87,9 +87,10 @@ def rehearse(root, old, new, receipt):
     print(report["incompatible"], report["guidance"], flush=True)
     require(report["git_ready"], report["guidance"])
     help_text = sp.check_output([old, "--help"], cwd=root, env=env, timeout=30)
+    commands = {line.split()[0] for line in help_text.splitlines() if line.strip()}
     # Work requests changed at v10. Mixed peers that both implement v10
     # must reject an implementation plan for a text chat on domain grounds.
-    protocol = cli(old, "compatibility")["protocol"] if b"compatibility" in help_text else None
+    protocol = cli(old, "compatibility")["protocol"] if b"compatibility" in commands else None
     # M14, R24: any earlier build counts as a baseline, also one of the last
     # protocol (ca94050 reports 15) or the current one with a newer program.
     require(protocol is None or 10 <= protocol <= receipt["protocol"],
@@ -116,7 +117,8 @@ def rehearse(root, old, new, receipt):
         require(cli(old, "show", rid) == before, "old conversation changed during version check")
         plan = ["work", rid, "plan", "Fix help", "--direct"]
         cli(new, *plan, refused="use a revealed Git review" if protocol else "Older engine")
-        require(cli(old, "work", rid, "status")["state"] == "none", "old engine changed")
+        if b"work" in commands:
+            require(cli(old, "work", rid, "status")["state"] == "none", "old engine changed")
     archive = cli(old, "backup", root)
     restored = Path(cli(new, "restore-home", archive["directory"], archive["sha256"], root)["home"])
 
@@ -129,7 +131,8 @@ def rehearse(root, old, new, receipt):
         compare(cli(new, "show", rid), restored)
         require(cli(old, "show", rid)["paused"], "restored room should start paused")
         cli(new, "resume", rid)
-        cli(old, *plan, refused="use a revealed Git review" if protocol else "Basic reading")
+        if b"work" in commands:
+            cli(old, *plan, refused="use a revealed Git review" if protocol else "Basic reading")
         require(cli(new, "work", rid, "status")["state"] == "none", "new engine changed")
         compare(cli(old, "show", rid), restored)
     inventory = cli(new, "retention", before["jobs"][0]["job"], "--inventory")
