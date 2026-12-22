@@ -114,6 +114,48 @@ def card(b, room, root, post, signature, body, binding):
         (room,root,msg,signature(post),receipt,code+":"+binding,body,int(time.time())))
 
 
+def judgment(plan, review):
+    profile=review.get("profile",plan["reviewer"])
+    reasons=["Auftragsplan"] if profile==plan["reviewer"] else []
+    reasons.extend(review.get("paths",[]))
+    verdict={"pass":"bestanden","fix":"Korrektur nötig","question":"Rückfrage",None:"noch kein Urteil"}[review.get("verdict")]
+    return safe(f"Urteil von {profile} · {verdict} · Grund: {', '.join(reasons)}")
+
+
+def assignment_text(order):
+    plan=order["plan"]
+    policy=plan.get("policy") or {}
+    scope=plan["scope"]
+    if scope=="ordinary project text files only":
+        scope="nur gewöhnliche Textdateien im Projekt"
+    lines=[f"Auftrag: {plan['task']}",f"Basis: {plan['base'] or 'noch offen'}",
+           f"Umfang: {scope}",f"Kriterien: {plan['criteria']}",f"Prüfung: {plan['tests']}",
+           f"Umsetzung: {plan['writer']}",f"Prüfung laut Auftragsplan: {plan['reviewer']}",
+           f"Grenzen: {plan['budget']} Aufrufe · {plan['minutes']} Minuten · Korrekturen (fixes) {plan['fixes']}"]
+    choice=plan["choices"].get(plan["reference"])
+    if isinstance(choice,dict) and choice.get("revision"):
+        lines.append(f"Raum: {plan['room_revision']} · Punkt: {choice['revision']}")
+    if not plan["reference"]:
+        lines.extend(f"{key}: {value if isinstance(value,str) else value['task']}" for key,value in plan["choices"].items())
+    if policy:
+        lines.extend([f"Projekt: {policy.get('source','work-policy.json')}",
+                      "Dateien: "+(", ".join(policy.get("files",[])) or "Projektdateien außerhalb versteckter Verzeichnisse"),
+                      "Projekttest: "+(" ".join(policy.get("test",[])) or "nur Diff-Prüfung"),
+                      f"Testdauer: bis zu {policy.get('test_minutes',15)} Minuten",
+                      "Zusätzlicher Lesezugriff: "+(", ".join(policy.get("test_read",[])) or "keiner"),
+                      "Ohne Sandbox: Der Test kann deine Dateien lesen und ändern und das Netzwerk nutzen."
+                      if policy.get("test_unsandboxed") else "In der Sandbox ohne Netzwerk.",
+                      "Getrennte Sitzungen in privaten Arbeitskopien. Kein Push oder Merge."])
+        for rule in policy.get("review_files",[]):
+            path,profile=rule.split("=",1)
+            lines.append(f"Bei Änderungen an {path} prüft {profile}.")
+        if "possible_calls" in order:
+            lines.append(f"Mit allen Prüfungen und Korrekturen bis zu {order['possible_calls']} Aufrufe.")
+    if order["missing"]:
+        lines.append("Bitte ergänzen: "+", ".join(order["missing"]))
+    return safe("\n".join(lines))
+
+
 def acceptance(b, room, root, post, signature, order, say):
     if order["state"]!="complete":
         say("Keine Abnahme möglich. "+next_step(order))
@@ -128,7 +170,9 @@ def acceptance(b, room, root, post, signature, order, say):
         return
     result=order["result"]
     revision=result["reviewed"]
-    writer,review=result["history"][-2:]
+    history=result["history"]
+    start=max(i for i,h in enumerate(history) if h["role"]=="writer")
+    writer=history[start]
     # Keep code and reviewer text inside their blocks, even across a post boundary.
     def literal(text):
         return safe(text).replace("``","`\u200b`")
@@ -157,14 +201,22 @@ def acceptance(b, room, root, post, signature, order, say):
         test="Diff-Prüfung bestanden, kein Projekttest eingerichtet"
     else:
         test=test.replace("passed","bestanden",1).replace("(unsandboxed)","(ohne Sandbox)",1)
-    verdict={"pass":"bestanden","fix":"Korrektur nötig","question":"Rückfrage"}[review["verdict"]]
-    finding=literal(review["finding"])
-    if len(finding)>800:
-        finding="…"+finding[-800:]
+    reviews=[]
+    for review in history[start+1:]:
+        finding=literal(review["finding"])
+        if len(finding)>800:
+            finding="…"+finding[-800:]
+        reviews.append((judgment(plan,review),finding))
+    verdicts="".join(f"{label}\n```\n{finding}\n```\n" for label,finding in reviews)
+    if len(verdicts)>2200:
+        blocks("reviews","\n".join(f"{label}\n{finding}" for label,finding in reviews))
+        verdicts="".join(label+"\n" for label,_ in reviews)+"Begründungen siehe oben.\n"
+        if len(verdicts)>2200:
+            verdicts="Urteile und Begründungen siehe oben.\n"
     limits=limit_text(order.get("limits",[]))
     header=(f"**Lokale Revision abnehmen?**\nGeprüfter Commit `{revision}`\nBasis `{plan['base']}`\n"+note)
     details=(f"Projekttest und Prüfungen\n```\n{literal(test)[:500]}\n```\n"
-             f"Urteil von {safe(plan['reviewer'])} · {verdict}\n```\n{finding}\n```\n"
+             f"{verdicts}"
              f"Grenzen · {plan['budget']} Aufrufe · {plan['minutes']} Minuten · {plan['fixes']} Korrekturen\n")
     if len(header+details+limits)>3300:
         blocks("limits",limits)
@@ -232,18 +284,44 @@ def request(b, room, root, post, op, question, signature, say, order=None):
             order=work("cancel",order["stamp"])
     if order["state"]!="draft":
         notice = limit_text(order.get("limits", []))
-        say(f"Umsetzung · {order['state']}. "+next_step(order)+"\n"
-            + ((notice + "\n") if notice else "") + safe(order.get("summary",""))[:3000])
+        result=order.get("result") or {}
+        lines=[next_step(order),notice]
+        if "started" in result:
+            lines.append(f"Bisherige Aufrufe: {result['started']}")
+        message=result.get("message","")
+        if message.startswith("Insufficient budget"):
+            lines.append("Die verbleibenden Aufrufe reichen nicht für alle vorgeschriebenen Prüfungen.")
+        elif message.startswith("Correction or turn limit"):
+            lines.append("Die Grenze für Korrekturen oder Aufrufe ist erreicht.")
+        elif message.startswith("Owner decision required"):
+            lines.append("Rückfrage: "+safe(message.partition(". ")[2])[:500])
+        elif message.startswith(("Project permissions changed","Authority expired")):
+            lines.append("Die Freigabe ist nicht mehr gültig.")
+        history=result.get("history",[])
+        for item in history:
+            if item["role"]=="writer":
+                lines.append("Commit "+item["revision"])
+                if item.get("tests_passed") is False:
+                    lines.append("Projekttest nicht bestanden.")
+            else:
+                lines.append(judgment(order["plan"],item))
+        lines.extend(judgment(order["plan"],item) for item in order.get("pending_reviews",[]))
+        for item in history:
+            if "finding" in item and item.get("verdict")!="question":
+                lines.append(safe(item.get("profile",order["plan"]["reviewer"])+": "+item["finding"]))
+        if "task" in order["plan"]:
+            lines.append(assignment_text(order))
+        say("\n".join(line for line in lines if line)[:3400])
         return
     live=order["plan"]["transport"]=="native"
     heading="Umsetzung · Entwurf für echte Modellaufrufe" if live else "Nur Probelauf · keine Modellaufrufe oder Projektänderungen"
-    body="**"+heading+"**\n"+safe(order["summary"])
+    body="**"+heading+"**\n"+assignment_text(order)
     choices=seats(b,room,order)
     if choices:
         labels=" · ".join(f"{key.upper()} {profile}" for key,profile in choices.items())
         example=next(iter(choices)).upper()
         body+=f"\nProfile: {labels}\nMit `!glad adjust writer {example}` oder `!glad adjust reviewer {example}` ändern."
-    body+="\nKriterium mit `!glad adjust criteria Test passes` ändern. !glad drop verwirft den Entwurf."
+    body+="\nKriterium mit `!glad adjust criteria Test bestanden` ändern. !glad drop verwirft den Entwurf."
     if len(body)>3400:
         say("Langer Entwurf. Bitte mit 8 im selben Review im Terminal ansehen und bearbeiten.")
         return
@@ -306,7 +384,7 @@ def reactions(b, signature):
                 b.send(root,"approved-"+card,next_step(order))
                 continue
             order=b.call("work",room,"approve",binding)
-            b.send(root,"approved-"+card,"Umsetzung · "+order["state"]+". "+next_step(order))
+            b.send(root,"approved-"+card,"Freigabe bestätigt. "+next_step(order))
         except Blocked:
             b.db.execute("DELETE FROM work_cards WHERE room=?",(room,))
             try:

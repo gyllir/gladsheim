@@ -512,6 +512,110 @@ fn recover_only_a_confirmed_private_review() -> Result<()> {
 }
 
 #[test]
+fn file_reviews_bind_the_budget_and_each_pass_to_the_candidate() -> Result<()> {
+    use gladsheim_core::work::{self, Command as Assignment};
+    use serde_json::json;
+    let (dir, mut db, id, jobs) = fixture()?;
+    for job in jobs {
+        apply(
+            &mut db,
+            Respond {
+                job,
+                text: "Checked".into(),
+            },
+        )?;
+    }
+    apply(&mut db, Reveal { id: id.clone() })?;
+    let writer = "codex:fixture:low";
+    let reviewer = "claude:fixture:low";
+    let extra = "codex:fixture:high";
+    let policy = json!({"profiles":[writer,reviewer,extra],"review_files":[
+        format!("core={extra}"),format!("core/file={extra}"),format!("core={reviewer}")]});
+    let run = |cmd| work::apply(&db, &id, cmd, Some(policy.clone()));
+    let set = |field: &str, value: &str| {
+        run(Assignment::Set {
+            field: field.into(),
+            value: value.into(),
+            expected: None,
+        })
+    };
+    run(Assignment::Plan {
+        instruction: "Update core".into(),
+        direct: true,
+    })?;
+    set("writer", writer)?;
+    set("reviewer", reviewer)?;
+    let draft = set("criteria", "Builds")?;
+    assert_eq!(draft["plan"]["budget"], 6);
+    assert!(draft["summary"].as_str().unwrap().contains("6 calls"));
+    assert_eq!(set("fixes", "3")?["plan"]["budget"], 12);
+    assert!(set("budget", "41").is_err());
+    set("budget", "3")?;
+    let ready = set("fixes", "0")?;
+    assert_eq!(ready["plan"]["budget"], 3);
+    let stamp = ready["stamp"].as_str().unwrap();
+    let approve = || Assignment::Approve {
+        stamp: stamp.into(),
+    };
+    let mut changed = policy.clone();
+    changed["review_files"] = json!([]);
+    assert!(work::apply(&db, &id, approve(), Some(changed.clone())).is_err());
+    run(approve())?;
+    let plan = &ready["plan"];
+    let path = dir.path().join("repo");
+    std::fs::create_dir(path.join("core"))?;
+    std::fs::write(path.join("core/file"), "ok\n")?;
+    let before = gladsheim_core::workspace::git_state(&path)?;
+    let record = gladsheim_core::commit_worktree(
+        &path,
+        plan["base"].as_str().unwrap(),
+        plan,
+        &before,
+        &|| false,
+    )?;
+    let rev = record["revision"].as_str().unwrap();
+    assert_eq!(record["reviewers"].as_array().unwrap().len(), 2);
+    let pass = |profile: &str| json!({"role":"reviewer","profile":profile,"revision":rev,"verdict":"pass","finding":"ok"});
+    let result = json!({"history":[record,pass(reviewer),pass(extra)],"started":3,"revision":rev,"reviewed":rev,"checkout":path});
+    let save = |r: &serde_json::Value| {
+        db.execute(
+            "UPDATE work_orders SET state='complete',result=?",
+            [r.to_string()],
+        )
+    };
+    let accept = || Assignment::Accept {
+        stamp: stamp.into(),
+        revision: rev.into(),
+    };
+    for (field, value) in [
+        ("/history/1/revision", json!("older")),
+        ("/history/1/verdict", json!("fix")),
+        ("/history/2/profile", json!(reviewer)),
+        ("/history/0/tests_passed", json!(false)),
+    ] {
+        let mut bad = result.clone();
+        *bad.pointer_mut(field).unwrap() = value;
+        save(&bad)?;
+        assert!(run(accept()).is_err(), "{field}");
+    }
+    let mut missing = result.clone();
+    missing["history"].as_array_mut().unwrap().pop();
+    missing["started"] = json!(2);
+    save(&missing)?;
+    assert!(run(accept()).is_err());
+    missing["history"][0]["reviewers"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    save(&missing)?;
+    assert!(run(accept()).is_err());
+    save(&result)?;
+    assert!(work::apply(&db, &id, accept(), Some(changed)).is_err());
+    assert_eq!(run(accept())?["state"], "accepted");
+    Ok(())
+}
+
+#[test]
 fn recheck_a_finding_and_choose_the_assignment_base() -> Result<()> {
     use gladsheim_core::{Verdict, recheck::Request, work::Command as Assignment};
     let (d, mut db, id, jobs) = fixture()?;

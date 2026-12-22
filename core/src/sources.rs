@@ -33,6 +33,8 @@ pub struct Entry {
 pub struct Work {
     pub profiles: Vec<String>,
     pub required_reviewer: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_files: Vec<String>,
     /// argv run in the private checkout after each change; empty = diff check only.
     pub test: Vec<String>,
     pub test_minutes: u32,
@@ -50,6 +52,7 @@ impl Work {
             !self.profiles.is_empty() && self.profiles.len() <= 16,
             "Name one to 16 permitted profiles"
         );
+        crate::work::check_review_files(&self.review_files, &self.profiles)?;
         for p in self.profiles.iter().chain(&self.required_reviewer) {
             crate::defaults::parse_profile(p)?;
         }
@@ -85,8 +88,9 @@ impl Work {
     }
     /// The authority as bound into an approved assignment.
     pub fn policy(&self, source: &str) -> Value {
-        json!({"source":source,"profiles":self.profiles,"required_reviewer":self.required_reviewer,
-            "test":self.test,"test_minutes":self.test_minutes,"test_unsandboxed":self.test_unsandboxed,"test_read":self.test_read})
+        let mut policy = json!(self);
+        policy["source"] = json!(source);
+        policy
     }
 }
 
@@ -166,6 +170,9 @@ pub enum Op {
         profiles: Vec<String>,
         #[arg(long)]
         reviewer: Option<String>,
+        /// Require this permitted profile for changes to a relative file or directory. Repeat up to 8 times.
+        #[arg(long, value_name = "PATH=PROFILE")]
+        review_files: Vec<String>,
         #[arg(long, default_value_t = 15)]
         test_minutes: u32,
         /// Run the test with network and the owner's home (no bubblewrap). It runs model-written code.
@@ -504,6 +511,7 @@ pub fn run(
             name,
             profiles,
             reviewer,
+            review_files,
             test_minutes,
             unsandboxed_test,
             test_read,
@@ -514,6 +522,7 @@ pub fn run(
             let work = Work {
                 profiles,
                 required_reviewer: reviewer,
+                review_files,
                 test,
                 test_minutes,
                 test_unsandboxed: unsandboxed_test,
@@ -2423,11 +2432,21 @@ mod tests {
             name: "g".into(),
             profiles: vec!["codex:gpt-6.3-astra:high".into()],
             reviewer: None,
+            review_files: vec!["core=codex:gpt-6.3-astra:high".into()],
             test_minutes: 15,
             unsandboxed_test: false,
             test_read: vec![],
             test: vec![],
         })?;
+        let rules = json!(["core=codex:gpt-6.3-astra:high"]);
+        assert_eq!(
+            w.run(Op::List)?["sources"][0]["work"]["review_files"],
+            rules
+        );
+        assert_eq!(
+            work_policy(&w.home.join("sources"), &w.db, &first)?.unwrap()["review_files"],
+            rules
+        );
         // An earlier conversation about the old branch tip.
         let copy = w.one().path;
         let rooms = w.home.join("rooms");

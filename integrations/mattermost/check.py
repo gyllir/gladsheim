@@ -1433,8 +1433,8 @@ class Test(unittest.TestCase):
         elsewhere=wire.post("Same room")
         plan=dict(ticket="t",transport="native",base="a"*40,reviewer="claude:fixture:low",
                   budget=4,minutes=30,fixes=1)
-        result=dict(reviewed="b"*40,history=[dict(tests="passed: cargo test"),
-                    dict(verdict="pass",finding="x"*900+" Ende @here ```")])
+        result=dict(reviewed="b"*40,history=[dict(role="writer",tests="passed: cargo test"),
+                    dict(role="reviewer",verdict="pass",finding="x"*900+" Ende @here ```")])
         delta="+ä @channel `````\n"+"+漢字\n"*3000
         diff=dict(text=delta,lines=len(delta.splitlines()),files=[dict(path="Größe",added=3001,removed=2)])
         order=dict(state="complete",plan=plan,result=result,stamp="original",diff=diff,
@@ -1488,6 +1488,26 @@ class Test(unittest.TestCase):
                      "Ende","Vorwarnung","10 Minuten","Kein Push oder Merge"):
             self.assertIn(item,body)
         self.assertNotIn("@here",body)
+        self.assertIn("Auftragsplan",body)
+        extra="codex:fixture:high"
+        original=result["history"]
+        result["history"]=[dict(role="writer",tests="alter Test"),dict(role="reviewer",verdict="fix",finding="veraltet"),
+                           *original,dict(role="reviewer",profile=extra,paths=["core","scripts"],verdict="pass",finding="Geprüft")]
+        _,multi=send()
+        body=wire.get(multi)["message"]
+        for item in (plan["reviewer"],extra,"core, scripts","Geprüft","cargo test"):
+            self.assertIn(item,body)
+        self.assertEqual(body.count("Urteil von"),2)
+        self.assertNotIn("veraltet",body)
+        self.assertNotIn("alter Test",body)
+        result["history"].extend(dict(role="reviewer",profile=f"claude:extra{i}:high",paths=["core"],
+                                      verdict="pass",finding="x"*900) for i in range(7))
+        _,many=send()
+        body=wire.get(many)["message"]
+        self.assertEqual(body.count("Urteil von"),9)
+        self.assertLess(len(body),4000)
+        self.assertIn("Begründungen siehe oben",body)
+        result["history"]=original
         vote("diff-"+msg+"-0")
         diff.update(text="+ü\n"*6000,lines=6000)
         before=len(wire.out)
@@ -1566,6 +1586,34 @@ class Test(unittest.TestCase):
                 vote(key)
             vote(key)
             lost.assert_called_once_with("work","room","accept","c"*40,"new")
+
+    def test_file_review_cards(self):
+        import assignment
+        wire=Wire()
+        root=wire.post("Review")
+        profile="codex:fixture:high"
+        plan=dict(ticket="t",task="Hilfe",scope="Text",criteria="Lesbar",tests="diff-check",
+                  base="a"*40,writer="codex:fixture:low",reviewer="claude:fixture:low",transport="native",
+                  choices={},reference="direct",budget=2,minutes=30,fixes=1,policy=dict(review_files=["core="+profile]))
+        order=dict(plan=plan,state="draft",missing=[],stamp="s",possible_calls=6)
+        b=Bridge(wire,dict(desktop=False),":memory:",lambda *args:order)
+        self.addCleanup(b.db.close)
+        b.db.execute("INSERT INTO work_threads VALUES('room',?,'t')",(root,))
+        replies=[]
+        def show(text):
+            post=wire.get(wire.post("!glad work "+text,root))
+            assignment.request(b,"room",root,post,"work",text,bridge_module.signature,replies.append,order)
+        with patch.object(assignment,"seats",return_value={}):
+            show("")
+        for text in ("Bei Änderungen an core prüft "+profile,"6 Aufrufe","2 Aufrufe","✅"):
+            self.assertIn(text,wire.out[-1][1])
+        order.update(state="held",result=dict(message="Insufficient budget for all required reviews"),
+                     pending_reviews=[dict(profile=profile,paths=["core"])])
+        show("")
+        self.assertIn("reichen nicht",replies[-1])
+        self.assertIn("noch kein Urteil",replies[-1])
+        show("accept")
+        self.assertIn("Keine Abnahme möglich",replies[-1])
 
     def test_missing_assignment(self):
         import assignment
@@ -2169,7 +2217,7 @@ exec """ + shlex.quote(git) + ' "$@"\n')
                         b.tick()
                         self.assertIn("nicht bestätigt",wire.out[-1][1])
                         self.assertEqual(engine("work",second["id"],"status")["state"],"draft")
-                        self.assertIn("fixes  0",reply("!glad work"))
+                        self.assertIn("Korrekturen (fixes) 0",reply("!glad work"))
                         wire.votes[b.one("SELECT card FROM work_cards")]=now()
                         b.tick()
                         b.tick()

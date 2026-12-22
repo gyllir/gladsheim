@@ -505,6 +505,11 @@ fn check_guide(home: &Path, guide: &str, project: Option<&str>) -> Result<()> {
 }
 
 fn request_version(cmd: &Action) -> u8 {
+    // Older engines expect version 13 here and would silently drop file rules.
+    if matches!(cmd, Action::SourceRecord {entry,..} if entry.work.as_ref().is_some_and(|w| !w.review_files.is_empty()))
+    {
+        return 22;
+    }
     if matches!(cmd, Action::Add { .. })
         || matches!(cmd, Action::Send(s) if matches!(s.message, Action::Add { .. }))
     {

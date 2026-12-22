@@ -45,6 +45,20 @@ def review(provider, prompt):
     if prompt.startswith("Gladsheim assignment"):
         context=json.loads(prompt.splitlines()[-1])
         mode=context["criteria"]
+        if mode=="file review":
+            if "candidate" in context:
+                assert context["candidate"]["role"]=="writer"
+                assert "first verdict" not in prompt
+                if provider=="Claude":
+                    return json.dumps(dict(verdict="pass",finding="first verdict"))
+                if "previous_review" not in context:
+                    return json.dumps(dict(verdict="fix",finding="Missing option"))
+                assert "+corrected" in context["candidate"]["diff"]
+                return json.dumps(dict(verdict="pass",finding="Option checked"))
+            if "previous_review" in context:
+                assert context["previous_review"]["finding"]=="Missing option"
+                Path("example").write_text("corrected\n")
+                return json.dumps(dict(done="corrected"))
         if mode=="question" and provider=="Claude":
             return json.dumps(dict(verdict="question",finding="Who may approve a permissions change?"))
         if "correct" in mode:

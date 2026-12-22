@@ -600,6 +600,29 @@ pub(crate) fn reviewed_diff(dir: &Path, base: &str, reviewed: &str) -> Result<se
     Ok(json!({"files":files,"lines":patch.lines().count(),"text":patch}))
 }
 
+/// Compare both ends of a rename and include deletions, even after a correction.
+pub(crate) fn required_reviews(
+    dir: &Path,
+    plan: &serde_json::Value,
+    revision: &str,
+) -> Result<Vec<serde_json::Value>> {
+    let base = plan["base"].as_str().context("Missing assignment base")?;
+    let names = raw_git(
+        dir,
+        &[
+            "diff",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            "--end-of-options",
+            base,
+            revision,
+            "--",
+        ],
+    )?;
+    Ok(crate::work::reviewers(plan, Some(&names)))
+}
+
 /// Commit what the writer changed in its private checkout, then run the owner's project test.
 /// Nothing from model output is executed by Gladsheim itself; the test is the owner's argv,
 /// run in a sandbox unless the owner explicitly allowed otherwise.
@@ -740,9 +763,15 @@ pub fn commit_worktree(
     // Build output is not part of the revision. Leave the checkout as committed.
     git(dir, &["clean", "-ffdxq"])?;
     verify(dir, &sha)?;
-    Ok(
-        json!({"role":"writer","revision":sha,"diff":diff,"tests":tests,"tests_passed":passed,"test_output":output,"dropped_ignored":dropped}),
-    )
+    let mut record = json!({"role":"writer","revision":sha,"diff":diff,"tests":tests,"tests_passed":passed,"test_output":output,"dropped_ignored":dropped});
+    if passed
+        && plan["policy"]["review_files"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty())
+    {
+        record["reviewers"] = json!(required_reviews(dir, plan, &sha)?);
+    }
+    Ok(record)
 }
 
 /// A read-only path for the project test. Returns the resolved path to bind,
@@ -1451,6 +1480,32 @@ mod tests {
         git(&inner, &commit).unwrap();
         let why = snapshot(p, false).unwrap_err().to_string();
         assert!(why.contains("inner"), "{why}");
+    }
+
+    #[test]
+    fn file_reviews_compare_both_names_with_the_approved_base() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        let plan = json!({"base":base,"reviewer":"main","policy":{"review_files":["a.txt=old","src=new","src2=other"]}});
+        std::fs::create_dir(p.join("src"))?;
+        std::fs::rename(p.join("a.txt"), p.join("src/b"))?;
+        let first = commit(p, &base, &plan)?;
+        let profiles = |record: &Value| {
+            record["reviewers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["profile"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(profiles(&first), ["main", "old", "new"]);
+        std::fs::write(p.join("change"), "more")?;
+        let second = commit(p, first["revision"].as_str().unwrap(), &plan)?;
+        assert_eq!(profiles(&second), profiles(&first));
+        std::fs::remove_file(p.join("src/b"))?;
+        let last = commit(p, second["revision"].as_str().unwrap(), &plan)?;
+        assert_eq!(profiles(&last), ["main", "old"]);
+        Ok(())
     }
 
     #[test]

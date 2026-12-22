@@ -5384,6 +5384,55 @@ esac
         self.assertEqual(self.ok(*args,"status")["state"],"accepted")
         self.assertEqual(len((self.root/"calls").read_text().splitlines()),4)
 
+    def test_file_reviews(self):
+        args=self.implementation()
+        self.ok(*args,"cancel",self.stamp)
+        policy=json.loads(self.policy.read_text())
+        writer,reviewer=policy["profiles"]
+        extra="codex:fixture:high"
+        policy["profiles"].append(extra)
+        policy["review_files"]=["example="+extra,"example="+reviewer]
+        self.policy.write_text(json.dumps(policy))
+        self.ok(*args,"plan","Codex implement, Claude review")
+        for field,value in (("writer",writer),("reviewer",reviewer),("criteria","file review")):
+            draft=self.ok(*args,"set",field,value)
+        self.assertEqual(draft["plan"]["budget"],6)
+        self.assertIn(extra,draft["summary"])
+        self.ok(*args,"approve",draft["stamp"])
+        result=self.wait_work("complete")
+        first,a,b,second,c,d=result["history"]
+        self.assertEqual([x["profile"] for x in (a,b,c,d)],[reviewer,extra]*2)
+        self.assertEqual([x["verdict"] for x in (a,b,c,d)],["pass","fix","pass","pass"])
+        self.assertEqual([x["revision"] for x in (a,b,c,d)],[first["revision"]]*2+[second["revision"]]*2)
+        self.assertNotEqual(first["revision"],second["revision"])
+        self.assertEqual(self.ok(*args,"history")[-1]["findings"],[a,b,c,d])
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT COUNT(DISTINCT path) FROM work_steps WHERE role='reviewer'").fetchone()[0],4)
+        self.policy.write_text(json.dumps(dict(policy,review_files=[])))
+        self.reject(*args,"accept",result["reviewed"],draft["stamp"])
+        self.policy.write_text(json.dumps(policy))
+        self.ok(*args,"accept",result["reviewed"],draft["stamp"])
+
+    def test_file_review_budget(self):
+        args=self.implementation(source=[])
+        self.ok(*args,"cancel",self.stamp)
+        writer,reviewer,extra="codex:fixture:low","claude:fixture:low","codex:fixture:high"
+        cmd=["source","allow","proj","--profile",writer,"--profile",reviewer,"--profile",extra]
+        for rule in ("../outside="+extra,"example=codex:other:high","broken"):
+            self.reject(*cmd,"--review-files",rule)
+        self.reject(*cmd,*(["--review-files","example="+extra]*9))
+        rules=["example="+extra,"other="+reviewer]
+        self.ok(*cmd,"--review-files",rules[0],"--review-files",rules[1])
+        self.assertEqual(self.ok("source","list")["sources"][0]["work"]["review_files"],rules)
+        self.ok(*args,"plan","Codex implement, Claude review")
+        for field,value in (("writer",writer),("reviewer",reviewer),("criteria","ok"),("budget","2")):
+            draft=self.ok(*args,"set",field,value)
+        self.ok(*args,"approve",draft["stamp"])
+        result=self.wait_work("held")
+        self.assertEqual(result["started"],1)
+        self.assertIn("budget",result["message"])
+        self.reject(*args,"accept",result["revision"],draft["stamp"])
+
     def test_correct_then_accept(self):
         import sqlite3
         args=self.implementation("correct",1,4)

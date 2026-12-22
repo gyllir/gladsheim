@@ -14,7 +14,7 @@ pub enum Command {
         #[arg(long)]
         direct: bool,
     },
-    /// Correct one field of a draft.
+    /// Correct one field of a draft. Budget counts all calls. File reviews can raise the limit to 40.
     Set {
         field: String,
         value: String,
@@ -29,7 +29,7 @@ pub enum Command {
     Pause,
     /// Resume a paused handover, preserving the original deadline.
     Resume,
-    /// Record the owner's acceptance of an unchanged, independently reviewed local commit.
+    /// Accept the unchanged local commit after its test and all required reviews pass.
     Accept { revision: String, stamp: String },
     /// List earlier assignments and decisions, without provider session identifiers.
     History,
@@ -693,6 +693,74 @@ fn plan(view: &Value, instruction: String, direct: bool) -> Result<Value> {
     }
     Ok(result)
 }
+pub fn relative_file(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 240
+        && !v.starts_with('-')
+        && v.split('/').all(|c| {
+            !c.is_empty()
+                && !c.starts_with('.')
+                && c.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        })
+}
+
+pub fn check_review_files(rules: &[String], profiles: &[String]) -> Result<()> {
+    ensure!(rules.len() <= 8, "Choose at most 8 file review rules");
+    for rule in rules {
+        let (path, profile) = rule.split_once('=').context("Expected PATH=PROFILE")?;
+        ensure!(
+            relative_file(path),
+            "Choose a relative file or directory for review"
+        );
+        ensure!(
+            profiles.iter().any(|p| p == profile),
+            "Choose a permitted profile for file review"
+        );
+    }
+    Ok(())
+}
+
+fn file_rules(plan: &Value) -> &[Value] {
+    plan["policy"]["review_files"]
+        .as_array()
+        .map_or(&[], Vec::as_slice)
+}
+
+/// The preview includes every possible match. Git supplies nul-separated names after the test.
+pub(crate) fn reviewers(plan: &Value, names: Option<&str>) -> Vec<Value> {
+    let mut list = vec![json!({"profile":plan["reviewer"],"paths":[]})];
+    for rule in file_rules(plan) {
+        let (path, profile) = text(rule).split_once('=').unwrap_or_default();
+        if names.is_some_and(|s| {
+            !s.split('\0').any(|name| {
+                name == path
+                    || name
+                        .strip_prefix(path)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+        }) {
+            continue;
+        }
+        let index = list
+            .iter()
+            .position(|v| v["profile"] == profile)
+            .unwrap_or_else(|| {
+                list.push(json!({"profile":profile,"paths":[]}));
+                list.len() - 1
+            });
+        let paths = list[index]["paths"].as_array_mut().unwrap();
+        if !paths.iter().any(|p| p == path) {
+            paths.push(json!(path));
+        }
+    }
+    list
+}
+
+fn calls(plan: &Value) -> u64 {
+    (1 + reviewers(plan, None).len() as u64) * (1 + plan["fixes"].as_u64().unwrap_or(0))
+}
+
 fn change(view: &Value, plan: &mut Value, field: &str, value: &str) -> Result<()> {
     clean(value)?;
     match field {
@@ -719,12 +787,15 @@ fn change(view: &Value, plan: &mut Value, field: &str, value: &str) -> Result<()
             ensure!(
                 match field {
                     "minutes" => (1..=240).contains(&n),
-                    "budget" => (2..=8).contains(&n),
+                    "budget" => (2..=if file_rules(plan).is_empty() { 8 } else { 40 }).contains(&n),
                     _ => n <= 3,
                 },
-                "expected minutes 1–240, budget 2–8, fixes 0–3"
+                "expected minutes 1–240, budget 2–8 (up to 40 with file reviews), fixes 0–3"
             );
             plan[field] = json!(n);
+            if field == "budget" && !file_rules(plan).is_empty() {
+                plan["custom_budget"] = json!(true);
+            }
         }
         _ => bail!(
             "choose reference, base, writer, reviewer, scope, criteria, tests, minutes, budget or fixes"
@@ -745,6 +816,16 @@ fn missing(plan: &Value) -> Vec<&'static str> {
     .filter(|k| text(&plan[*k]).trim().is_empty())
     .collect()
 }
+fn review_label(plan: &Value, review: &Value) -> String {
+    let profile = review.get("profile").unwrap_or(&plan["reviewer"]);
+    let mut reasons = Vec::new();
+    if *profile == plan["reviewer"] {
+        reasons.push("plan");
+    }
+    reasons.extend(review["paths"].as_array().into_iter().flatten().map(text));
+    format!("reviewer {} ({})", text(profile), reasons.join(", "))
+}
+
 fn summary(p: &Value) -> String {
     let mut lines = vec![
         if p["base"].is_null() {
@@ -791,6 +872,19 @@ fn summary(p: &Value) -> String {
         ));
     }
     if p["transport"] == "native" {
+        if !file_rules(p).is_empty() {
+            for rule in file_rules(p) {
+                lines.push(format!(
+                    "Review changes to {}",
+                    text(rule).replacen('=', " with ", 1)
+                ));
+            }
+            lines.push(format!(
+                "All reviewers and corrections can take {} calls. Budget is {} calls.",
+                calls(p),
+                p["budget"]
+            ));
+        }
         let files = if p["policy"]["files"].is_array() {
             p["policy"]["files"].to_string()
         } else {
@@ -842,8 +936,86 @@ pub fn tested(plan: &Value, writer: &Value, revision: &Value) -> bool {
         && writer["revision"] == *revision
         && writer["tests"].is_string()
         && (writer["tests_passed"] == true
-            || (writer.get("tests_passed").is_none()
+            || (file_rules(plan).is_empty()
+                && writer.get("tests_passed").is_none()
                 && plan["policy"]["test"].as_array().is_none_or(Vec::is_empty)))
+}
+
+/// Replay the current candidate only. A fix ends that review immediately.
+/// Old assignments have a single unnamed reviewer and no file rules.
+pub fn next(plan: &Value, result: &Value) -> Result<Option<Value>> {
+    let history = result["history"]
+        .as_array()
+        .context("missing assignment history")?;
+    let revision = &result["revision"];
+    let mut remaining = Vec::new();
+    if !history.is_empty() {
+        let start = history
+            .iter()
+            .rposition(|h| h["role"] == "writer")
+            .context("missing writer")?;
+        let writer = &history[start];
+        ensure!(
+            tested(plan, writer, revision),
+            "The project test must pass on the reviewed commit. Cancel and plan again."
+        );
+        remaining = if file_rules(plan).is_empty() {
+            reviewers(plan, None)
+        } else {
+            writer["reviewers"]
+                .as_array()
+                .filter(|a| !a.is_empty())
+                .context("missing required reviewers")?
+                .clone()
+        };
+        let reviews = &history[start + 1..];
+        for (index, record) in reviews.iter().enumerate() {
+            let expected = remaining.get(index).context("unexpected review")?;
+            ensure!(
+                record["role"] == "reviewer"
+                    && record["revision"] == *revision
+                    && (record["profile"] == expected["profile"]
+                        || (file_rules(plan).is_empty() && record.get("profile").is_none())),
+                "Missing required review on the current reviewed revision"
+            );
+            match text(&record["verdict"]) {
+                "pass" => (),
+                "fix" if index + 1 == reviews.len() => break,
+                "question" => bail!("Owner decision required. {}", text(&record["finding"])),
+                _ => bail!("Invalid review history"),
+            }
+        }
+        remaining.drain(..reviews.len());
+    }
+    let used = history.len() as u64;
+    let budget = plan["budget"].as_u64().context("missing budget")?;
+    ensure!(
+        result["started"] == used && used <= budget,
+        "Check the assignment call count"
+    );
+    let fixes = history.iter().filter(|h| h["verdict"] == "fix").count() as u64;
+    let write = history.last().is_none_or(|h| h["verdict"] == "fix");
+    if fixes > plan["fixes"].as_u64().context("missing correction limit")?
+        || (write && used + 2 > budget)
+    {
+        bail!(
+            "Correction or turn limit reached. Open finding: {}",
+            history.last().map_or("", |h| text(&h["finding"]))
+        );
+    }
+    if write {
+        return Ok(Some(json!({"role":"writer","profile":plan["writer"]})));
+    }
+    ensure!(
+        used + remaining.len() as u64 <= budget,
+        "Insufficient budget for all required reviews. Need {} calls, {} left",
+        remaining.len(),
+        budget - used
+    );
+    Ok(remaining.into_iter().next().map(|mut review| {
+        review["role"] = json!("reviewer");
+        review
+    }))
 }
 
 pub fn apply(db: &Connection, id: &str, cmd: Command, policy: Option<Value>) -> Result<Value> {
@@ -1004,19 +1176,12 @@ pub fn apply_with_policy(
                 stage == "complete"
                     && token == stamp
                     && result["revision"] == revision
-                    && result["reviewed"] == revision
-                    && result["history"]
-                        .as_array()
-                        .and_then(|h| h.last())
-                        .is_some_and(|v| v["verdict"] == "pass" && v["revision"] == revision),
+                    && result["reviewed"] == revision,
                 "only the current reviewed revision can be accepted"
             );
             ensure!(
-                result["history"]
-                    .as_array()
-                    .and_then(|h| h.iter().rev().nth(1))
-                    .is_some_and(|writer| tested(&data, writer, &result["revision"])),
-                "The project test must pass on the reviewed commit. Cancel and plan again."
+                next(&data, &result)?.is_none(),
+                "Missing required review on the current reviewed revision"
             );
             ensure!(
                 policy(text(&data["base"]))?.as_ref() == Some(&data["policy"]),
@@ -1025,6 +1190,20 @@ pub fn apply_with_policy(
             verify_state(db, &data, &stamp)?;
             super::verify_checkout(std::path::Path::new(text(&result["checkout"])),&revision)
                .context("checkout changed since review. Inspect it and submit the new revision for review")?;
+            if !file_rules(&data).is_empty() {
+                let required = crate::workspace::required_reviews(
+                    std::path::Path::new(text(&result["checkout"])),
+                    &data,
+                    &revision,
+                )?;
+                ensure!(
+                    result["history"]
+                        .as_array()
+                        .and_then(|h| h.iter().rfind(|r| r["role"] == "writer"))
+                        .is_some_and(|writer| writer["reviewers"].as_array() == Some(&required)),
+                    "Required reviews changed on the current reviewed revision"
+                );
+            }
             result["accepted"] = json!(revision);
             result["message"] =
                 json!("Owner accepted the local revision. The source project is unchanged.");
@@ -1073,7 +1252,20 @@ pub fn apply_with_policy(
                 } else {
                     "rehearsal"
                 });
+                let had_rules = !file_rules(&data).is_empty();
                 data["policy"] = json!(allowed);
+                if had_rules && file_rules(&data).is_empty() {
+                    let budget = data["budget"].as_u64().unwrap_or(4);
+                    data["budget"] = json!(if data["custom_budget"] == true {
+                        budget.min(8)
+                    } else {
+                        4
+                    });
+                    data.as_object_mut().unwrap().remove("custom_budget");
+                }
+            }
+            if !file_rules(&data).is_empty() && data["custom_budget"] != true {
+                data["budget"] = json!(calls(&data));
             }
             data["version"] = json!(data["version"].as_u64().unwrap_or(0) + 1);
             stamp = digest(&data)?;
@@ -1084,6 +1276,7 @@ pub fn apply_with_policy(
         event(db, id, &format!("assignment {stage}"), None, "owner")?;
     }
     let mut description = summary(&data);
+    let mut pending = Vec::new();
     if data["transport"] == "native" && !result.is_null() {
         description.push_str(&format!(
             "\n{} calls · {} · {}\n{}",
@@ -1100,20 +1293,36 @@ pub fn apply_with_policy(
             ));
         }
         for record in result["history"].as_array().into_iter().flatten() {
+            if record["role"] == "writer" {
+                pending = record["reviewers"].as_array().cloned().unwrap_or_default();
+            }
             if record["verdict"] == "fix" {
+                pending.clear();
                 description.push_str(if result["reviewed"].is_string() {
                     "\nResolved on subsequent review"
                 } else {
                     "\nOpen finding"
                 });
             }
-            description.push_str(&format!(
-                "\n{} {} {} {}",
-                text(&record["role"]),
-                text(&record["revision"]),
-                text(&record["tests"]),
-                text(&record["finding"])
-            ));
+            if record["role"] == "reviewer" {
+                pending.retain(|v| v["profile"] != record["profile"]);
+                description.push_str(&format!(
+                    "\n{} · {} · {}\n{}",
+                    review_label(&data, record),
+                    text(&record["verdict"]),
+                    text(&record["revision"]),
+                    text(&record["finding"])
+                ));
+            } else {
+                description.push_str(&format!(
+                    "\nwriter {} {}",
+                    text(&record["revision"]),
+                    text(&record["tests"])
+                ));
+            }
+        }
+        for review in &pending {
+            description.push_str(&format!("\n{} · no verdict", review_label(&data, review)));
         }
     }
     let mut order = json!({"state":stage,"stamp":stamp,"missing":missing(&data),"summary":description,"plan":data,"result":result});
@@ -1126,6 +1335,8 @@ pub fn apply_with_policy(
     // Keep status and cancellation available even if the checkout disappeared.
     if stage == "complete"
         && data["transport"] == "native"
+        && result["revision"] == result["reviewed"]
+        && next(&data, &result).is_ok_and(|step| step.is_none())
         && let Ok(diff) = crate::workspace::reviewed_diff(
             std::path::Path::new(text(&result["checkout"])),
             text(&data["base"]),
@@ -1133,6 +1344,10 @@ pub fn apply_with_policy(
         )
     {
         order["diff"] = diff;
+    }
+    if !file_rules(&data).is_empty() {
+        order["possible_calls"] = json!(calls(&data));
+        order["pending_reviews"] = json!(pending);
     }
     if stage == "draft" {
         order["seat_profiles"] = json!(seat_profiles(&state(db, id)?));
@@ -1180,6 +1395,89 @@ pub fn verify_state(db: &Connection, p: &Value, stamp: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn old_reviews_resume_without_a_profile_or_test_flag() -> Result<()> {
+        let plan = json!({"writer":"w","reviewer":"r","budget":4,"fixes":1});
+        let mut r = json!({"revision":"one","started":1,"history":[{"role":"writer","revision":"one","tests":"ok"}]});
+        assert_eq!(next(&plan, &r)?.unwrap()["profile"], "r");
+        r["history"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role":"reviewer","revision":"one","verdict":"pass"}));
+        r["started"] = json!(2);
+        assert!(next(&plan, &r)?.is_none());
+        r["history"][1]["verdict"] = json!("fix");
+        assert_eq!(next(&plan, &r)?.unwrap()["profile"], "w");
+        Ok(())
+    }
+
+    #[test]
+    fn file_review_rules_and_corrections() -> Result<()> {
+        let profiles = vec!["claude:fixture:high".to_string()];
+        let rule = |path: &str| format!("{path}={}", profiles[0]);
+        for bad in [
+            "",
+            "-x",
+            "/a",
+            "a/",
+            "a//b",
+            "a/../b",
+            "x/.b",
+            "a?",
+            "white space",
+            &"a".repeat(241),
+        ] {
+            assert!(check_review_files(&[rule(bad)], &profiles).is_err());
+        }
+        assert!(check_review_files(&[rule("scripts/deploy.sh")], &profiles).is_ok());
+        assert!(check_review_files(&["core=codex:fixture:high".into()], &profiles).is_err());
+        assert!(check_review_files(&vec![rule("a"); 9], &profiles).is_err());
+        let all: Vec<_> = (0..8).map(|i| format!("core=r{i}")).collect();
+        assert_eq!(
+            calls(&json!({"reviewer":"a","fixes":3,"policy":{"review_files":all}})),
+            40
+        );
+        let mut plan = json!({"reviewer":"a","writer":"w","budget":6,"fixes":1,
+            "policy":{"review_files":["core=b","core/file=b","core=a","other=c"]}});
+        let matches = reviewers(&plan, Some("core/file\0other-file\0"));
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0]["paths"], json!(["core"]));
+        assert_eq!(matches[1]["paths"], json!(["core", "core/file"]));
+        let mut r = json!({"revision":"one","started":1,"history":[{"role":"writer","revision":"one","tests":"ok","tests_passed":true,"reviewers":matches}]});
+        plan["budget"] = json!(2);
+        assert!(next(&plan, &r).unwrap_err().to_string().contains("budget"));
+        plan["budget"] = json!(6);
+        assert_eq!(next(&plan, &r)?.unwrap()["profile"], "a");
+        r["history"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role":"reviewer","revision":"one","profile":"a","verdict":"pass"}));
+        r["started"] = json!(2);
+        assert_eq!(next(&plan, &r)?.unwrap()["profile"], "b");
+        r["history"].as_array_mut().unwrap().push(json!({"role":"reviewer","revision":"one","profile":"b","verdict":"question","finding":"why"}));
+        r["started"] = json!(3);
+        assert!(next(&plan, &r).is_err());
+        r["history"][2]["verdict"] = json!("fix");
+        assert_eq!(next(&plan, &r)?.unwrap()["role"], "writer");
+        r["history"].as_array_mut().unwrap().push(json!({"role":"writer","revision":"two","tests":"ok","tests_passed":true,"reviewers":reviewers(&plan,Some("other\0"))}));
+        r["revision"] = json!("two");
+        r["started"] = json!(4);
+        assert_eq!(next(&plan, &r)?.unwrap()["profile"], "a");
+        r["history"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role":"reviewer","revision":"two","profile":"a","verdict":"pass"}));
+        r["started"] = json!(5);
+        assert_eq!(next(&plan, &r)?.unwrap()["profile"], "c");
+        r["history"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role":"reviewer","revision":"two","profile":"c","verdict":"fix"}));
+        r["started"] = json!(6);
+        assert!(next(&plan, &r).is_err());
+        Ok(())
+    }
+
     #[test]
     fn a_review_cannot_override_a_failed_project_test() -> Result<()> {
         let dir = tempfile::tempdir()?;

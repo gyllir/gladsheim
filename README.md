@@ -1827,6 +1827,24 @@ gladsheim source allow app \
 gladsheim source revoke app                   # stops at the next step
 ```
 
+Use `--review-files PATH=PROFILE` up to eight times. Each profile must
+also appear under `--profile`. Give a relative file or directory without
+a trailing slash. The same path rules apply as for `files`. A directory
+matches everything below it. A review rule grants no write access.
+
+```sh
+gladsheim source allow app \
+  --profile codex:YOUR_MODEL:high --profile claude:sonnet:high \
+  --profile codex:gpt-6.3-astra:high --profile claude:opus:high \
+  --reviewer claude:sonnet:high \
+  --review-files core=codex:gpt-6.3-astra:high \
+  --review-files scripts/deploy.sh=claude:opus:high -- cargo test --locked
+```
+
+Check the rules with `gladsheim source list`. Update the engine and clients
+together. An older engine can ignore stored file rules. Keep this home on
+the updated engine once you use them.
+
 A room whose commit is contained in exactly one permitted project uses that
 permission. The preview then says **native** and names the project, the
 test, recipients, base, time and turn budget. One approval covers the
@@ -1835,6 +1853,9 @@ starts, and acceptance of an older revision. A pending rehearsal cannot
 become a native run. A `work-policy.json` in the home (fields `profiles`,
 `required_reviewer`, optional `base`, `files`, `test`, `test_minutes`)
 still overrides the project permission for every project in that home.
+It accepts the same rules as a list of strings, for example
+`"review_files": ["core=codex:gpt-6.3-astra:high"]`. Changing a rule
+invalidates approval.
 
 The writer works in a new private Git clone without remote: Claude with
 Read, Edit, Write, Glob and Grep and no shell, Codex in its
@@ -1868,7 +1889,11 @@ removed afterwards; a test that changes tracked files
 stops the work, and stopping the work or its deadline ends a running
 test. A failed or timed-out project test holds the assignment before
 review. Inspect the output tail with **8** or `gladsheim work REVIEW status`.
-Stop the attempt and plan again. After the tests pass, the reviewer gets
+Stop the attempt and plan again. After the tests pass, Gladsheim compares
+the entire candidate with the approved base. Deleted files and both names
+of a rename count. The plan's reviewer goes first. Each additional matching
+profile reviews once, even if several rules match. Each reviewer starts
+as a fresh client and sees no other verdict on this commit. Each gets
 a separate read-only checkout at that exact commit, the diff, criteria,
 test summary and output tail. Acceptance checks the recorded test result
 for that commit again. No automated push or adoption occurs. A
@@ -1892,19 +1917,26 @@ writer. The writer uses the same checkout. A new review receives a fresh
 copy of the revised commit, the full diff from the approved base, the
 previous finding and the new test result. Gladsheim checks the policy,
 roles, time and budget before each start. The default allows one correction
-and four total calls. Set **fixes** to zero for a single review. A correction
-requires two remaining turns. A question, changed rights or a failed check
+and four total calls. With file rules the preview budgets one writer and
+every possible distinct reviewer for each attempt, up to 40 calls with
+three corrections. Set **fixes** to zero for one attempt. A custom **budget**
+is a hard limit. A correction requires at least two calls left. If the
+tested candidate needs more reviews than fit, the assignment stops before
+the first review. The first **fix** ends that attempt. After a correction,
+Gladsheim matches the files again and starts all required reviews afresh.
+A question, changed rights or a failed check
 leaves the work with its owner.
 
 Open **8**, read the results and press **Enter** for controls. After a
-passing review, type **accept** to record acceptance in this home, or
+pass from every required reviewer and a passing test on the same commit,
+type **accept** to record acceptance in this home, or
 **stop** to decline. The checkout must still match the approved commit.
 The source repository stays untouched. In chat, inspect with `!glad work`.
 
 In the original assignment thread, send `!glad work accept`. Read the diff
 from the approved base to the reviewed commit. Check the files, line counts,
-project test, reviewer verdict and limits on the card. If the diff needs
-more than four posts, the card lists the files and the number of omitted
+project test, each reviewer's verdict and reason, and limits on the card.
+If the diff needs more than four posts, the card lists the files and the number of omitted
 lines. Read the full diff under **8** in the terminal. You can still accept
 with ✅ on the latest card within ten minutes. Use `!glad work stop` to decline.
 

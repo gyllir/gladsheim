@@ -35,6 +35,7 @@ pub fn policy(home: &Path, db: &Connection, native: bool, base: &str) -> Result<
                 | "files"
                 | "profiles"
                 | "required_reviewer"
+                | "review_files"
                 | "test"
                 | "test_minutes"
                 | "test_unsandboxed"
@@ -62,13 +63,7 @@ pub fn policy(home: &Path, db: &Connection, native: bool, base: &str) -> Result<
                 && files.len() <= 16
                 && files
                     .iter()
-                    .all(|f| f.as_str().is_some_and(|v| !v.is_empty()
-                        && v.len() <= 240
-                        && !v.starts_with('-')
-                        && v.split('/').all(|c| !c.is_empty()
-                            && !c.starts_with('.')
-                            && c.chars()
-                                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))))))
+                    .all(|f| f.as_str().is_some_and(work::relative_file)))
             && (p["required_reviewer"].is_null() || p["required_reviewer"].is_string()),
         "check work policy fields and relative paths"
     );
@@ -78,6 +73,13 @@ pub fn policy(home: &Path, db: &Connection, native: bool, base: &str) -> Result<
     ensure!(!profiles.is_empty(), "no permitted profiles");
     for spec in profiles {
         parse_profile(spec.as_str().context("invalid profile")?)?;
+    }
+    if let Some(rules) = p.get("review_files") {
+        work::check_review_files(
+            &serde_json::from_value::<Vec<String>>(rules.clone())
+                .context("Expected review_files as a list of PATH=PROFILE strings")?,
+            &serde_json::from_value::<Vec<String>>(p["profiles"].clone())?,
+        )?;
     }
     Ok(Some(p))
 }
@@ -122,7 +124,8 @@ fn prompt(p: &Value, r: &Value, role: &str) -> String {
         .rev()
         .find(|h| h["verdict"] == "fix")
     {
-        context["previous_review"] = review.clone();
+        context["previous_review"] =
+            json!({"revision":review["revision"],"finding":review["finding"]});
         context["instruction"] = json!(
             "Address the previous review within the original mandate. Check the current files. No expansion of scope."
         );
@@ -132,9 +135,12 @@ fn prompt(p: &Value, r: &Value, role: &str) -> String {
     } else {
         context["candidate"] = r["history"]
             .as_array()
-            .and_then(|a| a.last())
+            .and_then(|a| a.iter().rfind(|h| h["role"] == "writer"))
             .cloned()
             .unwrap_or(Value::Null);
+        if let Some(candidate) = context["candidate"].as_object_mut() {
+            candidate.remove("reviewers");
+        }
         r#"Independently review the commit and the supplied diff against the criteria. Return {"verdict":"pass|fix|question","finding":"specific evidence or action"}. Use fix only for a correctable defect in scope, question for permissions, requirements or infrastructure."#
     };
     let rights = if role == "writer" {
@@ -165,7 +171,7 @@ fn guard(
     stamp: &str,
     r: &Value,
     clients: bool,
-) -> Result<()> {
+) -> Result<Value> {
     ensure!(
         policy(home, db, true, strval(&p["base"])?)?.as_ref() == Some(&p["policy"]),
         "Project permissions changed. Should the owner issue a new mandate?"
@@ -176,44 +182,35 @@ fn guard(
         r["deadline"].as_i64().is_some_and(|t| t > now),
         "Approved time elapsed"
     );
-    ensure!(
-        r["started"].as_u64() < p["budget"].as_u64(),
-        "Approved turn budget exhausted"
-    );
-    let performed = r["started"].as_u64().context("missing usage")?;
-    let history = r["history"].as_array().context("missing results")?;
-    ensure!(
-        performed as usize == history.len()
-            && performed / 2 <= p["fixes"].as_u64().context("missing cap")?,
-        "Owner must check the correction limit"
-    );
-    if performed % 2 == 0 {
+    let step = work::next(p, r)?.context("All required reviews have passed")?;
+    ensure!(step["role"] == r["next"], "Unexpected assignment handover");
+    if step["role"] == "reviewer" {
         ensure!(
-            r["next"] == "writer"
-                && (performed == 0
-                    || history
-                        .last()
-                        .is_some_and(|h| h["verdict"] == "fix" && h["revision"] == r["revision"]))
-                && performed + 2 <= p["budget"].as_u64().context("missing budget")?,
-            "No authorized writer and review pair remains"
+            p["policy"]["profiles"]
+                .as_array()
+                .is_some_and(|profiles| profiles.contains(&step["profile"])),
+            "Reviewer is outside the permitted profiles"
         );
-    } else {
         ensure!(
-            r["next"] == "reviewer"
-                && history
-                    .last()
-                    .is_some_and(|h| h["diff"].is_string() && work::tested(p, h, &r["revision"])),
-            "Expected a tested revision for the reviewer"
+            r["history"]
+                .as_array()
+                .and_then(|a| a.iter().rfind(|h| h["role"] == "writer"))
+                .is_some_and(|writer| writer["diff"].is_string()),
+            "Missing candidate diff"
         );
     }
     if clients {
-        clients::required_all([strval(&p["writer"])?, strval(&p["reviewer"])?])?;
+        clients::required_all([
+            strval(&p["writer"])?,
+            strval(&p["reviewer"])?,
+            strval(&step["profile"])?,
+        ])?;
     }
-    Ok(())
+    Ok(step)
 }
 fn prepare(home: &Path, db: &Connection, p: &Value, stamp: &str, r: &Value) -> Result<Step> {
-    guard(home, db, p, stamp, r, true)?;
-    let role = strval(&r["next"])?;
+    let step = guard(home, db, p, stamp, r, true)?;
+    let role = strval(&step["role"])?;
     let writer = role == "writer";
     let (source, base) = if writer && r["started"] == 0 {
         let path:String=db.query_row("SELECT j.path FROM jobs j JOIN job_inputs USING(job) WHERE j.review=? AND input_sha=? AND path<>'' ORDER BY j.rowid LIMIT 1",params![strval(&p["room"])?,strval(&p["base"])?],|row|row.get(0)).context("Original checkout missing. Restore the review first")?;
@@ -246,7 +243,7 @@ fn prepare(home: &Path, db: &Connection, p: &Value, stamp: &str, r: &Value) -> R
             ticket: strval(&p["ticket"])?.to_owned(),
             role: role.to_owned(),
             base: base.to_owned(),
-            profile: strval(&p[role])?.to_owned(),
+            profile: strval(&step["profile"])?.to_owned(),
             path: source,
             pending: None,
             job: format!("impl-{}", uuid::Uuid::new_v4()),
@@ -259,7 +256,7 @@ fn prepare(home: &Path, db: &Connection, p: &Value, stamp: &str, r: &Value) -> R
         ticket: strval(&p["ticket"])?.to_owned(),
         role: role.to_owned(),
         base: base.to_owned(),
-        profile: strval(&p[role])?.to_owned(),
+        profile: strval(&step["profile"])?.to_owned(),
         path: copy.path().to_owned(),
         pending: Some(copy),
         job: format!("impl-{}", uuid::Uuid::new_v4()),
@@ -280,10 +277,13 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
         Err(e) => return hold(db, &ticket, &e.to_string()),
     };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if let Err(e) = guard(home, &tx, &p, &stamp, &r, false) {
-        drop(tx);
-        return hold(db, &ticket, &e.to_string());
-    }
+    let step = match guard(home, &tx, &p, &stamp, &r, false) {
+        Ok(step) => step,
+        Err(e) => {
+            drop(tx);
+            return hold(db, &ticket, &e.to_string());
+        }
+    };
     ensure!(ticket == s.ticket, "wrong mandate");
     let n = r["started"].as_i64().context("missing call count")? + 1;
     r["started"] = json!(n);
@@ -320,63 +320,47 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
     )?;
     let mut r: Value = serde_json::from_str(&raw)?;
     let next = match outcome {
-        Ok(record) => {
+        Ok(mut record) => {
+            if s.role == "reviewer" && p["policy"]["review_files"].is_array() {
+                record["paths"] = step["paths"].clone();
+            }
             r["revision"] = record["revision"].clone();
-            let tested = work::tested(&p, &record, &r["revision"]);
-            let finding = record["finding"].clone();
-            let verdict = record["verdict"].clone();
             r["history"]
                 .as_array_mut()
                 .context("missing history")?
                 .push(record);
-            if s.role == "writer" && !tested {
-                r["next"] = json!("owner");
-                r["message"] = json!(
-                    "The project test did not pass. Inspect the output, cancel and plan again."
-                );
-                "held"
-            } else if s.role == "writer" {
-                r["next"] = json!("reviewer");
-                r["message"] = json!("Local commit and tests ready for independent review.");
-                if r["pause"] == true {
-                    "paused"
-                } else {
-                    "queued"
-                }
-            } else if verdict == "fix" {
-                let allowed = n / 2 <= p["fixes"].as_i64().unwrap_or(0)
-                    && n + 2 <= p["budget"].as_i64().unwrap_or(0);
-                if allowed {
-                    r["message"] = json!(
-                        "Correction queued with the reviewer's finding. A new review is required."
-                    );
-                    r["next"] = json!("writer");
+            match work::next(&p, &r) {
+                Ok(Some(step)) => {
+                    r["next"] = step["role"].clone();
+                    r["message"] = if step["role"] == "writer" {
+                        json!(
+                            "Correction queued with the reviewer's finding. A new review is required."
+                        )
+                    } else {
+                        json!(format!(
+                            "Ready for independent review by {}.",
+                            strval(&step["profile"])?
+                        ))
+                    };
                     if r["pause"] == true {
                         "paused"
                     } else {
                         "queued"
                     }
-                } else {
+                }
+                Ok(None) => {
                     r["next"] = json!("owner");
-                    r["message"] = json!(format!(
-                        "Correction or turn limit reached. Open finding: {} Owner can inspect the diff or stop and replan.",
-                        strval(&finding)?
-                    ));
+                    r["message"] = json!(
+                        "Reviewed. Open [8] to inspect the diff and accept or decline this revision. No automatic adoption."
+                    );
+                    r["reviewed"] = r["revision"].clone();
+                    "complete"
+                }
+                Err(error) => {
+                    r["next"] = json!("owner");
+                    r["message"] = json!(error.to_string());
                     "held"
                 }
-            } else if verdict == "pass" {
-                r["next"] = json!("owner");
-                r["message"] = json!(
-                    "Reviewed. Open [8] to inspect the diff and accept or decline this revision. No automatic adoption."
-                );
-                r["reviewed"] = r["revision"].clone();
-                "complete"
-            } else {
-                r["message"] = json!(format!(
-                    "Owner decision required. {} Retain work or cancel and replan.",
-                    strval(&finding)?
-                ));
-                "held"
             }
         }
         Err(e) => {
@@ -461,8 +445,47 @@ fn process(
         "Missing independent verdict"
     );
     Ok(
-        json!({"role":"reviewer","revision":s.base,"verdict":reply["verdict"],"finding":reply["finding"]}),
+        json!({"role":"reviewer","profile":s.profile,"revision":s.base,"verdict":reply["verdict"],"finding":reply["finding"]}),
     )
+}
+
+#[test]
+fn file_review_prompts_are_independent() {
+    let candidate =
+        json!({"role":"writer","revision":"new","diff":"change","reviewers":[{"profile":"other"}]});
+    let mut result = json!({"history":[{"role":"reviewer","revision":"old","verdict":"fix","finding":"previous issue","profile":"other"},candidate]});
+    let first = prompt(&Value::Null, &result, "reviewer");
+    result["history"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"role":"reviewer","revision":"new","verdict":"pass","finding":"hidden"}));
+    assert_eq!(first, prompt(&Value::Null, &result, "reviewer"));
+    assert!(
+        first.contains("previous issue") && first.contains("change") && !first.contains("other")
+    );
+}
+
+#[test]
+fn file_review_policy_checks_legacy_fields() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Connection::open_in_memory()?;
+    let read = |rules: Value| {
+        let p = json!({"profiles":["claude:fixture:high"],"review_files":rules});
+        fs::write(dir.path().join("work-policy.json"), p.to_string())?;
+        policy(dir.path(), &db, true, "base")
+    };
+    for bad in [
+        Value::Null,
+        json!("core=claude:fixture:high"),
+        json!([1]),
+        json!(["../core=claude:fixture:high"]),
+        json!(["core=codex:other:high"]),
+    ] {
+        assert!(read(bad).is_err());
+    }
+    let rules = json!(["core=claude:fixture:high"]);
+    assert_eq!(read(rules.clone())?.unwrap()["review_files"], rules);
+    Ok(())
 }
 
 #[test]

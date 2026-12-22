@@ -182,14 +182,24 @@ channel posts.
 | `!glad repo remove NAME` | Shows whether a copy Gladsheim created will be deleted, then ✅ confirms. A checkout you registered yourself is never changed or deleted. |
 | `!glad repos` | Lists every repository with branch, effective commit and pin. |
 
-After a passing review, send `!glad work accept` in the original assignment
+The owner can add up to eight `--review-files PATH=PROFILE` rules to
+`gladsheim source allow` on the engine host. For example,
+`--review-files core=codex:gpt-6.3-astra:high` requires that permitted
+profile for changes under `core/`. The assignment preview shows the paths,
+profiles and maximum calls. The plan's reviewer and each distinct matching
+profile review the tested commit independently. A correction starts a new
+set of reviews against the original base. If the remaining calls cannot
+cover all required reviews, the assignment stops before the first one.
+Use `!glad work` to see each verdict and its reason.
+
+After all required reviews pass, send `!glad work accept` in the original assignment
 thread. The bridge posts the diff from the approved base to the reviewed
 commit in up to four code blocks. If it needs more space, you get the file
 list and the number of omitted lines. Read the full diff under **8** in the
 terminal. The card still allows acceptance.
 
-Check the commit, base, files and line counts, project test, reviewer verdict,
-end of the review and limits on the card. Only the owner's ✅ on the latest
+Check the commit, base, files and line counts, project test, each reviewer's
+verdict and reason, the end of each review and the limits on the card. Only the owner's ✅ on the latest
 unchanged card within ten minutes accepts that revision. Editing the request
 also voids the card. The engine checks the revision again. Nothing is pushed
 or merged. Use `!glad work stop` to decline. After a lost reply, check
