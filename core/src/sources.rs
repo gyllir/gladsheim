@@ -281,7 +281,15 @@ fn check(e: &Entry) -> Result<()> {
         "Invalid source entry"
     );
     if let Some(b) = &e.branch {
-        valid_branch(b)?;
+        if e.managed {
+            valid_branch(b)?;
+        } else {
+            workspace::git(
+                Path::new("."),
+                &["check-ref-format", &format!("refs/heads/{b}")],
+            )
+            .context("Invalid local branch name")?;
+        }
     }
     if let Some(r) = &e.remote {
         valid_url(r)?;
@@ -1643,6 +1651,13 @@ mod tests {
         })?;
         assert_eq!(w.one().branch.as_deref(), Some("same"));
         assert_eq!(w.one().head, e.head);
+        sh(&w.work, &["checkout", "-qb", "feature/prüfung"]);
+        let changed = commit(&w.work, "new branch");
+        w.run(Op::Update {
+            name: "mine".into(),
+        })?;
+        assert_eq!(w.one().branch.as_deref(), Some("feature/prüfung"));
+        assert_eq!(w.one().head, changed);
         sh(&w.work, &["checkout", "--detach"]);
         w.run(Op::Update {
             name: "mine".into(),

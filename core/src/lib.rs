@@ -563,7 +563,8 @@ pub enum Action {
     Stop {
         id: String,
     },
-    /// Skip a ready turn explicitly. No model is started.
+    /// Skip a ready turn or withdraw an uncertain recheck after its fresh client ended.
+    /// No client starts.
     Pass {
         job: String,
     },
@@ -2053,8 +2054,9 @@ fn apply_room(
             enabled(&tx, &id)?;
             let (job,path,q,rev,original):(String,String,String,String,Option<String>)=tx.query_row(
                 "SELECT job,path,j.question,input_sha,CASE WHEN r.phase='open' THEN r.question END
-                 FROM jobs j JOIN job_inputs USING(job) JOIN reviews r ON j.review=r.id WHERE review=? AND seat=? AND state='ready' AND remaining>0",
+                 FROM jobs j JOIN job_inputs USING(job) JOIN reviews r ON j.review=r.id WHERE review=? AND seat=? AND state='ready' AND remaining>0 ORDER BY j.rowid LIMIT 1",
                 params![id,seat],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+            delivery::available(&tx, &job)?;
             workspace::verify(Path::new(&path), &rev)?;
             let prompt = discussion::prompt(
                 &tx,
@@ -2115,8 +2117,16 @@ fn apply_room(
             let mut answer = None;
             let next = match &action {
                 Pass { .. } => {
-                    enabled(&tx, &id)?;
-                    ensure!(old == "ready", "only unstarted turns may pass");
+                    if old == "uncertain" {
+                        ensure!(
+                            recheck::recipient(&tx, job)?.flatten().is_some()
+                                && tx.prepare("SELECT 1 FROM local_workers WHERE job=? AND status='finished'")?.exists([job])?,
+                            "Only an uncertain recheck whose fresh client has ended can pass."
+                        );
+                    } else {
+                        enabled(&tx, &id)?;
+                        ensure!(old == "ready", "Only a ready turn can pass.");
+                    }
                     tx.execute("INSERT INTO omissions VALUES(?,'passed')", [job])?;
                     queue::withdraw(&tx, &id)?;
                     "done"
@@ -2163,6 +2173,14 @@ fn apply_room(
                             )?,
                             "native turn still active"
                         );
+                    } else {
+                        ensure!(
+                            !tx.prepare(
+                                "SELECT 1 FROM local_workers WHERE job=? AND status!='finished'"
+                            )?
+                            .exists([job])?,
+                            "Wait for the client to end. For an unknown client, verify it ended and run gladsheim recover {job} --ended."
+                        );
                     }
                     answer = Some(text);
                     "done"
@@ -2176,7 +2194,10 @@ fn apply_room(
             if next == "done" {
                 tx.execute("UPDATE jobs SET state='ready' WHERE state='waiting' AND job=(SELECT n.job FROM round_turns t JOIN round_turns n ON t.first_job=n.first_job AND n.position=t.position+1 WHERE t.job=?)",[job])?;
             }
-            let delivery_state = if next == "done" && old == "uncertain" {
+            let withdrawn = old == "uncertain" && matches!(action, Pass { .. });
+            let delivery_state = if withdrawn {
+                "cancelled"
+            } else if next == "done" && old == "uncertain" {
                 "manual_recovery"
             } else {
                 next
@@ -2186,11 +2207,23 @@ fn apply_room(
                 params![delivery_state, job],
             )?;
             let mut result = json!({"job":job,"state":next,"new":true});
-            if let Some(text) = answer {
-                tx.execute(
-                    "UPDATE local_workers SET status='finished' WHERE job=?",
-                    [job],
+            if withdrawn {
+                result["automatic_retry"] = json!(false);
+                event(
+                    &tx,
+                    &id,
+                    "recheck withdrawn without retry",
+                    Some(job),
+                    "owner",
                 )?;
+            }
+            if let Some(text) = answer {
+                if worker {
+                    tx.execute(
+                        "UPDATE local_workers SET status='finished' WHERE job=?",
+                        [job],
+                    )?;
+                }
                 result["asked"] = json!(mention::deliver(&tx, &id, job, text)?);
             }
             event(
@@ -2251,7 +2284,12 @@ fn apply_room(
             participants::hear(&id, &seat);
             let mut view = state(&tx, &id)?;
             if let Some(jobs) = view["jobs"].as_array_mut() {
-                jobs.retain(|j| j["shared"] == true || j["seat"] == seat);
+                jobs.retain(|j| {
+                    if j["seat"] == seat && j["state"] == "ready" {
+                        return delivery::available(&tx, j["job"].as_str().unwrap()).is_ok();
+                    }
+                    j["shared"] == true || j["seat"] == seat
+                });
             }
             view["recipients"] = json!(mention::recipients(&tx, &id)?);
             view
@@ -2430,7 +2468,7 @@ fn apply_room(
                     )?;
                     ensure!(
                         !unresolved,
-                        "resolve lost job with a verified answer or stop"
+                        "Resolve the uncertain turn with a verified answer. For a fresh client recheck, use pass after the client ends."
                     );
                     tx.execute("UPDATE reviews SET paused=0 WHERE id=?", [id])?;
                     "resume"

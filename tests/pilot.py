@@ -7843,6 +7843,8 @@ b="Entwicklung"
         self.reject("run",job,"claude",*flags)
         self.assertEqual((self.root/"calls").read_text().splitlines().count(job),1)
         self.reject("resume",v["id"])
+        self.reject("answer",job,"verified transcript")
+        self.ok("recover",job,"--ended")
         self.ok("answer",job,"verified transcript")
         self.assertFalse(self.ok("answer",job,"verified transcript")["new"])
         self.reject("answer",job,"different transcript")

@@ -49,12 +49,21 @@ pub(super) fn basis(point: &Value) -> Value {
            "material":point["supplement"].as_str().unwrap_or_default(),"commit":commit})
 }
 
-pub(super) fn prior(point: &Value) -> &Value {
-    if point["check_job"].is_null() && point["finding"] == true {
+pub(super) fn prior<'a>(point: &'a Value, jobs: &'a [Value]) -> (&'a Value, Option<&'a Value>) {
+    let finding = point["check_job"].is_null() && point["finding"] == true;
+    let job = if finding {
         &point["source"]
     } else {
         &point["check_job"]
-    }
+    };
+    let answer = jobs.iter().find(|j| j["job"] == *job).map(|j| {
+        if finding {
+            &point["excerpt"]
+        } else {
+            &j["answer"]
+        }
+    });
+    (job, answer)
 }
 
 pub(super) fn project(
@@ -75,23 +84,23 @@ pub(super) fn project(
         let job: String = row.get(0)?;
         let end: usize = row.get(1)?;
         let next: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
-        let prior = prior(item);
-        let old = jobs.iter().find(|j| j["job"] == *prior);
+        let (prior, answer) = prior(item, jobs);
         past.as_array_mut()
             .context("missing assessments")?
             .push(json!({
                 "review":id,"version":version,"revision":item["revision"],"basis":basis(item),
                 "decisions":decisions.get(start..end).context("invalid evidence history")?,
-                "check_job":prior,"answer":old.map(|j|&j["answer"])
+                "check_job":prior,"answer":answer
             }));
         start = end;
         version += 1;
         item["check_job"] = json!(job);
         item.as_object_mut().unwrap().remove("withdrawn");
-        if jobs
-            .iter()
-            .any(|j| j["job"] == job && j["voice"].is_object() && j["omission"].is_string())
-        {
+        if jobs.iter().any(|j| {
+            j["job"] == job
+                && j["omission"].is_string()
+                && (j["voice"].is_object() || next["profile"].is_string())
+        }) {
             item["withdrawn"] = json!(true);
         }
         item["question"] = next["question"].clone();
@@ -161,7 +170,8 @@ pub(super) fn prepare(
         "Finish the open round first"
     );
     let p = points::find(&view, req.number)?;
-    let source = prior(p)
+    let source = prior(p, jobs)
+        .0
         .as_str()
         .context("Select a point checked in this room")?;
     let previous_seat = jobs

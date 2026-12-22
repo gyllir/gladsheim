@@ -1102,11 +1102,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                             // The index view and interrupted reads leave the bookmark alone.
                             if reading
                                 && offset == last
-                                && let Some(j) = view["jobs"].as_array().and_then(|js| {
-                                    js.iter().rev().find(|j| {
-                                        j["answer"].is_string() && j["omission"].is_null()
-                                    })
-                                })
+                                && let Some(j) = last_answer(&view)
                             {
                                 let _ = call(
                                     home,
@@ -1155,6 +1151,14 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             }
         }
     }
+}
+
+fn last_answer(view: &Value) -> Option<&Value> {
+    view["jobs"]
+        .as_array()?
+        .iter()
+        .filter(|j| j["state"] == "done" && j["answer"].is_string() && j["omission"].is_null())
+        .max_by_key(|j| j["answer_seq"].as_i64())
 }
 
 fn field(v: &Value) -> &str {
@@ -1540,6 +1544,16 @@ fn step(seen: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn leaving_a_room_marks_the_latest_visible_answer_read() {
+        let view = json!({"jobs":[
+            {"job":"a","state":"done","answer":"later","answer_seq":2},
+            {"job":"b","state":"done","answer":"first","answer_seq":1},
+            {"job":"c","state":"done","omission":"passed","answer_seq":3}
+        ]});
+        assert_eq!(last_answer(&view).unwrap()["job"], "a");
+    }
+
     #[test]
     fn terminal_text_stays_inside_rows() {
         assert_eq!(wrap("abc界d\n\x1b[2J", 4), ["abc", "界d", "[2J"]);

@@ -1087,9 +1087,10 @@ limited per message from you, 2 by default, for the whole room. Set 0 to 8
 with `gladsheim exchanges ROOM 0` or under `[l] Limits`. A question past
 the limit stays in the answer and the room says that it got no turn. Your
 next message opens new turns and never waits for a question nobody has
-started. With fresh clients enabled, a participant's question waits for
-the seat's earlier turns. It uses the last profile that answered successfully
-for that seat in this room. If the start fails, start the turn by hand.
+started. A participant's question waits for the seat's earlier turns, even
+when a running session holds the seat. A fresh client uses the last profile
+that answered successfully for that seat in this room. If the start fails,
+start the turn by hand.
 A running session that takes the seat before the handoff answers it instead.
 A watcher on `turn --follow` gets a `note` line for what others address
 to its seat without a turn. It keeps waiting while the engine restarts.
@@ -1125,7 +1126,8 @@ gladsheim resolve "$NEW_REVIEW" 1 fixed "Covered by the restart test"
 The new review takes over every point that is still open, deferred or a
 confirmed finding, shows its reviewers what changed since the last version
 and asks them about each number. Use `revise --point N` to carry only that
-point into the new review. For `fixed`, the reviewed commit must
+point into the new review. For a finding, the earlier assessment contains
+only its paragraph. For `fixed`, the reviewed commit must
 descend from the commit where the point was reported. If a rebase makes
 that impossible to verify, use `deferred` to leave the point open.
 A decision names what is still unresolved and keeps that list in its record.
@@ -1300,6 +1302,12 @@ before `recheck` on approval to start it immediately. Only that profile
 can answer the turn. Release a running session's seat before a recheck.
 Changing the assessment or profile invalidates approval. Unchanged
 inputs return zero turns without an approval token.
+
+If delivery to that seat is uncertain, check `gladsheim trace JOB`. Wait
+for the client to end. For an unknown client, verify that it ended and run
+`gladsheim recover JOB --ended`. Then use `gladsheim pass JOB` to withdraw
+the recheck. The turn stays charged. No client starts. Resume the room
+explicitly.
 
 For a Git
 review, choose **Review at a new revision** to supersede the old
@@ -1710,7 +1718,8 @@ A point reference records the assessment version and a fingerprint of its
 question, criterion, additional text and commit. The assignment includes the
 claim, criterion and evidence. Additional text stays in the room. A new
 assessment invalidates the draft. If the point and room commits differ,
-the preview shows both. Choose one full commit as the base before approval.
+the preview shows both. Choose a full commit as the base before approval.
+The point commit needs a clean working copy in this room.
 Use `gladsheim work REVIEW set base SHA` or `!glad adjust base SHA`.
 Gladsheim checks project permissions for that commit.
 
@@ -1876,16 +1885,19 @@ review. Details: [Git handover](docs/git-handover.md).
 - On restart the local engine releases a queued turn only if the worker
   never claimed it and no session was recorded. The review stays paused.
   Inspect it before resuming. Claimed turns keep their budget charge.
-  A completed turn counts as finished on restart. If `local_worker` is
-  `unknown`, first verify that the client process has ended. The owner can
+  On restart the engine can mark a worker finished only if it stored the
+  fresh client's answer and completed delivery. An interrupted turn with
+  no answer leaves an active worker unknown. If `local_worker` is `unknown`,
+  first verify that the client process has ended. The owner can
   then run `gladsheim recover JOB --ended`. This records the confirmation
   in the event log and marks the client as finished. It leaves delivery
   unchanged and never resends anything.
 - Verify the original job, commit and transcript before entering a late
   answer with `gladsheim answer JOB - < checked.txt`. A running native
   turn rejects manual answers. After an interruption the export labels
-  a manual recovery. A verified answer to an uncertain turn also marks
-  its client as finished. Resume explicitly or stop the review.
+  a manual recovery. For an unknown client, confirm its end with
+  `recover JOB --ended` before entering an answer. Resume explicitly or
+  stop the review.
   `stop REVIEW` closes the review. The engine checks for a stop before
   completing the request to the client. If Codex confirms a start late,
   the engine asks it to interrupt that turn. It attempts to terminate
@@ -2062,8 +2074,9 @@ Select a grant to change or remove it. In the CLI repeat the grant with
 effort, job scope and checkout. Check-only excerpts do not get notebook
 access. The engine reads the ceiling from the owner's home configuration.
 Choose a fresh session after changing rights. A new group gets no grants.
-Linking the room to Mattermost disables prior grants. Check **6** and
-grant access again only where needed. On upgrade, an already linked room
+Changing the session ID on a seat or linking the room to Mattermost
+disables prior grants. Check **6** and grant access again only where needed.
+On upgrade, an already linked room or a room with an identified session
 also requires fresh grants. An old proposal stays rejectable, but it can
 no longer be approved. A fresh turn is required to use new rights.
 Do not paste confidential material into a shared reply. Revocation cannot

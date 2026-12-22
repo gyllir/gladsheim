@@ -185,18 +185,24 @@ fn late_worker_cannot_resolve_uncertainty() -> Result<()> {
         [&job],
     )?;
     assert_eq!(dispatch(&mut db, &job, &mut fake)?, "started");
+    apply(&mut db, Lost { job: job.clone() })?;
+    let manual = || Answer {
+        job: job.clone(),
+        text: "checked".into(),
+    };
+    assert!(apply(&mut db, manual()).is_err());
+    assert_eq!(
+        apply(&mut db, Trace { job: job.clone() })?["local_worker"],
+        "active"
+    );
     recover(&mut db)?;
     let late = |db: &mut rusqlite::Connection| {
         gladsheim_core::complete_native(db, job.clone(), "late".into())
     };
     assert!(late(&mut db).is_err());
-    apply(
-        &mut db,
-        Answer {
-            job: job.clone(),
-            text: "checked".into(),
-        },
-    )?;
+    assert!(apply(&mut db, manual()).is_err());
+    apply(&mut db, ConfirmEnded { job: job.clone() })?;
+    apply(&mut db, manual())?;
     assert!(late(&mut db).is_err());
     assert_eq!(
         apply(&mut db, Trace { job: job.clone() })?["local_worker"],
@@ -239,6 +245,7 @@ fn local_restart_releases_only_unclaimed_turns_once() -> Result<()> {
     assert_eq!(view["jobs"][1]["state"], "uncertain");
     assert!(prepare(&db, &a, &Local).is_err());
     assert!(apply(&mut db, Resume { id: id.clone() }).is_err());
+    apply(&mut db, ConfirmEnded { job: b.clone() })?;
     apply(
         &mut db,
         Answer {
@@ -519,8 +526,12 @@ fn recheck_a_finding_and_choose_the_assignment_base() -> Result<()> {
         Ok(())
     };
     let original = "FINDING high example:1 broken";
-    answer(&mut db, jobs[0].clone(), original)?;
-    answer(&mut db, jobs[1].clone(), "FINDING low other:1 unrelated")?;
+    answer(
+        &mut db,
+        jobs[0].clone(),
+        &format!("{original}\n\nFINDING low other:1 unrelated"),
+    )?;
+    answer(&mut db, jobs[1].clone(), "Checked")?;
     let view = apply(&mut db, Reveal { id: id.clone() })?;
     let mut request = Request {
         id: id.clone(),
@@ -658,6 +669,106 @@ fn recheck_a_finding_and_choose_the_assignment_base() -> Result<()> {
         let text = prompt["prompt"].as_str().unwrap();
         assert!(text.contains(original) && !text.contains("unrelated"));
     }
+    Ok(())
+}
+
+#[test]
+fn a_carried_finding_keeps_only_its_paragraph_and_needs_a_local_base() -> Result<()> {
+    use gladsheim_core::{Verdict, work::Command as Assignment};
+    let (dir, mut db, id, [a, b]) = fixture()?;
+    db.execute("UPDATE reviews SET remaining=8", [])?;
+    let first = "FINDING high example:1 broken";
+    apply(
+        &mut db,
+        Respond {
+            job: a,
+            text: format!("{first}\n\nFINDING low other:1 unrelated"),
+        },
+    )?;
+    apply(
+        &mut db,
+        Respond {
+            job: b,
+            text: "Checked".into(),
+        },
+    )?;
+    let original = apply(&mut db, Reveal { id: id.clone() })?;
+    let repo = dir.path().join("repo");
+    std::fs::write(repo.join("change"), "fix")?;
+    let (revision, _) = gladsheim_core::workspace::snapshot(&repo, true)?;
+    let next = apply(
+        &mut db,
+        Revise {
+            id,
+            point: Some(1),
+            repo,
+            revision: revision.clone(),
+            question: None,
+            root: Some(dir.path().into()),
+        },
+    )?;
+    let id = next["id"].as_str().unwrap().to_owned();
+    for j in next["jobs"].as_array().unwrap() {
+        apply(
+            &mut db,
+            Respond {
+                job: j["job"].as_str().unwrap().into(),
+                text: "Checked".into(),
+            },
+        )?;
+    }
+    let view = apply(&mut db, Reveal { id: id.clone() })?;
+    assert_eq!(view["points"][0]["past"][0]["answer"], first);
+    apply(
+        &mut db,
+        Resolve {
+            id: id.clone(),
+            number: 1,
+            verdict: Verdict::Confirmed,
+            guard: None,
+            evidence: "Still broken".into(),
+            objection: None,
+        },
+    )?;
+    let work = |command| Work {
+        id: id.clone(),
+        command,
+    };
+    apply(
+        &mut db,
+        work(Assignment::Plan {
+            instruction: "Repair".into(),
+            direct: false,
+        }),
+    )?;
+    let set = |field: &str, value: &str| {
+        work(Assignment::Set {
+            field: field.into(),
+            value: value.into(),
+            expected: None,
+        })
+    };
+    for (field, value) in [
+        ("writer", "codex:fixture:low"),
+        ("reviewer", "claude:fixture:low"),
+        ("criteria", "passes"),
+    ] {
+        apply(&mut db, set(field, value))?;
+    }
+    let approve = |draft: &serde_json::Value| {
+        work(Assignment::Approve {
+            stamp: draft["stamp"].as_str().unwrap().into(),
+        })
+    };
+    let unavailable = apply(&mut db, set("base", original["revision"].as_str().unwrap()))?;
+    assert!(
+        apply(&mut db, approve(&unavailable))
+            .unwrap_err()
+            .to_string()
+            .contains("working copy")
+    );
+    let ready = apply(&mut db, set("base", &revision))?;
+    assert_eq!(apply(&mut db, approve(&ready))?["plan"]["base"], revision);
     Ok(())
 }
 
@@ -1137,6 +1248,34 @@ fn a_session_can_take_the_seat_after_preparation() -> Result<()> {
 }
 
 #[test]
+fn a_session_can_take_the_seat_before_claim() -> Result<()> {
+    let (_dir, mut db, id, [job, _]) = fixture()?;
+    let mut fake = Fake {
+        calls: 0,
+        fail: false,
+    };
+    let ticket = prepare(&db, &job, &fake)?;
+    assert!(reserve_native(&mut db, &ticket, "fixture", "low")?);
+    apply(
+        &mut db,
+        Seat {
+            id,
+            seat: "a".into(),
+            release: false,
+            session: Some("held".into()),
+        },
+    )?;
+    assert_eq!(dispatch(&mut db, &job, &mut fake)?, "released_before_start");
+    assert_eq!(fake.calls, 0);
+    let trace = apply(&mut db, Trace { job })?;
+    assert_eq!(trace["remaining"], 2);
+    assert_eq!(trace["state"], "ready");
+    assert_eq!(trace["paused"], false);
+    assert!(trace["delivery"].is_null() && trace["local_worker"].is_null());
+    Ok(())
+}
+
+#[test]
 fn questions_wait_for_the_regular_turn_on_the_same_seat() -> Result<()> {
     let (_dir, mut db, id, [a, b]) = fixture()?;
     let fake = Fake {
@@ -1158,9 +1297,35 @@ fn questions_wait_for_the_regular_turn_on_the_same_seat() -> Result<()> {
     )?;
     let asked = answer["asked"][0].as_str().unwrap();
     assert!(gladsheim_core::mention::startable(&db, &answer)?.is_empty());
+    let seat = |release| Seat {
+        id: id.clone(),
+        seat: "b".into(),
+        release,
+        session: None,
+    };
+    apply(&mut db, seat(false))?;
+    let hear = || Hear {
+        id: id.clone(),
+        seat: "b".into(),
+    };
+    let prompt = || Prompt {
+        id: id.clone(),
+        seat: "b".into(),
+    };
+    let heard = apply(&mut db, hear())?;
+    assert!(
+        !heard["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|j| j["job"] == asked && j["state"] == "ready")
+    );
+    assert!(apply(&mut db, prompt()).is_err());
     let extra = prepare(&db, asked, &fake)?;
     assert!(reserve(&mut db, &extra).is_err());
     db.execute("UPDATE jobs SET state='ready' WHERE job=?", [&b])?;
+    assert_eq!(apply(&mut db, prompt())?["job"], b);
+    apply(&mut db, seat(true))?;
     let first = prepare(&db, &b, &fake)?;
     assert!(reserve(&mut db, &first)?);
     assert!(reserve(&mut db, &extra).is_err());
@@ -1174,6 +1339,7 @@ fn questions_wait_for_the_regular_turn_on_the_same_seat() -> Result<()> {
         },
     )?;
     assert_eq!(gladsheim_core::mention::startable(&db, &done)?[0].0, asked);
+    assert_eq!(apply(&mut db, prompt())?["job"], asked);
     assert!(reserve(&mut db, &extra)?);
     assert_eq!(apply(&mut db, Show { id })?["remaining"], 7);
     Ok(())
@@ -1281,7 +1447,14 @@ fn interrupted_and_cancelled_conversations() -> Result<()> {
             )?;
             let delete = || Delete { id: id.clone() };
             assert!(apply(&mut db, delete()).is_err());
-            db.execute("UPDATE local_workers SET status='finished'", [])?;
+            recover(&mut db)?;
+            assert_eq!(
+                apply(&mut db, Trace { job: a.clone() })?["local_worker"],
+                "unknown"
+            );
+            assert!(apply(&mut db, Resume { id: id.clone() }).is_err());
+            apply(&mut db, ConfirmEnded { job: a })?;
+            apply(&mut db, Resume { id: id.clone() })?;
             assert!(
                 apply(&mut db, delete()).is_err(),
                 "delivery is still uncertain"

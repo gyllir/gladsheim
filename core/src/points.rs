@@ -344,12 +344,7 @@ pub(super) fn earlier(db: &Connection, id: &str) -> Result<String> {
 pub(super) fn carry(db: &Connection, old: &Value, id: &str, n: usize) -> Result<()> {
     let mut item = find(old, n)?.clone();
     let mut past = item.get_mut("past").map(Value::take).unwrap_or(json!([]));
-    let answer = old["jobs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|j| j["job"] == *recheck::prior(&item))
-        .map(|j| &j["answer"]);
+    let (_, answer) = recheck::prior(&item, old["jobs"].as_array().context("missing turns")?);
     past.as_array_mut().context("invalid history")?.push(json!({"review":old["id"],"requests":item["requests"],"revision":item["revision"],"decisions":item["decisions"],"answer":answer,"basis":recheck::basis(&item),"version":item["version"]}));
     item["past"] = past;
     item["check_job"] = Value::Null;

@@ -173,6 +173,17 @@ pub fn dispatch(db: &mut Connection, job: &str, adapter: &mut impl Adapter) -> R
     if status != "pending" {
         return Ok(status);
     }
+    if tx
+        .prepare(
+            "SELECT 1 FROM jobs JOIN native_runs USING(job) JOIN participants USING(review,seat)
+         WHERE job=? AND state='queued' AND owner LIKE 'session:%'",
+        )?
+        .exists([job])?
+    {
+        release(&tx, &id, job)?;
+        tx.commit()?;
+        return Ok("released_before_start".into());
+    }
     if let Err(error) =
         workspace::verify(Path::new(&path), &revision).and_then(|_| enabled(&tx, &id))
     {
@@ -237,7 +248,8 @@ pub fn recover(db: &mut Connection) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
         "UPDATE local_workers SET status=CASE WHEN job IN
-         (SELECT job FROM jobs WHERE state='done')
+         (SELECT job FROM jobs j JOIN deliveries d USING(job)
+          WHERE j.state='done' AND j.answer IS NOT NULL AND d.state='done')
          THEN 'finished' ELSE 'unknown' END WHERE status!='finished'",
         [],
     )?;

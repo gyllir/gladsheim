@@ -250,12 +250,52 @@ fn recheck_keeps_its_approved_fresh_client() -> Result<()> {
     apply(&mut db, seat(false))?;
     assert!(apply(&mut db, Recheck(Box::new(req.clone()))).is_err());
     apply(&mut db, seat(true))?;
-    let job = key(last(&apply(&mut db, Recheck(Box::new(req)))?));
+    let job = key(last(&apply(&mut db, Recheck(Box::new(req.clone())))?));
     assert!(apply(&mut db, seat(false)).is_err());
     assert!(by_hand(&mut db, &job, "old context").is_err());
     assert!(reserve(&mut db, &job, CLAUDE).is_err());
     start(&mut db, &job, CODEX)?;
     complete_native(&mut db, job, "Verified".into())?;
+
+    req.criterion = Some("Timeout".into());
+    req.approve = None;
+    let preview = apply(&mut db, Recheck(Box::new(req.clone())))?;
+    req.approve = Some(preview["approve"].as_str().unwrap().into());
+    let job = key(last(&apply(&mut db, Recheck(Box::new(req)))?));
+    let client = start(&mut db, &job, CODEX)?;
+    let remaining = show(&mut db, &id)?["remaining"].clone();
+    delivery::recover(&mut db)?;
+    let pass = || Pass { job: job.clone() };
+    assert!(apply(&mut db, pass()).is_err());
+    apply(&mut db, ConfirmEnded { job: job.clone() })?;
+    assert!(
+        apply(
+            &mut db,
+            Answer {
+                job: job.clone(),
+                text: "manual".into()
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(apply(&mut db, pass())?["automatic_retry"], false);
+    let view = apply(&mut db, Resume { id })?;
+    assert_eq!(last(&view)["omission"], "passed");
+    assert_eq!(view["remaining"], remaining);
+    assert_eq!(view["points"][0]["withdrawn"], true);
+    delivery::recover(&mut db)?;
+    let trace = apply(&mut db, Trace { job: job.clone() })?;
+    assert_eq!(trace["delivery"], "cancelled");
+    assert_eq!(trace["state"], "done");
+    assert!(
+        trace["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "recheck withdrawn without retry")
+    );
+    assert!(start(&mut db, &job, CODEX).is_err());
+    assert_eq!(client.calls, 1);
     Ok(())
 }
 

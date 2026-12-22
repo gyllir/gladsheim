@@ -764,7 +764,7 @@ fn summary(p: &Value) -> String {
             text(checked)
         ));
         if p["base"].is_null() {
-            lines.push("Choose either full commit as the assignment base.".into());
+            lines.push("Choose a full commit with a working copy in this room.".into());
         }
     }
     for k in [
@@ -916,6 +916,16 @@ pub fn apply_with_policy(
                     missing(&data).is_empty(),
                     "incomplete assignment. Fill the missing fields"
                 );
+                if data["base"] != view["revision"] {
+                    let base = text(&data["base"]);
+                    let path: String = db.query_row(
+                        "SELECT j.path FROM jobs j JOIN job_inputs USING(job)
+                         WHERE j.review=? AND input_sha=? AND path<>'' ORDER BY j.rowid LIMIT 1",
+                        params![id,base], |r| r.get(0),
+                    ).context("This room has no working copy for the point commit. Choose the room commit.")?;
+                    crate::verify_checkout(std::path::Path::new(&path), base)
+                        .context("Check the working copy for the point commit before approval.")?;
+                }
                 if data["transport"] == "native" {
                     ensure!(
                         policy(text(&data["base"]))?.as_ref() == Some(&data["policy"]),

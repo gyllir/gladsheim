@@ -16,11 +16,8 @@ pub fn scope(
         [id],|r|r.get(0)).optional()?;
     // Preserve existing, purely local grants. An older fingerprint never
     // certifies access from a room that has been linked to a channel.
-    let mut people = participants::list(db, id)?;
-    // Keep the fingerprint of an idle seat when its running session polls.
-    for person in &mut people {
-        person["listening"] = json!(false);
-    }
+    // Include the session ID. Polling does not change the audience.
+    let people = participants::roster(db, id)?;
     let mut fields = vec![
         json!(canonical_root),
         json!(read),
@@ -79,6 +76,17 @@ mod tests {
             [],
         )?;
         assert_ne!(linked, digest("one")?);
+        db.execute(
+            "UPDATE participants SET owner='session:0:first' WHERE review='other'",
+            [],
+        )?;
+        let first = digest("other")?;
+        assert_eq!(participants::list(&db, "other")?[0]["owner"], "session:0");
+        db.execute(
+            "UPDATE participants SET owner='session:0:second' WHERE review='other'",
+            [],
+        )?;
+        assert_ne!(first, digest("other")?);
         Ok(())
     }
 }

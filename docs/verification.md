@@ -378,9 +378,10 @@ post-claim crash tests keep that turn charged and uncertain.
 `trace` and `recover` expose `local_worker` separately from delivery.
 An active worker may still be shutting down after a stop. The engine
 records the answer and finishes the worker in one transaction. On restart
-a completed turn counts as finished. Other active workers become unknown.
-A verified manual answer to an uncertain turn finishes its worker.
-The owner can also confirm that an unknown client process is gone with
+only a stored answer from the fresh client with completed delivery lets the
+engine mark its worker finished. Other active workers become unknown.
+A manual answer must wait until the worker has finished.
+The owner can confirm that an unknown client process is gone with
 `gladsheim recover JOB --ended`. This records the confirmation and leaves
 delivery unchanged. Older or manual runs can have no worker record.
 Detached helpers and remote models may keep running after a worker
