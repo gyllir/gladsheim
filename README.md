@@ -2075,6 +2075,12 @@ The plan uses the review criteria when the decision supplies none.
 Use `work REVIEW plan "Codex implement, Claude review" --template NAME`
 to take criteria from a home template. `--criteria TEXT` takes precedence.
 The preview shows the criteria. Edit them with `work REVIEW set criteria TEXT`.
+For a bug fix, add `--red-green` to `gladsheim work REVIEW plan` or to both
+`delegate` calls. In the terminal enter `on` in the **Red-green** field.
+In Mattermost start with `!glad fix rot-grün` or `!glad work rot-grün`.
+The option is off by default. It needs a configured project test. Changing
+it with `work REVIEW set red-green on` or `off` changes the approval stamp.
+
 Check the direction before approving. To request a direct fix, prefix the
 instruction with **+** in the terminal or use `!glad fix` in the thread.
 If several decisions apply, choose only the reference, e.g. `reference p2`.
@@ -2189,6 +2195,19 @@ work view, `delegate` and the linked thread flag the existing failure.
 A test that cannot start or runs out of time holds the assignment before
 any model call.
 
+With `--red-green`, after the writer passes the project test, Gladsheim
+runs the same command once more on a private copy of the review base.
+It applies only the changed test files, including deletions. The same
+permissions, sandbox, time limit and assignment controls apply.
+For `delegate --with-edits` the review base is the original HEAD.
+
+- **proven** means the project test fails without the change. A build failure counts.
+- **not proven** means it passes there too. This and **no test files changed**
+  each use one correction. With none left, the assignment holds.
+- **could not run** goes to the reviewers and owner. Review can continue.
+
+The record keeps the result and output tail for each attempt.
+
 **The project test runs code the model wrote** (tests, build scripts,
 package hooks). On Linux it runs under bubblewrap: no network, only the
 system paths (`/nix`, `/usr`, `/bin`, `/lib`, `/etc`, `/opt`) readable, so
@@ -2292,6 +2311,12 @@ The source repository stays untouched. In chat, inspect with `!glad work`.
 In the original assignment thread, send `!glad work accept`. Read the diff
 from the approved base to the reviewed commit. Check the files, line counts,
 project test, each reviewer's verdict and reason, and limits on the card.
+Before the diff, the terminal, CLI and acceptance card list changed test
+files with line counts. Deleted files come first, then files that lost more
+lines than they gained. Gladsheim looks for `test`, `tests`, `spec` and
+`__tests__` directories and names like `test_*`, `*_test.*`, `*.test.*`
+and `*.spec.*`. It flags new skip markers. Reviewers get the same list
+and check for weakened tests. The list alone never blocks acceptance.
 If the diff needs more than four posts, the card lists the files and the number of omitted
 lines. Read the full diff under **8** in the terminal. You can still accept
 with ✅ on the latest card within ten minutes. Use `!glad work stop` to decline.
@@ -2318,6 +2343,10 @@ gladsheim adopt branch "$REVIEW" --source app --branch accepted-1a2b3c4d --appro
 gladsheim adopt handover "$REVIEW"                  # push and pull request commands to run yourself
 ```
 
+The pull request includes the criteria, project test and result, red-green
+result if requested, each required review and its coverage, the correction
+count, short questions and owner answers, and the acceptance reason when
+available. Only the accepted assignment supplies this evidence.
 The handover masks likely secrets in the pull request title and body.
 Check the warning and edit the text before running the command.
 

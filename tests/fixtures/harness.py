@@ -59,6 +59,18 @@ def review(provider, prompt):
             assert Path("example").read_text()=="unfinished\n"
             Path("example").write_text("new text\n")
             return 'Finished. {"done":"private writer summary"}'
+        if mode=="regression":
+            if provider=="Codex":
+                if "failed_test" in context:
+                    assert context["failed_test"]["red_green"]=="not proven"
+                    Path("test_example").write_text("assert new text\n")
+                else:
+                    Path("example").write_text("new text\n")
+                    Path("test_example").write_text("placeholder\n")
+                return json.dumps(dict(done="updated test"))
+            assert "Check that no test was weakened." in prompt
+            assert context["candidate"]["red_green"]=="proven"
+            assert context["candidate"]["changed_tests"][0]["path"]=="test_example"
         if mode=="test retry" and provider=="Codex":
             evidence=context["failed_test"]
             assert evidence["command"][0]=="python3"

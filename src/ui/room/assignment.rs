@@ -16,7 +16,10 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
         let Some(input) = form(
             "Implementation and review",
             "Writer first, reviewer second. Prefix a direct fix with +. No model starts here.",
-            &[("Assignment", String::new())],
+            &[
+                ("Assignment", String::new()),
+                ("Red-green (on or off)", String::new()),
+            ],
         )?
         else {
             return Ok("No assignment created.".into());
@@ -29,6 +32,11 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
             criteria: None,
             instruction: raw.trim_start_matches('+').trim().into(),
             direct,
+            red_green: match input[1].trim() {
+                "" | "off" => false,
+                "on" => true,
+                _ => anyhow::bail!("Choose red-green on or off"),
+            },
         })?;
     }
     let mut error = String::new();
@@ -48,7 +56,21 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
                 if let Some(output) = record["test_output"].as_str().filter(|s| !s.is_empty()) {
                     report.push_str(&format!("\nProject test output\n{output}"));
                 }
+                if let Some(output) = record["red_green_output"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                {
+                    report.push_str(&format!("\nRed-green output\n{output}"));
+                }
                 if let Some(diff) = record["diff"].as_str() {
+                    let tests = if record["revision"] == order["result"]["reviewed"]
+                        && order["diff"].is_object()
+                    {
+                        &order["diff"]["changed_tests"]
+                    } else {
+                        &record["changed_tests"]
+                    };
+                    report.push_str(&gladsheim_core::work::test_list(tests));
                     let diff = if record["revision"] == order["result"]["reviewed"] {
                         order["diff"]["text"].as_str().unwrap_or(diff)
                     } else {

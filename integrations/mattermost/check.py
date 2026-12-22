@@ -2404,6 +2404,22 @@ class Test(unittest.TestCase):
         self.assertNotIn("@here",body)
         self.assertIn("Auftragsplan",body)
         self.assertIn("Kein Prüfumfang angegeben",body)
+        self.assertNotIn("Geänderte Testdateien",body)
+        result["history"][0]["red_green"]="proven"
+        diff["changed_tests"]=[dict(path="tests/a",status="deleted",added=0,removed=3,skip=False),
+                               dict(path="tests/b",status="changed",added=1,removed=2,skip=True)]
+        before=len(wire.out)
+        _,tested=send()
+        self.assertIn("gelöscht +0 −3  tests/a",wire.out[before][1])
+        self.assertIn("geändert +1 −2  tests/b · neue Markierung zum Überspringen",wire.get(tested)["message"])
+        self.assertIn("ohne die Änderung",wire.get(tested)["message"])
+        diff["text"]="+"*15000
+        result["history"][0]["red_green"]="could not run"
+        _,large=send()
+        self.assertIn("Gegenprobe konnte nicht ausgeführt werden",wire.get(large)["message"])
+        self.assertIn("Geänderte Testdateien",wire.get(large)["message"])
+        diff["text"]=delta
+        del diff["changed_tests"],result["history"][0]["red_green"]
         result["history"][0]["summary"]="Änderung am Beispiel"
         result["history"][1]["coverage"]=dict(checked="Beispiel",not_checked="Tests fehlen")
         extra="codex:fixture:high"
@@ -2530,6 +2546,24 @@ class Test(unittest.TestCase):
             self.assertIn("nicht prüfbar",text)
             self.assertIn(label,text)
 
+    def test_red_green_needs_project_test(self):
+        wire=Wire()
+        root=wire.post("Review")
+        def local(*args):
+            if args[:3]==("work","room","plan"):
+                self.assertEqual(args[3:],("--direct","--red-green","--","Fehler beheben"))
+                error=Blocked("held")
+                error.detail="Red-green needs a configured project test"
+                raise error
+            return dict(id="room",jobs=[])
+        b=Bridge(wire,dict(desktop=False),":memory:",local)
+        self.addCleanup(b.db.close)
+        b.projects={"app":{}}
+        b.db.execute("INSERT INTO rooms VALUES(?,?,?)",(root,"room",bridge_module.signature(wire.get(root))))
+        b.incoming(wire.get(wire.post("!glad fix rot-grün Fehler beheben",root)))
+        self.assertIn("Rot-Grün braucht einen eingerichteten Projekttest",wire.out[-1][1])
+        self.assertFalse(b.one("SELECT 1 FROM work_cards"))
+
     def test_file_review_cards(self):
         import assignment
         wire=Wire()
@@ -2555,6 +2589,12 @@ class Test(unittest.TestCase):
             show('--template "Kurze Hilfe" --criteria "Lesbar" Hilfe ergänzen')
             self.assertIn(("work","room","plan","--template","Kurze Hilfe","--criteria","Lesbar","--","Hilfe ergänzen"),requests)
             self.assertIn("Kriterien: Lesbar",wire.out[-1][1])
+            plan["red_green"]=True
+            show("rot-grün Hilfe ergänzen")
+            self.assertIn(("work","room","plan","--red-green","--","Hilfe ergänzen"),requests)
+            self.assertIn("Rot-Grün",wire.out[-1][1])
+            show("rot-grün")
+            self.assertIn("Beispiel",replies[-1])
             show('--template "Offen')
             self.assertIn("Beispiel",replies[-1])
         for text in ("Bei Änderungen an core prüft "+profile,"verbraucht das eine Korrektur","6 Aufrufe","2 Aufrufe","✅"):

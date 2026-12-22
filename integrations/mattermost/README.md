@@ -250,6 +250,15 @@ with `!glad fix`. Explicit `--criteria "Tests pass"` wins. Without either
 option the draft uses the decision criteria or the review criteria.
 Check the card and edit it with `!glad adjust criteria TEXT` before approval.
 
+For a bug fix, put `rot-grün` before the assignment in `!glad fix` or
+`!glad work`. This option is off by default and needs a configured project
+test. Check it on the proposal. Once the writer passes, the same test runs
+on a private copy of the review base with only the changed tests.
+**Rot-Grün nachgewiesen** means it fails without the change. A build failure
+counts. A pass there or no changed tests uses a correction. With none
+left, the assignment holds. If the test cannot run, review can continue.
+Reviewers and the acceptance card show the result.
+
 A running session can [hand over unfinished work](../../README.md#hand-over-unfinished-work)
 with `gladsheim delegate`. The room stays local until the owner shares it
 with **M**. As for other Git rooms, the channel needs the exact checkout
@@ -311,7 +320,10 @@ permissions, stop and approve a new plan. Older assignments keep their
 original rules.
 
 After all required reviews pass, send `!glad work accept` in the original assignment
-thread. The bridge posts the diff from the approved base to the reviewed
+thread. Before the diff, check the list of added, changed or deleted test
+files. It shows line counts and new skip markers. Deletions and files with
+a net loss of lines come first. Reviewers get the same list. It never
+blocks acceptance. The bridge posts the diff from the approved base to the reviewed
 commit in up to four code blocks. If it needs more space, you get the file
 list and the number of omitted lines. Read the full diff under **8** in the
 terminal. The card still allows acceptance.
@@ -332,7 +344,7 @@ After you accept in the thread or terminal, the thread takes two more messages.
 | Message | Result |
 |---|---|
 | `!glad work adopt` | Previews a new branch for the accepted commit in your registered checkout. ✅ on that card creates it. No file, other branch or remote changes. With several fitting checkouts name one: `!glad work adopt SOURCE [BRANCH]`. |
-| `!glad work handover` | Shows the push and pull request commands for you to run. The bridge runs none of them. |
+| `!glad work handover` | Shows the push and pull request commands for you to run. The pull request includes criteria, tests, verdicts and coverage, corrections, owner answers and the acceptance reason when available. The bridge runs none of them. |
 
 Previews and commands appear complete and unchanged in a code block. A
 preview too long for one post gets no card: the thread names the host

@@ -980,12 +980,19 @@ fn file_reviews_bind_the_budget_and_each_pass_to_the_candidate() -> Result<()> {
         })
     };
     let initial = run(Assignment::Plan {
+        red_green: false,
         template: None,
         criteria: Some("Check the build".into()),
         instruction: "Update core".into(),
         direct: true,
     })?;
     assert_eq!(initial["plan"]["criteria"], "Check the build");
+    assert!(
+        set("red-green", "on")
+            .unwrap_err()
+            .to_string()
+            .contains("configured project test")
+    );
     assert!(
         initial["summary"]
             .as_str()
@@ -1014,6 +1021,7 @@ fn file_reviews_bind_the_budget_and_each_pass_to_the_candidate() -> Result<()> {
     let path = dir.path().join("repo");
     std::fs::create_dir(path.join("core"))?;
     std::fs::write(path.join("core/file"), "ok\n")?;
+    std::fs::write(path.join("core/file.test.js"), "it.skip('example')\n")?;
     let before = gladsheim_core::workspace::git_state(&path)?;
     let record = gladsheim_core::commit_worktree(
         &path,
@@ -1060,6 +1068,13 @@ fn file_reviews_bind_the_budget_and_each_pass_to_the_candidate() -> Result<()> {
     save(&missing)?;
     assert!(run(accept()).is_err());
     save(&result)?;
+    let status = run(Assignment::Status)?;
+    assert_eq!(status["diff"]["changed_tests"], record["changed_tests"]);
+    assert_eq!(record["changed_tests"][0]["skip"], true);
+    assert_eq!(
+        run(Assignment::History)?[0]["tests"][0]["changed_tests"],
+        record["changed_tests"]
+    );
     assert!(work::apply(&db, &id, accept(), Some(changed)).is_err());
     let accepted = run(accept())?;
     assert_eq!(accepted["state"], "accepted");
@@ -1081,12 +1096,9 @@ fn file_reviews_bind_the_budget_and_each_pass_to_the_candidate() -> Result<()> {
         },
     )?;
     for cmd in [Why { id: id.clone() }, Export { id }] {
-        assert!(
-            apply(&mut db, cmd)?
-                .as_str()
-                .unwrap()
-                .contains("Two independent passes")
-        );
+        let text = apply(&mut db, cmd)?;
+        assert!(text.as_str().unwrap().contains("Two independent passes"));
+        assert!(text.as_str().unwrap().contains("core/file.test.js"));
     }
     Ok(())
 }
@@ -1170,6 +1182,7 @@ fn recheck_a_finding_and_choose_the_assignment_base() -> Result<()> {
     };
     let plan = || {
         work(Assignment::Plan {
+            red_green: false,
             template: None,
             criteria: None,
             instruction: "Repair".into(),
@@ -1475,6 +1488,7 @@ fn a_carried_finding_keeps_only_its_paragraph_and_needs_a_local_base() -> Result
     apply(
         &mut db,
         work(Assignment::Plan {
+            red_green: false,
             template: None,
             criteria: None,
             instruction: "Repair".into(),

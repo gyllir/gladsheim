@@ -173,6 +173,7 @@ pub enum Action {
     /// Prepare a bounded implementation and independent review for this room.
     /// A question gives a reason and a next step. Use answer TEXT to spend one call on it.
     /// A failing test after a writer call uses one correction. Accept with an optional --reason.
+    /// Use plan --red-green for bug fixes. It needs a configured project test.
     /// Status shows each verdict and its coverage. Missing coverage does not prevent acceptance.
     Work {
         id: String,

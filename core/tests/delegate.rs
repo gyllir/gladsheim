@@ -52,6 +52,7 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
         scope: None,
         minutes: 15,
         fixes: 1,
+        red_green: false,
         seconds: 0,
         quiet: false,
         approve: None,
@@ -89,6 +90,14 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
     req.repo = mirror[0].path().to_owned();
     assert!(run(&mut db, &req).is_err());
     req.repo = repo.clone();
+    req.red_green = true;
+    assert!(
+        run(&mut db, &req)
+            .unwrap_err()
+            .to_string()
+            .contains("configured project test")
+    );
+    req.red_green = false;
     let plain = run(&mut db, &req)?;
     assert_eq!(plain["plan"]["notice_scope"], "f".repeat(64));
     assert!(

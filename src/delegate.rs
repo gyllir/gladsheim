@@ -91,6 +91,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
     Ok(
         json!({"sent":true,"room":room,"ticket":ticket,"state":state,"stamp":order["stamp"],
         "revision":result["revision"],"started":result["started"],"message":result["message"],
+        "red_green":latest("writer")["red_green"],"changed_tests":latest("writer")["changed_tests"],
         "base_failed":result["base_test"]["test_status"]=="failed","summary":latest("writer")["summary"],
         "answer_stamp":result["answer_stamp"],"tests":latest("writer")["tests"],"verdict":review["verdict"],"reason":review["reason"],"next_step":review["next_step"],"finding":review["finding"],
         "coverage":review["coverage"],"reviews":reviews,"reviewed":review["revision"],"next":next}),
@@ -110,6 +111,12 @@ pub fn text(out: &Value) -> String {
         )];
         if out["base_failed"] == true {
             lines.push("Project test already fails on the base.".into());
+        }
+        if out["red_green"].is_string() {
+            lines.push(gladsheim_core::work::red_green_text(out));
+        }
+        if out["changed_tests"].is_array() {
+            lines.push(gladsheim_core::work::test_list(&out["changed_tests"]));
         }
         if let Some(summary) = out["summary"].as_str() {
             lines.push(format!("Writer summary · {summary}"));

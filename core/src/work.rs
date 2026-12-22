@@ -26,8 +26,13 @@ pub enum Command {
         criteria: Option<String>,
         #[arg(long)]
         direct: bool,
+        /// Require a configured project test. Run it again on the base with only the changed tests.
+        /// A pass there or no test changes uses a correction. A build failure counts as a failure.
+        #[arg(long)]
+        #[serde(default)]
+        red_green: bool,
     },
-    /// Correct one field of a draft. Budget counts all calls. File reviews can raise the limit to 40.
+    /// Correct one field of a draft. Use red-green on or off. Budget counts all calls. File reviews can raise the limit to 40.
     Set {
         field: String,
         value: String,
@@ -59,7 +64,7 @@ pub enum Command {
     },
     /// List earlier assignments and decisions, without provider session identifiers.
     History,
-    /// Show the plan, missing fields and the diff from the base to the reviewed commit.
+    /// Show the plan, missing fields, changed tests and the diff from the base to the reviewed commit.
     /// A linked Mattermost thread calls you when the assignment is complete, held or uncertain.
     Status,
 }
@@ -817,6 +822,10 @@ fn change(view: &Value, plan: &mut Value, field: &str, value: &str) -> Result<()
         }
         "writer" | "reviewer" => plan[field] = json!(profile(view, value)?),
         "criteria" | "scope" => plan[field] = json!(value),
+        "red-green" | "red_green" => {
+            ensure!(matches!(value, "on" | "off"), "Choose red-green on or off");
+            plan["red_green"] = json!(value == "on");
+        }
         "tests" => {
             ensure!(
                 matches!(value, "diff-check" | "diff-check+json"),
@@ -840,7 +849,7 @@ fn change(view: &Value, plan: &mut Value, field: &str, value: &str) -> Result<()
             }
         }
         _ => bail!(
-            "choose reference, base, writer, reviewer, scope, criteria, tests, minutes, budget or fixes"
+            "choose reference, base, writer, reviewer, scope, criteria, tests, red-green, minutes, budget or fixes"
         ),
     }
     Ok(())
@@ -866,6 +875,17 @@ fn review_label(plan: &Value, review: &Value) -> String {
     }
     reasons.extend(review["paths"].as_array().into_iter().flatten().map(text));
     format!("reviewer {} ({})", text(profile), reasons.join(", "))
+}
+
+fn check_red_green(plan: &Value) -> Result<()> {
+    ensure!(
+        plan["red_green"] != true
+            || plan["policy"]["test"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty()),
+        "Red-green needs a configured project test"
+    );
+    Ok(())
 }
 
 fn summary(p: &Value) -> String {
@@ -922,6 +942,9 @@ fn summary(p: &Value) -> String {
                 .map(str::to_string)
                 .unwrap_or_else(|| p[k].to_string())
         ));
+    }
+    if p["red_green"] == true {
+        lines.push("Red-green · Run the project test again on the base with only the changed tests. A pass or no changed tests uses one correction. A build failure counts as a failure.".into());
     }
     if p["transport"] == "native" {
         if !file_rules(p).is_empty() {
@@ -1028,10 +1051,19 @@ pub(super) fn acceptances(db: &Connection, id: &str) -> Result<String> {
             out += &format!("Owner answer\n{}\n", super::block(&json!(answer)));
         }
     }
-    let mut q = db.prepare("SELECT result->>'accepted', result->>'acceptance_reason' FROM work_orders WHERE review=? AND state='accepted' AND result->>'accepted' IS NOT NULL ORDER BY rowid")?;
+    let mut q = db.prepare("SELECT result->>'accepted', result->>'acceptance_reason',
+        coalesce((SELECT h.value FROM json_each(result,'$.history') h WHERE h.value->>'role'='writer' ORDER BY h.key DESC LIMIT 1),'{}')
+        FROM work_orders WHERE review=? AND state='accepted' AND result->>'accepted' IS NOT NULL ORDER BY rowid")?;
     let mut rows = q.query([id])?;
     while let Some(row) = rows.next()? {
         out += &format!("\nAccepted commit {}\n", row.get::<_, String>(0)?);
+        let writer: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+        if writer["red_green"].is_string() {
+            out += &format!("{}\n", red_green_text(&writer));
+        }
+        if writer["changed_tests"].is_array() {
+            out += &super::block(&json!(test_list(&writer["changed_tests"])));
+        }
         if let Some(reason) = row.get::<_, Option<String>>(1)? {
             out += &format!("Acceptance reason\n{}\n", super::block(&json!(reason)));
         }
@@ -1073,7 +1105,64 @@ pub(super) fn notice(plan: &Value, result: &Value) -> Value {
         "project_test":plan["policy"]["test"].as_array().is_some_and(|t| !t.is_empty()),
         "base_failed":result["base_test"]["test_status"]=="failed",
         "awaiting_answer":result["awaiting_answer"]==true,
-        "passed":writer["tests_passed"],"reason":reason})
+        "red_green":writer["red_green"],"passed":writer["tests_passed"],"reason":reason})
+}
+
+fn needs_correction(plan: &Value, h: &Value) -> bool {
+    plan["follow_up"] == true
+        && h["role"] == "writer"
+        && ((h["test_status"] == "failed" && h["tests_passed"] == false)
+            || (plan["red_green"] == true
+                && matches!(
+                    text(&h["red_green"]),
+                    "not proven" | "no test files changed"
+                )))
+}
+
+pub(crate) fn corrections(plan: &Value, history: &[Value]) -> usize {
+    history
+        .iter()
+        .filter(|h| h["verdict"] == "fix" || needs_correction(plan, h))
+        .count()
+}
+
+pub fn red_green_text(record: &Value) -> String {
+    match text(&record["red_green"]) {
+        "proven" => {
+            "Red-green · proven. The project test fails without the change. A build failure counts."
+                .into()
+        }
+        "not proven" => {
+            "Red-green · not proven. The project test also passes without the change.".into()
+        }
+        "" => String::new(),
+        status => format!("Red-green · {status}"),
+    }
+}
+
+pub fn test_list(tests: &Value) -> String {
+    let mut list = String::new();
+    for file in tests.as_array().into_iter().flatten() {
+        if list.is_empty() {
+            list.push_str("\nChanged tests");
+        }
+        let counts = if file["added"].is_number() {
+            format!("+{} -{}", file["added"], file["removed"])
+        } else {
+            "binary".into()
+        };
+        let skip = if file["skip"] == true {
+            " · skip added"
+        } else {
+            ""
+        };
+        list.push_str(&format!(
+            "\n{} {counts} {}{skip}",
+            text(&file["status"]),
+            file["path"]
+        ));
+    }
+    list
 }
 
 /// Older records have no pass flag. Only the built-in checks stopped on failure.
@@ -1081,6 +1170,8 @@ pub fn tested(plan: &Value, writer: &Value, revision: &Value) -> bool {
     writer["role"] == "writer"
         && writer["revision"] == *revision
         && writer["tests"].is_string()
+        && (plan["red_green"] != true
+            || matches!(text(&writer["red_green"]), "proven" | "could not run"))
         && (writer["tests_passed"] == true
             || (file_rules(plan).is_empty()
                 && writer.get("tests_passed").is_none()
@@ -1095,19 +1186,13 @@ pub fn next(plan: &Value, result: &Value) -> Result<Option<Value>> {
         .context("missing assignment history")?;
     let revision = &result["revision"];
     let follow_up = plan["follow_up"] == true;
-    let failed = |h: &Value| {
-        follow_up
-            && h["role"] == "writer"
-            && h["test_status"] == "failed"
-            && h["tests_passed"] == false
-    };
     let mut remaining = Vec::new();
     let mut write = history.last().is_none_or(|h| h["verdict"] == "fix");
     if let Some(writer) = history.last().filter(|h| {
         follow_up
             && h["role"] == "writer"
             && h["revision"] == *revision
-            && (h["verdict"] == "question" || failed(h))
+            && (h["verdict"] == "question" || needs_correction(plan, h))
     }) {
         if writer["verdict"] == "question" {
             ensure!(
@@ -1177,10 +1262,7 @@ pub fn next(plan: &Value, result: &Value) -> Result<Option<Value>> {
         result["started"] == used && used <= budget,
         "Check the assignment call count"
     );
-    let fixes = history
-        .iter()
-        .filter(|h| h["verdict"] == "fix" || failed(h))
-        .count() as u64;
+    let fixes = corrections(plan, history) as u64;
     if write && history.last().is_some_and(|h| h["verdict"] == "question") {
         ensure!(
             used + 2 <= budget,
@@ -1193,11 +1275,15 @@ pub fn next(plan: &Value, result: &Value) -> Result<Option<Value>> {
     {
         bail!(
             "Correction or turn limit reached. Open finding: {}",
-            history.last().map_or("", |h| if failed(h) {
-                "Project test failed."
-            } else {
-                text(&h["finding"])
-            })
+            history
+                .last()
+                .map_or("", |h| if h["red_green"].is_string() {
+                    text(&h["red_green"])
+                } else if needs_correction(plan, h) {
+                    "Project test failed."
+                } else {
+                    text(&h["finding"])
+                })
         );
     }
     if write {
@@ -1242,6 +1328,7 @@ pub fn apply_with_policy(
         Command::Plan {
             instruction,
             direct,
+            red_green,
             template,
             criteria,
         } => {
@@ -1251,6 +1338,9 @@ pub fn apply_with_policy(
                 "inspect or cancel the current assignment first"
             );
             data = plan(&state(db, id)?, instruction, direct)?;
+            if red_green {
+                data["red_green"] = json!(true);
+            }
             if let Some(criteria) = criteria {
                 clean(&criteria)?;
                 data["criteria"] = json!(criteria);
@@ -1307,6 +1397,7 @@ pub fn apply_with_policy(
                         policy(text(review_base(&data)))?.as_ref() == Some(&data["policy"]),
                         "policy or engine changed. Prepare a new draft"
                     );
+                    check_red_green(&data)?;
                     validate_targets(&data)?;
                     let deadline: i64 = db.query_row(
                         "SELECT unixepoch()+?*60",
@@ -1413,7 +1504,10 @@ pub fn apply_with_policy(
                     .flatten()
                     .filter(|h| h["role"] == "reviewer" || h["verdict"] == "question")
                     .collect();
-                out.push(json!({"ticket":row.get::<_,String>(0)?,"state":row.get::<_,String>(1)?,"task":p["task"],"base":review_base(&p),"findings":findings,"accepted":r["accepted"],"acceptance_reason":r["acceptance_reason"],"adopted":r["adopted"]}));
+                let tests: Vec<_> = r["history"].as_array().into_iter().flatten()
+                    .filter(|h| h["red_green"].is_string() || h["changed_tests"].is_array())
+                    .map(|h| json!({"revision":h["revision"],"changed_tests":h["changed_tests"],"red_green":h["red_green"],"red_green_output":h["red_green_output"]})).collect();
+                out.push(json!({"ticket":row.get::<_,String>(0)?,"state":row.get::<_,String>(1)?,"task":p["task"],"base":review_base(&p),"findings":findings,"tests":tests,"accepted":r["accepted"],"acceptance_reason":r["acceptance_reason"],"adopted":r["adopted"]}));
             }
             return Ok(json!(out));
         }
@@ -1527,6 +1621,7 @@ pub fn apply_with_policy(
             if !file_rules(&data).is_empty() && data["custom_budget"] != true {
                 data["budget"] = json!(calls(&data));
             }
+            check_red_green(&data)?;
             data["version"] = json!(data["version"].as_u64().unwrap_or(0) + 1);
             data["secrets"] = json!(crate::secrets::Scan::default().assignment(&mut data.clone()));
             stamp = digest(&data)?;
@@ -1613,6 +1708,9 @@ pub fn apply_with_policy(
                     text(&record["revision"]),
                     text(&record["tests"])
                 ));
+                if record["red_green"].is_string() {
+                    description.push_str(&format!("\n{}", red_green_text(record)));
+                }
             }
         }
         // Only the latest account counts. Older ones would push the verdicts off the screen.
@@ -1832,6 +1930,32 @@ mod tests {
             .push(json!({"role":"reviewer","revision":"two","profile":"c","verdict":"fix"}));
         r["started"] = json!(6);
         assert!(next(&plan, &r).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn red_green_is_bound_to_the_plan_and_the_reviewed_writer() -> Result<()> {
+        let mut p = json!({"writer":"w","reviewer":"r","follow_up":true,"fixes":1,"budget":3});
+        let stamp = digest(&p)?;
+        change(&Value::Null, &mut p, "red-green", "on")?;
+        assert_ne!(stamp, digest(&p)?);
+        assert!(check_red_green(&p).is_err());
+        p["policy"] = json!({"test":["check"]});
+        check_red_green(&p)?;
+        let mut r = json!({"started":1,"revision":"one","history":[{"role":"writer","tests_passed":true,"tests":"passed","revision":"one"}]});
+        assert!(next(&p, &r).is_err());
+        for status in ["proven", "could not run"] {
+            r["history"][0]["red_green"] = json!(status);
+            assert_eq!(next(&p, &r)?.unwrap()["role"], "reviewer");
+        }
+        for status in ["not proven", "no test files changed"] {
+            p["fixes"] = json!(1);
+            r["history"][0]["red_green"] = json!(status);
+            assert_eq!(next(&p, &r)?.unwrap()["role"], "writer");
+            p["fixes"] = json!(0);
+            assert!(next(&p, &r).unwrap_err().to_string().contains(status));
+            assert!(!tested(&p, &r["history"][0], &r["revision"]));
+        }
         Ok(())
     }
 

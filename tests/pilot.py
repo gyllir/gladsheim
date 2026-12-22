@@ -5418,7 +5418,7 @@ esac
         self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='participants'").fetchall())
         db.close()
 
-    def implementation(self,criteria="ok",fixes=0,budget=2,source=None,test=None):
+    def implementation(self,criteria="ok",fixes=0,budget=2,source=None,test=None,red_green=False):
         if os.name!="posix":
             self.skipTest("the stand-in clients are Unix scripts")
         import shutil
@@ -5436,6 +5436,8 @@ esac
         self.policy=self.home/"work-policy.json"
         if source is None:
             policy=dict(base=self.sha,profiles=[a,b],files=["example"],required_reviewer=b)
+            if red_green:
+                policy["files"].append("test_example")
             if test:
                 policy.update(test=test,test_unsandboxed=True)
             self.policy.write_text(json.dumps(policy))
@@ -5445,7 +5447,7 @@ esac
             self.ok("source","allow","proj","--profile",a,"--profile",b,"--reviewer",b,"--",*source)
         i=self.decided_note("Install help")
         args=["work",i]
-        self.ok(*args,"plan","Codex implement, Claude review")
+        self.ok(*args,"plan","Codex implement, Claude review",*(["--red-green"] if red_green else []))
         for key,value in [("writer",a),("reviewer",b),("criteria",criteria),("budget",str(budget)),("fixes",str(fixes))]:
             draft=self.ok(*args,"set",key,value)
         self.assertEqual(draft["plan"]["transport"],"native")
@@ -5828,6 +5830,35 @@ esac
         self.ok(*args,"cancel",self.stamp)
         self.reject(*args,"answer","--expected",held["answer_stamp"],"Use new text")
 
+    def test_assignment_red_green(self):
+        check=("from pathlib import Path; test=Path('test_example'); print(Path('example').read_text()); "
+               "exit(test.exists() and 'assert' in test.read_text() and Path('example').read_text().strip()!='new text')")
+        args=self.implementation("regression",1,3,test=["python3","-c",check],red_green=True)
+        self.assertIn("Red-green",self.ok(*args,"status")["summary"])
+        off=self.ok(*args,"set","red-green","off")
+        self.reject(*args,"approve",self.stamp)
+        on=self.ok(*args,"set","red-green","on")
+        self.reject(*args,"approve",off["stamp"])
+        self.ok(*args,"approve",on["stamp"])
+        result=self.wait_work("complete")
+        first,second,review=result["history"]
+        self.assertEqual(first["red_green"],"not proven")
+        self.assertEqual(second["red_green"],"proven")
+        self.assertIn("return 3",second["red_green_output"])
+        self.assertEqual(review["revision"],second["revision"])
+        diff=self.ok(*args,"status")["diff"]
+        self.assertEqual(diff["changed_tests"],second["changed_tests"])
+        self.assertEqual(diff["changed_tests"][0]["status"],"added")
+        self.ok(*args,"accept",result["reviewed"],on["stamp"])
+        self.assertIn("fails without the change",self.ok("export",self.work_id))
+
+    def test_assignment_red_green_no_tests(self):
+        args=self.implementation(test=["python3","-c","pass"],red_green=True)
+        self.ok(*args,"approve",self.stamp)
+        held=self.wait_work("held")
+        self.assertEqual(held["history"][0]["red_green"],"no test files changed")
+        self.assertEqual(held["started"],1)
+
     def test_assignment_test_correction(self):
         runs=self.root/"tests"
         check=("from pathlib import Path; text=Path('example').read_text(); print(text); "
@@ -5941,6 +5972,7 @@ esac
         for option in ("codex:fixture:low","codex:other:high"):
             self.assertIn(option,ambiguous.stderr)
         self.ok(*allow,"--reviewer","claude:fixture:low")
+        self.assertIn("configured project test",self.exec(*args,"--red-green").stderr)
         self.reject(*args,"--reviewer","codex")
         self.reject(*args,"--minutes","241")
         self.reject(*args,"--fixes","4")
@@ -5970,6 +6002,9 @@ esac
         earlier.write_text("from the session\n")
         self.ok(*allow,"--reviewer","claude:fixture:low","--unsandboxed-test","--","python3","-c","print('checked')")
         self.assertIn("Preview again",self.exec(*send).stderr)
+        red=self.ok(*args,"--red-green")
+        self.assertTrue(red["plan"]["red_green"])
+        self.assertIn("Preview again",self.exec(*args,"--approve",red["code"]).stderr)
         plain=sp.check_output([BIN,*args],cwd=self.repo,env=self.env,text=True)
         for part in ("WITHOUT sandbox","python3","first","2 calls","No push or merge"):
             self.assertIn(part,plain)
@@ -6351,6 +6386,7 @@ exec """+shlex.quote(shutil.which("git"))+' "$@"\n')
         self.assertFalse(ready["missing"])
         self.ok(*work,"cancel",ready["stamp"])
         self.reject(*work,"approve",ready["stamp"])
+        self.assertIn("configured project test",self.exec(*work,"plan","Fix","--direct","--red-green").stderr)
         fix=self.ok(*work,"plan","Fix usage $(touch injected)","--direct")
         self.assertEqual(fix["plan"]["reference"],"direct")
         self.ok(*work,"set","writer","codex:fixture:low")
@@ -6371,7 +6407,7 @@ exec """+shlex.quote(shutil.which("git"))+' "$@"\n')
         i=self.decided_note()
         ui,step,master=self.open_room("--review",i)
         step(b"[8] Implementation",b"8")
-        step(b"Assignment",b"Codex implement, Claude review\r")
+        step((b"Assignment",b"Red-green"),b"Codex implement, Claude review\r\r")
         page=step(b"Complete the assignment",b"codex:fixture:low\rinvalid\rhelp visible\r")
         self.assertIn(b"Profile reviewer",page)
         retry=step(b"reviewer ",b"\x15claude:fixture:low\r\r")

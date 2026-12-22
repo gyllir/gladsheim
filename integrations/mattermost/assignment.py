@@ -12,6 +12,15 @@ BASE_FAILED="Der Projekttest schlägt bereits auf der Basis fehl."
 AFTER_QUESTION="Danach `!glad work stop` und den Auftrag neu stellen. Kein automatischer Neustart."
 
 
+def red_green(record):
+    return {
+        "proven": "Rot-Grün nachgewiesen. Der Projekttest schlägt ohne die Änderung fehl. Auch ein fehlgeschlagener Build zählt.",
+        "not proven": "Rot-Grün nicht nachgewiesen. Der Projekttest besteht auch ohne die Änderung.",
+        "no test files changed": "Rot-Grün: Keine Testdateien geändert.",
+        "could not run": "Rot-Grün: Die Gegenprobe konnte nicht ausgeführt werden.",
+    }.get(record.get("red_green"), "")
+
+
 def next_step(order):
     state=order["state"]
     if state=="held" and (order.get("result") or {}).get("awaiting_answer"):
@@ -169,6 +178,8 @@ def reason(message):
         return "Der Raum, der Beschluss oder der freigegebene Umfang hat sich geändert."
     if message.startswith(("writer checkout changed","Writer checkout changed","The permitted checkout changed")):
         return "Die Arbeitskopie hat sich geändert."
+    if message.startswith("Red-green "):
+        return "Für Rot-Grün ist eine Korrektur eingeplant."
     if message.startswith("Project test failed. Correction queued"):
         return "Der Projekttest ist fehlgeschlagen. Eine Korrektur ist eingeplant."
     if message.startswith(("Project test stopped","stopped after","Owner stopped the work")):
@@ -198,6 +209,8 @@ def notice(item):
     lines=[f"**Auftrag · {status}**",safe(plan["task"]), "Umsetzung: "+safe(plan["writer"])]
     lines.extend(judgment(plan,review) for review in plan["reviews"])
     test={True:"bestanden",False:"nicht bestanden",None:"noch kein Ergebnis"}[plan["passed"]]
+    if red_green(plan):
+        lines.append(red_green(plan))
     if plan.get("base_failed"):
         lines.append(BASE_FAILED)
     lines.append("Projekttest: "+(test if plan["project_test"] else "nicht eingerichtet · nur Diff-Prüfung"))
@@ -219,6 +232,8 @@ def assignment_text(order):
            f"Umfang: {scope}",f"Kriterien: {plan['criteria']}",f"Prüfung: {plan['tests']}",
            f"Umsetzung: {plan['writer']}",f"Prüfung laut Auftragsplan: {plan['reviewer']}",
            f"Grenzen: {plan['budget']} Aufrufe · {plan['minutes']} Minuten · Korrekturen (fixes) {plan['fixes']}"]
+    if plan.get("red_green"):
+        lines.append("Rot-Grün: Nach bestandenem Projekttest folgt derselbe Test auf der Basis mit nur den geänderten Tests. Besteht er auch dort oder fehlen Teständerungen, kostet das eine Korrektur. Ein fehlgeschlagener Build zählt als Fehlschlag.")
     choice=plan["choices"].get(plan["reference"])
     if isinstance(choice,dict) and choice.get("revision"):
         lines.append(f"Raum: {plan['room_revision']} · Punkt: {choice['revision']}")
@@ -279,8 +294,20 @@ def acceptance(b, room, root, post, signature, order, say, explanation):
 
     text=literal(diff["text"])
     note=""
+    changed=[]
+    for f in diff.get("changed_tests",[]):
+        status={"added":"hinzugefügt","changed":"geändert","deleted":"gelöscht"}[f["status"]]
+        counts="binär" if f["added"] is None else f"+{f['added']} −{f['removed']}"
+        skip=" · neue Markierung zum Überspringen" if f["skip"] else ""
+        changed.append(f"{status} {counts}  {f['path']}{skip}")
+    if changed:
+        tests=literal("Geänderte Testdateien\n"+"\n".join(changed))
+        blocks("tests",tests)
+        note+="```\n"+tests+"\n```\n" if len(tests)<=500 else "Geänderte Testdateien siehe oben.\n"
+    if red_green(writer):
+        note+=red_green(writer)+"\n"
     if len(text)>4*3500:
-        note=(f"**Diff nicht vollständig gezeigt.** Nur die Dateiliste ist hier zu sehen. "
+        note+=(f"**Diff nicht vollständig gezeigt.** Nur die Dateiliste ist hier zu sehen. "
               f"Es fehlen {diff['lines']} Zeilen. Den vollständigen Diff zeigt das Terminal unter **8**.\n")
     else:
         blocks("diff",text,"diff")
@@ -310,10 +337,10 @@ def acceptance(b, room, root, post, signature, order, say, explanation):
             finding += "\n" + literal(model_note(review))
         reviews.append((judgment(plan,review),finding))
     verdicts="".join(f"{label}\n```\n{finding}\n```\n" for label,finding in reviews)
-    if len(verdicts)>2200:
+    if len(verdicts)+len(note)>2200:
         blocks("reviews","\n".join(f"{label}\n{finding}" for label,finding in reviews))
         verdicts="".join(label+"\n" for label,_ in reviews)+"Begründungen siehe oben.\n"
-        if len(verdicts)>2200:
+        if len(verdicts)+len(note)>2200:
             verdicts="Urteile und Begründungen siehe oben.\n"
     limits=limit_text(order.get("limits",[]))
     base=plan.get("review_base",plan["base"])
@@ -323,7 +350,7 @@ def acceptance(b, room, root, post, signature, order, say, explanation):
     details=(f"Projekttest und Prüfungen\n```\n{literal(test)[:500]}\n```\n"
              f"{verdicts}"
              f"Grenzen · {plan['budget']} Aufrufe · {plan['minutes']} Minuten · {plan['fixes']} Korrekturen\n")
-    if len(header+details+limits)>3300:
+    if limits and len(header+details+limits)>3300:
         blocks("limits",limits)
         limits="Nutzungslimits siehe oben."
     if limits:
@@ -398,14 +425,25 @@ def request(b, room, root, post, op, question, signature, say, order=None):
 
     if proposing:
         options = {}
-        while question.split(None, 1)[:1] in (["--template"], ["--criteria"]):
+        flags=[]
+        while question.strip():
+            word,*rest=question.split(None,1)
+            if word.lower() in ("rot-grün","red-green","--red-green"):
+                if not rest or flags:
+                    say("Beispiel: !glad fix rot-grün Fehler beheben.")
+                    return
+                flags.append("--red-green")
+                question=rest[0]
+                continue
+            if word not in ("--template","--criteria"):
+                break
             match = re.match(r'(--template|--criteria)\s+(?:"([^"]+)"|([^"\s]+))\s+(.+)', question, re.S)
             if not match or match[1] in options or (match[2] or match[3]).startswith("-"):
                 say('Beispiel !glad work --template "Abnahme" --criteria "Tests bestehen" Codex setzt um, Claude prüft.')
                 return
             options[match[1]] = match[2] or match[3]
             question = match[4]
-        flags = [part for pair in options.items() for part in pair]
+        flags.extend(part for pair in options.items() for part in pair)
         order=work("plan",*(["--direct"] if op=="fix" else []),*flags,"--",question)
         b.db.execute("INSERT OR REPLACE INTO work_threads VALUES(?,?,?)",(room,root,order["plan"]["ticket"]))
     else:
@@ -480,6 +518,8 @@ def request(b, room, root, post, op, question, signature, say, order=None):
                 if item.get("summary") and not any(later["role"]=="writer" for later in history[history.index(item)+1:]):
                     lines.append("Zusammenfassung der Umsetzung: "+safe(item["summary"]))
                 lines.append("Commit "+item["revision"])
+                if red_green(item):
+                    lines.append(red_green(item))
                 if item.get("tests_passed") is False:
                     lines.append("Projekttest nicht bestanden.")
             else:

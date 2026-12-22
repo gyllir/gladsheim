@@ -783,7 +783,10 @@ pub(crate) fn reviewed_diff(dir: &Path, base: &str, reviewed: &str) -> Result<se
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
+            // Check both ends of a rename, including a move out of tests.
+            "--no-renames",
             "--numstat",
+            "-z",
             "--patch",
             "--end-of-options",
             base,
@@ -791,17 +794,126 @@ pub(crate) fn reviewed_diff(dir: &Path, base: &str, reviewed: &str) -> Result<se
             "--",
         ],
     )?;
-    let (stats, patch) = output.split_once("\n\n").unwrap_or(("", ""));
+    let (stats, patch) = output.split_once("\0\0").unwrap_or(("", ""));
     let mut files = Vec::new();
-    for row in stats.lines() {
+    let mut tests = Vec::new();
+    let mut changes = patch.split("\ndiff --git ");
+    for row in stats.split_terminator('\0') {
         let mut fields = row.splitn(3, '\t');
         // Git reports a dash for each count on a binary file.
         let added = fields.next().and_then(|n| n.parse::<u64>().ok());
         let removed = fields.next().and_then(|n| n.parse::<u64>().ok());
         let path = fields.next().context("missing path in Git line counts")?;
         files.push(json!({"path":path,"added":added,"removed":removed}));
+        let change = changes.next().unwrap_or_default();
+        if !test_file(path) {
+            continue;
+        }
+        let status = match change.lines().nth(1).unwrap_or_default() {
+            line if line.starts_with("deleted file mode ") => "deleted",
+            line if line.starts_with("new file mode ") => "added",
+            _ => "changed",
+        };
+        let skip = change
+            .lines()
+            .skip_while(|line| !line.starts_with("@@ "))
+            .any(|line| {
+                line.starts_with('+')
+                    && (["#[ignore]", "@skip", ".skip(", "t.Skip("]
+                        .iter()
+                        .any(|marker| line.contains(marker))
+                        || line.match_indices("xit(").any(|(i, _)| {
+                            !line[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                        }))
+            });
+        tests
+            .push(json!({"path":path,"status":status,"added":added,"removed":removed,"skip":skip}));
     }
-    Ok(json!({"files":files,"lines":patch.lines().count(),"text":patch}))
+    let mut diff = json!({"files":files,"lines":patch.lines().count(),"text":patch});
+    if !tests.is_empty() {
+        tests.sort_by_key(|t| {
+            (
+                t["status"] != "deleted",
+                t["removed"].as_u64() <= t["added"].as_u64(),
+            )
+        });
+        diff["changed_tests"] = json!(tests);
+    }
+    Ok(diff)
+}
+
+fn test_file(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    let mut parts = path.rsplit('/');
+    let name = parts.next().unwrap_or_default();
+    parts.any(|p| matches!(p, "test" | "tests" | "spec" | "__tests__"))
+        || name.starts_with("test_")
+        || ["_test.", ".test.", ".spec."]
+            .iter()
+            .any(|pattern| name.contains(pattern))
+}
+
+/// Fetch the candidate so both trees are available, then restore only literal test paths.
+pub fn red_green(
+    dir: &Path,
+    plan: &serde_json::Value,
+    record: &mut serde_json::Value,
+    stop: &dyn Fn() -> bool,
+    permitted: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    use serde_json::json;
+    let Some(tests) = record["changed_tests"].as_array().filter(|a| !a.is_empty()) else {
+        record["red_green"] = json!("no test files changed");
+        return Ok(());
+    };
+    let run = || -> Result<serde_json::Value> {
+        let revision = record["revision"]
+            .as_str()
+            .context("Missing writer commit")?;
+        let base = crate::work::review_base(plan)
+            .as_str()
+            .context("Missing base")?;
+        let (_, copies) = prepare(dir, revision, dir.parent(), 1)?;
+        let copy = copies[0].path();
+        git(copy, &["checkout", "--detach", base])?;
+        let mut names: Vec<_> = tests.iter().filter_map(|t| t["path"].as_str()).collect();
+        names.sort_unstable();
+        let mut args = vec![
+            "--literal-pathspecs",
+            "restore",
+            "--source",
+            revision,
+            "--staged",
+            "--worktree",
+            "--",
+        ];
+        args.extend_from_slice(&names);
+        git(copy, &args)?;
+        // A path that became a directory could also restore non-test files.
+        let restored = raw_git(
+            copy,
+            &["diff", "--cached", "--no-renames", "--name-only", "-z"],
+        )?;
+        ensure!(
+            restored.split_terminator('\0').eq(names),
+            "Could not isolate the changed tests"
+        );
+        ensure!(!stop(), "Red-green stopped");
+        permitted()?;
+        assignment_test(copy, plan, stop)
+    };
+    let test = match run() {
+        Ok(test) => test,
+        Err(e) => json!({"tests":e.to_string()}),
+    };
+    record["red_green"] = json!(match test["test_status"].as_str() {
+        Some("failed") => "proven",
+        Some("passed") => "not proven",
+        _ => "could not run",
+    });
+    record["red_green_output"] = json!(test["test_output"].as_str().unwrap_or_default());
+    record["red_green_test"] = test["tests"].clone();
+    Ok(())
 }
 
 /// Compare both ends of a rename and include deletions, even after a correction.
@@ -967,18 +1079,10 @@ pub fn writer_result(
             "attempt_base":attempt_base,"verdict":"question","finding":question,"dropped_ignored":dropped}),
         );
     }
-    let mut diff = raw_git(
-        dir,
-        &[
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            approved,
-            &sha,
-            "--",
-        ],
-    )?;
+    let mut reviewed = reviewed_diff(dir, approved, &sha)?;
+    let serde_json::Value::String(mut diff) = reviewed["text"].take() else {
+        bail!("Missing writer diff");
+    };
     if diff.len() > 128 * 1024 {
         let mut cut = 128 * 1024;
         while !diff.is_char_boundary(cut) {
@@ -1007,6 +1111,9 @@ pub fn writer_result(
     record["role"] = json!("writer");
     record["revision"] = json!(sha);
     record["diff"] = json!(diff);
+    if reviewed["changed_tests"].is_array() {
+        record["changed_tests"] = reviewed["changed_tests"].take();
+    }
     record["dropped_ignored"] = json!(dropped);
     if passed
         && plan["policy"]["review_files"]
@@ -1874,6 +1981,89 @@ mod tests {
         handed["base"] = second["revision"].clone();
         let found = required_reviews(p, &handed, last["revision"].as_str().unwrap())?;
         assert_eq!(json!(found), last["reviewers"]);
+        Ok(())
+    }
+
+    #[test]
+    fn changed_tests_use_both_ends_and_only_new_skip_markers() -> Result<()> {
+        for name in [
+            "test/a",
+            "lib/tests/b",
+            "spec/a",
+            "lib/__tests__/a",
+            "test_unit.py",
+            "lib/name_test.go",
+            "foo.test.ts",
+            "bar.spec.js",
+        ] {
+            assert!(test_file(name), "{name}");
+        }
+        assert!(!test_file("contest/specimen/latest.rs"));
+        let (dir, head) = repo();
+        let p = dir.path();
+        git(p, &["checkout", "--detach"])?;
+        std::fs::create_dir(p.join("tests"))?;
+        std::fs::write(p.join("tests/z"), "old\n")?;
+        std::fs::write(p.join("tests/y"), "@skip\none\ntwo\n")?;
+        let seed = commit(p, &head, &json!({"base":head}))?;
+        let base = seed["revision"].as_str().unwrap();
+        std::fs::rename(p.join("tests/z"), p.join("outside"))?;
+        std::fs::write(p.join("tests/y"), "@skip\nthree\n")?;
+        for (i, marker) in ["#[ignore]", "@skip", ".skip(", "xit(", "t.Skip("]
+            .iter()
+            .enumerate()
+        {
+            std::fs::write(p.join(format!("test_{i}")), format!("{marker}\n"))?;
+        }
+        std::fs::write(p.join("a.txt"), "long\n".repeat(30000))?;
+        let result = commit(p, base, &json!({"base":base}))?;
+        let tests = result["changed_tests"].as_array().unwrap();
+        assert_eq!(tests.len(), 7);
+        assert_eq!(tests[0]["status"], "deleted");
+        assert_eq!(
+            tests[1],
+            json!({"path":"tests/y","status":"changed","added":1,"removed":2,"skip":false})
+        );
+        assert!(
+            tests[2..]
+                .iter()
+                .all(|t| t["skip"] == true && t["status"] == "added")
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn red_green_runs_only_changed_tests_on_the_base() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        git(p, &["checkout", "--detach"])?;
+        std::fs::write(p.join("a.txt"), "two\n")?;
+        std::fs::write(p.join("test_a"), "two\n")?;
+        let mut plan = json!({"base":base,"follow_up":true,"red_green":true,
+            "policy":{"test_unsandboxed":true,"test":["sh","-c","cat a.txt test_a && cmp a.txt test_a"]}});
+        let mut writer = commit(p, &base, &plan)?;
+        assert_eq!(writer["tests_passed"], true);
+        red_green(p, &plan, &mut writer, &|| false, || Ok(()))?;
+        assert_eq!(writer["red_green"], "proven", "{writer}");
+        assert!(
+            writer["red_green_output"]
+                .as_str()
+                .unwrap()
+                .contains("one\ntwo")
+        );
+        verify(p, writer["revision"].as_str().unwrap())?;
+        plan["policy"]["test"] = json!(["sh", "-c", "test -f test_a"]);
+        red_green(p, &plan, &mut writer, &|| false, || Ok(()))?;
+        assert_eq!(writer["red_green"], "not proven");
+        red_green(p, &plan, &mut writer, &|| false, || {
+            bail!("permission changed")
+        })?;
+        assert_eq!(writer["red_green"], "could not run");
+        assert_eq!(writer["red_green_test"], "permission changed");
+        plan["policy"]["test"] = json!(["absent-project-test"]);
+        red_green(p, &plan, &mut writer, &|| false, || Ok(()))?;
+        assert_eq!(writer["red_green"], "could not run");
         Ok(())
     }
 

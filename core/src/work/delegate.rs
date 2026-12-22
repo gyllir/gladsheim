@@ -36,6 +36,11 @@ pub struct Request {
     /// A failed test after a writer call uses one correction.
     #[arg(long, default_value_t = 1)]
     pub fixes: u32,
+    /// Require a configured project test. Run it again on the base with only the changed tests.
+    /// A pass there or no test changes uses a correction. A build failure counts as a failure.
+    #[arg(long)]
+    #[serde(default)]
+    pub red_green: bool,
     /// Stop waiting after this many seconds. The assignment continues.
     #[arg(long, default_value_t = 540)]
     pub seconds: u32,
@@ -186,6 +191,10 @@ pub fn run(
     plan["fixes"] = json!(req.fixes);
     plan["transport"] = json!("native");
     plan["policy"] = allowed;
+    if req.red_green {
+        plan["red_green"] = json!(true);
+        check_red_green(&plan)?;
+    }
     plan["budget"] = json!(calls(&plan));
     if revision != head {
         plan["review_base"] = json!(head);

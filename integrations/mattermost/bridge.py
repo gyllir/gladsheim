@@ -118,6 +118,7 @@ MANUAL_CODE = [
     ]),
     ("Änderungen beauftragen (im Git-Thread)", [
         ("work Codex implementiert, Claude prüft", "Auftrag entwerfen, ✅ gibt ihn frei"),
+        ("fix rot-grün Auftrag", "Projekttest auch auf der Basis mit den geänderten Tests ausführen"),
         ("work --template NAME Auftrag", "Kriterien aus einer Vorlage, `--criteria TEXT` hat Vorrang"),
         ("fix Auftrag", "direkte Korrektur ohne Beschluss"),
         ("work", "Stand des Auftrags mit aktuellem Schritt und Dauer"),
@@ -1556,7 +1557,10 @@ class Bridge:
                 return
             try:
                 assignment.request(self,room,root,p,op,question,signature,say)
-            except Blocked:
+            except Blocked as error:
+                if "Red-green needs a configured project test" in getattr(error,"detail",""):
+                    say("Rot-Grün braucht einen eingerichteten Projekttest. Der Auftrag bleibt unverändert.")
+                    return
                 say("Auftrag nicht bestätigt. Mit !glad work ansehen. Vorlage und Kriterien prüfen. Beschluss erforderlich oder !glad fix für eine direkte Korrektur.")
             return
         if op in ("invite","share","withdraw","grant","release"):

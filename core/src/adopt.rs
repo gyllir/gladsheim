@@ -19,6 +19,8 @@ pub struct Accepted {
     /// Retained private checkout whose HEAD is that commit.
     pub checkout: PathBuf,
     pub task: String,
+    #[serde(default)]
+    pub evidence: Vec<(String, String)>,
     pub acceptance_reason: Option<String>,
     pub adopted: Vec<Record>,
 }
@@ -76,7 +78,8 @@ pub enum Op {
         approve: Option<String>,
     },
     /// Prepare the push and pull request for an adopted branch as commands for a
-    /// person. Gladsheim runs none of them and contacts no remote.
+    /// person. The pull request includes the accepted tests, reviews and owner answers.
+    /// Gladsheim runs none of them and contacts no remote.
     Handover {
         id: String,
         /// Defaults to the latest adoption of this work.
@@ -128,6 +131,7 @@ pub(crate) fn accepted(db: &Connection, room: &str, ticket: Option<&str>) -> Res
         revision: field(&result["accepted"])?,
         acceptance_reason: result["acceptance_reason"].as_str().map(String::from),
         checkout: field(&result["checkout"])?.into(),
+        evidence: evidence(&plan, &result),
         task: plan["task"].as_str().unwrap_or_default().into(),
         adopted: match &result["adopted"] {
             Value::Null => vec![],
@@ -763,6 +767,113 @@ fn create(work: &Accepted, target: &Entry, plan: &Plan) -> Result<()> {
     Ok(())
 }
 
+/// Only the last writer and the reviews of that commit speak for the result.
+fn evidence(plan: &Value, result: &Value) -> Vec<(String, String)> {
+    let mut lines = Vec::new();
+    let mut add = |label: &str, value: Option<&str>| {
+        if let Some(s) = value.filter(|s| !s.trim().is_empty()) {
+            lines.push((label.to_owned(), s.to_owned()));
+        }
+    };
+    add("Criteria", plan["criteria"].as_str());
+    let history = result["history"].as_array().map_or(&[][..], Vec::as_slice);
+    if let Some(i) = history.iter().rposition(|h| h["role"] == "writer")
+        && history[i]["revision"] == result["accepted"]
+    {
+        let writer = &history[i];
+        if let Some(test) = plan["policy"]["test"].as_array().filter(|t| !t.is_empty()) {
+            let command = test
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let status = writer["test_status"]
+                .as_str()
+                .or_else(|| writer["tests"].as_str().and_then(|s| s.split(':').next()));
+            if let Some(status) = status {
+                add("Project test", Some(&format!("{status} · {command}")));
+            }
+        }
+        if writer["red_green"].is_string() {
+            add(
+                "Red-green",
+                Some(work::red_green_text(writer).trim_start_matches("Red-green · ")),
+            );
+        }
+        for review in history[i + 1..].iter().filter(|h| {
+            h["role"] == "reviewer" && h["revision"] == result["accepted"] && h["verdict"] == "pass"
+        }) {
+            if let Some(profile) = review["profile"]
+                .as_str()
+                .or_else(|| plan["reviewer"].as_str())
+            {
+                add("Review", Some(&format!("pass · {profile}")));
+            }
+            add("CHECKED", review["coverage"]["checked"].as_str());
+            add("NOT CHECKED", review["coverage"]["not_checked"].as_str());
+        }
+        add(
+            "Corrections",
+            Some(&work::corrections(plan, history).to_string()),
+        );
+    }
+    for q in history
+        .iter()
+        .filter(|h| h["verdict"] == "question" && h["answer"].is_string())
+    {
+        add("Question", q["finding"].as_str());
+        add("Owner answer", q["answer"].as_str());
+    }
+    add("Acceptance reason", result["acceptance_reason"].as_str());
+    lines
+}
+
+/// One line for a public pull request. Paths in the project stay readable. Paths of this
+/// host, addresses and the room do not. Markup from a model cannot shape the page.
+fn public_text(s: &str, room: &str, limit: usize) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut size = 0;
+    for word in s.split_whitespace() {
+        let bare = word.trim_matches(|c: char| !c.is_alphanumeric() && !"/~\\".contains(c));
+        let local = [
+            "/home/",
+            "/Users/",
+            "/root/",
+            "/tmp/",
+            "/var/",
+            "/private/",
+            "~/",
+        ]
+        .iter()
+        .any(|p| bare.starts_with(p) || word.contains(&format!("={p}")))
+            || bare.get(1..3) == Some(":\\")
+            || bare.starts_with("\\\\");
+        let address = bare
+            .split(['/', ':', '=', '@'])
+            .any(|p| p == "localhost" || p.parse::<std::net::Ipv4Addr>().is_ok());
+        let word = if local || address || word.contains(room) {
+            "[private]".to_owned()
+        } else if word.chars().all(|c| c == '#') {
+            continue;
+        } else {
+            word.replace('<', "&lt;")
+                .replace("![", "! [")
+                .replace('@', "@\u{200b}")
+                .replace(char::is_control, "")
+        };
+        size += word.len() + 1;
+        out.push(word);
+        if size > limit * 4 {
+            break;
+        }
+    }
+    let out = out.join(" ");
+    if out.chars().count() <= limit {
+        return out;
+    }
+    out.chars().take(limit - 1).chain(['…']).collect()
+}
+
 /// Commands a person can check and run to publish an adopted branch.
 fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Result<Value> {
     let (name, dir, branch) = (&target.name, &target.path, rec.branch.as_str());
@@ -801,10 +912,25 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
         .chars()
         .take(72)
         .collect();
-    let body = format!(
-        "{}\n\nCommit {revision} on base {}.\nWritten and independently reviewed locally, accepted by the owner.",
-        task, work.base
+    let task: Vec<_> = task
+        .lines()
+        .take(60)
+        .map(|line| public_text(line, &work.room, 600))
+        .collect();
+    let mut body = format!(
+        "{}\n\nCommit {revision} on base {}.\nWritten and independently reviewed locally, accepted by the owner.\n",
+        task.join("\n"),
+        work.base
     );
+    for (label, value) in &work.evidence {
+        let masked = scan.redact("pull request", value);
+        let limit = match label.as_str() {
+            "Question" | "Owner answer" => 200,
+            _ => 400,
+        };
+        let field = public_text(&masked, &work.room, limit).replace('`', "'");
+        body.push_str(&format!("\n- {label}: {field}"));
+    }
     let mut missing = vec![];
     match &url {
         Some(_) => {
@@ -1618,6 +1744,16 @@ mod tests {
 
         let plan = handover(&mut w, "topic", "origin")?["handover"].clone();
         assert_eq!(plan["secrets"]["count"], 0);
+        let body = plan["pull_request"]["body"].as_str().unwrap();
+        for part in [
+            "Criteria: two lines",
+            "Review: pass · claude:sonnet:high",
+            "Corrections: 0",
+            "Acceptance reason: Tests passed",
+        ] {
+            assert!(body.contains(part), "{body}");
+        }
+        assert!(!body.contains("CHECKED") && !body.contains("Project test"));
         assert_eq!(
             (&plan["revision"], &plan["cwd"], &plan["onto"]),
             (&json!(w.revision), &json!(p), &json!("main"))
@@ -1698,6 +1834,51 @@ mod tests {
         let masked = super::handover(&work, &target, &work.adopted[0], "origin")?;
         assert_eq!(masked["handover"]["secrets"]["count"], 1);
         assert!(!masked.to_string().contains(&token[..9]));
+        work.task = format!(
+            "## @here ![alt](url) <!-- hide --> {} /tmp/private 10.0.0.7:80 src/zeit.py fixes #12",
+            work.room
+        );
+        work.evidence = evidence(
+            &json!({"criteria":"checks","policy":{"test":["cargo","test"]}}),
+            &json!({"accepted":work.revision,"history":[
+            {"role":"reviewer","revision":"old","verdict":"fix","profile":"old-review"},
+            {"role":"writer","verdict":"question","finding":"Why?","answer":"Keep it"},
+            {"role":"writer","revision":work.revision,"test_status":"passed","red_green":"proven","test_output":"private"},
+            {"role":"reviewer","profile":"first","revision":work.revision,"verdict":"pass",
+             "coverage":{"checked":"unit cases\n# injected","not_checked":format!("{} session-id {}",token,"x".repeat(30000))}},
+            {"role":"reviewer","profile":"second","revision":work.revision,"verdict":"pass"}]}),
+        );
+        let out = super::handover(&work, &target, &work.adopted[0], "origin")?;
+        let body = out["handover"]["pull_request"]["body"].as_str().unwrap();
+        assert!(body.len() < 2000);
+        for part in [
+            "Corrections: 1",
+            "Question: Why?",
+            "Owner answer: Keep it",
+            "passed · cargo test",
+            "fails without the change",
+            "pass · first",
+            "pass · second",
+            "CHECKED: unit cases injected",
+            "NOT CHECKED:",
+            "src/zeit.py fixes #12",
+        ] {
+            assert!(body.contains(part), "{body}");
+        }
+        for part in [
+            "old-review",
+            "@here",
+            "![",
+            "<!--",
+            "##",
+            "/tmp/",
+            "10.0.0.7",
+            &work.room,
+            &token,
+        ] {
+            assert!(!body.contains(part), "{body}");
+        }
+        assert_eq!(out["handover"]["secrets"]["count"], 1);
 
         assert_eq!(w.refs(), refs, "no remote-tracking branch appeared");
         assert!(
