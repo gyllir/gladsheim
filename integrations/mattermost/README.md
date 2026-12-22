@@ -768,7 +768,12 @@ for more pending decisions.
 The bridge checks once a minute and edits the same post when needed,
 including after a restart. Edits are silent. Mentions continue as usual.
 Repeat `!glad board` to move it. Use `!glad board off` to end it.
-Deleting the card or editing it yourself stops updates silently.
+Deleting the card stops updates silently.
+
+Dates and times in the channel use the time zone of the host. To choose
+another one, run `systemctl --user edit gladsheim-mattermost` and the same
+for `gladsheim-engine`. Add `Environment=TZ=America/New_York` under
+`[Service]` and restart both. Channel messages are in German only.
 
 Send `!glad inbox` in the private channel to see pending decisions. Follow
 a thread link, read the evidence with `!glad why` and use `!glad waiting`

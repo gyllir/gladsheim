@@ -527,7 +527,7 @@ class Test(unittest.TestCase):
         text = b.pending_threads(1)
         self.assertIn(r"Was \[jetzt\]\(x\) \*\*@", text)
         self.assertIn("… · ", text)
-        self.assertIn("UTC]("+wire.permalink(root)+")", text)
+        self.assertIn(time.strftime("%Z")+"]("+wire.permalink(root)+")", text)
         self.assertNotIn("@all", text)
         self.assertNotIn("Ende", text)
         self.assertIn("Bewertung abgeschlossen", text)

@@ -649,7 +649,7 @@ class Bridge:
         # This is the engine's receipt. A chat receipt only confirms publication.
         if info.get("testing"):
             return f"Stand {info['checkpoint']} · Projekttest läuft · {info['remaining']} Antworten übrig"
-        deadline = time.strftime("%Y-%m-%d %H:%M UTC",time.gmtime(info["deadline"]))
+        deadline = time.strftime("%d.%m.%Y %H:%M %Z",time.localtime(info["deadline"]))
         step = {"Test did not finish": "Projekttest nicht abgeschlossen",
                 "project test finished": "Projekttest beendet"}.get(info["step"], info["step"])
         return (f"Stand {info['checkpoint']} · {step} · {info['phase']}"
@@ -2642,7 +2642,7 @@ class Bridge:
                 posted = self.channel.get(root)
                 if signature(posted) != stamp:
                     raise Blocked("Changed thread")
-                when = time.strftime("%d.%m.%Y %H:%M UTC",time.gmtime(posted["create_at"]/1000))
+                when = time.strftime("%d.%m.%Y %H:%M %Z",time.localtime(posted["create_at"]/1000))
             except (Blocked,OSError,ValueError):
                 skipped += 1
                 continue
