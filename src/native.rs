@@ -743,23 +743,39 @@ pub fn launch(home: &Path, db: &mut Connection, cmd: Action) -> Result<Value> {
                 .filter(|(p, _)| p["session"] != true)
                 .map(|(_, spec)| spec.as_str()),
         )?;
-        gladsheim_core::send::approve_round(db, &id, &profiles)?;
         let i = usize::from(seat == "b");
         if people[i]["session"] == true {
+            gladsheim_core::send::approve_round(db, &id, &profiles)?;
             return Ok(json!({"job":first,"state":"ready"}));
         }
-        return launch_one(home, db, run_request(&first, &profiles[i], None)?);
+        let run = run_request(&first, &profiles[i], None)?;
+        let pair = (people[1 - i]["session"] != true).then_some(profiles);
+        return launch_one(home, db, run, None, pair);
     }
-    launch_one(home, db, cmd)
+    launch_one(home, db, cmd, None, None)
 }
 
 /// Resume only an approved turn whose previous answer committed. Reservation
 /// consumes its profile before any worker can hand the turn to a client.
-pub fn continue_round(home: &Path, db: &mut Connection, after: Option<&str>) -> Result<()> {
+pub fn continue_round(
+    home: &Path,
+    db: &mut Connection,
+    after: Option<&str>,
+    room: Option<&Value>,
+) -> Result<()> {
     let ready = gladsheim_core::send::ready_round(db, after)?;
     for (job, profile) in ready {
+        if let Some(view) = room
+            && !view["jobs"]
+                .as_array()
+                .context("missing turns")?
+                .iter()
+                .any(|j| j["job"] == job)
+        {
+            continue;
+        }
         if run_request(&job, &profile, None)
-            .and_then(|run| launch_one(home, db, run))
+            .and_then(|run| launch_one(home, db, run, None, None))
             .is_err()
         {
             // A failed start stays available for inspection and manual start.
@@ -773,7 +789,7 @@ pub fn continue_round(home: &Path, db: &mut Connection, after: Option<&str>) -> 
 /// every such turn whose seat no running session holds.
 pub fn start_asked(home: &Path, db: &mut Connection, answer: &Value) {
     if let Some(job) = answer["job"].as_str() {
-        let _ = continue_round(home, db, Some(job));
+        let _ = continue_round(home, db, Some(job), None);
     }
     for (job, profile) in gladsheim_core::mention::startable(db, answer).unwrap_or_default() {
         // A failed start leaves the turn visible for a manual start.
@@ -783,7 +799,13 @@ pub fn start_asked(home: &Path, db: &mut Connection, answer: &Value) {
     }
 }
 
-fn launch_one(home: &Path, db: &mut Connection, cmd: Action) -> Result<Value> {
+pub fn launch_one(
+    home: &Path,
+    db: &mut Connection,
+    cmd: Action,
+    approved: Option<&std::collections::BTreeMap<String, String>>,
+    pair: Option<[String; 2]>,
+) -> Result<Value> {
     let Action::Run {
         job,
         provider,
@@ -869,7 +891,7 @@ fn launch_one(home: &Path, db: &mut Connection, cmd: Action) -> Result<Value> {
             &job,
             continue_from.as_deref(),
         )
-        .and_then(|_| knowledge::exchange::brief(home, db, &id, &seat, &profile, &job));
+        .and_then(|_| knowledge::exchange::brief(home, db, &id, &seat, &profile, &job, approved));
         match notebook {
             Ok(text) => adapter.prompt.push_str(&text),
             Err(error) => {
@@ -889,6 +911,10 @@ fn launch_one(home: &Path, db: &mut Connection, cmd: Action) -> Result<Value> {
         }
         let result = (|| -> Result<()> {
             ensure!(state? == "started", "no start");
+            // A refused first start must leave the pair available for retry.
+            if let Some(profiles) = pair {
+                gladsheim_core::send::approve_round(&worker, &id, &profiles)?;
+            }
             let text = adapter.finish(&job)?;
             drop(adapter.proc.take());
             let text = knowledge::exchange::submit(&home, &worker, &job, &checkout, &text)?;

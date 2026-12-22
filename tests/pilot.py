@@ -164,6 +164,29 @@ os._exit(0)
         (source/"target/release").mkdir(parents=True)
         executable(source/"target/release/gladsheim", """
 if [[ $1 == --version ]]; then git rev-parse --short HEAD; exit; fi
+if [[ $GLADSHEIM_HOME != "$GLADSHEIM_DATA/home" ]]; then
+    echo "copy $*" >> "$HOME/log"
+    cd "$GLADSHEIM_HOME"
+    case "$*" in
+        engine)
+            exec python3 -c 'import sqlite3, time
+from pathlib import Path
+with sqlite3.connect("state.sqlite3") as db:
+    assert db.execute("PRAGMA user_version").fetchone() == (1,)
+    db.execute("CREATE TABLE reviews(id TEXT)")
+    db.execute("INSERT INTO reviews VALUES (123)")
+    db.execute("PRAGMA user_version=3")
+Path("ready").touch()
+while not Path("stop").exists():
+    time.sleep(.01)'
+            ;;
+        "--json list") [[ -f ready ]] ;;
+        "--json show 123") [[ $CASE != copy ]] ;;
+        shutdown) touch stop ;;
+        *) exit 1 ;;
+    esac
+    exit
+fi
 echo list >> "$HOME/log"
 [[ $CASE != engine && ! -e $HOME/disconnected ]]
 """)
@@ -212,15 +235,27 @@ esac
         self.assertIn("journalctl", result.stderr)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux user units")
-    def test_rollout_restores_wal(self):
+    def test_rollout_keeps_engine_delivery(self):
         result, root, log = self.rollout("engine")
         self.assertNotEqual(result.returncode, 0)
-        self.assertFalse((root/"lib/bridge.py").exists())
+        self.assertTrue((root/"lib/bridge.py").exists())
         for db in (root/"data/home/state.sqlite3", root/"data/bridge.db"):
-            self.assertFalse(list(db.parent.glob(db.name+"-*")))
+            with closing(sqlite3.connect(db)) as conn:
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone(), (2,))
+        self.assertNotIn("start gladsheim-mattermost.service", log)
+        self.assertIn("Do not restore", result.stderr)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux user units")
+    def test_rollout_checks_copy(self):
+        result, root, log = self.rollout("copy")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((root/"lib/bridge.py").exists())
+        self.assertIn("copy engine", log)
+        self.assertIn("copy --json show 123", log)
+        for db in (root/"data/home/state.sqlite3", root/"data/bridge.db"):
             with closing(sqlite3.connect(db)) as conn:
                 self.assertEqual(conn.execute("PRAGMA user_version").fetchone(), (1,))
-        self.assertEqual(log[-1], "start gladsheim-mattermost.service")
+        self.assertEqual(log[-1], "start gladsheim-engine.service gladsheim-mattermost.service")
 
     @unittest.skipUnless(sys.platform == "linux", "Linux user units")
     def test_rollout_goes_on_without_backup(self):
@@ -244,6 +279,8 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((root/"lib/extra.py").exists())
         self.assertTrue((root/"lib/bridge.py").is_file())
+        self.assertIn("copy --json show 123", log)
+        self.assertLess(log.index("copy shutdown"), log.index("start gladsheim-engine.service"))
         for service in ("engine", "mattermost"):
             self.assertIn(f"is-active -q gladsheim-{service}.service", log)
 
@@ -270,10 +307,15 @@ esac
         import runpy
         from unittest.mock import patch
         rehearse = runpy.run_path(str(ROOT/"scripts/check-update.py"))["rehearse"]
-        receipt = dict(protocol=20, schema=16, target="test")
-        room = dict(id="room", jobs=[dict(job="turn", seat="a")], phase="open",
+        receipt = dict(protocol=21, schema=16, target="test")
+        turn = dict(job="turn", seat="a", state="done", question="test", answer="Keep reply a")
+        room = dict(id="room", jobs=[turn], phase="open",
                     remaining=4, question="test", revision=None, deadline=None, paused=True)
         (self.root/"old").mkdir()
+        restored = self.root/"restored"
+        restored.mkdir()
+        (restored/"config.toml").write_text("notifications=false\n")
+        upgraded = dict(room, jobs=[dict(turn, answer_seq=3)])
 
         def run(cmd, **kwargs):
             if cmd == ["old", "--help"]:
@@ -283,12 +325,15 @@ esac
                 self.assertNotIn(action, ("work", "compatibility"))
             if action in ("chat-preview", "reading-copy", "project-chat") or cmd[4:5] == ["plan"]:
                 return sp.CompletedProcess(cmd, 1, b"", b"Older engine")
+            new_view = cmd[0] == "new" and kwargs["env"].get("GLADSHEIM_HOME") == str(restored)
             data = {
                 "compatibility": dict(receipt, incompatible=["other-laptop"], ready=False,
                                       guidance="legacy", git_ready=True),
-                "chat": room, "show": room, "work": {"state": "none"},
+                "chat": room, "work": {"state": "none"},
+                "show": upgraded if new_view else room,
+                "history": [dict(kind="done", job="turn", event_id="room/3")],
                 "backup": dict(directory="backup", sha256="test"),
-                "restore-home": {"home": str(self.root/"old")},
+                "restore-home": {"home": str(restored)},
                 "retention": dict(room="room", checkouts=["a", "b"]),
             }.get(action, {})
             return sp.CompletedProcess(cmd, 0, json.dumps({"data": data}).encode())
@@ -297,6 +342,12 @@ esac
             engine.return_value.poll.return_value = None
             engine.return_value.wait.return_value = 0
             rehearse(self.root, "old", "new", receipt)
+            upgraded["jobs"][0]["answer_seq"] = 4
+            with self.assertRaisesRegex(RuntimeError, "answer_seq"):
+                rehearse(self.root, "old", "new", receipt)
+            upgraded["jobs"][0]["answer"] = "changed"
+            with self.assertRaisesRegex(RuntimeError, "answer changed"):
+                rehearse(self.root, "old", "new", receipt)
 
 
 def windows_gap(test):
@@ -2129,6 +2180,53 @@ class Pilot(unittest.TestCase):
             self.assertEqual(len(self.ok("show",i)["jobs"]),3)
         self.assertFalse(calls.exists())
 
+    def test_second_note_at_launch(self):
+        calls=self.launch_fixture_pair()
+        room=self.ok("chat","Opening")
+        for j in room["jobs"]:
+            self.ok("reply",j["job"],"Hello")
+        profile="codex:fixture:low"
+        (self.home/"config.toml").write_text('[knowledge]\nroot='+json.dumps(str(self.repo))+'\nread=true\n')
+        note=self.repo/"note.md"
+        note.write_text("approved")
+        self.ok("knowledge","grant",room["id"],"b",profile,"note.md","read")
+        ask=["second","Any changes?","--room",room["id"],"--client",profile]
+        code=self.ok(*ask)["code"]
+        # The checkout check runs after approval and before the prompt gets its notes.
+        git=self.root/"git"
+        git.write_text(f"""#!{sys.executable}
+import os, sys
+from pathlib import Path
+if 'ls-files' in sys.argv:
+    Path({str(note)!r}).write_text('replacement')
+os.execv({shutil.which("git")!r}, sys.argv)
+""")
+        git.chmod(0o700)
+        result=self.exec(*ask,"--approve",code)
+        self.assertEqual(note.read_text(),"replacement")
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn("Note changed",result.stderr)
+        self.assertFalse(calls.exists())
+        self.assertEqual(self.ok("show",room["id"])["jobs"][-1]["state"],"ready")
+
+    @unittest.skipUnless(os.name=="posix", "requires a Unix socket")
+    def test_second_requires_new_engine(self):
+        import socket
+        self.kill()
+        endpoint=self.home/"engine.sock"
+        endpoint.unlink(missing_ok=True)
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(endpoint))
+            server.listen()
+            server.settimeout(3)
+            with ThreadPoolExecutor(1) as pool:
+                result=pool.submit(self.exec,"second","Question","--client","codex:fixture:low")
+                with server.accept()[0] as peer:
+                    peer.recv(4096)
+                    peer.sendall(b'{"v":1,"data":{},"protocol":20,"native_enabled":true}\n')
+                server.close()
+                self.assertIn("Update the engine",result.result().stderr)
+
     def test_second_diagnostics(self):
         calls=self.launch_fixture_pair()
         def send(question):
@@ -2313,6 +2411,41 @@ class Pilot(unittest.TestCase):
         self.ok("seat",i,"a","--release")
         self.assertEqual(self.ok("turn",i,"a","--seconds","0")["job"],job)
         self.ok("reply",job,"right")
+
+    def test_resume_only_this_room(self):
+        calls=self.launch_fixture_pair()
+        other=self.ok("chat","Other")["id"]
+        self.ok("pause",other)
+        room=self.ok("chat","This room","--order","round-robin")
+        i=room["id"]
+        first,second=room["jobs"]
+        self.ok("seat",i,first["seat"])
+        self.ok("pair",i,"--a","claude:fixture:low","--b","codex:fixture:low")
+        self.ok("seat",i,second["seat"])
+        self.ok("reply",first["job"],"Done")
+        self.ok("seat",i,second["seat"],"--release")
+        self.ok("resume",other)
+        self.assertEqual(self.ok("show",i)["jobs"][-1]["state"],"ready")
+        self.assertFalse(calls.exists())
+        self.ok("resume",i)
+        self.ok("wait",i,"--seconds","8")
+        self.assertEqual(calls.read_text().splitlines(),[second["job"]])
+
+    def test_pair_failed_first_checkout(self):
+        calls=self.launch_fixture_pair()
+        room=self.ok("chat","Start","--order","round-robin")
+        i=room["id"]
+        first,second=room["jobs"]
+        path=Path(self.ok("prompt",i,first["seat"])["path"])
+        extra=path/"extra"
+        extra.touch()
+        pair=["pair",i,"--a","claude:fixture:low","--b","codex:fixture:low"]
+        self.assertIn("changed worktree",self.exec(*pair).stderr)
+        extra.unlink()
+        self.assertFalse(calls.exists())
+        self.ok(*pair)
+        self.ok("wait",i,"--seconds","8")
+        self.assertEqual(calls.read_text().splitlines(),[first["job"],second["job"]])
 
     def test_paused_round_goes_on(self):
         calls=self.launch_fixture_pair()

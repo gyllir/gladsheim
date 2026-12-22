@@ -959,8 +959,8 @@ sign-in failures when the client identifies them. A tool error adds a
 warning to the answer and sets `tool_issue` in JSON. It never triggers a
 retry. If the code no longer fits by then, look
 for the room with `gladsheim list` before you ask again. This needs a running
-[native engine](#start-two-local-reviewers) under the same account and
-`GLADSHEIM_HOME`.
+[native engine](#start-two-local-reviewers) with protocol 21 under the same
+account and `GLADSHEIM_HOME`.
 
 | Add | Effect |
 |---|---|
@@ -973,8 +973,11 @@ for the room with `gladsheim list` before you ask again. This needs a running
 | `--room ROOM` | Asks again in the same room. The other agent reads the room's history and whatever participant B may already read there. |
 
 For `--room`, preview again if the shared history, roles, sources, note
-access, note text or exchange limit changes. A repeat after an answer
-leaves later seat and exchange choices in place.
+access, note text or exchange limit changes. The engine checks the note
+text in the final prompt before starting the fresh client. If a note changes
+while the turn is being prepared, the turn stays ready. Pass it before
+asking again. A repeat after an answer leaves later seat and exchange
+choices in place.
 
 The other agent knows your question, the room and nothing else from your
 session. State facts and constraints in the question. Your wording steers
@@ -1673,8 +1676,11 @@ starting seat. D20 chooses it by rolling. In either sequential mode, the
 second job stays locked until the first answer is recorded. With
 `--order together` both can answer immediately. In manual mode use
 `prompt`, `start` and `answer` in the displayed order. Inspect `show` after
-an interruption. If the second job is ready, resume the review if paused
-and start just that seat.
+an interruption. If the first working copy fails its check, fix it and
+retry `pair`. The second seat has no automatic start from that attempt.
+Resuming a paused room continues approved turns in that room only.
+Check `show` again before starting a turn by hand.
+
 The engine keeps the approved order and profiles across restarts. It checks
 the pause, stop, deadline and turns left before each start. A restart can
 continue from a recorded answer. It never repeats a claimed start.
@@ -2167,7 +2173,7 @@ awaiting publication are held. Fresh clients start new sessions in the
 restored home. Verify authority and grant note access again.
 No previous home is overwritten. Verify with show ID before resuming.
 
-This build uses protocol 20 and database schema 16. Check the installed
+This build uses protocol 21 and database schema 16. Check the installed
 binary with `gladsheim compatibility`. Follow the
 [upgrade and rollback guide](docs/update.md) before starting a new
 engine. It migrates older

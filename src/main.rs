@@ -471,7 +471,7 @@ fn call(home: &Path, cmd: Action) -> Result<Value> {
 // v1 clients promised to exclude addressed answers. Neither direction
 // of a rolling upgrade should silently change the scope of a send.
 use gladsheim_core::SCHEMA;
-const CURRENT_PROTOCOL: u8 = 20;
+const CURRENT_PROTOCOL: u8 = 21;
 /// The previewed guide a send is bound to.
 fn guide_of(cmd: &Action) -> Option<&str> {
     match cmd {
@@ -505,6 +505,10 @@ fn check_guide(home: &Path, guide: &str, project: Option<&str>) -> Result<()> {
 }
 
 fn request_version(cmd: &Action) -> u8 {
+    // The engine must take seat A and turn off participant questions before B starts.
+    if matches!(cmd, Action::Send(s) if s.token.starts_with("second-")) {
+        return 21;
+    }
     // An older engine would drop the base and send its reviewers off without the diff.
     let with_base = |cmd: &Action| {
         matches!(
@@ -769,7 +773,7 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
     let enable_native = enable_native && minimum_isolation() == "trusted";
     implementation::start(home, &db, enable_native)?;
     if enable_native {
-        native::continue_round(home, &mut db, None)?;
+        native::continue_round(home, &mut db, None, None)?;
     }
     #[cfg(windows)]
     let listener = windows_listener(home)?;
@@ -866,7 +870,7 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
             let resumed = matches!(cmd, Action::Resume { .. });
             let mut data = gladsheim_core::apply_session(&mut db, cmd, req["session"].as_str())?;
             if resumed && enable_native && req["minimum"] == "trusted" {
-                native::continue_round(home, &mut db, None)?;
+                native::continue_round(home, &mut db, None, Some(&data))?;
             }
             if answered {
                 if enable_native && req["minimum"] == "trusted" && data["new"] != false {

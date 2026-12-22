@@ -14,9 +14,13 @@ PATH and `legacy` for a client without this command. All three block.
 
 ## Check the versions before switching
 
-Expect **protocol 20 and schema 16** (`20/16`) from this build. The report
+Expect **protocol 21 and schema 16** (`21/16`) from this build. The report
 describes the binary. Use `gladsheim --json doctor` to inspect the selected
 home's database header. A new home may have no database yet.
+
+Protocol 21 requires the engine to give the running session seat A and
+disable questions between participants when opening a second opinion.
+Update the engine before using `gladsheim second` with this client.
 
 Keep the previous programs and matching backups of both the engine home
 and the bridge database. Update engine, clients and the complete bridge
@@ -66,10 +70,15 @@ network.
 ## Recover from a failed rollout
 
 `scripts/rollout.sh` stops both units before it backs up the databases
-with SQLite. It checks both copies before installing the new programs.
-If the engine unit fails to start or `gladsheim --json list` fails, the
-script restores both copies and the previous programs. It removes stale
-WAL, shared memory and rollback journal files before restarting.
+with SQLite. It checks both backups and starts the new engine on a
+temporary copy of the engine backup without `--enable-native`. It opens
+each room and shuts down the test engine before switching programs.
+If this check fails, the previous services restart with their original data.
+
+The engine service can start approved work before it accepts commands.
+If its check fails, the script leaves the bridge stopped. Keep the new
+programs and both databases. Do not restore the backups. Check the logs
+and delivery records, fix the cause and start the engine before the bridge.
 
 The script starts the bridge only after the engine passes its checks.
 It waits for the bridge to replace `mattermost.json` after checking the
@@ -123,6 +132,8 @@ on the Unix binary if extraction dropped the mode. Keep executables and their br
 Run `scripts/check-update.py` on each target with the prior executable,
 signed archive, pinned signers file and target label. The rehearsal uses
 a disposable conversation to test mixed clients, the v12 channel preview
-and rollback. It distinguishes legacy builds from protocol 10 and later.
+and rollback. It compares turn IDs, seats, states, questions and answers.
+It checks each restored `answer_seq` against the completion event in the
+room history. It distinguishes legacy builds from protocol 10 and later.
 It asks the prior client to check assignment status and try a plan only
 if its help lists the `work` command.

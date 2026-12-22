@@ -124,11 +124,22 @@ def rehearse(root, old, new, receipt):
 
     def compare(view, path):
         require((path / "config.toml").read_text() == settings, "settings changed")
-        for key in ("id", "phase", "question", "revision", "remaining", "deadline", "jobs"):
+        for key in ("id", "phase", "question", "revision", "remaining", "deadline"):
             require(view[key] == before[key], f"{key} changed")
+        require(len(view["jobs"]) == len(before["jobs"]), "turn count changed")
+        for prior, turn in zip(before["jobs"], view["jobs"]):
+            for key in ("job", "seat", "state", "question", "answer"):
+                require(turn[key] == prior[key], f"turn {key} changed")
 
     with engine(new, restored):
-        compare(cli(new, "show", rid), restored)
+        view = cli(new, "show", rid)
+        compare(view, restored)
+        # Only the new client and engine must report the completion sequence.
+        done = {e["job"]: e["event_id"] for e in cli(new, "history", rid) if e["kind"] == "done"}
+        for turn in view["jobs"]:
+            seq = turn.get("answer_seq")
+            require(type(seq) is int and seq > 0 and done.get(turn["job"]) == f"{rid}/{seq}",
+                    "answer_seq does not match the answer event")
         require(cli(old, "show", rid)["paused"], "restored room should start paused")
         cli(new, "resume", rid)
         if b"work" in commands:

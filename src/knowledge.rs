@@ -11,7 +11,7 @@ pub struct Access {
     write: bool,
 }
 impl Access {
-    fn path(&self, note: &Path, write: bool) -> Result<PathBuf> {
+    pub(crate) fn path(&self, note: &Path, write: bool) -> Result<PathBuf> {
         ensure!(
             if write { self.write } else { self.read },
             "knowledge access disabled for this operation"
@@ -46,6 +46,17 @@ impl Access {
         ensure!(parent.starts_with(root), "outside knowledge root");
         Ok(parent.join(path.file_name().context("missing note name")?))
     }
+    pub(crate) fn original(&self, path: &Path) -> Result<(String, String)> {
+        let exists = path.try_exists()?;
+        let before = if exists {
+            self.read(path.strip_prefix(self.root.canonicalize()?)?)?
+        } else {
+            String::new()
+        };
+        let digest = rounds::digest(&json!([exists, before]))?;
+        Ok((before, digest))
+    }
+
     pub fn read(&self, note: &Path) -> Result<String> {
         let path = self.path(note, false)?;
         let md = path.symlink_metadata()?;

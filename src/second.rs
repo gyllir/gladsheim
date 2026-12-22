@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use gladsheim_core::{Action, Order, approvals, send::Submission};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     env,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -100,7 +101,8 @@ fn context(
     setup: Value,
     rights: Value,
     profile: &str,
-) -> Result<String> {
+) -> Result<(String, BTreeMap<String, String>)> {
+    let mut bases = BTreeMap::new();
     let access = presets::Config::load_for(home, None)?.knowledge;
     let mut notes = Vec::new();
     for grant in rights["grants"]
@@ -109,12 +111,11 @@ fn context(
     {
         if grant["seat"] == "b" && grant["profile"] == profile {
             let note = grant["note"].as_str().context("missing note")?;
-            let text = if grant["permission"] == "disabled" {
-                None
-            } else {
-                access.read(Path::new(note)).ok()
-            };
-            notes.push((grant, rounds::digest(&json!(text))?));
+            if grant["permission"] != "disabled" {
+                let (_, base) = access.original(&access.path(Path::new(note), false)?)?;
+                bases.insert(note.to_owned(), base);
+            }
+            notes.push(grant);
         }
     }
     let mut people = view["participants"].clone();
@@ -124,19 +125,25 @@ fn context(
             .context("invalid participant")?
             .remove("listening");
     }
-    rounds::digest(&json!([
+    let stamp = rounds::digest(&json!([
         gladsheim_core::guide::guard(view)?,
         people,
         view["mattermost"],
         view["material"],
         setup,
         notes,
+        bases,
         view["exchanges"]
-    ]))
+    ]))?;
+    Ok((stamp, bases))
 }
 
 // The engine checks a new send after redemption. A receipt only reads the old answer.
-pub fn verify(home: &Path, db: &mut rusqlite::Connection, send: &Submission) -> Result<()> {
+pub fn verify(
+    home: &Path,
+    db: &mut rusqlite::Connection,
+    send: &Submission,
+) -> Result<BTreeMap<String, String>> {
     let (
         Some(code),
         Action::Challenge {
@@ -164,7 +171,7 @@ pub fn verify(home: &Path, db: &mut rusqlite::Connection, send: &Submission) -> 
         .prepare("SELECT 1 FROM sent_messages WHERE token=?")?
         .exists([&send.token])?
     {
-        return Ok(());
+        return Ok(BTreeMap::new());
     }
     crate::clients::required_all([spec.as_str()])?;
     let view = gladsheim_core::apply(db, Action::Show { id: id.clone() })?;
@@ -176,7 +183,7 @@ pub fn verify(home: &Path, db: &mut rusqlite::Connection, send: &Submission) -> 
         home,
         &serde_json::to_string(&knowledge::Operation::Rights { id: id.clone() })?,
     )?;
-    let current = context(home, &view, setup, rights, spec)?;
+    let (current, bases) = context(home, &view, setup, rights, spec)?;
     let binding = rounds::digest(&json!([question, id, after, spec, current]))?;
     approvals::apply(
         db,
@@ -189,7 +196,7 @@ pub fn verify(home: &Path, db: &mut rusqlite::Connection, send: &Submission) -> 
         },
     )
     .context("Conversation changed. Preview again")?;
-    Ok(())
+    Ok(bases)
 }
 
 pub fn run(home: &Path, req: Request) -> Result<Value> {
@@ -219,8 +226,13 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         }
         _ => None,
     };
+    let (_, native, compatible) = request(home, Action::LastProfiles)?;
     ensure!(
-        request(home, Action::LastProfiles)?.1,
+        compatible,
+        "Update the engine before asking for a second opinion."
+    );
+    ensure!(
+        native,
         "This engine starts no models. Finish its work, then run gladsheim shutdown and gladsheim engine --enable-native"
     );
     let view = match &req.room {
@@ -260,7 +272,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
             )?;
             (
                 Some(last["job"].as_str().context("missing job")?.to_owned()),
-                Some(context(home, view, setup, rights, &spec)?),
+                Some(context(home, view, setup, rights, &spec)?.0),
             )
         }
         _ => (None, None),
@@ -433,6 +445,10 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
                 };
                 bail!("{reason} Do not send it again. See gladsheim recover {job}")
             }
+            Some("ready") if req.room.is_some() => bail!(
+                "Saved in room {id}. The other agent did not start. Run gladsheim pass {job} before asking again. {}",
+                opened["notice"].as_str().unwrap_or_default()
+            ),
             Some("ready") => bail!(
                 "Saved in room {id}, but the other agent did not start. Start turn {job} with gladsheim run or withdraw it with gladsheim pass. {}",
                 opened["notice"].as_str().unwrap_or_default()

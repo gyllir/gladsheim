@@ -456,12 +456,14 @@ run the rollout script. It is only available in the source tree.
 It builds the checkout, stops the bridge and waits up to 15 minutes for
 the engine to become idle. With both units stopped, it saves the programs
 and checks SQLite backups of both databases under
-`~/.local/state/gladsheim-rollouts/`. It installs the bridge files from the
-commit. If the engine fails its checks, the script restores the previous
-programs and databases before starting the bridge.
+`~/.local/state/gladsheim-rollouts/`. The new engine opens each room on a
+copy of the backup with native work disabled. If this fails, the previous
+services restart. Otherwise the script installs the new engine and the
+bridge files from the commit.
 
-Once the bridge starts, it can send messages. If the bridge check fails,
-the script stops the bridge and keeps the new state. Check the [rollout
+The engine service can start approved turns immediately. If either service
+fails its checks, keep the new programs and both databases. The bridge
+stays stopped. Check the [rollout
 recovery steps](../../docs/update.md#recover-from-a-failed-rollout).
 
 With `--detach` the script runs as its own user
@@ -720,10 +722,10 @@ It never automatically retries an ambiguous post. Check the thread before
 taking any manual action. This also applies to individual parts of long replies.
 
 [Upgrade the engine, clients and bridge together](../../docs/update.md).
-Check for protocol 20 and engine schema 16 with `gladsheim compatibility`.
+Check for protocol 21 and engine schema 16 with `gladsheim compatibility`.
 Stop the bridge, let outstanding work finish and stop the engine. Preserve
-the engine home and the separate `bridge.db` before restarting. For rollback
-use the previous programs with their matching backups. Upgrading alone
+the engine home and the separate `bridge.db` before restarting. Use matching
+backups for a rollback only before the new engine can start work. Upgrading alone
 does not publish room history.
 
 ## One settings file for the terminal and chat

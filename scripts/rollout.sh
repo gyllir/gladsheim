@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Roll this checkout out to the Gladsheim installation on this host:
 # build, wait until the engine is idle, back up, install, restart, verify.
-# Only an engine failure before the bridge starts triggers a rollback.
+# Test the new engine on a copy before it can start approved turns.
 #
 #   scripts/rollout.sh            run now, in this terminal
 #   scripts/rollout.sh --detach   run as a transient user unit, so a turn
@@ -77,6 +77,50 @@ with ExitStack() as locks:
                 raise SystemExit(f"rollout: {name} backup failed its integrity check")
 PY
 
+# The service can start approved work before its socket opens.
+# Rehearse the migration without native work and leave the backup intact.
+python3 -I - "$NEW" "$OUT/before/state.sqlite3" <<'PY'
+from contextlib import closing
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+binary, backup = sys.argv[1:]
+with tempfile.TemporaryDirectory(prefix="glad-") as home:
+    state = Path(home) / "state.sqlite3"
+    shutil.copyfile(backup, state)
+    env = dict(os.environ, GLADSHEIM_HOME=home, GLADSHEIM_WORK=home + "/work")
+    engine = subprocess.Popen([binary, "engine"], env=env)
+    try:
+        for _ in range(100):
+            if engine.poll() is not None:
+                raise SystemExit("rollout: test engine exited")
+            if subprocess.run([binary, "--json", "list"], env=env, timeout=15,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                break
+            time.sleep(.1)
+        else:
+            raise SystemExit("rollout: test engine did not open the rooms")
+        # The list command shows only the latest 50 rooms.
+        with closing(sqlite3.connect(state)) as db:
+            rooms = db.execute("SELECT id FROM reviews").fetchall()
+        for (room,) in rooms:
+            subprocess.run([binary, "--json", "show", room], env=env, timeout=30,
+                           stdout=subprocess.DEVNULL, check=True)
+        subprocess.run([binary, "shutdown"], env=env, timeout=15, check=True)
+        if engine.wait(timeout=10):
+            raise SystemExit("rollout: test engine failed to stop")
+    finally:
+        if engine.poll() is None:
+            engine.kill()
+            engine.wait()
+PY
+
 NEXT=$(mktemp -d "$LIB.next.XXXXXX")
 install -m 755 "$NEW" "$NEXT/gladsheim"
 git ls-tree -z --name-only "$COMMIT:integrations/mattermost" |
@@ -100,16 +144,10 @@ start_engine() {
 }
 
 if ! start_engine; then
-    echo "rollout: engine start failed, restoring the previous state" >&2
-    systemctl --user stop "$ENGINE"
-    rm -rf "$LIB"
-    cp -a "$OUT/before/lib" "$LIB"
-    for db in "$DATA/home/state.sqlite3" "$DATA/bridge.db"; do
-        rm -f "$db"{-wal,-shm,-journal}
-        cp -a "$OUT/before/${db##*/}" "$db"
-    done
-    start_engine
-    systemctl --user start "$BRIDGE"
+    echo "rollout: engine check failed. Kept the new programs and both databases." >&2
+    echo "Check journalctl --user -u $ENGINE and verify deliveries." >&2
+    echo "Fix the cause and start $ENGINE. Check gladsheim list before starting $BRIDGE." >&2
+    echo "Do not restore $OUT/before." >&2
     exit 1
 fi
 

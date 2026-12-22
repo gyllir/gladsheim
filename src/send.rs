@@ -23,8 +23,9 @@ pub fn submit(
         );
     let resume = submission.resume.clone();
     ensure!(enabled || profiles.is_empty(), "native execution disabled");
+    let mut approved = None;
     let (mut view, fresh) = if second && matches!(submission.message, Action::Challenge { .. }) {
-        second::verify(home, db, &submission)?;
+        approved = Some(second::verify(home, db, &submission)?);
         submission.accept(db)?
     } else {
         submission.accept_with_preflight(db, |requested| {
@@ -66,7 +67,7 @@ pub fn submit(
         view["notice"] =
             json!("Already received. Check the existing turns before starting anything.");
     } else {
-        start(home, db, &mut view, &profiles, resume);
+        start(home, db, &mut view, &profiles, resume, approved.as_ref());
     }
     Ok(view)
 }
@@ -79,6 +80,7 @@ pub fn start(
     view: &mut Value,
     profiles: &[String],
     resume: Option<String>,
+    approved: Option<&std::collections::BTreeMap<String, String>>,
 ) {
     if !profiles.is_empty() {
         let start = || -> Result<()> {
@@ -95,7 +97,13 @@ pub fn start(
             match profiles {
                 [_] if seated(last) => (),
                 [only] => {
-                    native::launch(home, db, run_request(&job(last)?, only, resume)?)?;
+                    native::launch_one(
+                        home,
+                        db,
+                        run_request(&job(last)?, only, resume)?,
+                        approved,
+                        None,
+                    )?;
                 }
                 batch if view["phase"] == "blind" => {
                     for (j, p) in jobs.iter().zip(batch).filter(|(j, _)| !seated(j)) {
@@ -143,7 +151,7 @@ pub fn follow_up(
     clients::required_all(profiles.iter().map(String::as_str))?;
     let mut answer = gladsheim_core::successor::command(db, cmd)?;
     if answer["fresh"] == true {
-        start(home, db, &mut answer["room"], &profiles, None);
+        start(home, db, &mut answer["room"], &profiles, None, None);
     }
     Ok(answer)
 }
