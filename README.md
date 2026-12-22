@@ -38,7 +38,7 @@ Gladsheim handles turn order and records decisions without a model of its own.
 
 ## Install
 
-[Start from a pilot ZIP](docs/install.md#start-from-a-pilot-zip) or build from source.
+[Download a release](docs/install.md#start-from-a-pilot-zip) for Linux, macOS or Windows, or build from source.
 For a source build, use a recent stable Rust toolchain, a C compiler, Git
 and Python 3. From the Gladsheim checkout on Linux or macOS run
 
