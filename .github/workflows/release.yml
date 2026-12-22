@@ -1,0 +1,79 @@
+name: Build release packages
+on:
+  # A run on a branch builds and tries the packages. Only a version tag attests them.
+  # Publishing stays a manual step, see docs/development/release.md.
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      matrix:
+        include:
+          - {os: ubuntu-24.04, target: linux-x86_64-musl, triple: x86_64-unknown-linux-musl, binary: gladsheim}
+          - {os: macos-15, target: macos-arm64, triple: aarch64-apple-darwin, binary: gladsheim}
+          - {os: windows-2025, target: windows-x86_64, triple: x86_64-pc-windows-msvc, binary: gladsheim.exe}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes musl-tools
+      - run: rustup target add ${{ matrix.triple }}
+      - run: cargo build --locked --release --target ${{ matrix.triple }}
+      - run: mkdir dist && python scripts/package.py target/${{ matrix.triple }}/release/${{ matrix.binary }} ${{ matrix.target }} dist
+      # Try what a reader gets: only the ZIP, outside the checkout.
+      - name: Try the package
+        run: |
+          mkdir "$RUNNER_TEMP/try"
+          cd "$RUNNER_TEMP/try"
+          python -m zipfile -e "$GITHUB_WORKSPACE/dist/gladsheim-${{ matrix.target }}.zip" .
+          chmod +x ${{ matrix.binary }}
+          ./${{ matrix.binary }} --version
+          PATH="$PWD:$PATH" python scripts/demo.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gladsheim-${{ matrix.target }}
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+  attest:
+    if: github.repository == 'gyllir/gladsheim' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum -- *.zip > SHA256SUMS
+      - id: sign
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - env:
+          BUNDLE: ${{ steps.sign.outputs.bundle-path }}
+        run: cp "$BUNDLE" dist/gladsheim.sigstore.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

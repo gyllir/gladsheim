@@ -5,13 +5,59 @@ using a signed-in client. Run examples from the root of the ZIP or checkout.
 
 ## Start from a pilot ZIP
 
-[Verify a signed internal package and rehearse rollback](update.md)
-before upgrading. The local packager also produces unsigned archives.
-Compare their SHA-256 with a digest received through a trusted channel. Extract the archive into a private directory.
-Use a normal account, Git supporting `git --no-lazy-fetch --version`
-and Python 3.11 or later. Check `gladsheim compatibility` before setup.
-Even conversations without a project need Git for the private workspace. Run the following in
-that directory. The demo uses scripted answers and a temporary home.
+[Releases](https://github.com/gyllir/gladsheim/releases) carry one ZIP per system.
+
+| System | File |
+|---|---|
+| Linux on x86-64, any distribution | `gladsheim-linux-x86_64-musl.zip` |
+| macOS on Apple silicon | `gladsheim-macos-arm64.zip` |
+| Windows 11 on x86-64 | `gladsheim-windows-x86_64.zip` |
+
+You need Git supporting `git --no-lazy-fetch --version` and Python 3.11 or
+later. Even conversations without a project need Git for the private
+workspace. On macOS install both, for example with
+`brew install git python@3.13`, because the system Python is older. Use a
+normal account and a private directory.
+
+Download on Linux or macOS. Set `file` to the name from the table.
+
+```sh
+file=gladsheim-linux-x86_64-musl.zip
+release=https://github.com/gyllir/gladsheim/releases/download/v0.1.0-alpha.1
+mkdir -m 700 gladsheim && cd gladsheim
+curl -fLO "$release/$file" -fLO "$release/SHA256SUMS"
+grep " $file\$" SHA256SUMS | shasum -a 256 -c
+unzip "$file"
+```
+
+On Windows 11 run in PowerShell
+
+```powershell
+$file = "gladsheim-windows-x86_64.zip"
+$release = "https://github.com/gyllir/gladsheim/releases/download/v0.1.0-alpha.1"
+mkdir gladsheim; cd gladsheim
+curl.exe -fLO "$release/$file" -fLO "$release/SHA256SUMS"
+(Get-FileHash $file).Hash; Select-String $file SHA256SUMS
+Expand-Archive $file .
+```
+
+The two digests must match. This finds a damaged download. To check that
+GitHub built the ZIP from this repository, use the
+[GitHub CLI](https://cli.github.com/).
+
+```sh
+gh attestation verify "$file" --repo gyllir/gladsheim
+```
+
+The programs carry no Apple or Microsoft signature. A ZIP saved by a
+browser is marked as downloaded, and the system may refuse to start the
+program. The commands above avoid the mark. After checking the ZIP you can
+also remove it with `xattr -d com.apple.quarantine gladsheim` on macOS or
+`Unblock-File gladsheim.exe` on Windows.
+
+Upgrading an existing installation? [Rehearse the upgrade](update.md) first.
+Now check the setup in the same directory. The demo uses scripted answers
+and a temporary home.
 
 On Linux or macOS run
 

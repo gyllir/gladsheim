@@ -20,7 +20,7 @@ ASSETS = ["README.md", "docs/screenshots/conversation.png", "docs/screenshots/re
           "docs/development/README.md", "docs/development/verification.md",
           "docs/development/verification-rooms.md", "docs/development/verification-mattermost.md",
           "docs/development/reader-trial.md", "docs/development/surface-parity.md",
-          "docs/development/git-handover.md",
+          "docs/development/git-handover.md", "docs/development/release.md", "docs/release-signers",
           "skills/gladsheim-review/SKILL.md", "skills/gladsheim-ops/SKILL.md",
           "skills/gladsheim-ops/agents/openai.yaml", "Cargo.lock",
           "src/presets.toml", "docs/scope.md",
