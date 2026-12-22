@@ -675,6 +675,7 @@ mod tests {
                 proc: None,
                 session: session.clone(),
                 continuing: i == 2,
+                init_model: None,
                 turn: String::new(),
                 write: false,
             };
