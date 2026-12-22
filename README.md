@@ -28,6 +28,7 @@ second reply can refer to the first.*
 [Try it offline](#try-it-offline) · [Get a pilot build running](#start-from-a-pilot-zip) ·
 [Use Mattermost](integrations/mattermost/README.md#configure-on-a-linux-host-with-user-systemd) ·
 [Follow the data](docs/data.md#what-leaves-the-machine) · [Understand the limits](docs/scope.md)
+· [Glossary](GLOSSARY.md) · [Why it is built this way](docs/adr)
 
 ## Choose where to work
 

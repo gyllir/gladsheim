@@ -154,6 +154,7 @@ enum Cmd {
         import_room: Option<PathBuf>,
     },
     /// What a plain sentence asks for: an assignment, help, sources, links. Local, no engine or model.
+    #[command(hide = true)]
     Intent { text: String },
     /// Read Forseti's recorded reply: a plan, a clarifying question or a summary.
     /// Nothing is sent, changed or decided.
@@ -168,8 +169,10 @@ enum Cmd {
     },
     /// Open the conversation Forseti planned in an advice thread, or the same
     /// thought with your own built-in roles in seat order.
+    #[command(hide = true)]
     FollowPlan { id: String, role: Vec<String> },
     /// Answer Forseti's one clarifying question. The next reply is the plan.
+    #[command(hide = true)]
     AnswerForseti { id: String, answer: String },
     /// Manage Git sources: add from a remote, update, pin, unpin, remove. No model starts.
     Source {
@@ -198,16 +201,10 @@ enum Cmd {
     /// Shows a preview first. Repeat with --approve to send and wait for the answer.
     Second(second::Request),
     /// Propose a project for a conversation and check its approval. No model starts.
+    #[command(hide = true)]
     Offer {
         #[command(subcommand)]
         op: offer::Op,
-    },
-    /// Inspect a local commit without creating a checkout or starting a provider.
-    InspectSource {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        #[arg(long, default_value = "HEAD")]
-        revision: String,
     },
     /// Show configured profiles and limits for new conversations, without starting a model.
     Defaults {
@@ -1380,15 +1377,6 @@ fn run() -> Result<()> {
             );
             let data = offer::run(&home, op).inspect_err(|err| report_problem(err, args.json))?;
             print_value(data, args.json)
-        }
-        Cmd::InspectSource { repo, revision } => {
-            ensure!(
-                env::var_os("GLADSHEIM_JOB").is_none(),
-                "requires owner context"
-            );
-            let path = gladsheim_core::repository_root(&repo)?;
-            let revision = gladsheim_core::resolve_commit(&path, &revision)?;
-            print_value(json!({"revision":revision}), args.json)
         }
         Cmd::Defaults {
             global,

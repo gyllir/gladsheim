@@ -104,6 +104,7 @@ impl DecisionDetails {
 #[derive(Debug, clap::Subcommand, Serialize, Deserialize)]
 pub enum Action {
     /// A correction kept for the next turn of an open room.
+    #[command(hide = true)]
     Correction {
         #[command(subcommand)]
         op: corrections::Op,
@@ -116,31 +117,37 @@ pub enum Action {
         record: String,
     },
     /// One question that waits for the running round of an open room.
+    #[command(hide = true)]
     Queue {
         #[command(subcommand)]
         op: queue::Op,
     },
     /// Keep one quoted paragraph of a thread until its question is asked.
+    #[command(hide = true)]
     Cite {
         #[command(subcommand)]
         op: cite::Op,
     },
     /// Who "@Name question" addresses in this room. Nothing is sent.
+    #[command(hide = true)]
     Address {
         id: String,
         text: String,
     },
     /// Read "Group [B=profile] | question" against the saved groups.
+    #[command(hide = true)]
     ChooseLineup {
         text: String,
     },
     /// How a round of these turns stands: running, finished or failed, and why.
+    #[command(hide = true)]
     Round {
         id: String,
         #[arg(required = true)]
         jobs: Vec<String>,
     },
     /// One-time approvals with a deadline, checked by the engine.
+    #[command(hide = true)]
     Approval {
         #[command(subcommand)]
         op: approvals::Op,

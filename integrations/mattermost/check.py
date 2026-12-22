@@ -137,7 +137,7 @@ def proposal(call, pair, args):
             plan = call("github-snapshot", spec["github_snapshot"])
             pin.update(acquire=plan["approval"], download=plan["download"], host=plan["host"])
         else:
-            call("inspect-source", pin["revision"])
+            call("offer-commit", pin["revision"])
         old = json.loads(value("--before") or "null")
         if old:
             pin["changed"] = [k for k in ("revision", "request", "choice") if old[k] != pin[k]]
@@ -146,7 +146,7 @@ def proposal(call, pair, args):
     if any(pin[k] != v for k, v in facts.items()):
         return dict(refused="changed")
     if not snapshot:
-        call("inspect-source", pin["revision"])
+        call("offer-commit", pin["revision"])
     if "--selected" not in opts:
         try:
             Ledger().redeem(pin["code"], scope, json.dumps(facts, sort_keys=True))
@@ -301,7 +301,7 @@ class Test(unittest.TestCase):
              "projects":{"sample":{"path":str(Path.cwd()),"revision":commit}}}
         calls=[]
         def local(*args):
-            if args[0]=="inspect-source":
+            if args[0]=="offer-commit":
                 return dict(revision=args[-1])
             calls.append(args)
             self.assertEqual(args, ("show","test-room"))
@@ -352,7 +352,7 @@ class Test(unittest.TestCase):
                    profiles=["claude:fixture:low","codex:fixture:low"])
         launches = []
         def call(*args):
-            if args[0] == "inspect-source":
+            if args[0] == "offer-commit":
                 self.assertEqual(args[-1],sha)
                 return {"revision":sha}
             if args[0] == "show":
@@ -414,7 +414,7 @@ class Test(unittest.TestCase):
                  projects={"demo":dict(path=str(Path.cwd()), revision="a"*40)})
         launches=[]
         def local(*args):
-            if args[0]=="inspect-source":
+            if args[0]=="offer-commit":
                 return dict(revision=args[-1])
             if args[0]=="show":
                 self.assertEqual(args[1],"old")
@@ -462,7 +462,7 @@ class Test(unittest.TestCase):
         cfg = dict(desktop=False, conversation=True, profiles=["claude:fixture:low","codex:fixture:low"],
                    projects={"demo":dict(path=str(Path.cwd()), revision="a"*40)})
         def local(*args):
-            if args[0]=="inspect-source":
+            if args[0]=="offer-commit":
                 return dict(revision=args[-1])
             self.assertEqual(args[0],"show")
             return dict(material=dict(purpose="chat"))
@@ -623,7 +623,7 @@ class Test(unittest.TestCase):
         cfg = dict(conversation=True,desktop=False,projects=projects,
                    profiles=["claude:fixture:low","codex:fixture:low"])
         def call(*args):
-            self.assertEqual(args[0],"inspect-source")
+            self.assertEqual(args[0],"offer-commit")
             return {"revision":args[-1]}
         b = Bridge(wire,cfg,":memory:",call)
         self.addCleanup(b.db.close)
@@ -678,7 +678,7 @@ class Test(unittest.TestCase):
             if args == ("show", "exhausted"):
                 return {}
             calls.append(args[0])
-            self.assertEqual(args[0], "inspect-source")
+            self.assertEqual(args[0], "offer-commit")
             return {"revision": args[-1]}
 
         def send(text, root=""):
@@ -720,18 +720,18 @@ class Test(unittest.TestCase):
             self.assertIn("Kein aktueller", send("!glad refresh", other)[1])
             self.assertIn(commit, send("!glad link", other)[1])
             self.assertIn("verworfen", send("!glad cancel", other)[1])
-            self.assertEqual(calls, ["inspect-source"])
+            self.assertEqual(calls, ["offer-commit"])
             calls.clear()
             preview = send("!glad refresh", root)[1]
             self.assertIn("Lokale Kopie", preview)
             self.assertIn(commit, preview)
             self.assertIn("stell den beiden", preview)
             self.assertIn("für beide auswählen?", preview)
-            self.assertEqual(calls, ["inspect-source"])
+            self.assertEqual(calls, ["offer-commit"])
             self.assertIn("Kein aktueller", send(approve(preview), other)[1])
             spec["revision"] = "d"*40
             self.assertIn("geändert", send(approve(preview), root)[1])
-            self.assertEqual(calls, ["inspect-source"])
+            self.assertEqual(calls, ["offer-commit"])
             self.assertIn("d"*40, send("!glad refresh", root)[1])
             remote.assert_not_called()
             for projects in ({"x":spec, "y":dict(spec, github_pinned=slug.upper())},
@@ -797,7 +797,7 @@ class Test(unittest.TestCase):
         def call(*args):
             if args[0]=="show":
                 return rooms[args[1]]
-            if args[0]=="inspect-source":
+            if args[0]=="offer-commit":
                 return {"revision":args[-1]}
             sent.append(args)
             key="r"+str(len(sent))
@@ -867,7 +867,7 @@ class Test(unittest.TestCase):
         cfg=dict(desktop=False,profiles=["claude:fixture:low","codex:fixture:low"],
                  projects={"one":dict(path=str(Path.cwd()),revision="a"*40)})
         def inspect(*args):
-            self.assertEqual(args[0],"inspect-source")
+            self.assertEqual(args[0],"offer-commit")
             return {"revision":args[-1]}
         b=Bridge(wire,cfg,":memory:",inspect)
         a=wire.post("!glad source one alpha")
