@@ -94,6 +94,47 @@ pub(super) fn record(db: &Connection, id: &str, opening: &Opening) -> Result<()>
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Kept {
+    pair: Vec<String>,
+    turns: i64,
+    hours: i64,
+    label: Label,
+}
+
+/// Rooms from before schema 15: their bridge knew the recipients.
+pub(super) fn keep(db: &Connection, view: &Value, kept: &str) -> Result<Value> {
+    let kept: Kept = serde_json::from_str(kept).context("invalid record")?;
+    let id = view["id"].as_str().context("missing room")?;
+    let seats = view["participants"].as_array().map_or(0, Vec::len);
+    ensure!(
+        kept.pair.len() == seats && kept.turns > 0 && (1..=8760).contains(&kept.hours),
+        "recipients do not match the room"
+    );
+    for spec in &kept.pair {
+        defaults::parse_profile(spec)?;
+    }
+    let known: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM launches WHERE room=?)",
+        [id],
+        |r| r.get(0),
+    )?;
+    if !known {
+        record(
+            db,
+            id,
+            &Opening {
+                profiles: kept.pair,
+                budget: kept.turns,
+                seconds: kept.hours * 3600,
+                label: kept.label,
+            },
+        )?;
+    }
+    Ok(json!({"kept":!known}))
+}
+
 /// Role lists that already opened a conversation from this room's plan.
 fn followed(db: &Connection, room: &str) -> Result<Vec<Vec<String>>> {
     let mut q = db.prepare(
@@ -125,6 +166,13 @@ pub(super) fn shared(
     if project.is_object() {
         launch["project"] = project.clone();
     }
+    if !launch["turns"].is_number() {
+        // Opened without a client: what is left at sharing stands in for its limits.
+        let now: i64 = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+        let left = view["deadline"].as_i64().unwrap_or(now) - now;
+        launch["turns"] = view["remaining"].clone();
+        launch["hours"] = json!(((left + 3599) / 3600).max(1));
+    }
     db.execute(
         "INSERT INTO launches(room,settings) VALUES(?1,?2) ON CONFLICT(room) DO UPDATE SET settings=?2",
         params![view["id"].as_str(), launch.to_string()],
@@ -133,7 +181,8 @@ pub(super) fn shared(
 }
 
 /// `pair` has one entry per seat. A room from before this record answers with
-/// the last client of each seat, or null for a seat no client ever held.
+/// the last client of each seat, or null for a seat no client ever held, and
+/// without limits.
 pub(super) fn annotate(db: &Connection, id: &str, view: &mut Value) -> Result<()> {
     let saved: Option<String> = db
         .query_row("SELECT settings FROM launches WHERE room=?", [id], |r| {

@@ -52,8 +52,9 @@ struct Args {
     /// Native profile, once per recipient, in seat order.
     #[arg(long, requires = "send_id")]
     profile: Vec<String>,
-    /// Send a follow-up to the recipients this room was opened with.
-    #[arg(long, requires = "send_id", conflicts_with = "profile")]
+    /// Send a follow-up to the recipients this room was opened with. With `voice`
+    /// only one of them may be the --client.
+    #[arg(long, conflicts_with = "profile")]
     room_profiles: bool,
     /// Where the recipients of a new room came from, as JSON (source, project, advice).
     #[arg(long, hide = true, requires = "send_id")]
@@ -489,6 +490,7 @@ fn request_version(cmd: &Action) -> u8 {
     if matches!(
         cmd,
         Action::Queue { .. }
+            | Action::KeepLaunch { .. }
             | Action::Round { .. }
             | Action::Cite { .. }
             | Action::Address { .. }
@@ -1848,6 +1850,16 @@ fn run() -> Result<()> {
                     args.profile.is_empty(),
                     "Use voice ROOM --client provider:model:effort"
                 );
+                if std::mem::take(&mut args.room_profiles) {
+                    let view = call(&home, Action::Show { id: req.id.clone() })?;
+                    let known = view["launch"]["pair"].as_array();
+                    ensure!(
+                        known.is_some_and(|pair| pair
+                            .iter()
+                            .any(|p| p.as_str() == req.profile.as_deref())),
+                        "This client is not a recipient of the room"
+                    );
+                }
                 req.preview = req.guard.is_none();
                 ensure!(
                     req.preview == args.send_id.is_none(),
@@ -1995,6 +2007,7 @@ fn run() -> Result<()> {
                 _ => (),
             }
             if args.room_profiles {
+                ensure!(args.send_id.is_some(), "Name the send with --send-id");
                 let (id, seat) = match &cmd {
                     Action::Discuss { id, .. } => (id, None),
                     Action::Challenge { id, seat, .. } | Action::Check { id, seat, .. } => {

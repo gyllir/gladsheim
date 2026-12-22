@@ -87,7 +87,7 @@ def preview(bridge, root, msg, room, view, choice, question, say, stamp):
         return
     members = [p["label"] for p in view.get("participants", [])]
     profiles = choice["pair"]
-    if len(members) != len(profiles) or len(profiles) > choice["turns"]:
+    if len(members) != len(profiles) or len(profiles) > choice.get("turns", 0):
         say("Kein Start. Profile und Limit mit `!glad defaults` prüfen.")
         return
     args = ["--send-id", "mm-"+msg, "--channel-origin", bridge.scope,

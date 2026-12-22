@@ -12,16 +12,16 @@ HELP = ("Mit `!glad forseti fresh A` fasst ein neuer Moderator den gemeinsamen V
 def send(bridge, post, root, view, choice, profile, task, say, signature):
     """Check the target and bind the actual request to the current thread."""
     room = view["id"]
-    if profile not in choice["pair"]:
-        say("Das Profil fehlt in diesem Thread. Bitte den Schritt am Rechner beantworten. Nichts gesendet.")
-        return
-    cmd = ["voice", room, "--client", profile]
+    cmd = ["--room-profiles", "voice", room, "--client", profile]
     try:
         shown = bridge.call(*cmd, *task)["voice"]
         if shown["after"] != view["jobs"][-1]["job"] or shown["profile"] != profile:
             raise Blocked("Room changed")
         bridge.checked(root, post["id"], signature(post))
-    except Blocked:
+    except Blocked as error:
+        if "not a recipient" in getattr(error, "detail", ""):
+            say("Das Profil fehlt in diesem Thread. Bitte den Schritt am Rechner beantworten. Nichts gesendet.")
+            return
         say("Keine gültige Vorschau. Bitte Verlauf und Profil prüfen. Nichts gesendet.")
         return
     try:
@@ -29,8 +29,8 @@ def send(bridge, post, root, view, choice, profile, task, say, signature):
     except Blocked:
         say("Start nicht bestätigt. Bitte vor einem neuen Versuch mit `!glad status` prüfen.")
         return
-    bridge.call("cite", "drop", "--thread", bridge.thread(root))
     bridge.started(post, root, updated, 1, say)
+    bridge.call("cite", "drop", "--thread", bridge.thread(root))
 
 
 def command(bridge, post, root, view, choice, op, question, say, signature):

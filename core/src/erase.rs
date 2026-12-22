@@ -120,7 +120,14 @@ pub(super) fn target(cmd: &Action) -> Option<String> {
         .get("message")
         .and_then(|m| m.as_object()?.values().next())
         .unwrap_or(body);
-    body.get("id")?.as_str().map(String::from)
+    let body = body
+        .get("op")
+        .and_then(|op| op.as_object()?.values().next())
+        .unwrap_or(body);
+    body.get("id")
+        .or(body.get("room"))?
+        .as_str()
+        .map(String::from)
 }
 
 pub(super) fn gone(db: &Connection, id: &str) -> Result<bool> {

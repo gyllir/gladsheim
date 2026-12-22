@@ -52,30 +52,28 @@ pub fn parse(text: &str, people: &[(String, String)], author: &str) -> Vec<(Stri
     found
 }
 
-/// The seats a room view knows under this name: letter, label, role or client.
-/// Several seats under one name address nobody.
+/// The seat a room view knows under this name: letter, label or role, else its
+/// client. Several seats under one name address nobody.
 pub fn seat(view: &Value, name: &str) -> Option<String> {
     let name = name.trim().to_lowercase();
     let known = |v: &Value| v.as_str().is_some_and(|s| s.to_lowercase() == name);
-    let mut found = view["participants"]
-        .as_array()?
-        .iter()
-        .enumerate()
-        .filter(|(i, p)| {
-            let role = p["seat"].as_str().map(|s| &view["setup"][s]);
-            let client = view["launch"]["pair"][*i]
-                .as_str()
-                .and_then(|s| s.split(':').next());
-            known(&p["seat"])
-                || known(&p["label"])
-                || role.is_some_and(known)
-                || client == Some(&name)
-        });
-    let (_, only) = found.next()?;
-    found
-        .next()
-        .is_none()
-        .then(|| only["seat"].as_str().map(String::from))?
+    let people = view["participants"].as_array()?;
+    let own = |(_, p): &(usize, &Value)| {
+        let role = p["seat"].as_str().map(|s| &view["setup"][s]);
+        known(&p["seat"]) || known(&p["label"]) || role.is_some_and(known)
+    };
+    let client = |(i, _): &(usize, &Value)| {
+        let spec = view["launch"]["pair"][*i].as_str();
+        spec.and_then(|s| s.split(':').next()) == Some(&name)
+    };
+    let mut found: Vec<_> = people.iter().enumerate().filter(own).collect();
+    if found.is_empty() {
+        found = people.iter().enumerate().filter(client).collect();
+    }
+    match found[..] {
+        [(_, only)] => only["seat"].as_str().map(String::from),
+        _ => None,
+    }
 }
 
 /// Seat and the name it is best known under, for a surface to offer.

@@ -106,6 +106,13 @@ pub enum Action {
         #[command(subcommand)]
         op: corrections::Op,
     },
+    /// Keep what an older channel bridge recorded about a room: recipients,
+    /// limits and origin as JSON. Never replaces the engine's own record.
+    #[command(hide = true)]
+    KeepLaunch {
+        id: String,
+        record: String,
+    },
     /// One question that waits for the running round of an open room.
     Queue {
         #[command(subcommand)]
@@ -1517,6 +1524,7 @@ fn apply_room(
         Cite { op } => cite::apply(&tx, op, &|id| state(&tx, id))?,
         Address { id, text } => mention::address(&state(&tx, &id)?, &text),
         ChooseLineup { text } => lineup::choose(&lineup::list(&tx)?, &text),
+        KeepLaunch { id, record } => launch::keep(&tx, &state(&tx, &id)?, &record)?,
         Queue { op } => queue::apply(&tx, op, &|id| state(&tx, id))?,
         Round { id, jobs } => {
             let mut view = state(&tx, &id)?;
@@ -1876,6 +1884,7 @@ fn apply_room(
                     enabled(&tx, &id)?;
                     ensure!(old == "ready", "only unstarted turns may pass");
                     tx.execute("INSERT INTO omissions VALUES(?,'passed')", [job])?;
+                    queue::withdraw(&tx, &id)?;
                     "done"
                 }
                 Start { .. } if old == "ready" => {

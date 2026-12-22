@@ -225,6 +225,62 @@ class Fresh(pilot.Pilot):
         self.assertEqual(len(self.calls.read_text().splitlines()), 3)
 
 
+    def test_channel_after_review(self):
+        """A used quote, an undelivered plan, a withdrawn turn and an older room."""
+        self.channel()
+        root, _ = self.post("!glad chat Without sessions")
+        room = self.bridge.one("SELECT room FROM rooms WHERE root=?", root)
+        self.post("!glad quote A 1.1", root)
+        self.post("!glad next Both of you", root)
+        self.post("And now?", root)
+        jobs = self.ok("show", room)["jobs"]
+        self.assertEqual(sorted(j["seat"] for j in jobs[-2:]), ["a", "b"])
+        self.assertNotIn("point", {k for k, v in jobs[-1].items() if v})
+        # The plan is finished in the engine, its thread does not show it yet.
+        advice = self.wire.post("!glad advice A minimize data loss | Compare two queues")
+        self.bridge.incoming(self.wire.get(advice))
+        plan = self.bridge.one("SELECT room FROM active_threads WHERE root=?", advice)
+        self.ok("wait", plan, "--seconds", "8")
+        count = len(self.ok("list"))
+        self.bridge.incoming(self.wire.get(self.wire.post("!glad adopt Skeptic | Architect", advice)))
+        self.assertIn("Forseti antwortet noch", self.wire.out[-1][1])
+        self.assertEqual(len(self.ok("list")), count)
+        self.bridge.tick()
+        self.post("!glad adopt Skeptic | Architect", advice)
+        self.assertEqual(len(self.ok("list")), count + 1)
+        # A one-off client from the thread must be one of the room's recipients.
+        for client, known in (("claude:fixture:low", True), ("claude:other:high", False)):
+            done = self.exec("--room-profiles", "voice", room, "--client", client, "answer", "--", "x")
+            self.assertEqual("not a recipient" in done.stderr, not known, done.stderr)
+        # A withdrawn turn drops the waiting question.
+        local = self.ok("chat", "Local question")
+        self.assertTrue(self.ok("queue", "put", local["id"], "--origin", "x")["queued"])
+        self.assertEqual(self.ok("queue", "take", local["id"]), {"waiting": True})
+        self.ok("pass", local["jobs"][0]["job"])
+        self.assertEqual(self.ok("queue", "take", local["id"]), {"origin": "x", "ready": False})
+        # An older bridge knew the recipients; the engine takes them over once.
+        with sqlite3.connect(self.home/"state.sqlite3") as db:
+            db.execute("DELETE FROM launches WHERE room=?", (room,))
+        self.assertNotIn("turns", self.ok("show", room)["launch"])
+        pair = ["claude:other:high", "codex:other:high"]
+        old = dict(pair=pair, turns=9, hours=3, source="home", checkout="demo · 0123456789ab · home")
+        self.bridge.db.execute("CREATE TABLE choices(room TEXT PRIMARY KEY,settings TEXT NOT NULL)")
+        self.bridge.db.executemany("INSERT INTO choices VALUES(?,?)", [
+            (room, json.dumps(old)), (plan, json.dumps(old)), ("gone", json.dumps(old))])
+        with sqlite3.connect(self.home/"state.sqlite3") as db:
+            db.execute("DELETE FROM launches WHERE room=?", (plan,))
+        base = dict(pair=pair, turns=9, hours=3, source="home")
+        self.bridge.db.execute("UPDATE choices SET settings=? WHERE room=?", (json.dumps(
+            dict(old, pair=pair[:1], turns=1, advice=True, advice_base=base)), plan))
+        self.bridge.db.execute("CREATE TABLE choices_taken(room TEXT)")
+        self.bridge.tick()
+        launch = self.ok("show", room)["launch"]
+        self.assertEqual((launch["pair"], launch["turns"], launch["hours"]), (pair, 9, 3))
+        self.assertEqual(launch["project"], dict(name="demo", revision="0123456789ab"))
+        self.assertEqual(self.ok("show", plan)["launch"]["advice"], base)
+        self.assertFalse(self.bridge.one("SELECT 1 FROM sqlite_master WHERE name='choices'"))
+
+
 def load_tests(loader, tests, pattern):
     return unittest.TestSuite(Fresh(n) for n in vars(Fresh) if n.startswith("test_"))
 

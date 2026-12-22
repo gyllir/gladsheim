@@ -53,7 +53,8 @@ pub enum Op {
         /// The approval was already used for this selection.
         #[arg(long)]
         selected: bool,
-        /// Only select or compare. Nothing is downloaded yet.
+        /// Only select. Nothing is downloaded yet. With --selected only compare
+        /// source, recipients and question, without deadline.
         #[arg(long)]
         hold: bool,
         #[arg(last = true)]
@@ -206,23 +207,28 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
             {
                 return Ok(json!({"refused":"source"}));
             }
-            let redeem = Action::Approval {
-                op: approvals::Op::Redeem {
+            // Selected and held: a started conversation is only compared again.
+            let approved = |again| -> Result<bool> {
+                let op = approvals::Op::Redeem {
                     code: pin["code"].as_str().unwrap_or_default().into(),
-                    scope,
+                    scope: scope.clone(),
                     binding: binding(&pin)?,
                     check: false,
-                    again: selected,
-                },
+                    again,
+                };
+                Ok(call(home, Action::Approval { op }).is_ok())
             };
-            if call(home, redeem).is_err() {
+            if !(selected && hold) && !approved(selected)? {
                 return Ok(json!({"refused":"approval"}));
             }
             if let (Some(snapshot), false) = (snapshot, hold) {
                 let plan = snapshot.acquire(pin["acquire"].as_str().unwrap_or_default())?;
-                // Settings may have changed while the copy was on its way.
+                // Settings or the deadline may have passed while the copy was on its way.
                 if plan.download || plan.revision != revision || !same().unwrap_or(false) {
                     return Ok(json!({"refused":"changed"}));
+                }
+                if !approved(true)? {
+                    return Ok(json!({"refused":"approval"}));
                 }
             }
             Ok(json!({"path":spec.path,"revision":revision}))

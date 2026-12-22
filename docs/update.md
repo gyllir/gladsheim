@@ -36,7 +36,8 @@ into the engine: who a room was opened with, which action is possible now,
 the one waiting question, quotes and project approvals. The bridge keeps
 threads, cards and wording. Let the running round finish before updating:
 a waiting question, an open quote and an open preview from the old bridge
-are not taken over. Older rooms show the recipients of their last turns.
+are not taken over. The new bridge hands the recipients, limits and project
+of its older rooms to the engine on its first run.
 The bridge now requires `shared_defaults` in `room.json`; see
 [one settings file](../integrations/mattermost/README.md#one-settings-file-for-the-terminal-and-chat).
 

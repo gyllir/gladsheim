@@ -417,6 +417,7 @@ pub(super) fn withdraw(db: &Connection, job: &str) -> Result<Value> {
         params![job, if unsent { "passed" } else { "missing" }],
     )?;
     db.execute("UPDATE jobs SET state='done' WHERE job=?", [job])?;
+    queue::withdraw(db, &id)?;
     event(db, &id, "voice withdrawn", Some(job), "owner")?;
     Ok(json!({"job":job,"state":"done","new":true,"booked":!unsent}))
 }

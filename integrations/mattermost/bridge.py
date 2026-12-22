@@ -185,6 +185,7 @@ class Bridge:
                 root TEXT, room TEXT, num INTEGER, version INTEGER, guard TEXT NOT NULL,
                 PRIMARY KEY(root,room,num));
             CREATE TABLE IF NOT EXISTS asides(room TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS queued(room TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS preparation(root TEXT PRIMARY KEY,stamp TEXT,request TEXT);
             CREATE TABLE IF NOT EXISTS cursor(scope TEXT PRIMARY KEY,ts INTEGER);
             CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY);
@@ -749,7 +750,8 @@ class Bridge:
         inventory = heard.get("inventory") and (plain and op == "next" or not plain and op == "chat")
         if inventory or not plain and op == "repos":
             op, question = "context", ""
-        if now()-p["create_at"] > 120000 or p["create_at"] > now()+30000:
+        # A waiting question was accepted in time and may outlast a long round.
+        if not deferred and now()-p["create_at"] > 120000 or p["create_at"] > now()+30000:
             say("Auftrag zu alt oder Uhrzeit abweichend. Bitte neu senden.")
             return
         if not plain and op == "repo":
@@ -1016,7 +1018,7 @@ class Bridge:
                 self.point_card(root,room,msg,signature(p),prefix=note)
                 return
             if op in ("adopt","clarify"):
-                self.follow(p, root, msg, view, op, question, say)
+                self.follow(p, root, msg, view, op, question, busy, say)
                 return
             if op == "recheck":
                 self.recheck(p, root, msg, room, profiles, question, busy, say)
@@ -1113,7 +1115,8 @@ class Bridge:
                     except Blocked:
                         say("Statuswechsel nicht bestätigt. Bitte lokal prüfen.")
                         return
-                self.advance(room)
+                if op == "pause":
+                    self.advance(room)
                 say("Pausiert. Laufende Anfragen können enden." if op == "pause" else
                     "Pause beendet. Es wurde kein neuer Auftrag gestartet.")
                 return
@@ -1130,6 +1133,7 @@ class Bridge:
             if busy:
                 # The engine keeps the place; this post is read again before it is sent.
                 if plain and op == "next" and not deferred and len(text.encode()) <= 8192 and text != "-":
+                    self.db.execute("INSERT OR IGNORE INTO queued VALUES(?)", (room,))
                     held = self.call("queue","put",room,"--origin",f"{msg}:{signature(p)}")
                     if held["queued"]:
                         say("⏳ Deine Rückfrage kommt nach dieser Runde dran.")
@@ -1324,13 +1328,14 @@ class Bridge:
                 return
             say("Auftrag nicht bestätigt. Bitte vor einem neuen Versuch den lokalen Stand prüfen.")
             return
-        if op == "ask":
-            self.call("cite","drop","--thread",self.thread(root))
         if not room:
             self.bind(root,view["id"],source_stamp,False,aside=op=="advice")
         if room and op in ("next","d20") and not plain and len(words)==2:
             self.call("correction","discard",room)
         self.started(p,root,view,count,say)
+        if room:
+            # Whatever was sent, the quote belonged to the state before it.
+            self.call("cite","drop","--thread",self.thread(root))
 
     def start_review(self,approved,parent,root,p,say,*,order="round-robin"):
         path,pin,question,ticket=approved
@@ -1440,6 +1445,9 @@ class Bridge:
         """The engine says whether the waiting question may go now or was dropped.
         One attempt only. The pinned post is read again before spending turns."""
         turn = self.call("queue","take",room)
+        if turn and turn.get("waiting"):
+            return
+        self.db.execute("DELETE FROM queued WHERE room=?", (room,))
         if not turn:
             return
         msg, _, stamp = turn["origin"].partition(":")
@@ -1451,7 +1459,7 @@ class Bridge:
                 self.incoming(post, deferred=True)
             else:
                 self.update(msg, post.get("root_id") or msg, stamp,
-                            "Rückfrage verworfen. Die Runde wurde unterbrochen.", set())
+                            "Rückfrage verworfen. Die Runde wurde unterbrochen oder blieb unvollständig.", set())
                 self.last.pop(msg, None)
         except (Blocked, OSError, ValueError):
             print("Could not continue with the waiting question.", file=sys.stderr)
@@ -1509,7 +1517,6 @@ class Bridge:
         if failed or finished:
             self.last.pop(msg, None)
             self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
-            self.advance(room)
 
     def pending_threads(self,page):
         # Only consult rooms with a live channel binding. Ordinary channel
@@ -1636,11 +1643,15 @@ class Bridge:
             return
         self.started(p, root, self.call("show", room), 1, say)
 
-    def follow(self, p, root, msg, view, op, text, say):
+    def follow(self, p, root, msg, view, op, text, busy, say):
         """`!glad adopt` starts the conversation Forseti planned, `!glad clarify` answers
         its one question. The engine holds thought, plan and recipients."""
         if op == "clarify" and (not text.strip() or len(text.encode()) > 8192):
             say("Antwort fehlt. Beispiel `!glad clarify Für das Homelab`.")
+            return
+        if busy:
+            # Finished in the engine, but the thread has not shown the plan yet.
+            say(f"Forseti antwortet noch. Danach erneut `!glad {op}`.")
             return
         names = [n.strip() for n in text.split("|")] if text.strip() else []
         self.checked(root, msg, signature(p))
@@ -1826,11 +1837,41 @@ class Bridge:
         if getattr(self, "desktop_home", None) and getattr(self, "catalog_config", None):
             write_catalog(self.desktop_home, self, self.catalog_config)
 
+    def hand_over(self):
+        """Once after an update: rooms opened by an older bridge keep their recipients,
+        limits and project. The engine takes the record over and never replaces its own."""
+        if not self.one("SELECT 1 FROM sqlite_master WHERE name='choices'"):
+            return
+        # Fails while the engine is away or older. Then nothing is marked as done.
+        ready = lambda: self.call("choose-lineup", "--", "-")
+        ready()
+        named = {}
+        if self.one("SELECT 1 FROM sqlite_master WHERE name='project_chats'"):
+            named = {r: dict(name=n, revision=v) for r, n, v in self.db.execute("SELECT room,name,revision FROM project_chats")}
+        for room, settings in self.db.execute("SELECT room,settings FROM choices").fetchall():
+            old = json.loads(settings)
+            label = dict(source=str(old.get("source") or "Raum"))
+            shown = re.match(r"([\w.-]+) · ([0-9a-f]{8,64})\b", old.get("checkout") or "")
+            if room in named or shown:
+                label["project"] = named.get(room) or dict(name=shown[1], revision=shown[2])
+            # A plan already followed once stays closed: its roles were only known here.
+            if old.get("advice_base") and not old.get("adopted"):
+                label["advice"] = old["advice_base"]
+            try:
+                self.call("keep-launch", room, json.dumps(dict(
+                    pair=old["pair"], turns=old["turns"], hours=old["hours"], label=label)))
+            except (Blocked, KeyError):
+                ready()
+                print("Kept no recipients for one older room. It uses its last clients.", file=sys.stderr)
+        self.db.execute("DROP TABLE IF EXISTS choices_taken")
+        self.db.execute("ALTER TABLE choices RENAME TO choices_taken")
+
     def tick(self):
         if time.time() - self.sources_checked > 30:
             self.sources_checked = time.time()
             if sources.refresh(self):
                 self.write_catalog()
+        self.hand_over()
         before = self.one("SELECT ts FROM cursor")
         posts = self.channel.recent(before)
         for p in posts:
@@ -1860,6 +1901,14 @@ class Bridge:
                 self.deliver(*args)
             except Blocked:
                 print("Delivery held. Check source, audience and local state.", file=sys.stderr)
+        # Also after a restart, and once participants have answered each other.
+        for (room,) in self.db.execute("""SELECT room FROM queued WHERE room NOT IN
+                (SELECT room FROM active_threads JOIN pending USING(root))""").fetchall():
+            try:
+                self.advance(room)
+            except Blocked as error:
+                if "room was deleted" in getattr(error, "detail", ""):
+                    self.db.execute("DELETE FROM queued WHERE room=?", (room,))
 
 
 def catalog_pins(projects):

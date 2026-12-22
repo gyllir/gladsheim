@@ -15,7 +15,8 @@ pub enum Op {
         origin: String,
     },
     /// The waiting message once its round is over, given out exactly once.
-    /// `ready` is false if it was dropped. Null while the round still runs.
+    /// `ready` is false if it was dropped. `waiting` while the round still runs,
+    /// null if nothing waits.
     Take { room: String },
 }
 
@@ -24,10 +25,11 @@ pub(super) fn withdraw(db: &Connection, room: &str) -> Result<()> {
     Ok(())
 }
 
+/// The round's last turn. What participants ask each other belongs to it.
 fn last(view: &Value) -> &str {
     view["jobs"]
         .as_array()
-        .and_then(|j| j.last())
+        .and_then(|j| j.iter().rfind(|j| !j["asked_by"].is_string()))
         .and_then(|j| j["job"].as_str())
         .unwrap_or_default()
 }
@@ -70,9 +72,12 @@ pub(super) fn apply(
             };
             let view = view(&room)?;
             let right = view["can"]["ask"].as_str().unwrap_or("closed");
-            let current = !dropped && last(&view) == job;
+            let unsure = view["jobs"]
+                .as_array()
+                .is_some_and(|jobs| jobs.iter().any(|j| j["state"] == "uncertain"));
+            let current = !dropped && !unsure && last(&view) == job;
             if current && right == "busy" {
-                return Ok(Value::Null);
+                return Ok(json!({"waiting":true}));
             }
             db.execute("DELETE FROM queued WHERE room=?", [&room])?;
             Ok(json!({"origin":origin,"ready":current && right == "ok"}))
@@ -94,7 +99,9 @@ mod tests {
         let now = std::cell::RefCell::new(("ok", "busy", "j1"));
         let view = |_: &str| -> Result<Value> {
             let (queue, ask, job) = *now.borrow();
-            Ok(json!({"can":{"queue":queue,"ask":ask},"jobs":[{"job":"j0"},{"job":job}]}))
+            let state = if ask == "lost" { "uncertain" } else { "done" };
+            Ok(json!({"can":{"queue":queue,"ask":ask},"jobs":[{"job":"j0"},
+                {"job":job,"state":state},{"job":"note","asked_by":"a"}]}))
         };
         let put = |origin: &str| {
             apply(
@@ -110,7 +117,7 @@ mod tests {
         assert_eq!(take()?, Value::Null);
         assert_eq!(put("first")?["queued"], true);
         assert_eq!(put("second")?["reason"], "taken");
-        assert_eq!(take()?, Value::Null, "the round still runs");
+        assert_eq!(take()?, json!({"waiting":true}), "the round still runs");
         *now.borrow_mut() = ("ok", "ok", "j1");
         assert_eq!(take()?, json!({"origin":"first","ready":true}));
         assert_eq!(take()?, Value::Null, "given out once");
@@ -121,6 +128,10 @@ mod tests {
         put("paused")?;
         withdraw(&db, "r")?;
         assert_eq!(take()?, json!({"origin":"paused","ready":false}));
+        put("unsure")?;
+        *now.borrow_mut() = ("ok", "lost", "j2");
+        assert_eq!(take()?, json!({"origin":"unsure","ready":false}));
+        *now.borrow_mut() = ("ok", "busy", "j2");
         put("closed")?;
         *now.borrow_mut() = ("budget", "budget", "j2");
         assert_eq!(take()?["ready"], false);

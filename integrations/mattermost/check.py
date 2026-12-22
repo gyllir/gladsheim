@@ -198,7 +198,7 @@ def mocked(call, pair):
             if room not in waiting:
                 return None
             can = dress(call("show", room))["can"]["ask"]
-            return None if can == "busy" else dict(origin=waiting.pop(room), ready=can == "ok")
+            return dict(waiting=True) if can == "busy" else dict(origin=waiting.pop(room), ready=can == "ok")
         if args[0] == "round":
             view = dress(call("show", args[1]))
             jobs = [j for j in view["jobs"] if j["job"] in args[2:]]
