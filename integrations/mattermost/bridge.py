@@ -422,10 +422,15 @@ class Bridge:
                     question = entry.get("display_question") or entry["question"].split("\n\nPublished contribution by ",1)[0]
                     index = view["jobs"].index(entry)+1
                     answer = steps.published(self, room, entry) or entry["answer"]
-                    text = f"**Am Rechner** · Antwort {index} · {question}\n\n**{seat}**\n{answer}"
+                    report = entry.get("asked_by") == entry["seat"]
+                    text = (f"**{seat} meldet**\n{answer}" if report else
+                            f"**Am Rechner** · Antwort {index} · {question}\n\n**{seat}**\n{answer}")
                     if entry.get("limits"):
                         text = addressing.limit_text(entry["limits"]) + "\n" + text
                     text = text.replace("@","@\u200b").replace("![","! [")
+                    if report:
+                        # Nobody waits for a report, so it calls the owner. Only this name is live.
+                        text = f"@{self.channel.api('/users/'+self.channel.owner)['username']} {text}"
                     for i in range(0,len(text),3500):
                         key = f"desktop-{job}-{i}"
                         self.checked(root,root,stamp)
@@ -629,6 +634,11 @@ class Bridge:
             elif j.get("native", {}).get("state") == "started":
                 active.add(seat)
                 label = "arbeitet …"
+                step = j.get("progress")
+                if step:
+                    # Names of files and commands come from the model: plain code, no formatting.
+                    last = step.get("last", "").replace("`", "'")
+                    label += f" · Schritt {step['steps']}" + (f" · `{last}`" if last else "")
             elif paused:
                 label = "pausiert"
             elif state == "waiting":

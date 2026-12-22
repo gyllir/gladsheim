@@ -32,6 +32,63 @@ pub fn local_edits(dir: &Path) -> Result<usize> {
     ];
     Ok(git(dir, &args)?.lines().count())
 }
+/// The checkout as it is now, as a commit on top of HEAD: edits, deletions and new files
+/// that Git does not ignore. The owner's index, branches and files stay as they are; the
+/// commit hangs from no branch, so Git clears it away later. Equal content gives an equal
+/// commit, which is what an approval binds to. Also returns the changed paths.
+pub fn snapshot(repo: &Path) -> Result<(String, Vec<String>)> {
+    let head = resolve_commit(repo, "HEAD")?;
+    let dir = tempfile::tempdir()?;
+    let index = dir.path().join("index");
+    let current = repo.join(git(repo, &["rev-parse", "--git-path", "index"])?);
+    if current.try_exists()? {
+        std::fs::copy(current, &index)?;
+    }
+    // local_git leaves the owner's Git config out. Their global ignore list still counts:
+    // it is what keeps private files out of commits.
+    let ignore = Command::new("git")
+        .current_dir(repo)
+        .args(["config", "--type=path", "--get", "core.excludesFile"])
+        .output()?;
+    let ignore = String::from_utf8(ignore.stdout)?;
+    let run = |args: &[&str]| -> Result<String> {
+        let mut cmd = local_git(repo)?;
+        cmd.env("GIT_INDEX_FILE", &index);
+        if !ignore.trim().is_empty() {
+            cmd.args(["-c", &format!("core.excludesFile={}", ignore.trim())]);
+        }
+        let at = git(repo, &["show", "-s", "--format=%ct +0000", &head])?;
+        for who in ["AUTHOR", "COMMITTER"] {
+            cmd.env(format!("GIT_{who}_NAME"), "Gladsheim")
+                .env(format!("GIT_{who}_EMAIL"), "local@example.invalid")
+                .env(format!("GIT_{who}_DATE"), &at);
+        }
+        let out = cmd.args(args).output()?;
+        ensure!(
+            out.status.success(),
+            "Uncommitted files could not be read: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        Ok(String::from_utf8(out.stdout)?.trim_end().to_owned())
+    };
+    run(&["add", "--all", "--", "."])?;
+    let tree = run(&["write-tree"])?;
+    if tree == git(repo, &["rev-parse", &format!("{head}^{{tree}}")])? {
+        return Ok((head, vec![]));
+    }
+    let message = format!("Uncommitted changes on top of {head}");
+    let sha = run(&["commit-tree", &tree, "-p", &head, "-m", &message])?;
+    let changed = run(&[
+        "diff-tree",
+        "-r",
+        "--name-status",
+        "--no-renames",
+        &head,
+        &sha,
+    ])?;
+    let changed = changed.lines().map(|l| l.replace('\t', "  ")).collect();
+    Ok((sha, changed))
+}
 fn local_git(dir: &Path) -> Result<Command> {
     ensure!(dir.is_dir(), "expected local repository");
     let mut cmd = Command::new("git");
@@ -238,6 +295,19 @@ pub(crate) fn prepare_source(
                 ".",
             ],
         )?;
+        // A clone brings what hangs from a branch. A snapshot hangs from none.
+        if git(dir.path(), &["cat-file", "-e", &sha]).is_err() {
+            git(
+                dir.path(),
+                &[
+                    "fetch",
+                    "--no-tags",
+                    "--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack",
+                    "origin",
+                    &sha,
+                ],
+            )?;
+        }
         git(dir.path(), &["checkout", "--detach", &sha])?;
         git(dir.path(), &["remote", "remove", "origin"])?;
         verify(dir.path(), &sha)?;
@@ -1017,6 +1087,47 @@ mod tests {
     fn commit(p: &Path, base: &str, plan: &Value) -> Result<Value> {
         let state = git_state(p)?;
         commit_worktree(p, base, plan, &state, &|| false)
+    }
+
+    #[test]
+    fn a_snapshot_leaves_the_checkout_alone() {
+        let (dir, head) = repo();
+        let p = dir.path();
+        assert_eq!(snapshot(p).unwrap(), (head.clone(), vec![]));
+        std::fs::write(p.join("a.txt"), "staged\n").unwrap();
+        git(p, &["add", "a.txt"]).unwrap();
+        std::fs::write(p.join("a.txt"), "newer\n").unwrap();
+        std::fs::write(p.join("ü new.txt"), "new\n").unwrap();
+        std::fs::write(p.join("private"), "x").unwrap();
+        std::fs::create_dir(p.join("build")).unwrap();
+        std::fs::write(p.join("build/out"), "x").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let list = outside.path().join("ignore");
+        std::fs::write(&list, "private\n").unwrap();
+        let list = list.to_str().unwrap();
+        git(p, &["config", "core.excludesFile", list]).unwrap();
+        let status = || git(p, &["status", "--porcelain"]).unwrap();
+        let before = (status(), git(p, &["show-ref"]).unwrap());
+        let (sha, files) = snapshot(p).unwrap();
+        assert_eq!(snapshot(p).unwrap().0, sha, "equal content, equal commit");
+        assert_eq!((status(), git(p, &["show-ref"]).unwrap()), before);
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert_eq!(
+            git(p, &["rev-parse", &format!("{sha}^")]).unwrap(),
+            head,
+            "history goes along"
+        );
+        // A reviewer's copy gets it although no branch holds it.
+        let root = tempfile::tempdir().unwrap();
+        let (got, copies) = prepare(p, &sha, Some(root.path()), 1).unwrap();
+        assert_eq!(got, sha);
+        let copy = copies[0].path();
+        assert_eq!(
+            std::fs::read_to_string(copy.join("a.txt")).unwrap(),
+            "newer\n"
+        );
+        assert!(copy.join("ü new.txt").exists());
+        assert!(!copy.join("private").exists() && !copy.join("build").exists());
     }
 
     #[test]

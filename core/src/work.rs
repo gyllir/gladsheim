@@ -37,6 +37,20 @@ pub enum Command {
     Status,
 }
 
+/// What the client of a running assignment is doing right now, null if unknown.
+pub(super) fn running(db: &Connection, id: &str) -> Result<Value> {
+    use rusqlite::OptionalExtension;
+    let job: Option<String> = db
+        .query_row(
+            "SELECT job FROM work_steps JOIN work_orders USING(ticket)
+             WHERE review=? AND outcome='running' ORDER BY work_steps.rowid DESC LIMIT 1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(job.map_or(Value::Null, |job| crate::progress::view(&job, true)))
+}
+
 pub fn digest(plan: &Value) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(plan)?)))
 }
@@ -976,6 +990,11 @@ pub fn apply(db: &Connection, id: &str, cmd: Command, policy: Option<Value>) -> 
             text(&result["next"]),
             text(&result["message"])
         ));
+        if stage == "running"
+            && let Some(seen) = running(db, id)?["last"].as_str()
+        {
+            description.push_str(&format!("\nNow: {seen}"));
+        }
         for taken in result["adopted"].as_array().into_iter().flatten() {
             description.push_str(&format!(
                 "\nAdopted as branch {} in {}",

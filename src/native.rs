@@ -182,6 +182,43 @@ impl Process {
     }
 }
 
+/// What a client event says about its current step, if anything.
+fn activity(v: &Value, base: &Path) -> Option<String> {
+    let base = format!("{}/", base.display());
+    if v["type"] == "assistant" {
+        let block = v["message"]["content"].as_array()?.last()?;
+        return Some(match block["type"].as_str()? {
+            "thinking" => "Thinking".into(),
+            "text" => "Writing".into(),
+            "tool_use" => {
+                let input = &block["input"];
+                let about = ["file_path", "pattern", "path"]
+                    .iter()
+                    .find_map(|k| input[k].as_str())
+                    .unwrap_or_default();
+                format!("{} {}", block["name"].as_str()?, about.replace(&base, ""))
+            }
+            _ => return None,
+        });
+    }
+    if v["method"] != "item/started" {
+        return None;
+    }
+    let item = &v["params"]["item"];
+    Some(match item["type"].as_str()? {
+        "reasoning" => "Thinking".into(),
+        "agentMessage" => "Writing".into(),
+        "fileChange" => "Editing files".into(),
+        "commandExecution" => {
+            // Codex wraps every command in the user's shell.
+            let command = item["command"].as_str()?;
+            let command = command.split_once(" -lc ").map_or(command, |(_, c)| c);
+            command.trim_matches(['\'', '"']).replace(&base, "")
+        }
+        _ => return None,
+    })
+}
+
 fn record_tool_issue(db: &Connection, job: &str) -> Result<()> {
     if job.starts_with("impl-") {
         db.execute("UPDATE work_steps SET tool_issue=1 WHERE job=?", [job])?;
@@ -296,11 +333,21 @@ impl Native {
         Ok(())
     }
     fn finish(&mut self, job: &str) -> Result<String> {
+        let answer = self.follow(job);
+        gladsheim_core::progress::end(job);
+        answer
+    }
+    fn follow(&mut self, job: &str) -> Result<String> {
         let p = self.proc.as_mut().context("no native process")?;
         let mut answer = String::new();
         loop {
             let is_claude = self.provider == "claude";
             let v = p.next(&self.db, job, is_claude.then_some(self.session.as_str()))?;
+            let ours = v["session_id"] == self.session
+                || v["params"]["threadId"] == self.session && v["params"]["turnId"] == self.turn;
+            if ours && let Some(step) = activity(&v, &self.path) {
+                gladsheim_core::progress::step(job, &step);
+            }
             if self.provider == "claude" {
                 if v["session_id"] == self.session
                     && ((v["type"] == "user"
@@ -448,7 +495,8 @@ impl Adapter for Native {
                 if self.write {
                     "Read,Edit,Write,Glob,Grep"
                 } else {
-                    "Read"
+                    // Without a search a reviewer only opens files it already knows by name.
+                    "Read,Glob,Grep"
                 },
                 "--permission-mode",
                 if self.write { "acceptEdits" } else { "dontAsk" },

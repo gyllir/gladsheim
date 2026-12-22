@@ -465,7 +465,7 @@ fn call(home: &Path, cmd: Action) -> Result<Value> {
 // v1 clients promised to exclude addressed answers. Neither direction
 // of a rolling upgrade should silently change the scope of a send.
 use gladsheim_core::SCHEMA;
-const CURRENT_PROTOCOL: u8 = 18;
+const CURRENT_PROTOCOL: u8 = 19;
 /// The previewed guide a send is bound to.
 fn guide_of(cmd: &Action) -> Option<&str> {
     match cmd {
@@ -490,6 +490,9 @@ fn check_guide(home: &Path, guide: &str) -> Result<()> {
 }
 
 fn request_version(cmd: &Action) -> u8 {
+    if matches!(cmd, Action::Report { .. }) {
+        return 19;
+    }
     // An older engine would drop the label and open the room without its origin.
     if matches!(
         cmd,
@@ -1655,7 +1658,7 @@ fn run() -> Result<()> {
                             println!("{}", json!({"v":1,"data":turn}));
                         } else {
                             println!(
-                                "JOB {job}\n\n{}\n\nAnswer with: gladsheim reply {job} -   (text on stdin)\nThen wait for the next turn: gladsheim turn {id} {seat}\nLater turns list only what is new since your answer. Add --all to repeat the whole history.",
+                                "JOB {job}\n\n{}\n\nAnswer with: gladsheim reply {job} -   (text on stdin)\nThen wait for the next turn: gladsheim turn {id} {seat}\nTell the room something without being asked: gladsheim report {id} {seat} -\nLater turns list only what is new since your answer. Add --all to repeat the whole history.",
                                 turn["prompt"].as_str().unwrap_or_default()
                             );
                         }
@@ -1928,7 +1931,9 @@ fn run() -> Result<()> {
                         piped(brief)?;
                     }
                 }
-                Action::Answer { text, .. } if text == "-" => piped(text)?,
+                Action::Answer { text, .. } | Action::Report { text, .. } if text == "-" => {
+                    piped(text)?
+                }
                 _ => {}
             }
             if !args.role.is_empty() {

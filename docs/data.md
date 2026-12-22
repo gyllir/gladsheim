@@ -37,6 +37,8 @@ setup needs no inbound webhook and exposes no engine port to channel users.
 |---|---|
 | Type a question locally | The engine stores it in the owner's home. A fresh client receives the prompt, selected context and access to its working copy. A client may send material it reads to its provider. |
 | Ask two running sessions | Each retrieves a job with `turn` and submits an answer with `reply`. The room receives their contributions. Their earlier private conversations and tool sessions stay separate unless they quote them. |
+| Let a session report by itself | `report` adds its text to the room. In a linked room it is posted to the thread and mentions you. |
+| Watch a client work | The room and the linked thread show the file or command of the current step. It is kept in memory only. Channel readers see it too. In a blind review only the number of steps is shown. |
 | Request an independent review | The first reviewers do not receive each other's answers. The engine holds replies locally before reveal. The owner and anyone with access to the underlying data remain trusted. |
 | Continue a discussion | In a simultaneous round, participants see the earlier shared history. In an ordered round, later speakers also see earlier replies in that round. A directed question can still be shared with the room. |
 | Start in Mattermost | The channel already has a copy of your question. The bridge checks the owner and channel, submits the request and posts visible replies. Readers can see earlier messages too. |
@@ -92,7 +94,9 @@ flowchart TD
 ```
 
 A Git question starts at a resolved commit. Uncommitted edits stay in the
-original checkout. History in the copy can expose older files, including
+original checkout. `second --repo DIR --with-edits` hands them over on
+request, as a commit without a branch in your repository. Files Git ignores
+stay out; read the list in the preview for anything else that is private. History in the copy can expose older files, including
 deleted ones. Use a trusted repository whose history you can disclose.
 A text question can use a generated brief without importing the project.
 The room database, working directories and exported files have separate

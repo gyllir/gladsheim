@@ -280,7 +280,9 @@ Watch the reactions on your question. 👀 means A is working and 🧠 means B
 is working. A single status reply shows both profiles and who is waiting.
 In a discussion you can read the first answer while the second participant
 works. In a blind review both can work at once and neither answer appears
-before reveal. Status follows the engine on a roughly three-second poll.
+before reveal. A working participant's line names its current step, such as
+the file it reads or the command it runs. A blind review shows only the
+number of steps. Status follows the engine on a roughly three-second poll.
 Short jobs may finish between polls. The service needs permission to edit
 its own posts and manage its own reactions. If a status update fails,
 answers can still arrive. Use `!glad status` for a fresh snapshot.
@@ -614,9 +616,12 @@ verbunden, antwortet nach dem Wiederverbinden" while nobody does. The turn
 stays open for the session. No fresh client takes over.
 
 This indicator measures recent polling. While a session writes a reply to
-a one-shot `turn`, it can appear disconnected. A seat can only reply to an
-assigned turn. To check on progress, see [what the session flags mean](../../README.md#seat-a-running-agent-session)
+a one-shot `turn`, it can appear disconnected. See [what the session flags mean](../../README.md#seat-a-running-agent-session)
 before requesting another answer.
+
+A session can also speak up by itself with `gladsheim report`. The thread
+then shows "**A meldet**" and mentions you, so Mattermost notifies you.
+Nobody is started and no turn is used.
 
 Git requires exactly one approved pin for the
 original local Git root and the full commit. If two names match, keep one

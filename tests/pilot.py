@@ -1783,6 +1783,23 @@ class Pilot(unittest.TestCase):
         done=self.ok(*ask,"--approve",shown["code"])
         self.assertIn("my own view",read(done["job"]))
         self.assertEqual(self.ok("show",done["room"])["revision"],self.sha)
+        # On request the uncommitted files go along. The preview names them, the code covers their content.
+        (self.repo/".gitignore").write_text("secret\n")
+        (self.repo/"secret").write_text("private")
+        status=lambda:sp.check_output(["git","status","--porcelain"],cwd=self.repo,text=True)
+        before=status()
+        coded=("second","lineup-receipt: and this draft?","--repo",".","--with-edits")
+        shown=self.ok(*coded)
+        self.assertEqual(shown["edits"],["A  .gitignore","A  draft","M  example"])
+        self.assertIn("  A  draft",sp.run([BIN,*coded],cwd=self.repo,env=self.env,text=True,capture_output=True,timeout=10).stdout)
+        (self.repo/"draft").write_text("changed since")
+        self.assertIn("Preview again",self.exec(*coded,"--approve",shown["code"]).stderr)
+        shown=self.ok(*coded)
+        done=self.ok(*coded,"--approve",shown["code"])
+        self.assertEqual(self.ok("show",done["room"])["revision"],shown["revision"])
+        self.assertEqual((status(),sp.check_output(["git","rev-parse","HEAD"],cwd=self.repo,text=True).strip()),(before,self.sha))
+        copies=[p for p in self.work.glob("*/draft") if p.read_text()=="changed since"]
+        self.assertTrue(copies and all(not (p.parent/"secret").exists() for p in copies))
         # Without an own answer the session's turn is passed.
         shown=self.ok("second","Just you?")
         done=self.ok("second","Just you?","--approve",shown["code"])
@@ -1851,6 +1868,60 @@ class Pilot(unittest.TestCase):
         self.ok("--send-id","seven",*profiles,"discuss",i,"seven","--order","together")
         settled(2)
         self.assertEqual(len(calls.read_text().splitlines()),4)
+
+    def test_running_steps(self):
+        # While a client works the room shows its current step, before a reveal only the count.
+        self.launch_fixture_pair()
+        profiles=("--profile","claude:fixture:low","--profile","codex:fixture:low")
+        def busy(i):
+            for _ in range(100):
+                jobs=self.ok("show",i)["jobs"]
+                if all((j.get("progress") or {}).get("steps")==2 for j in jobs):return [j["progress"] for j in jobs]
+                time.sleep(.05)
+            self.fail(jobs)
+        i=self.ok("--send-id","open",*profiles,"chat","step-by-step","--order","together")["id"]
+        self.assertEqual([p["last"] for p in busy(i)],["Read src/a.rs","rg budget src"])
+        blind=self.ok("--send-id","blind",*profiles,"topic","step-by-step","A proposal")["id"]
+        self.assertTrue(all("last" not in p for p in busy(blind)))
+        (self.root/"release-steps").touch()
+        for room in (i,blind):
+            self.ok("wait",room,"--seconds","8")
+            self.assertTrue(all("progress" not in j for j in self.ok("show",room)["jobs"]))
+
+    def test_report_unasked(self):
+        # A running session speaks up by itself. Nobody is started, no turn is used.
+        i=self.ok("chat","one","--order","together")["id"]
+        a,b=[j["job"] for j in self.ok("show",i)["jobs"]]
+        self.assertIn("Take the seat first",self.exec("report",i,"a","done").stderr)
+        self.ok("seat",i,"a")
+        self.ok("reply",a,"from a")
+        before=self.ok("show",i)["remaining"]
+        view=self.ok("report",i,"a","- Tests are green")
+        self.assertEqual((view["remaining"],view["can"]["ask"]),(before,"busy"))
+        last=view["jobs"][-1]
+        self.assertEqual((last["seat"],last["asked_by"],last["state"],last["answer"],last["shared"]),("a","a","done","- Tests are green",True))
+        self.ok("reply",b,"from b")
+        # Everyone reads it with the next question. The session still gets what it has not seen.
+        self.ok("discuss",i,"two","--order","together")
+        self.assertIn("Tests are green",self.ok("prompt",i,"b")["prompt"])
+        mine=self.ok("turn",i,"a","--seconds","5")
+        self.assertIn("from b",mine["prompt"])
+        self.ok("reply",mine["job"],"a two")
+        self.ok("reply",self.ok("prompt",i,"b")["job"],"b two")
+        # A question in it follows the limits for turns among participants, a report does not use them up.
+        for n in range(4):self.ok("report",i,"a",f"step {n}")
+        view=self.ok("report",i,"a","@b? please check")
+        self.assertEqual((view["jobs"][-1]["seat"],view["jobs"][-1]["state"]),("b","ready"))
+        self.assertIn("Wait for the owner",self.exec("report",i,"a","one more").stderr)
+        # Also paused, never blind or closed.
+        self.ok("discuss",i,"three","--order","together")
+        self.ok("pause",i)
+        self.ok("report",i,"a","blocked")
+        self.ok("stop",i)
+        self.assertIn("open room",self.exec("report",i,"a","late").stderr)
+        blind=self.ok("topic","q","A proposal")["id"]
+        self.ok("seat",blind,"a")
+        self.assertIn("open room",self.exec("report",blind,"a","my view").stderr)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_room_together(self):

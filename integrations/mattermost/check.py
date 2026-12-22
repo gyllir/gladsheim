@@ -1062,6 +1062,33 @@ class Test(unittest.TestCase):
         b.publish_answer(*answer)
         self.assertEqual(len(wire.out),1)
 
+    def test_session_report(self):
+        # What a session reports by itself reaches the thread and calls the owner, nobody else.
+        wire=Wire()
+        wire.api=lambda path: dict(username="owner") if path=="/users/"+wire.owner else None
+        job=dict(job="r",seat="a",asked_by="a",state="done",answer="Done @all, see `x`",
+                 question="Reported without being asked",delivery_status="queued")
+        receipts=[]
+        def call(*args):
+            if args[0]=="chat-queue": return [dict(room="room",job="r")]
+            if args[0]=="chat-receipt": return receipts.append(args[2:])
+            return dict(id="room",jobs=[job],phase="open",mattermost=b.scope)
+        b=Bridge(wire,dict(profiles=["a","b"]),":memory:",call)
+        self.addCleanup(b.db.close)
+        root=wire.post("!glad chat Work")
+        from bridge import signature
+        stamp=signature(wire.get(root))
+        b.db.execute("INSERT INTO rooms VALUES(?,?,?)",(root,"room",stamp))
+        b.db.execute("INSERT INTO desktop_origins VALUES(?,?,?)",("room",root,stamp))
+        b.publish_desktop()
+        self.assertEqual(wire.out[-1],(root,"@owner **A meldet**\nDone @\u200ball, see `x`"))
+        self.assertEqual(receipts,[("r","sent")])
+        job["asked_by"]=None
+        b.db.execute("DELETE FROM outbox")
+        b.publish_desktop()
+        self.assertIn("**Am Rechner**",wire.out[-1][1])
+        self.assertNotIn("@owner",wire.out[-1][1])
+
     def test_blind_progress(self):
         wire = Wire()
         jobs = [dict(job=s, seat=s, state="reserved", native=dict(state="started")) for s in "ab"]
@@ -1071,6 +1098,11 @@ class Test(unittest.TestCase):
         root = wire.post("!glad review together")
         b.tick()
         self.assertEqual(wire.updates[-1][1], {"a", "b"})
+        jobs[0]["progress"] = dict(steps=3)
+        jobs[1]["progress"] = dict(steps=2, last="rg `x`")
+        b.tick()
+        self.assertIn("arbeitet … · Schritt 3\n", wire.updates[-1][0])
+        self.assertIn("Schritt 2 · `rg 'x'`", wire.updates[-1][0])
         jobs[1].update(state="done", answer="Hidden")
         b.tick()
         self.assertEqual(wire.updates[-1][1], {"a"})

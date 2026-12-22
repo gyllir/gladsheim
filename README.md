@@ -438,8 +438,15 @@ returns the latest 50 reviews. Use `gladsheim browse` and pass the returned
 ### Choose a starting point
 
 Set `notifications = true` at the top of `config.toml` for a generic alert when
-the displayed room finishes waiting for native replies. This optional alert
+the displayed room finishes waiting for native replies or a running session
+[reports](#seat-a-running-agent-session). This optional alert
 uses notify-send on Linux, Notification Center on macOS and a sound on Windows.
+Over SSH it rings the terminal bell instead.
+
+While a started client works, the room shows its current step, such as the
+file it reads or the command it runs, and how long nothing was heard. In a
+blind review only the number of steps appears. The step is a sign of life
+and is stored nowhere.
 
 In the owner room press ? or F1 for the available actions. In config.toml,
 add a [keys] table with e.g. F7 = "g" to make F7 open a chat. F7 through
@@ -927,7 +934,8 @@ gladsheim second "Can a job start at zero remaining turns?" --client codex --app
 
 The first call is a preview and sends nothing. The second sends exactly
 what the preview showed and waits for the answer. Repeating it after a
-lost connection asks nobody twice. If the code no longer fits by then, look
+lost connection asks nobody twice. While it waits it prints the other
+agent's current step on stderr. If the code no longer fits by then, look
 for the room with `gladsheim list` before you ask again. This needs a running
 [native engine](#start-two-local-reviewers) under the same account and
 `GLADSHEIM_HOME`.
@@ -938,6 +946,7 @@ for the room with `gladsheim list` before you ask again. This needs a running
 | `--view "My answer"` | Records your session's own answer. The other agent starts first and does not see it. A later question with `--room` shows it. |
 | `--view "My answer" --challenge` | The other agent reads that answer and can attack it. |
 | `--repo .` | Hands over a copy of the current commit with its history. Uncommitted changes stay out, and the preview counts them. |
+| `--repo . --with-edits` | Also hands over uncommitted edits, deletions and new files, except those Git ignores. The preview names each file. If one changes before you approve, preview again. Your checkout, index and branches stay as they are. |
 | `--room ROOM` | Asks again in the same room. The other agent reads the room's history and whatever participant B may already read there. |
 
 The other agent knows your question, the room and nothing else from your
@@ -997,9 +1006,21 @@ arrived in the last five seconds. A one-shot `turn` stops polling when
 it prints the job, so Mattermost may report a disconnect while the
 session is composing its answer. Check for an answer before retrying.
 
-A session can post a reply only for an assigned job. It cannot volunteer
-a status update between turns. To request one, address the seat in the
-room. A waiting session can pick up the question when it reconnects.
+**Speak up without being asked.** A session that holds a seat can tell the
+room that work is done or blocked:
+
+```sh
+gladsheim report ROOM a "The parser is fixed, tests are green."
+```
+
+A report starts nobody and costs no turn. In a room linked to Mattermost it
+goes to the thread and mentions you there, so your phone can tell you. In
+the terminal it appears as “Hugin reports”. With `notifications = true` the
+shown room also alerts you. A seat has five reports between two messages
+from you. `@Name?` in a report gives that participant a turn within the
+usual limit. Reports need an open, revealed room; a paused or expired one
+still takes them.
+
 Over SSH, wait with `ssh -tt HOST gladsheim turn ROOM a --follow`: without a
 terminal the remote process outlives a lost connection and keeps reporting
 a listener that is gone.

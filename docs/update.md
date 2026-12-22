@@ -14,7 +14,7 @@ PATH and `legacy` for a client without this command. All three block.
 
 ## Check the versions before switching
 
-Expect **protocol 18 and schema 15** (`18/15`) from this build. The report
+Expect **protocol 19 and schema 15** (`19/15`) from this build. The report
 describes the binary. Use `gladsheim --json doctor` to inspect the selected
 home's database header. A new home may have no database yet.
 

@@ -36,6 +36,7 @@ mod notes;
 pub mod participants;
 pub mod phrases;
 mod points;
+pub mod progress;
 pub mod queue;
 mod reader;
 pub mod recheck;
@@ -456,6 +457,14 @@ pub enum Action {
         id: String,
         count: u8,
     },
+    /// Tell the room something without being asked, as the session holding SEAT: work is done,
+    /// something blocks. Costs no turn. Pass a dash to read from stdin.
+    Report {
+        id: String,
+        seat: String,
+        #[arg(allow_hyphen_values = true)]
+        text: String,
+    },
     /// Delete an idle chat or brainstorm with all its messages. Reviews and decisions stay.
     Delete {
         id: String,
@@ -866,6 +875,12 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
     view["basis"] = jobs.last().context("missing initial jobs")?["basis"].clone();
     let mut jobs = jobs;
     for item in &mut jobs {
+        if item["state"] == "reserved" {
+            let seen = progress::view(item["job"].as_str().unwrap_or_default(), public);
+            if !seen.is_null() {
+                item["progress"] = seen;
+            }
+        }
         if item["state"] == "uncertain"
             && db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM events WHERE job=? AND kind='login_required')",
@@ -1792,6 +1807,7 @@ fn apply_room(
             if let Some((stage,raw))=tx.query_row("SELECT state,result FROM work_orders WHERE review=? ORDER BY rowid DESC LIMIT 1",[&id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,Option<String>>(1)?))).optional()?{
                 let result:Value=serde_json::from_str(raw.as_deref().unwrap_or("null"))?;
                 view["implementation"]=json!({"state":stage,"next":result["next"],"started":result["started"],"message":result["message"],"pause":result["pause"]});
+                view["implementation"]["progress"]=work::running(&tx,&id)?;
             }
             view
         }
@@ -2018,6 +2034,10 @@ fn apply_room(
                 "review closed"
             );
             event(&tx, &id, &format!("exchanges {count}"), None, "owner")?;
+            state(&tx, &id)?
+        }
+        Report { id, seat, text } => {
+            mention::report(&tx, &id, &seat, &text)?;
             state(&tx, &id)?
         }
         Hear { id, seat } => {

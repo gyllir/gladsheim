@@ -11,6 +11,13 @@ use rusqlite::OptionalExtension;
 
 pub const DEFAULT_LIMIT: i64 = 2;
 const ASKED: &str = "EXISTS(SELECT 1 FROM events e WHERE e.job=j.job AND e.kind LIKE 'asked by %')";
+/// A session spoke without being asked. Stored as asked by its own seat, so
+/// everything that sets turns among participants apart covers it too.
+pub(super) const REPORT: &str =
+    "EXISTS(SELECT 1 FROM events e WHERE e.job=j.job AND e.kind='asked by '||j.seat)";
+/// Reports per seat between two messages of the owner. They cost no turn, but
+/// everyone reads them later.
+const REPORTS: i64 = 5;
 
 /// (seat, wants an answer, text) for each paragraph addressed to another participant.
 /// An unknown or ambiguous name addresses nobody.
@@ -165,7 +172,7 @@ pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Resul
         // Turns among participants since the owner's last message.
         let used: i64 = tx.query_row(
             &format!(
-                "SELECT count(*) FROM jobs j WHERE review=?1 AND {ASKED} AND j.rowid>coalesce(
+                "SELECT count(*) FROM jobs j WHERE review=?1 AND {ASKED} AND NOT {REPORT} AND j.rowid>coalesce(
                  (SELECT max(j.rowid) FROM jobs j WHERE review=?1 AND NOT {ASKED}),0)"
             ),
             [id],
@@ -192,6 +199,54 @@ pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Resul
         event(tx, id, &format!("asked by {author}"), Some(&new), "engine")?;
     }
     Ok(())
+}
+
+/// A running session tells the room something nobody asked for. It starts no
+/// client, takes no turn and works in a paused or expired room as well. Only a
+/// question to someone else in it follows the usual limits, see `deliver`.
+pub(super) fn report(tx: &Connection, id: &str, seat: &str, text: &str) -> Result<()> {
+    valid(text)?;
+    let phase: String = tx.query_row("SELECT phase FROM reviews WHERE id=?", [id], |r| r.get(0))?;
+    ensure!(
+        phase == "open",
+        "Reports need an open room. Before the reveal opinions stay hidden, and a closed room takes no more"
+    );
+    let held: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM participants WHERE review=? AND seat=? AND owner LIKE 'session:%')",
+        [id, seat],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        held,
+        "Only a running session reports. Take the seat first with gladsheim seat ROOM SEAT"
+    );
+    let sent: i64 = tx.query_row(
+        &format!(
+            "SELECT count(*) FROM jobs j WHERE review=?1 AND seat=?2 AND {REPORT} AND j.rowid>coalesce(
+             (SELECT max(j.rowid) FROM jobs j WHERE review=?1 AND NOT {ASKED}),0)"
+        ),
+        [id, seat],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        sent < REPORTS,
+        "{REPORTS} reports since the owner's last message. Wait for the owner"
+    );
+    let new = fresh();
+    tx.execute(
+        "INSERT INTO jobs(job,review,seat,path,question,state,answer)
+         SELECT ?1,review,seat,path,'Reported without being asked','done',?2 FROM jobs
+         WHERE review=?3 AND seat=?4 ORDER BY rowid LIMIT 1",
+        params![new, text, id, seat],
+    )?;
+    tx.execute("INSERT INTO direct_replies VALUES(?)", [&new])?;
+    tx.execute("INSERT INTO room_replies VALUES(?)", [&new])?;
+    event(tx, id, &format!("asked by {seat}"), Some(&new), "owner")?;
+    // The owner linked this room to a thread: that is where they notice it.
+    if dispatch::origin(tx, id)?.is_some() {
+        tx.execute("INSERT INTO chat_dispatch(job) VALUES(?)", [&new])?;
+    }
+    deliver(tx, id, &new, text)
 }
 
 /// The owner has the last word: a question among participants that nobody

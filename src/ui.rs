@@ -332,9 +332,16 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             .flatten()
             .filter(|j| j["state"] == "reserved" && j["native"]["state"] == "started")
             .collect::<Vec<_>>();
-        if config.notifications
-            && notifications.completed(selection.as_deref(), !pending.is_empty())
-        {
+        let reports = view["jobs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|j| j["seat"] == j["asked_by"])
+            .count();
+        // Both must see every state: neither may skip the other.
+        let finished = notifications.completed(selection.as_deref(), !pending.is_empty());
+        let reported = notifications.reported(selection.as_deref(), reports);
+        if config.notifications && (finished || reported) {
             notify::desktop();
         }
         let mut activity = String::new();
@@ -1236,6 +1243,9 @@ fn details(
             field(&a["message"])
         );
         rows.extend(wrap(&msg, width));
+        if a["progress"].is_object() {
+            rows.extend(wrap(&step(&a["progress"]), width));
+        }
     }
     for p in v["points"].as_array().into_iter().flatten() {
         rows.extend(wrap(
@@ -1347,6 +1357,7 @@ fn details(
             } else {
                 "outside room history"
             };
+            let report = job["asked_by"] == job["seat"];
             let from = match job["asked_by"].as_str() {
                 Some(asker) => name(v, asker),
                 None => "You".into(),
@@ -1356,8 +1367,12 @@ fn details(
             } else {
                 name(v, seat)
             };
-            rows.push(format!("{from} to {recipient}   ·   {scope}"));
-            rows.extend(wrap(&followup(v, job), width));
+            if report {
+                rows.push(format!("{from} reports   ·   {scope}"));
+            } else {
+                rows.push(format!("{from} to {recipient}   ·   {scope}"));
+                rows.extend(wrap(&followup(v, job), width));
+            }
             rows.push(String::new());
         }
         turns.push(rows.len());
@@ -1411,6 +1426,9 @@ fn details(
             String::new()
         };
         text.push_str(&format!("{letter}{who}{state}\n"));
+        if job["progress"].is_object() {
+            text.push_str(&format!("{}\n", step(&job["progress"])));
+        }
         if let Some(worker) = job["stop_worker"].as_str() {
             text.push_str(match worker {
                 "finished" => "Local worker ended. Provider cancellation unconfirmed.\n",
@@ -1507,6 +1525,20 @@ fn details(
         }
     }
     rows.extend(wrap(&text, width));
+}
+
+/// The running client's current step. Before the reveal only how many there were.
+fn step(seen: &Value) -> String {
+    let quiet = seen["quiet"].as_u64().unwrap_or(0);
+    let mut line = format!("Step {}", seen["steps"]);
+    if let Some(last) = seen["last"].as_str() {
+        line += &format!("   ·   {last}");
+    }
+    // Long thinking is normal. Say how long nothing was heard instead of guessing.
+    if quiet >= 20 {
+        line += &format!("   ·   {}:{:02} ago", quiet / 60, quiet % 60);
+    }
+    line
 }
 
 #[cfg(test)]

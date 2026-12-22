@@ -210,6 +210,17 @@ def review(provider, prompt):
     return provider + " " + version + (" FIRST-DRAFT" if provider == "Claude" else "")
 
 
+def steps(prompt, first, second):
+    """Two visible steps, then the client stays busy until the test releases it."""
+    if "step-by-step" in prompt:
+        send(**first)
+        send(**second)
+        for _ in range(250):
+            if (Path(os.environ["CALL_LOG"]).parent/"release-steps").exists():
+                break
+            time.sleep(.04)
+
+
 def record(prompt):
     job = os.environ["GLADSHEIM_JOB"]
     assert job in prompt or job.startswith("impl-")
@@ -250,10 +261,10 @@ if Path(sys.argv[0]).name == "claude":
              response=dict(models=models,email="secret")))
         sys.exit()
     tools=sys.argv[sys.argv.index("--tools")+1]
-    assert tools in ("Read","Read,Edit,Write,Glob,Grep") and "Bash" not in tools
+    assert tools in ("Read,Glob,Grep","Read,Edit,Write,Glob,Grep")
     sid=sys.argv[sys.argv.index("--resume" if "--resume" in sys.argv else "--session-id")+1]
     msg=receive()
-    assert (tools!="Read")==msg["message"]["content"].startswith("Gladsheim assignment · writer"), "write access only for the writer"
+    assert ("Write" in tools)==msg["message"]["content"].startswith("Gladsheim assignment · writer"), "write access only for the writer"
     send(type="system",subtype="init",session_id=sid)
     record(msg["message"]["content"])
     prompt = msg["message"]["content"]
@@ -279,6 +290,8 @@ if Path(sys.argv[0]).name == "claude":
     if "expired-login-test" in msg["message"]["content"]:
         send(type="assistant", error="authentication_failed", message="sensitive provider text")
         sys.exit(1)
+    use=lambda name,**about:dict(type="assistant",session_id=sid,message=dict(content=[dict(type="tool_use",name=name,input=about)]))
+    steps(prompt,use("Grep",pattern="budget"),use("Read",file_path=os.getcwd()+"/src/a.rs"))
     send(type="user",session_id=sid if "issue-test" in msg["message"]["content"] else "foreign",
          message={"content":[{"type":"tool_result","is_error":True,"content":"private diagnostic"}]})
     send(type="result",subtype="success",session_id=sid,is_error=False,
@@ -350,6 +363,8 @@ else:
         send(method="item/commandExecution/requestApproval",params={},id=90)
         sys.exit()
     base=dict(threadId=sid,turnId="turn")
+    begun=lambda **item:dict(method="item/started",params=dict(**base,item=item))
+    steps(prompt,begun(type="reasoning"),begun(type="commandExecution",command="/bin/zsh -lc 'rg budget src'"))
     if "codex-custom-windows" in prompt:
         send(method="account/rateLimits/updated", params=dict(rateLimits=dict(
              limitId="codex", primary=dict(usedPercent=92, windowDurationMins=299),

@@ -33,6 +33,9 @@ pub struct Request {
     /// Hand over a copy of the current commit of this checkout, with its history.
     #[arg(long, value_name = "DIR")]
     repo: Option<PathBuf>,
+    /// Hand over the uncommitted files of --repo as well. The preview names each one.
+    #[arg(long, requires = "repo")]
+    with_edits: bool,
     /// Send exactly what the preview with this code showed.
     #[arg(long, value_name = "CODE")]
     approve: Option<String>,
@@ -98,10 +101,16 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         .as_deref()
         .map(gladsheim_core::repository_root)
         .transpose()?;
-    let revision = repo
-        .as_deref()
-        .map(|r| gladsheim_core::resolve_commit(r, "HEAD"))
-        .transpose()?;
+    let mut edits = None;
+    let revision = match repo.as_deref() {
+        Some(repo) if req.with_edits => {
+            let (sha, files) = gladsheim_core::workspace::snapshot(repo)?;
+            edits = Some(files);
+            Some(sha)
+        }
+        Some(repo) => Some(gladsheim_core::resolve_commit(repo, "HEAD")?),
+        None => None,
+    };
     ensure!(
         request(home, Action::LastProfiles)?.1,
         "This engine starts no models. Finish its work, then run gladsheim shutdown and gladsheim engine --enable-native"
@@ -170,7 +179,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         return Ok(
             json!({"sent":false,"client":spec,"question":req.question,"room":room,
             "view":req.view,"view_sent":req.challenge,"repo":repo,"revision":revision,
-            "local_edits":repo.as_deref().map(gladsheim_core::local_edits).transpose()?,
+            "edits":edits,"local_edits":repo.as_deref().map(gladsheim_core::local_edits).transpose()?,
             "code":after.map_or(code.to_owned(), |a| format!("{code}:{a}"))}),
         );
     };
@@ -248,9 +257,20 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
             .with_context(|| format!("Room {id} is open. Check it with gladsheim show {id}"))?;
     }
     let begun = Instant::now();
+    let mut steps = json!(0);
     loop {
         let view = show()?;
         let turn = turn(&view, "b", after.as_deref())?;
+        // On stderr: a session reads the answer from stdout and sees signs of life meanwhile.
+        let seen = &turn["progress"];
+        if seen["steps"].is_u64() && seen["steps"] != steps {
+            steps = seen["steps"].clone();
+            eprintln!(
+                "{}s · step {steps} · {}",
+                begun.elapsed().as_secs(),
+                seen["last"].as_str().unwrap_or("working")
+            );
+        }
         let mut out = json!({"sent":true,"room":id,"job":job,"client":spec,"state":turn["state"]});
         match turn["state"].as_str() {
             Some("done") if turn["answer"].is_string() => {
@@ -376,9 +396,21 @@ pub fn text(out: &Value) -> String {
             );
         }
     }
-    if out["revision"].is_string() {
+    if let Some(files) = out["edits"].as_array() {
         lines.push(format!(
-            "Goes along: a copy of {} at {} with its history. Uncommitted files stay out: {}.",
+            "Goes along: a copy of {} with its history and these {} uncommitted files:",
+            s("repo"),
+            files.len()
+        ));
+        lines.extend(
+            files
+                .iter()
+                .map(|f| format!("  {}", f.as_str().unwrap_or_default())),
+        );
+        lines.push("Files Git ignores stay out.".into());
+    } else if out["revision"].is_string() {
+        lines.push(format!(
+            "Goes along: a copy of {} at {} with its history. Uncommitted files stay out: {}. Add --with-edits to include them.",
             s("repo"),
             s("revision"),
             out["local_edits"]

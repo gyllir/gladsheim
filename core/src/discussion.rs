@@ -448,6 +448,8 @@ fn context(db: &Connection, id: &str, job: &str, first: Option<&str>) -> Result<
              FROM jobs l JOIN participants p ON p.review=l.review AND p.seat=l.seat
              WHERE l.review=?1 AND l.seat=(SELECT seat FROM jobs WHERE job=?2) AND l.job<>?2 AND l.state='done'
              AND p.owner LIKE 'session:%' AND l.rowid>CAST(substr(p.owner,9) AS INTEGER)
+             -- a report answers nothing, so it does not show what the session has read
+             AND NOT EXISTS(SELECT 1 FROM events e WHERE e.job=l.job AND e.kind='asked by '||l.seat)
              ORDER BY l.rowid DESC LIMIT 1",
             params![id, job],
             |r| r.get(0),
