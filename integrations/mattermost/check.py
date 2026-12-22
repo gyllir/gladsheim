@@ -476,7 +476,8 @@ class Test(unittest.TestCase):
                 if args[-2] != "b":
                     raise Blocked()
                 return view
-            return "# Decision record\n\n    @all " + "ü"*7100
+            return dict(text="# Decision record\n\n    @all " + "ü"*7100,
+                        secrets=dict(count=1,committed=False,places=[dict(file="export",line=4,kind="GitLab")]))
 
         b = Bridge(wire, dict(desktop=False), ":memory:", local)
         self.addCleanup(b.db.close)
@@ -493,6 +494,8 @@ class Test(unittest.TestCase):
                               ("adr P1 P2", ("adr","room","--point","1","--point","2")), ("adr", ("adr","room"))]:
             body = send(command)
             self.assertIn("Beschlussprotokoll", body)
+            self.assertIn("1 Stelle", body)
+            self.assertIn("Export:4 GitLab", body)
             self.assertNotIn("@all", body)
             self.assertEqual(body.count("ü"), 7100)
             self.assertTrue(wire.out[-1][1].split("\n\n",1)[1].startswith("    ü"))
@@ -1274,6 +1277,32 @@ class Test(unittest.TestCase):
                 self.assertEqual(len(sent),3)
                 b.db.close()
 
+    def test_secret_warning_on_project_card(self):
+        wire = Wire()
+        cfg = dict(desktop=False, projects=dict(sample=dict(path=str(Path.cwd()), revision="b"*40)))
+        b = Bridge(wire, cfg, ":memory:", lambda *args: dict(revision="a"*40))
+        self.addCleanup(b.db.close)
+        token = "gh" + "p_" + "Za7b"*9
+        root = wire.post("Frage")
+        wire.post("!glad source sample --base main Frage "+token, root)
+        pin = dict(count=2, committed=True, places=[
+            dict(file="question",line=1,kind="GitHub"),dict(file="config",line=4,kind="URL password")])
+        replay = proposal
+        def warning(*args):
+            return dict(replay(*args), secrets=pin, shown_request="Frage [removed]")
+        with patch(__name__+".proposal", side_effect=warning):
+            b.tick()
+        card = wire.out[-1][1]
+        for part in ("Warnung","2 Stellen","Frage:1 GitHub","config:4 Passwort in URL",
+                     "nur der mitgelieferte Diff", "Nur bekannte Formen", "kein Beweis"):
+            self.assertIn(part,card)
+        self.assertNotIn(token,card)
+        self.assertFalse(any(token in row for row in b.db.iterdump()))
+        wire.cards[next(iter(wire.cards))]["message"] = "Geändert"
+        wire.post(approve(card),root)
+        b.tick()
+        self.assertFalse(b.one("SELECT count(*) FROM rooms"))
+
     def test_review_base(self):
         wire = Wire()
         base, tip = "a"*40, "b"*40
@@ -1391,7 +1420,8 @@ class Test(unittest.TestCase):
             b.tick()
             self.assertIn("--test=stamp",starts[0])
             self.assertIn("Projekttest läuft", wire.out[-1][1])
-            test = dict(command=["cargo","test"],passed=False,output="Fehler")
+            test = dict(command=["cargo","test"],passed=False,output="Fehler [removed]",
+                        summary="failed · Possible secrets removed (1)")
             def lose(root, body, key):
                 Wire.reply(wire, root, body, key)
                 raise Blocked("Lost receipt")
@@ -1408,7 +1438,8 @@ class Test(unittest.TestCase):
             self.assertTrue(b.one("SELECT receipt FROM outbox WHERE id=?", "test-room"))
             results = [text for _,text in wire.out if "nicht bestanden" in text]
             self.assertEqual(len(results), 1)
-            self.assertIn("> Fehler", results[0])
+            self.assertIn("> Fehler [removed]", results[0])
+            self.assertIn("Mögliche Zugangsdaten entfernt", results[0])
             self.assertEqual(len(starts), 1)
 
     def test_review_template(self):

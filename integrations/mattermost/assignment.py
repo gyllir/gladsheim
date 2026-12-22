@@ -3,7 +3,7 @@ import hashlib
 import re
 import time
 
-from addressing import SEATS, safe, limit_text, model_note, coverage_text, step_text
+from addressing import SEATS, safe, limit_text, model_note, coverage_text, secret_notice, step_text
 from transport import Blocked
 
 
@@ -91,7 +91,7 @@ def adoption(b, room, root, post, words, ticket, say):
     try:
         if words[0]=="handover":
             plan=b.call("adopt","handover",room,"--ticket",ticket)["handover"]
-            body,refusal=sources.shown("**Übergabe · Befehle zum Selbstausführen**",plan["summary"],
+            body,refusal=sources.shown("**Übergabe · Befehle zum Selbstausführen**",secret_notice(plan)+plan["summary"],
                 "Nichts wurde gesendet.",f"gladsheim adopt handover {room}",approval=False)
             say(body or refusal)
             return
@@ -242,7 +242,7 @@ def assignment_text(order):
             lines.append(f"Mit allen Prüfungen und Korrekturen bis zu {order['possible_calls']} Aufrufe.")
     if order["missing"]:
         lines.append("Bitte ergänzen: "+", ".join(order["missing"]))
-    return safe("\n".join(lines))
+    return secret_notice(order) + safe("\n".join(lines))
 
 
 def acceptance(b, room, root, post, signature, order, say, explanation):
@@ -297,7 +297,7 @@ def acceptance(b, room, root, post, signature, order, say, explanation):
     if test=="diff-check passed, no project test configured":
         test="Diff-Prüfung bestanden, kein Projekttest eingerichtet"
     else:
-        test=test.replace("passed","bestanden",1).replace("(unsandboxed)","(ohne Sandbox)",1)
+        test=test.replace("passed","bestanden",1).replace("(unsandboxed)","(ohne Sandbox)",1).replace("Possible secrets removed","Mögliche Zugangsdaten entfernt",1)
     reviews=[]
     for review in history[start+1:]:
         if review.get("answer"):

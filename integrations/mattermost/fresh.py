@@ -41,7 +41,7 @@ def send(bridge, post, root, view, choice, profile, task, say, signature):
         if code != shown["guard"][:10]:
             note = (f"Forseti darf den Git-Stand {shown['revision']} und seine Historie nur lesen." if checkout else
                     f"Seit Antwort {shown['repeat_turn']} hat sich nichts geändert.")
-            say(f"{note} Zum Senden dieselbe Nachricht mit ` jetzt {shown['guard'][:10]}` am Ende wiederholen.")
+            say(addressing.secret_notice(shown) + f"{note} Zum Senden dieselbe Nachricht mit ` jetzt {shown['guard'][:10]}` am Ende wiederholen.")
             return
         if shown.get("repeat_turn"):
             cmd.append("--again")

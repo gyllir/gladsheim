@@ -35,6 +35,32 @@ def step_text(step, blind, *, duration=False):
     return label
 
 
+def secret_notice(data):
+    scan = data.get("secrets")
+    if not scan:
+        return ""
+    kinds = {"private key": "privater Schlüssel", "URL password": "Passwort in URL",
+             "literal credential": "fest eingetragene Zugangsdaten"}
+    labels = {"question": "Frage", "quote": "Zitat", "opposing quote": "Gegenposition",
+              "history": "Verlauf", "prompt": "Anfrage", "criterion": "Kriterium",
+              "material": "Material", "export": "Export", "pull request": "Pull Request",
+              "task": "Auftrag", "criteria": "Kriterien", "scope": "Umfang", "command": "Befehl", "role": "Rolle",
+              "Follow-up": "Folgefrage", "Decision": "Beschluss", "Evidence": "Beleg", "Remaining objection": "Offener Einwand"}
+    if not scan["count"]:
+        # One short line, or nobody reads the warning.
+        return "Keine bekannte Form von Zugangsdaten gefunden." + (
+            " Aus der Git-Historie nur den mitgelieferten Diff geprüft." if scan["committed"] else "") + "\n"
+    places = "1 Stelle" if scan["count"] == 1 else f"{scan['count']} Stellen"
+    lines = [f"**Warnung · Mögliche Zugangsdaten an {places}**"]
+    for place in scan["places"]:
+        path, kind = place["file"], place["kind"]
+        lines.append(safe(f"{labels.get(path,path)}:{place['line']} {kinds.get(kind,kind)}"))
+    if scan["committed"]:
+        lines.append("Aus der Git-Historie wird nur der mitgelieferte Diff geprüft.")
+    lines.append("Nur bekannte Formen werden erkannt, daher ist eine fehlende Warnung kein Beweis.")
+    return "\n".join(lines) + "\n"
+
+
 def model_note(job):
     run = job.get("native") or {}
     if not run.get("family_mismatch"):
@@ -207,7 +233,7 @@ def preview_text(bridge, view, pin):
         body += "\nWechsel mit `!glad original Rolle` oder `!glad argument Rolle`."
     if question:
         body += f"\nBisherige Frage mit `!glad ask` erneut stellen oder eine neue angeben.\n> {question.replace(chr(10), chr(10)+'> ')}"
-    return body
+    return secret_notice(pin) + body
 
 
 def request(bridge, root, view, question):

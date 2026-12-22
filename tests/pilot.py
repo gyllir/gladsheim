@@ -2300,6 +2300,34 @@ class Pilot(unittest.TestCase):
         self.assertEqual((jobs[-1]["seat"],jobs[-1]["asked_by"],jobs[-1]["state"]),("b","a","done"))
         self.assertEqual(len(calls.read_text().splitlines()),2)
 
+    def test_secret_preview(self):
+        calls = self.launch_fixture_pair()
+        token = "gh" + "p_" + "Z7ka"*9
+        args = ["second", "Check "+token, "--repo", ".", "--with-edits", "--client", "codex:fixture:low"]
+        (self.repo/".gitignore").write_text("ignored\n")
+        (self.repo/"ignored").write_text(token)
+        (self.repo/"binary").write_bytes(b"\0"+token.encode())
+        path = self.repo/"new.txt"
+        path.write_bytes(b"\xff\n"+token.encode())
+        preview = self.ok(*args)
+        self.assertEqual(preview["secrets"]["count"], 2)
+        self.assertIn("new.txt:2 GitHub", preview["secret_notice"])
+        self.assertNotIn(token, json.dumps(preview))
+        plain = sp.run([BIN,*args], cwd=self.repo, env=self.env, text=True, capture_output=True)
+        self.assertIn("new.txt:2 GitHub", plain.stdout)
+        self.assertNotIn(token, plain.stdout+plain.stderr)
+        path.write_text("changed")
+        refused = self.exec(*args, "--approve", preview["code"])
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertNotIn(token, refused.stdout+refused.stderr)
+        self.assertFalse(calls.exists())
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+            self.assertFalse(any(token in row for row in db.iterdump()))
+        path.write_text(token)
+        args[1] = "lineup-receipt"
+        shown = self.ok(*args)
+        self.assertTrue(self.ok(*args,"--approve",shown["code"])["sent"])
+
     def test_second_context(self):
         calls=self.launch_fixture_pair()
         room=self.ok("chat","Opening")
@@ -3780,8 +3808,15 @@ os.execv({shutil.which("git")!r}, sys.argv)
             step(b"Leave active thread?",b"k")
             self.assertEqual(wait_terminal(ui,master),0)
             self.assertEqual((self.repo/"local.md").read_text(),draft)
-        self.ok("decide",i,"choose short","agreed","--owner","Owner","--follow-up","Test backups")
+        token = "gl" + "pat-" + "L7cp"*5
+        self.ok("decide",i,"choose short "+token,"agreed","--owner","Owner","--follow-up","Test backups")
         full=self.ok("adr",i,"--point","1","--point","2")
+        self.assertIn(token,full)
+        for args in (("adr",i,"--point","1"), ("export",i)):
+            report = self.ok("--channel-report",*args)
+            self.assertIn("[removed]",report["text"])
+            self.assertGreater(report["secrets"]["count"],0)
+            self.assertNotIn(token,json.dumps(report))
         for text in ("Owner","choose short","Test backups","Hidden alternative","P1 · deferred","P2 · open"):
             self.assertIn(text,full)
 
@@ -6772,6 +6807,7 @@ exec """+shlex.quote(shutil.which("git"))+' "$@"\n')
             return offer("take",request,"--pin",json.dumps(pin),*args,**kw).get("refused")
         pin=offer("preview","Why?")
         self.assertEqual(pin["revision"],self.sha)
+        self.assertEqual(take(dict(pin,secrets={}),"Why?"),"approval")
         self.assertEqual(pin["choice"],dict(pair=["claude:fixture:low","codex:fixture:low"],source="home",turns=6,hours=2))
         self.assertEqual(take(pin,"Other question"),"changed")
         self.assertEqual(take(dict(pin,choice=dict(pin["choice"],turns=99)),"Why?"),"changed")
@@ -6791,6 +6827,12 @@ exec """+shlex.quote(shutil.which("git"))+' "$@"\n')
         self.assertEqual(take(old,"One"),"approval")
         self.assertIsNone(take(new,"Two"))
         name="Requirements and rules"
+        token = "gl" + "pat-" + "Za7b"*5
+        hidden = offer("preview","Check "+token,"--template",name,"--criteria",token)
+        self.assertEqual(hidden["secrets"]["count"],2)
+        self.assertNotIn(token,json.dumps(hidden))
+        self.assertEqual(take(hidden,"Check "+token+"x"),"changed")
+        self.assertIsNone(take(hidden,"Check "+token))
         pin=offer("preview","Check","--template",name)
         template=pin["choice"]["template"]
         self.assertEqual((template["name"],template["a"],template["b"]),(name,"Requirements","Project rules"))
@@ -9061,6 +9103,26 @@ b="Entwicklung"
         self.assertEqual(view["project_test"]["summary"], "Test did not finish")
         self.assertFalse(Path(log.read_text().strip()).exists())
         self.assertFalse(calls.exists())
+
+    def test_project_test_masks_before_storage(self):
+        calls = self.launch_fixture_pair()
+        token = "gl" + "pat-" + "zK9a"*5
+        self.ok("source", "local", "sample", str(self.repo))
+        self.ok("source","allow","sample","--profile","claude:fixture:low","--unsandboxed-test",
+                "--","python3","-c","print('gl'+'pat-'+'zK9a'*5)")
+        view = self.ok("--send-id","masked","--profile","claude:fixture:low","--profile","codex:fixture:low",
+                       "new","lineup-receipt","--test")
+        self.ok("wait",view["id"],"--seconds","8")
+        view = self.ok("show",view["id"])
+        self.assertIn("[removed]",view["project_test"]["output"])
+        self.assertIn("Possible secrets removed",view["project_test"]["summary"])
+        self.assertNotIn(token,json.dumps(view)+calls.read_text())
+        for job in view["jobs"]:
+            prompt = (self.root/(job["job"]+".receipt")).read_text()
+            self.assertIn("[removed]",prompt)
+            self.assertNotIn(token,prompt)
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+            self.assertFalse(any(token in row for row in db.iterdump()))
 
     def test_two_seats_one_project_test(self):
         room, args, log, calls = self.start_project_test(1)

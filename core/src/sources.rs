@@ -1389,9 +1389,15 @@ pub fn test_preview(sources: &Path, db: &Connection, revision: &str) -> Result<V
         "{:x}",
         Sha256::digest(serde_json::to_vec(&(revision, &policy))?)
     ));
+    let mut command = policy["test"].clone();
+    let mut scan = crate::secrets::Scan::default();
+    for arg in command.as_array_mut().into_iter().flatten() {
+        scan.field("command", arg);
+    }
+    policy["command"] = command;
     policy["preview"] = json!(format!(
         "Project test at {revision} · {} · up to {} min · {}",
-        policy["test"],
+        policy["command"],
         policy["test_minutes"],
         if policy["test_unsandboxed"] == true {
             "unsandboxed, with network and owner access"

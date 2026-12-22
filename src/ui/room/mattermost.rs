@@ -23,7 +23,10 @@ pub(super) fn share(home: &Path, view: &Value) -> Result<Option<(String, String)
             .map(|m| field(&m["text"]))
             .collect::<String>()
     );
-    if !setup::share_channel(target, &body)? {
+    if !setup::share_channel(
+        target,
+        &format!("{}\n\n{body}", field(&data["secret_notice"])),
+    )? {
         return Ok(None);
     }
     let mut tmp = tempfile::NamedTempFile::new_in(home)?;

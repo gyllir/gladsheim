@@ -361,6 +361,15 @@ pub(crate) fn preview(
         text.len() <= 128 * 1024,
         "History exceeds 128 KiB. Branch with a selected paragraph first"
     );
+    let original = text;
+    let mut scan = crate::secrets::Scan::default();
+    for message in &mut messages {
+        scan.field("history", &mut message["text"]);
+    }
+    let text = messages
+        .iter()
+        .map(|m| field(&m["text"]))
+        .collect::<String>();
     let topic: String = text
         .lines()
         .nth(2)
@@ -411,7 +420,11 @@ pub(crate) fn preview(
     if let Some(plan) = delegated {
         data["assignment"] = plan["ticket"].clone();
     }
-    data["digest"] = json!(format!("{:x}", Sha256::digest(serde_json::to_vec(&data)?)));
+    scan.preview(&mut data);
+    data["digest"] = json!(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(&data, original))?)
+    ));
     if let Some(expected) = bind_digest {
         ensure!(
             data["digest"] == expected,

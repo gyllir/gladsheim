@@ -26,7 +26,7 @@ struct Source {
 
 #[derive(Subcommand)]
 pub enum Op {
-    /// Resolve commit, recipients and limits, and issue one approval for exactly this.
+    /// Check the question and supplied diff for likely secrets. Approve the exact commit, recipients and limits.
     Preview {
         #[arg(long)]
         scope: String,
@@ -114,14 +114,26 @@ impl Source {
         presets::Config::load_for(home, Some(project))
     }
 
-    fn choice(&self, home: &Path, template: Option<&str>) -> Result<Value> {
+    fn choice(
+        &self,
+        home: &Path,
+        template: Option<&str>,
+        scan: &mut gladsheim_core::secrets::Scan,
+    ) -> Result<Value> {
         let config = self.config(home)?;
         let mut choice = recipients(&config, "ab")?;
         if let Some(name) = template {
             let setup = json!(config.review(name, 2)?);
+            for seat in ["a", "b"] {
+                if let Some(brief) = setup[seat]["brief"].as_str() {
+                    scan.inspect("role", brief);
+                }
+            }
+            let mut criteria = setup["criteria"].clone();
+            scan.field("criteria", &mut criteria);
             choice["template"] = json!({
                 "name":name, "a":setup["a"]["name"], "b":setup["b"]["name"],
-                "criteria":setup["criteria"], "sha256":rounds::digest(&setup)?
+                "criteria":criteria, "sha256":rounds::digest(&setup)?
             });
         }
         Ok(choice)
@@ -141,6 +153,9 @@ fn binding(pin: &Value) -> Result<String> {
         &pin["choice"],
         &pin["request"],
     ];
+    if let Some(scan) = pin.get("secrets") {
+        fields.extend([scan, &pin["secret_notice"], &pin["shown_request"]]);
+    }
     if let Some(test) = pin.get("test") {
         fields.push(test);
     }
@@ -172,17 +187,29 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
             request,
         } => {
             let spec = Source::parse(&source)?;
+            let mut scan = gladsheim_core::secrets::Scan {
+                committed: true,
+                ..Default::default()
+            };
+            let shown_request = scan.redact("question", &request);
             let (config, request) = facts(&source, &request)?;
             let mut pin = json!({"config":config,"request":request,
-                "choice":spec.choice(home, template.as_deref())?,
+                "choice":spec.choice(home, template.as_deref(), &mut scan)?,
                 "valid":VALID,"renewable":RENEWABLE});
+            if scan.count > 0 {
+                pin["shown_request"] = json!(shown_request);
+            }
             if let Some(value) = criteria {
                 gladsheim_core::meeting::Setup {
                     criteria: Some(value.clone()),
                     ..Default::default()
                 }
                 .validate()?;
-                pin["choice"]["criteria"] = json!(value);
+                let shown = scan.redact("criteria", &value);
+                if shown != value {
+                    pin["choice"]["criteria_digest"] = json!(rounds::digest(&json!(value))?);
+                }
+                pin["choice"]["criteria"] = json!(shown);
             }
             if let Some(snapshot) = spec.snapshot()? {
                 ensure!(base.is_none(), "A single commit snapshot has no base");
@@ -202,6 +229,7 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
                 if let Some(base) = base {
                     let base = gladsheim_core::resolve_commit(&repo, &base)?;
                     ensure!(base != found, "Choose an older base");
+                    scan.review(&repo, &base, &found)?;
                     pin["base"] = json!(base);
                 }
                 pin["revision"] = json!(found);
@@ -214,6 +242,7 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
                     },
                 )?;
             }
+            scan.preview(&mut pin);
             if let Some(old) = before {
                 let old: Value = serde_json::from_str(&old).context("invalid pin")?;
                 pin["changed"] = json!(
@@ -263,9 +292,16 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
                 {
                     return Ok(false);
                 }
-                let mut choice = spec.choice(home, pin["choice"]["template"]["name"].as_str())?;
+                let mut choice = spec.choice(
+                    home,
+                    pin["choice"]["template"]["name"].as_str(),
+                    &mut Default::default(),
+                )?;
                 if let Some(value) = pin["choice"].get("criteria") {
                     choice["criteria"] = value.clone();
+                    if let Some(digest) = pin["choice"].get("criteria_digest") {
+                        choice["criteria_digest"] = digest.clone();
+                    }
                 }
                 Ok(pin["config"] == config && pin["request"] == request && pin["choice"] == choice)
             };
@@ -345,6 +381,7 @@ pub fn change_group(
     let binding = rounds::digest(&json!([
         id,
         preview["group"]["version"],
+        preview["secrets"],
         send.fingerprint()?,
         gladsheim_core::guide::guard(&view)?
     ]))?;
@@ -394,7 +431,7 @@ fn approval_covers_role_instructions_without_showing_them() -> Result<()> {
     let profiles = "[profiles]\na='claude:fixture:low'\nb='codex:fixture:low'\n";
     std::fs::write(&config, profiles)?;
     let name = Some("Requirements and rules");
-    let mut pin = json!({"choice":source.choice(dir.path(), name)?});
+    let mut pin = json!({"choice":source.choice(dir.path(), name, &mut Default::default())?});
     let original = binding(&pin)?;
     let roles = pin["choice"]["template"].clone();
     assert!(roles["criteria"].is_string());
@@ -407,7 +444,7 @@ fn approval_covers_role_instructions_without_showing_them() -> Result<()> {
         config,
         format!("{profiles}[[roles]]\nname='Requirements'\nbrief='Private brief'"),
     )?;
-    pin["choice"] = source.choice(dir.path(), name)?;
+    pin["choice"] = source.choice(dir.path(), name, &mut Default::default())?;
     assert!(!pin.to_string().contains("Private brief"));
     assert_ne!(original, binding(&pin)?);
     Ok(())
@@ -421,6 +458,11 @@ fn approval_covers_the_base() -> Result<()> {
         original,
         rounds::digest(&json!(["project", "tip", "pair", "why"]))?
     );
+    pin["secrets"] = json!({"count":1});
+    let warning = binding(&pin)?;
+    assert_ne!(original, warning);
+    pin["secrets"]["count"] = json!(0);
+    assert_ne!(warning, binding(&pin)?);
     pin["base"] = json!("one");
     let change = binding(&pin)?;
     assert_ne!(original, change);

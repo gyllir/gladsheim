@@ -117,9 +117,9 @@ pub(super) fn start(
             "P{number}   {} → open   ·   {}   ·   {profile}\nOther points keep their verdicts. The room keeps its original revision.\nThe question and answer are visible in this room.\n\nClaim\n{}\n\n",
             field(&p["status"]),
             reviewer,
-            field(&p["excerpt"])
+            field(&preview["excerpt"])
         );
-        if let Some(other) = p.get("against") {
+        if let Some(other) = preview.get("against").filter(|p| p.is_object()) {
             body += &format!("Opposing statement\n{}\n\n", field(&other["excerpt"]));
         }
         for key in ["question", "criterion", "material", "commit"] {
@@ -143,7 +143,7 @@ pub(super) fn start(
                 "P{number} only   ·   1 turn   ·   {} remaining before this check",
                 preview["remaining"]
             ),
-            body,
+            format!("{}\n{body}", field(&preview["secret_notice"])),
         )? {
             continue;
         }

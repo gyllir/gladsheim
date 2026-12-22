@@ -43,7 +43,7 @@ pub struct Request {
     #[arg(long)]
     #[serde(default)]
     pub quiet: bool,
-    /// Start the exact assignment shown in the preview. Never accept or adopt it.
+    /// Start the assignment with the original text, including masked values. Never accept or adopt it.
     #[arg(long, value_name = "CODE")]
     pub approve: Option<String>,
     #[arg(skip)]
@@ -155,8 +155,12 @@ pub fn run(
         "The project permission changed"
     );
     let [writer, reviewer] = profiles(req.to.as_deref(), req.reviewer.as_deref(), &work)?;
+    let mut scan = crate::secrets::Scan {
+        committed: true,
+        ..Default::default()
+    };
     let (revision, edits) = if req.with_edits {
-        let (sha, paths) = workspace::snapshot(&repo, false)?;
+        let (sha, paths) = workspace::preview_edits(&repo, &mut scan, None, 128 * 1024)?;
         (sha, Some(paths))
     } else {
         (head.clone(), None)
@@ -194,7 +198,8 @@ pub fn run(
     }
     let mut preview = json!({"sent":false,"repo":repo,"revision":revision,"plan":plan,
         "summary":description,"edits":edits,"local_edits":workspace::local_edits(&repo)?});
-    let binding = digest(&preview)?;
+    scan.assignment_preview(&mut preview);
+    let binding = digest(&json!([preview, plan]))?;
     let Some(code) = req.approve.as_deref() else {
         let grant = approvals::apply(
             db,

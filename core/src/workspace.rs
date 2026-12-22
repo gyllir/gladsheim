@@ -1,5 +1,6 @@
-use crate::capacity;
+use crate::{capacity, secrets::Scan};
 use anyhow::{Context, Result, bail, ensure};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -20,7 +21,14 @@ pub fn git_text(repo: &Path, revision: &str, path: &str) -> Result<(String, Stri
     let object = format!("{sha}:{path}");
     let size = git(repo, &["cat-file", "-s", &object])?.parse::<usize>()?;
     ensure!(size <= 2_097_152, "Choose a file up to 2 MiB");
-    Ok((sha, raw_git(repo, &["cat-file", "blob", &object])?))
+    let blob = local_git(repo)?
+        .args(["cat-file", "blob", &object])
+        .output()?;
+    ensure!(
+        blob.status.success() && !blob.stdout.contains(&0),
+        "Choose a text file"
+    );
+    Ok((sha, String::from_utf8_lossy(&blob.stdout).into_owned()))
 }
 /// Files a copy of the current commit would lack or show in an older state.
 pub fn local_edits(dir: &Path) -> Result<usize> {
@@ -38,6 +46,23 @@ pub fn local_edits(dir: &Path) -> Result<usize> {
 /// commit, which is what an approval binds to. Also returns the changed paths.
 /// Without `keep` nothing is written to the repository: a preview leaves no copy behind.
 pub fn snapshot(repo: &Path, keep: bool) -> Result<(String, Vec<String>)> {
+    snapshot_with_scan(repo, keep, None)
+}
+
+pub fn preview_edits(
+    repo: &Path,
+    scan: &mut Scan,
+    base: Option<&str>,
+    limit: usize,
+) -> Result<(String, Vec<String>)> {
+    snapshot_with_scan(repo, false, Some((scan, base, limit)))
+}
+
+fn snapshot_with_scan(
+    repo: &Path,
+    keep: bool,
+    preview: Option<(&mut Scan, Option<&str>, usize)>,
+) -> Result<(String, Vec<String>)> {
     const LIMIT: u64 = 64 * 1024 * 1024;
     let head = resolve_commit(repo, "HEAD")?;
     let dir = tempfile::tempdir()?;
@@ -71,7 +96,7 @@ pub fn snapshot(repo: &Path, keep: bool) -> Result<(String, Vec<String>)> {
     }
     let objects = repo.join(git(repo, &["rev-parse", "--git-path", "objects"])?);
     let objects = std::path::absolute(objects)?;
-    let run = |args: &[&str]| -> Result<String> {
+    let command = || -> Result<Command> {
         let mut cmd = local_git(repo)?;
         cmd.env("GIT_INDEX_FILE", &index);
         if !keep {
@@ -81,6 +106,10 @@ pub fn snapshot(repo: &Path, keep: bool) -> Result<(String, Vec<String>)> {
         for set in &own {
             cmd.args(["-c", set]);
         }
+        Ok(cmd)
+    };
+    let run = |args: &[&str]| -> Result<String> {
+        let mut cmd = command()?;
         let at = git(repo, &["show", "-s", "--format=%ct +0000", &head])?;
         for who in ["AUTHOR", "COMMITTER"] {
             cmd.env(format!("GIT_{who}_NAME"), "Gladsheim")
@@ -113,6 +142,9 @@ pub fn snapshot(repo: &Path, keep: bool) -> Result<(String, Vec<String>)> {
     run(&["add", "--all", "--", "."])?;
     let tree = run(&["write-tree"])?;
     if tree == git(repo, &["rev-parse", &format!("{head}^{{tree}}")])? {
+        if let Some((scan, Some(base), _)) = preview {
+            scan.review(repo, base, &head)?;
+        }
         return Ok((head, vec![]));
     }
     let message = format!("Uncommitted changes on top of {head}");
@@ -127,6 +159,7 @@ pub fn snapshot(repo: &Path, keep: bool) -> Result<(String, Vec<String>)> {
         .filter(|l| l.starts_with(|c: char| c.is_ascii_lowercase() || c == 'S'))
         .filter_map(|l| l.get(2..))
         .collect();
+    let mut blobs = Vec::new();
     let mut changed = vec![];
     let mut parts = raw.split('\0');
     while let (Some(entry), Some(path)) = (parts.next(), parts.next()) {
@@ -140,7 +173,49 @@ pub fn snapshot(repo: &Path, keep: bool) -> Result<(String, Vec<String>)> {
             "{path} is a Git repository of its own and cannot go along. Let Git ignore it or ask without the uncommitted files"
         );
         let shown = path.replace(char::is_control, "?");
+        if preview.is_some() && field[1].starts_with("100") {
+            blobs.push((field[3], path));
+        }
         changed.push(format!("{}  {shown}", field.last().unwrap_or(&"?")));
+    }
+    if let Some((scan, base, limit)) = preview {
+        // Read the exact Git blobs, even if a working tree file has since changed.
+        let mut input = tempfile::tempfile()?;
+        for (oid, _) in &blobs {
+            writeln!(input, "{oid}")?;
+        }
+        std::io::Seek::rewind(&mut input)?;
+        let mut child = command()?
+            .args(["cat-file", "--batch"])
+            .stdin(input)
+            .stdout(std::process::Stdio::piped())
+            .spawn()?;
+        let mut output = BufReader::new(child.stdout.take().context("Missing Git output")?);
+        let mut left = LIMIT;
+        let mut scanned = std::collections::HashSet::new();
+        for (_, path) in blobs {
+            let mut header = String::new();
+            output.read_line(&mut header)?;
+            let size: u64 = header
+                .split_whitespace()
+                .nth(2)
+                .context("Missing Git blob")?
+                .parse()?;
+            left = left.checked_sub(size).context("Snapshot exceeds 64 MiB")?;
+            let mut bytes = vec![0; size as usize + 1];
+            output.read_exact(&mut bytes)?;
+            if !bytes.contains(&0) {
+                scan.inspect(path, &String::from_utf8_lossy(&bytes));
+                scanned.insert(path);
+            }
+        }
+        ensure!(child.wait()?.success(), "Cannot read snapshot");
+        // New and context lines are already covered by the blobs.
+        let fork = match base {
+            Some(base) => run(&["merge-base", base, &sha])?,
+            None => head,
+        };
+        scan.diff(&change_text(command, &fork, &sha, limit)?, &scanned);
     }
     Ok((sha, changed))
 }
@@ -295,28 +370,56 @@ pub fn review_base(repo: &Path, base: &str, sha: &str) -> Result<String> {
 /// The change from `base` to `sha` for a reader without a shell: every changed path, then
 /// the diff file by file as far as `limit` bytes reach.
 pub fn changes(repo: &Path, base: &str, sha: &str, limit: usize) -> Result<String> {
-    let diff = |args: &[&str]| -> Result<String> {
-        let mut all = vec![
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--no-color",
-        ];
-        all.extend(args);
-        all.extend([base, sha, "--"]);
-        let out = local_git(repo)?.args(all).output()?;
-        ensure!(out.status.success(), "git diff failed");
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    change_text(|| local_git(repo), base, sha, limit)
+}
+
+impl Scan {
+    pub fn review(&mut self, repo: &Path, base: &str, sha: &str) -> Result<String> {
+        let fork = review_base(repo, base, sha)?;
+        self.diff(&changes(repo, &fork, sha, 100_000)?, &Default::default());
+        Ok(fork)
+    }
+}
+
+fn change_text(
+    command: impl Fn() -> Result<Command>,
+    base: &str,
+    sha: &str,
+    limit: usize,
+) -> Result<String> {
+    let diff = |flag: &str| -> Result<_> {
+        let mut child = command()?
+            .args([
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--no-color",
+                flag,
+                base,
+                sha,
+                "--",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .spawn()?;
+        let out = BufReader::new(child.stdout.take().context("Missing diff")?);
+        Ok((child, out))
     };
-    let names = diff(&["--name-status"])?;
-    // ponytail: the path list is cut too; a change of thousands of files needs a narrower question.
-    let mut text: String = names
-        .lines()
-        .take(400)
-        .map(|l| l.to_owned() + "\n")
-        .collect();
-    let more = names.lines().count().saturating_sub(400);
+    let (mut git, names) = diff("--name-status")?;
+    let mut text = String::new();
+    let mut more = 0;
+    for (i, name) in names.split(b'\n').enumerate() {
+        let name = name?;
+        if i < 400 {
+            text.push_str(&String::from_utf8_lossy(&name));
+            text.push('\n');
+        } else {
+            more += 1;
+        }
+    }
+    ensure!(git.wait()?.success(), "git diff failed");
     if more > 0 {
         text += &format!("and {more} more files\n");
     }
@@ -325,20 +428,34 @@ pub fn changes(repo: &Path, base: &str, sha: &str, limit: usize) -> Result<Strin
     }
     let (mut left_out, mut room) = (0, limit);
     text.push('\n');
-    let patch = diff(&["--patch"])?;
-    // Every line of a diff body starts with a space, +, -, @ or \\, so this only cuts at files.
-    for file in patch.split("\ndiff --git ") {
-        let file = file.trim_start_matches("diff --git ").trim_end();
-        if file.is_empty() {
-            continue;
+    let (mut git, mut patch) = diff("--patch")?;
+    // Keep at most one candidate file. Even one line can exceed the whole allowance.
+    let mut file = Vec::new();
+    let mut line = Vec::new();
+    let mut start = true;
+    loop {
+        line.clear();
+        let done = (&mut patch).take(16384).read_until(b'\n', &mut line)? == 0;
+        if done || start && line.starts_with(b"diff --git ") {
+            let bytes = String::from_utf8_lossy(&file);
+            let body = bytes.trim_start_matches("diff --git ").trim_end();
+            if file.len() > limit + 16 || body.len() > room {
+                left_out += 1;
+            } else if !body.is_empty() {
+                room -= body.len();
+                text += &format!("diff --git {body}\n");
+            }
+            file.clear();
         }
-        if file.len() > room {
-            left_out += 1;
-            continue;
+        if done {
+            break;
         }
-        room -= file.len();
-        text += &format!("diff --git {file}\n");
+        if file.len() <= limit + 16 {
+            file.extend_from_slice(&line);
+        }
+        start = line.ends_with(b"\n");
     }
+    ensure!(git.wait()?.success(), "git diff failed");
     if left_out > 0 {
         text += &format!(
             "Too long to include: the diff of {left_out} files. Read them in the checkout.\n"
@@ -1055,7 +1172,7 @@ fn run_test(
     stop: &dyn Fn() -> bool,
     check_start: bool,
 ) -> Result<(&'static str, String, String)> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::Seek;
     let argv: Vec<&str> = policy["test"]
         .as_array()
         .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
@@ -1069,7 +1186,7 @@ fn run_test(
     };
     let minutes = policy["test_minutes"].as_u64().unwrap_or(15);
     let unsandboxed = policy["test_unsandboxed"] == true;
-    let mut log = tempfile::tempfile()?;
+    let (reader, writer) = std::io::pipe()?;
     let scratch = tempfile::tempdir()?;
     let bwrap = if unsandboxed { None } else { which("bwrap") };
     ensure!(
@@ -1186,8 +1303,8 @@ fn run_test(
         } else {
             std::process::Stdio::null()
         })
-        .stdout(log.try_clone()?)
-        .stderr(log.try_clone()?);
+        .stdout(writer.try_clone()?)
+        .stderr(writer);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -1196,6 +1313,12 @@ fn run_test(
     let mut child = cmd
         .spawn()
         .with_context(|| format!("Project test {program} cannot start on this host"))?;
+    drop(cmd);
+    // Drain both streams while the test runs. Never write the original output to a log.
+    let (send, tail) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = send.send(crate::secrets::test_tail(reader));
+    });
     let group = |child: &mut std::process::Child| {
         // ponytail: kill via the kill binary, no libc dependency for one signal.
         #[cfg(unix)]
@@ -1229,12 +1352,10 @@ fn run_test(
         .args(["-KILL", "--", &format!("-{}", child.id())])
         .stderr(std::process::Stdio::null())
         .status();
-    let len = log.seek(SeekFrom::End(0))?;
-    log.seek(SeekFrom::Start(len.saturating_sub(8000)))?;
-    let mut out = Vec::new();
-    log.read_to_end(&mut out)?;
-    let out = String::from_utf8_lossy(&out).into_owned();
-    let line = argv.join(" ");
+    let (out, mut scan) = tail
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .context("Project test output did not close")??;
+    let line = scan.redact("command", &argv.join(" "));
     let mode = if bwrap.is_some() {
         ""
     } else {
@@ -1269,6 +1390,11 @@ fn run_test(
             "timeout",
             format!("stopped after {minutes} min{mode}: {line}"),
         ),
+    };
+    let summary = if scan.count == 0 {
+        summary
+    } else {
+        format!("{summary} · Possible secrets removed ({})", scan.count)
     };
     Ok((outcome, summary, out))
 }
@@ -1512,6 +1638,47 @@ mod tests {
         assert!(shown["files"][1]["added"].is_null());
         assert_eq!(shown["text"].as_str().unwrap().matches("+ä").count(), 50000);
         assert!(shown["lines"].as_u64().unwrap() > 50000);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_test_masks_both_streams() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let body = "kL2s".repeat(5);
+        let print = format!("printf '%s%s\\n' gl pat-{body}");
+        let policy = serde_json::json!({"test_unsandboxed":true,
+            "test":["sh","-c",format!("{print}; {print} >&2; exit 1")]});
+        let (passed, summary, output) = project_test(dir.path(), &policy, &|| false)?;
+        assert!(!passed);
+        assert!(summary.contains("Possible secrets removed (2)"));
+        assert_eq!(output, "[removed]\n[removed]\n");
+        Ok(())
+    }
+
+    #[test]
+    fn preview_reads_only_included_edits_and_supplied_diff() -> Result<()> {
+        let (dir, head) = repo();
+        let p = dir.path();
+        let token = ["gh", "p_", &"kX3y".repeat(9)].concat();
+        std::fs::write(p.join("binary"), format!("\0{token}"))?;
+        std::fs::write(
+            p.join("a.txt"),
+            [b"\xff\n".as_slice(), token.as_bytes()].concat(),
+        )?;
+        std::fs::write(p.join("huge"), format!("{}\n{token}\n", "ü".repeat(90000)))?;
+        std::fs::write(p.join(".gitignore"), "ignored\n")?;
+        std::fs::write(p.join("ignored"), &token)?;
+        let mut scan = Scan::default();
+        let (sha, _) = preview_edits(p, &mut scan, None, 100_000)?;
+        assert_eq!(scan.count, 2);
+        assert!(scan.notice().contains("a.txt:2 GitHub"));
+        assert!(!scan.notice().contains(&token));
+        assert_eq!(snapshot(p, true)?.0, sha);
+        let mut scan = Scan::default();
+        scan.review(p, &head, &sha)?;
+        assert_eq!(scan.count, 1);
+        assert!(scan.notice().contains("a.txt:2 GitHub"));
+        assert!(scan.review(p, &sha, &sha).is_err());
         Ok(())
     }
 

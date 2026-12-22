@@ -42,6 +42,7 @@ mod reader;
 pub mod recheck;
 mod rights;
 mod search;
+pub mod secrets;
 pub mod work;
 pub use points::{MaterialChoice, Verdict, coverage, coverage_text, paragraphs};
 pub use workspace::{commit_worktree, prepare as prepare_work, write_revision};
@@ -175,7 +176,7 @@ pub enum Action {
         command: work::Command,
     },
     /// Hand unfinished work to a writer and an independent reviewer.
-    /// Preview first. Repeat with --approve CODE to start and wait.
+    /// Preview first. Check the warning about likely secrets. Repeat with --approve CODE to start and wait.
     Delegate(work::delegate::Request),
     #[command(skip)]
     Send(Box<send::Submission>),
@@ -1809,7 +1810,7 @@ fn apply_room(
                 "UPDATE reviews SET deadline=unixepoch('9999-12-31') WHERE id=?",
                 [&id],
             )?;
-            let result = json!({"command":policy["test"],"minutes":policy["test_minutes"],
+            let result = json!({"command":policy["command"],"minutes":policy["test_minutes"],
                 "running":true,"stamp":stamp,"seconds":seconds});
             tx.execute(
                 "INSERT INTO review_tests VALUES(?,?)",

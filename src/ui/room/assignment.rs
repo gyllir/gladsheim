@@ -138,7 +138,10 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
             .unwrap_or_default();
         let stamp = field(&order["stamp"]).to_string();
         if order["missing"].as_array().is_some_and(Vec::is_empty) && error.is_empty() {
-            if setup::work(summary.into(), order["plan"]["transport"] == "native")? {
+            if setup::work(
+                format!("{}\n{summary}", field(&order["secret_notice"])),
+                order["plan"]["transport"] == "native",
+            )? {
                 let result = work(Command::Approve { stamp })?;
                 return Ok(if result["state"] == "rehearsed" {
                     "Assignment · rehearsed only. No model ran or changed the project.".into()
@@ -290,7 +293,11 @@ fn adopt(home: &Path, id: &str, ticket: &str, handover: bool) -> Result<String> 
         setup::read(
             "Handover",
             "Commands for you to run. Nothing was sent.",
-            field(&plan["handover"]["summary"]),
+            &format!(
+                "{}\n{}",
+                field(&plan["handover"]["secret_notice"]),
+                field(&plan["handover"]["summary"])
+            ),
         )?;
         return Ok("Handover shown. Nothing was pushed.".into());
     }

@@ -765,9 +765,19 @@ history, model sessions or previous quotes. The limit is eight sources
 and 64 KiB of selected UTF-8 text in total. Individual input files may be
 up to 2 MiB. Sources do not update automatically. Reattach to refresh.
 `gladsheim room-setup THREAD_ID` prints the active settings **including
-source text**. The decision export lists source labels and SHA-256 digests.
+source text** with likely secrets masked. The decision export lists source labels and SHA-256 digests.
 
 ### Limit what you share
+
+Previews warn about likely secrets in the question, selected sources,
+quotes and history sent to a new group. Check the count and up to five
+`path:line kind` entries. Gladsheim looks for private keys, common
+provider tokens, JWTs, passwords in URLs and random-looking literal
+credentials. It detects only known forms, so silence proves nothing.
+
+A preview hides matches with `[removed]`. Approval covers the warning
+and **sends the original material**. Remove anything you want to keep
+private and preview again. A plain message has no extra step.
 
 While writing, press **F6** to inspect recipients, roles, source labels,
 byte counts, the selected quote and shared history. The preview distinguishes
@@ -1026,8 +1036,13 @@ gladsheim second "Can a job start at zero remaining turns?" --client codex
 gladsheim second "Can a job start at zero remaining turns?" --client codex --approve CODE
 ```
 
-The first call is a preview and sends nothing. The second sends exactly
-what the preview showed and waits for the answer. Repeating it after a
+The first call is a preview and sends nothing. Check the
+[secret warning](#limit-what-you-share) before approving. With `--with-edits`
+Gladsheim checks the included text files, even new files missing from
+`.gitignore`. It skips binary files. For committed history it checks only
+the supplied diff. The checkout and its history may contain other secrets.
+
+The second sends the approved material and waits for the answer. Repeating it after a
 lost connection asks nobody twice. While it waits it prints the other
 agent's current step on stderr. It reports empty answers, timeouts and
 sign-in failures when the client identifies them. A tool error adds a
@@ -1198,7 +1213,10 @@ makes a separate copy of the reviewed commit and checks the permission
 again. A withdrawn or changed permission skips the test. The test uses
 the assignment test box. The worker removes the copy when it finishes.
 The room and all reviewers get the same command, result and quoted last
-lines of output. A failed test still starts the review. The room and
+lines of output. Before saving or sharing test output, Gladsheim replaces
+likely secrets with `[removed]` and records the removal in the result.
+This also applies during an assignment. Lines longer than 64 KiB are
+removed before the output is shortened. A failed test still starts the review. The room and
 client time limits start after the test.
 
 Pause or interrupt ends the test and pauses the room. Stop closes it.
@@ -1962,7 +1980,9 @@ Use a provider or a full `provider:model:effort` for `--to` and `--reviewer`.
 The required reviewer takes precedence. Otherwise the default reviewer
 comes from another provider. When several profiles fit, choose one by name.
 
-The first call starts nothing. Check the files, profiles, test and its
+The [secret warning](#limit-what-you-share) covers the task, scope,
+criteria and included edits as for `second`. The first call starts nothing.
+Check the files, profiles, test and its
 rights before approving within ten minutes. With `--with-edits`, the
 writer starts from a snapshot of your changes, including new files and
 deletions. Ignored files stay out. Without it only HEAD and its history
@@ -2254,6 +2274,9 @@ gladsheim adopt branch "$REVIEW"                    # preview, ends with the nex
 gladsheim adopt branch "$REVIEW" --source app --branch accepted-1a2b3c4d --approve CODE
 gladsheim adopt handover "$REVIEW"                  # push and pull request commands to run yourself
 ```
+
+The handover masks likely secrets in the pull request title and body.
+Check the warning and edit the text before running the command.
 
 In the work thread use `!glad work adopt` and `!glad work handover`. If the
 target branch moved on, the preview names the conflicting files and a safe

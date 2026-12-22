@@ -792,8 +792,9 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
             argv(&["git", "log", "--stat", &range]),
         ),
     ];
-    let title: String = work
-        .task
+    let mut scan = crate::secrets::Scan::default();
+    let task = scan.redact("pull request", &work.task);
+    let title: String = task
         .lines()
         .next()
         .unwrap_or_default()
@@ -802,7 +803,7 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
         .collect();
     let body = format!(
         "{}\n\nCommit {revision} on base {}.\nWritten and independently reviewed locally, accepted by the owner.",
-        work.task, work.base
+        task, work.base
     );
     let mut missing = vec![];
     match &url {
@@ -859,7 +860,7 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
     }
     Ok(json!({"handover":{
         "source":name,"cwd":dir,"branch":branch,"revision":revision,"base":work.base,
-        "remote":remote,"summary":summary,
+        "remote":remote,"summary":summary,"secrets":scan,"secret_notice":scan.notice(),
         // A URL with a password or token is not repeated here.
         "url":url.filter(|u| sources::valid_url(u).is_ok()),
         "onto":rec.onto,"state_at_adoption":rec.state,
@@ -1616,6 +1617,7 @@ mod tests {
         let refs = w.refs();
 
         let plan = handover(&mut w, "topic", "origin")?["handover"].clone();
+        assert_eq!(plan["secrets"]["count"], 0);
         assert_eq!(
             (&plan["revision"], &plan["cwd"], &plan["onto"]),
             (&json!(w.revision), &json!(p), &json!("main"))
@@ -1686,6 +1688,16 @@ mod tests {
         let secret = handover(&mut w, "topic", "secret")?;
         assert!(secret["handover"]["url"].is_null() && !secret.to_string().contains("hunter2"));
         assert!(handover(&mut w, "topic", "--upload-pack=x").is_err());
+        let token = ["gh", "p_", &"Za7b".repeat(9)].concat();
+        let mut work = accepted(&w.db, &w.room, None)?;
+        work.task = format!("{} {token}", "a".repeat(60));
+        let target = sources::list(&w.db)?
+            .into_iter()
+            .find(|e| e.name == "app")
+            .unwrap();
+        let masked = super::handover(&work, &target, &work.adopted[0], "origin")?;
+        assert_eq!(masked["handover"]["secrets"]["count"], 1);
+        assert!(!masked.to_string().contains(&token[..9]));
 
         assert_eq!(w.refs(), refs, "no remote-tracking branch appeared");
         assert!(

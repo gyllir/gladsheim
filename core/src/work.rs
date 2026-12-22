@@ -1528,6 +1528,7 @@ pub fn apply_with_policy(
                 data["budget"] = json!(calls(&data));
             }
             data["version"] = json!(data["version"].as_u64().unwrap_or(0) + 1);
+            data["secrets"] = json!(crate::secrets::Scan::default().assignment(&mut data.clone()));
             stamp = digest(&data)?;
         }
         db.execute("INSERT INTO work_orders(ticket,review,state,plan,stamp,result) VALUES(?,?,?,?,?,?)
@@ -1655,6 +1656,7 @@ pub fn apply_with_policy(
     }
     if stage == "draft" {
         order["seat_profiles"] = json!(seat_profiles(&state(db, id)?));
+        crate::secrets::Scan::default().assignment_preview(&mut order);
     }
     Ok(order)
 }

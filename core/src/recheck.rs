@@ -359,6 +359,19 @@ pub(super) fn prepare(
     let mut preview = json!({"client":req.client,"independent":req.independent,"source":source,
         "point":req.number,"excerpt":p["excerpt"],"against":p["against"],"reviewer":seat,"previous":old,"proposed":new,
         "changed":changes,"turns":usize::from(!changes.is_empty()),"remaining":view["remaining"],"previous_status":p["status"],"previous_version":version-1});
+    let mut scan = crate::secrets::Scan {
+        committed: new["commit"].is_string(),
+        ..Default::default()
+    };
+    scan.field("quote", &mut preview["excerpt"]);
+    if preview["against"].is_object() {
+        scan.field("opposing quote", &mut preview["against"]["excerpt"]);
+    }
+    for key in ["question", "criterion", "material"] {
+        scan.field(key, &mut preview["proposed"][key]);
+        crate::secrets::Scan::default().field(key, &mut preview["previous"][key]);
+    }
+    scan.preview(&mut preview);
     if changes.is_empty() {
         ensure!(req.approve.is_none(), "No change to approve");
         return Ok((preview, None));
@@ -399,7 +412,12 @@ pub(super) fn prepare(
     valid(&body)?;
     let hash = format!(
         "{:x}",
-        Sha256::digest(serde_json::to_vec(&(&preview, guide::guard(&view)?, id))?)
+        Sha256::digest(serde_json::to_vec(&(
+            &preview,
+            &body,
+            guide::guard(&view)?,
+            id
+        ))?)
     );
     if let Some(token) = &req.approve {
         ensure!(*token == hash, "Assessment changed. Preview again.");

@@ -512,6 +512,8 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             return
         ticket["selection_root"] = root
         ticket["asked"] = request
+        if pin["choice"].get("criteria_digest"):
+            ticket["criteria"] = criteria
         return spec["path"], pin, question if op == "use" else request, ticket
     if op == "refresh":
         prior = ticket.get("pin", {}).get("name")
@@ -575,7 +577,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         return
     bridge.checked(root, ticket["origin"], ticket["stamp"])
     bridge.checked(root, p["id"], signature(p))
-    summary = request.replace("@", "@\u200b").replace("![", "! [")
+    summary = pin.get("shown_request", request).replace("@", "@\u200b").replace("![", "! [")
     summary = "\n".join("> " + line for line in summary.splitlines())
     if len(summary) > 2000:
         summary = summary[:2000] + "… (vollständige Frage im ursprünglichen Beitrag)"
@@ -644,6 +646,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
                 f"Mit ✅ starten beide im Kanal mit dieser Frage und je einer {copy}, "
                 f"ohne alten Chat. {history} "
                 f"10 Minuten gültig. Alternativ `!glad start {code}`. Abbrechen mit `!glad cancel`.")
+    body = addressing.secret_notice(pin) + body
     post=say(body)
     actual=bridge.channel.get(post)
     if (actual["root_id"]!=root or actual["user_id"]!=bridge.channel.bot or actual["message"]!=prefix+body

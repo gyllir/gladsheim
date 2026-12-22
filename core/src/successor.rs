@@ -282,10 +282,12 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
         req.profiles.is_empty() || req.profiles.len() == seats,
         "expected {seats} profiles"
     );
+    let mut scan = crate::secrets::Scan::default();
+    let question = scan.redact("question", &req.change);
     let items: Vec<Value> = setup
         .sources
         .iter()
-        .map(|s| json!({"label":s.label,"sha256":sha(s.text.as_bytes()),"text":s.text}))
+        .map(|s| json!({"label":s.label,"sha256":sha(s.text.as_bytes()),"text":scan.redact(&s.label, &s.text)}))
         .collect();
     let stand = sha(&serde_json::to_vec(&json!([
         view["decision"],
@@ -312,6 +314,7 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
         req.release_local,
         &message,
         &req.profiles,
+        &scan,
     ))?);
     let taken: Vec<Value> = items
         .iter()
@@ -322,7 +325,7 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
         binding,
         record: json!({"stand":stand,"taken":taken}),
         preview: json!({
-            "origin": req.origin, "stand": stand, "question": req.change, "items": items,
+            "origin": req.origin, "stand": stand, "question":question,"items":items,"secrets":scan,"secret_notice":scan.notice(),
             "available": available, "members": seats, "profiles": req.profiles,
             "labels": if req.members.is_empty() { vec!["A".to_owned(), "B".to_owned()] } else { req.members.clone() },
             "budget": req.budget, "seconds": req.seconds,
@@ -611,6 +614,10 @@ pub fn describe(preview: &Value) -> String {
         "A new room opens, linked to this decision. The decided room stays as it is.\n\nYour question\n{}\n\nTaken along as quoted evidence\n",
         preview["question"].as_str().unwrap_or_default()
     );
+    out.push_str(&format!(
+        "\n{}\n",
+        preview["secret_notice"].as_str().unwrap_or_default()
+    ));
     for item in preview["items"].as_array().into_iter().flatten() {
         out += &format!(
             "\n{}\n{}\n",

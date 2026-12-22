@@ -42,6 +42,9 @@ static ENGINE_BUILD: std::sync::Mutex<String> = std::sync::Mutex::new(String::ne
 struct Args {
     #[arg(long, global = true)]
     json: bool,
+    /// Mask known secrets in an ADR or export for the channel. Include the warning.
+    #[arg(long)]
+    channel_report: bool,
     /// Print just the review UUID (new, revise) or job UUID (prompt).
     #[arg(long, global = true)]
     id_only: bool,
@@ -213,6 +216,7 @@ enum Cmd {
         approve: Option<String>,
     },
     /// Ask another agent for a second opinion while your session keeps working.
+    /// The preview warns about likely secrets. Only the supplied diff is checked in history.
     /// Shows a preview first. Repeat with --approve to send and wait for the answer.
     Second(second::Request),
     /// Propose a project for a conversation and check its approval. No model starts.
@@ -928,7 +932,7 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                     revision,
                 )?;
                 return Ok(json!({"stamp":test["stamp"], "preview":test["preview"],
-                    "test":test["test"], "test_minutes":test["test_minutes"], "test_unsandboxed":test["test_unsandboxed"]}));
+                    "test":test["command"], "test_minutes":test["test_minutes"], "test_unsandboxed":test["test_unsandboxed"]}));
             }
             let (message, submitted) = match &mut cmd {
                 Action::Send(s) => (&mut s.message, true),
@@ -2456,6 +2460,12 @@ fn run() -> Result<()> {
                     Action::Send(submission)
                 };
             }
+            let setup_preview = matches!(cmd, Action::RoomSetup { .. });
+            let report = match &cmd {
+                Action::Adr { .. } => Some("ADR"),
+                Action::ReadingCopy { .. } | Action::Export { .. } => Some("export"),
+                _ => None,
+            };
             let tally = matches!(cmd, Action::Tally { .. });
             let data = call(&home, cmd).inspect_err(|err| {
                 if args.json
@@ -2464,6 +2474,25 @@ fn run() -> Result<()> {
                     println!("{}", json!({"v":1,"workspace_problem":problem}));
                 }
             })?;
+            if setup_preview {
+                let mut data = data;
+                let mut scan = gladsheim_core::secrets::Scan::default();
+                for source in data["sources"].as_array_mut().into_iter().flatten() {
+                    let name = source["label"].as_str().unwrap_or("source").to_owned();
+                    scan.field(&name, &mut source["text"]);
+                }
+                scan.preview(&mut data);
+                return print_value(data, args.json);
+            }
+            if args.channel_report
+                && let Some(file) = report
+            {
+                let mut scan = gladsheim_core::secrets::Scan::default();
+                let mut out =
+                    json!({"text":scan.redact(file,data.as_str().context("Missing report")?)});
+                scan.preview(&mut out);
+                return print_value(out, args.json);
+            }
             if !args.json {
                 provider_limits::report(&data["current_limits"]);
                 provider_limits::report(&data["limits"]);
@@ -2479,6 +2508,10 @@ fn run() -> Result<()> {
                 print!("{}", clean(&tally::text(&data)));
             } else if let Some(prompt) = data["voice"]["prompt"].as_str() {
                 let proof = &data["voice"];
+                println!(
+                    "{}",
+                    clean(proof["secret_notice"].as_str().unwrap_or_default())
+                );
                 if let Some(w) = proof["warning"].as_str() {
                     println!("{w}");
                 }

@@ -143,7 +143,10 @@ pub(super) fn write(
     if let Some(n) = proof["repeat_turn"].as_u64() {
         if !setup::confirm_check(
             "Send again?".into(),
-            format!("Nothing changed since turn {n}."),
+            format!(
+                "{}\nNothing changed since turn {n}.",
+                field(&proof["secret_notice"])
+            ),
         )? {
             return Ok(None);
         }
@@ -153,7 +156,8 @@ pub(super) fn write(
         && !setup::confirm_check(
             "Send to Forseti?".into(),
             format!(
-                "Read-only Git checkout and history at {}",
+                "{}\nRead-only Git checkout and history at {}",
+                field(&proof["secret_notice"]),
                 field(&proof["revision"])
             ),
         )?

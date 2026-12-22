@@ -3,7 +3,7 @@
 //! The preview sends nothing. Its code covers exactly what it showed.
 use crate::{call, knowledge, presets, provider_limits, request, rounds, run_request, settings};
 use anyhow::{Context, Result, bail, ensure};
-use gladsheim_core::{Action, Order, approvals, send::Submission};
+use gladsheim_core::{Action, Order, approvals, secrets::Scan, send::Submission};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -43,7 +43,7 @@ pub struct Request {
     /// Hand over the diff since this commit or branch too. With --with-edits it starts at HEAD.
     #[arg(long, value_name = "REV", requires = "repo")]
     base: Option<String>,
-    /// Send exactly what the preview with this code showed.
+    /// Send the original text, including values hidden in the preview.
     #[arg(long, value_name = "CODE")]
     approve: Option<String>,
     /// Stop waiting after this many seconds. The answer still arrives in the room.
@@ -104,7 +104,39 @@ fn context(
     setup: Value,
     rights: Value,
     profile: &str,
+    scan: &mut Scan,
 ) -> Result<(String, BTreeMap<String, String>)> {
+    scan.committed = view["material"]["project_revision"].is_string();
+    if let Some(role) = setup["b"]["brief"].as_str() {
+        scan.inspect("role", role);
+    }
+    for source in setup["sources"].as_array().into_iter().flatten() {
+        scan.inspect(
+            source["label"].as_str().unwrap_or("source"),
+            source["text"].as_str().unwrap_or_default(),
+        );
+    }
+    for job in view["jobs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .skip(setup["history_start"].as_u64().unwrap_or_default() as usize)
+        .filter(|j| j["shared"] == true && j["answer"].is_string())
+    {
+        for k in ["question", "answer"] {
+            if let Some(text) = job[k].as_str() {
+                scan.inspect("history", text);
+            }
+        }
+        for a in job["additions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|a| a["state"] == "taken in")
+        {
+            scan.inspect("history", a["text"].as_str().unwrap_or_default());
+        }
+    }
     let mut bases = BTreeMap::new();
     let access = presets::Config::load_for(home, None)?.knowledge;
     let mut notes = Vec::new();
@@ -115,7 +147,8 @@ fn context(
         if grant["seat"] == "b" && grant["profile"] == profile {
             let note = grant["note"].as_str().context("missing note")?;
             if grant["permission"] != "disabled" {
-                let (_, base) = access.original(&access.path(Path::new(note), false)?)?;
+                let (body, base) = access.original(&access.path(Path::new(note), false)?)?;
+                scan.inspect(note, &body);
                 bases.insert(note.to_owned(), base);
             }
             notes.push(grant);
@@ -136,6 +169,7 @@ fn context(
         setup,
         notes,
         bases,
+        scan,
         view["exchanges"]
     ]))?;
     Ok((stamp, bases))
@@ -186,7 +220,14 @@ pub fn verify(
         home,
         &serde_json::to_string(&knowledge::Operation::Rights { id: id.clone() })?,
     )?;
-    let (current, bases) = context(home, &view, setup, rights, spec)?;
+    let (current, bases) = context(
+        home,
+        &view,
+        setup,
+        rights,
+        spec,
+        &mut gladsheim_core::secrets::scan("question", question),
+    )?;
     let binding = rounds::digest(&json!([question, id, after, spec, current]))?;
     approvals::apply(
         db,
@@ -212,23 +253,42 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         .as_deref()
         .map(gladsheim_core::repository_root)
         .transpose()?;
+    let mut scan = Scan {
+        committed: repo.is_some(),
+        ..Default::default()
+    };
+    let question = scan.redact("question", &req.question);
+    let shown_view = req.view.as_ref().map(|text| scan.redact("view", text));
+    let requested_base = repo
+        .as_deref()
+        .zip(req.base.as_deref())
+        .map(|(repo, base)| gladsheim_core::resolve_commit(repo, base))
+        .transpose()?;
     let mut edits = None;
     let revision = match repo.as_deref() {
         Some(repo) if req.with_edits => {
-            let (sha, files) = gladsheim_core::workspace::snapshot(repo, false)?;
+            let (sha, files) = gladsheim_core::workspace::preview_edits(
+                repo,
+                &mut scan,
+                requested_base.as_deref(),
+                100_000,
+            )?;
             edits = Some(files);
             Some(sha)
         }
         Some(repo) => Some(gladsheim_core::resolve_commit(repo, "HEAD")?),
         None => None,
     };
-    let base = match (repo.as_deref(), &req.base, &edits) {
-        (Some(repo), Some(base), _) => Some(gladsheim_core::resolve_commit(repo, base)?),
+    let base = match (repo.as_deref(), requested_base, &edits) {
+        (_, Some(base), _) => Some(base),
         (Some(repo), None, Some(files)) if !files.is_empty() => {
             Some(gladsheim_core::resolve_commit(repo, "HEAD")?)
         }
         _ => None,
     };
+    if let (Some(repo), Some(base), Some(sha), None) = (&repo, &base, &revision, &edits) {
+        scan.review(repo, base, sha)?;
+    }
     let (_, native, compatible) = request(home, Action::LastProfiles)?;
     ensure!(
         compatible,
@@ -289,7 +349,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
             )?;
             (
                 Some(last["job"].as_str().context("missing job")?.to_owned()),
-                Some(context(home, view, setup, rights, &spec)?.0),
+                Some(context(home, view, setup, rights, &spec, &mut scan)?.0),
             )
         }
         _ => (None, None),
@@ -307,6 +367,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
             repo,
             revision,
             base,
+            scan,
             test
         ]))?
     };
@@ -337,8 +398,8 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
                 "revision":v["material"]["project_revision"]})
         });
         return Ok(
-            json!({"sent":false,"client":spec,"question":req.question,"room":room,
-            "view":req.view,"view_sent":req.challenge,"repo":repo,"revision":revision,"base":base,
+            json!({"sent":false,"client":spec,"question":question,"room":room,"secrets":scan,"secret_notice":scan.notice(),
+            "view":shown_view,"view_sent":req.challenge,"repo":repo,"revision":revision,"base":base,
             "project_test":test,"edits":edits,"local_edits":repo.as_deref().map(gladsheim_core::local_edits).transpose()?,
             "code":after.zip(stamp).map_or(code.to_owned(), |(a, s)| format!("{code}:{a}:{s}"))}),
         );
@@ -566,6 +627,7 @@ pub fn text(out: &Value) -> String {
     }
     let mut lines = vec![
         "Preview. Nothing sent yet.".into(),
+        s("secret_notice").into(),
         format!("\nTo: {}\nQuestion:\n{}\n", s("client"), s("question")),
     ];
     let room = &out["room"];

@@ -1022,10 +1022,28 @@ pub(super) fn write(
                     let test = if editor.test {
                         let sha =
                             gladsheim_core::resolve_commit(Path::new(&v[settings]), &revision)?;
-                        let info = call(home, Action::ProjectTest { revision: sha })?;
+                        let info = call(
+                            home,
+                            Action::ProjectTest {
+                                revision: sha.clone(),
+                            },
+                        )?;
+                        let mut scan = gladsheim_core::secrets::scan("question", &question);
+                        scan.committed = true;
+                        if let Some(base) = &base {
+                            scan.review(Path::new(&v[settings]), base, &sha)?;
+                        }
+                        if let Some(plan) = &setup {
+                            if let Some(criteria) = &plan.criteria {
+                                scan.inspect("criteria", criteria);
+                            }
+                            for source in &plan.sources {
+                                scan.inspect(&source.label, &source.text);
+                            }
+                        }
                         if !setup::confirm_review(
                             "Run project test and start review".into(),
-                            field(&info["preview"]).into(),
+                            format!("{}\n{}", scan.notice(), field(&info["preview"])),
                         )? {
                             anyhow::bail!("Review cancelled");
                         }

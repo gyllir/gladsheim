@@ -107,7 +107,7 @@ MANUAL_CODE = [
         ("repos", "freigegebene Projekte wählen"),
         ("group-review NAME Gruppe | Frage", "Projekt mit gespeicherter Gruppe prüfen"),
         ("source NAME Frage", "Projekt unabhängig prüfen"),
-        ("source NAME --base main Frage", "nur die Änderung seit `main` prüfen"),
+        ("source NAME --base main Frage", "Änderung seit `main` prüfen, Warnung vor möglichen Zugangsdaten beachten"),
         ("source NAME --test Frage", "vorher den freigegebenen Projekttest laufen lassen"),
         ('source NAME --template "Requirements and rules" Frage', "Anforderungen und Projektregeln getrennt prüfen"),
     ]),
@@ -335,6 +335,8 @@ def build():
 def engine(*args, timeout=40):
     env = dict(os.environ)
     env.pop("CREDENTIALS_DIRECTORY", None)
+    if args[0] in ("adr", "export", "reading-copy"):
+        args = ("--channel-report", *args)
     process = subprocess.run([os.environ.get("GLADSHEIM_BIN", "gladsheim"), "--json", *args], env=env, stdin=subprocess.DEVNULL,
                              capture_output=True, timeout=timeout)
     if process.returncode:
@@ -1870,7 +1872,7 @@ class Bridge:
                 again = not plain and separator == "|" and suffix.strip() == "jetzt"
                 if again:
                     question = before.strip()
-                question = question or pin["question"]
+                question = question or (view["jobs"][-1]["point"]["question"] if pin.get("repeat_question") else pin["question"])
                 action = ["check",room,pin["source"],pin["seat"],"--paragraph",str(pin["paragraph"]),
                           "--after",pin["after"],"--material",pin["material"],*addressing.against(pin)]
                 if again:
@@ -2046,7 +2048,7 @@ class Bridge:
             opts.extend(["--guide", template["name"]+"="+template["sha256"]])
         args=["--send-id","mm-"+ticket["preview"],*opts,*opening,"--repo",path,
               *(["--template",template["name"]] if template else []),
-              *(["--criteria",choice["criteria"]] if choice.get("criteria") else []),
+              *(["--criteria",ticket.get("criteria", choice["criteria"])] if choice.get("criteria") else []),
               *(["--test="+pin["test"]["stamp"]] if "test" in pin else []),
               *(["--base",pin["base"]] if "base" in pin else []),
               "--revision",pin["revision"],"--budget",str(choice["turns"]),
@@ -2056,6 +2058,7 @@ class Bridge:
         except PreparationFailed as error:
             ticket.pop("pin",None)
             ticket.pop("asked",None)
+            ticket.pop("criteria",None)
             self.db.execute("INSERT INTO proposals VALUES(?,?)",(selection,json.dumps(ticket)))
             say(error.describe()+"\nMit !glad refresh erneut prüfen.")
             return
@@ -2135,7 +2138,8 @@ class Bridge:
             return "Projekttest nicht ausgeführt. Die Freigabe wurde geändert oder zurückgezogen."
         if test.get("summary", "").startswith("Test could not run"):
             return "Projekttest konnte nicht starten. Bitte am Rechner prüfen."
-        return "Projekttest · " + ("bestanden" if test["passed"] else "nicht bestanden")
+        removed = " · Mögliche Zugangsdaten entfernt" if "Possible secrets removed" in test.get("summary", "") else ""
+        return "Projekttest · " + ("bestanden" if test["passed"] else "nicht bestanden") + removed
 
     def started(self,p,root,view,count,say):
         if view.get("notice"):
@@ -2507,7 +2511,7 @@ class Bridge:
         reviewer = "einen frischen Client" if preview.get("independent") else preview["reviewer"].upper()
         if code != preview["approve"][:10]:
             labels = {"question": "Frage", "criterion": "Kriterium", "material": "Material", "commit": "Commit"}
-            lines = [f"**P{number} erneut prüfen?** Aussage: {(preview.get('excerpt') or '')[:300]}"]
+            lines = [addressing.secret_notice(preview) + f"**P{number} erneut prüfen?** Aussage: {(preview.get('excerpt') or '')[:300]}"]
             if preview.get("repeat_turn"):
                 lines.append(f"Seit Antwort {preview['repeat_turn']} hat sich nichts geändert.")
             if preview.get("against"):
@@ -2522,7 +2526,10 @@ class Bridge:
             if code:
                 lines.append("Stand hat sich seit der Vorschau geändert.")
             who = target + " " if target else ""
-            lines.append(f"Senden mit `!glad recheck P{number} {who}{field} {value} jetzt {preview['approve'][:10]}`.")
+            if preview.get("secrets", {}).get("count"):
+                lines.append(f"Zum Senden denselben Befehl mit dem Zusatz ` jetzt {preview['approve'][:10]}` wiederholen.")
+            else:
+                lines.append(f"Senden mit `!glad recheck P{number} {who}{field} {value} jetzt {preview['approve'][:10]}`.")
             say(addressing.safe("\n".join(lines)))
             return
         if busy:
@@ -2718,7 +2725,7 @@ class Bridge:
         people = ", ".join(f"{role} ({group['profiles'][seat]})"
                            for seat, role in zip(addressing.SEATS, addressing.names(group)))
         body, refusal = sources.shown(
-            "**Gruppe wechseln** · Vorschau",
+            addressing.secret_notice(result) + "**Gruppe wechseln** · Vorschau",
             f"Frage\n{result['question']}\n\nVerlauf\n{result['history']}",
             addressing.safe(f"Empfänger: {people}. Bis zu {result['turns']} Antworten in {result['hours']} Stunden.\n"
                             "Die neue Gruppe beginnt hier im Thread mit der Frage und dem Verlauf oben. "
@@ -2805,7 +2812,9 @@ class Bridge:
                  "adr": "Kein Entwurf. Die Auswahl mit `!glad punkte` prüfen.",
                  "vergleich": "Kein Vergleich mit einem früheren Stand verfügbar."}.get(op, "Verlauf derzeit nicht verfügbar."))
             return
-        if op in ("export", "adr", "vergleich"):
+        if op in ("export", "adr") and isinstance(report, dict):
+            report = addressing.secret_notice(report) + german_record(report["text"])
+        elif op in ("export", "adr", "vergleich"):
             report = german_record(report)
         self.post_record(root, msg, stamp, addressing.safe(report))
         if read:

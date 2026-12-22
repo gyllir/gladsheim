@@ -107,6 +107,26 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
     assert_eq!(plain["revision"], head);
     assert_eq!(plain["local_edits"], 2);
     req.with_edits = true;
+    let token = ["gh", "p_", &"Za7b".repeat(9)].concat();
+    fs::write(repo.join("new"), format!("unfinished\n{token}\n"))?;
+    let original = req.task.clone();
+    req.task = format!("Finish {token}");
+    let warning = run(&mut db, &req)?;
+    assert_eq!(warning["secrets"]["count"], 2);
+    assert!(!warning.to_string().contains(&token));
+    assert!(
+        warning["secret_notice"]
+            .as_str()
+            .unwrap()
+            .contains("new:2 GitHub")
+    );
+    req.approve = warning["code"].as_str().map(String::from);
+    req.task = req.task.replace("Za7b", "Ya7b");
+    let error = run(&mut db, &req).unwrap_err();
+    assert!(!format!("{error:#}").contains(&token));
+    req.task = original;
+    req.approve = None;
+    fs::write(repo.join("new"), "unfinished\n")?;
     let shown = run(&mut db, &req)?;
     assert_eq!(shown["plan"]["review_base"], head);
     assert_ne!(shown["revision"], head);

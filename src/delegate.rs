@@ -144,6 +144,7 @@ pub fn text(out: &Value) -> String {
     }
     let mut lines = vec![
         "Preview. Nothing started.".to_owned(),
+        s("secret_notice").to_owned(),
         s("summary").to_owned(),
         format!(
             "Up to {} calls. Commit {} and its history from {}.",

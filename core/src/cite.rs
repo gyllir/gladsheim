@@ -139,6 +139,37 @@ fn set(
         pin["against"] = other.clone();
         pin["against"]["answer"] = json!(index + 1);
     }
+    let mut scan = crate::secrets::Scan {
+        committed: pin["material"] == "original",
+        ..Default::default()
+    };
+    // A previous card holds only masked text. Refresh both sides from the published answers.
+    let mut refresh = |item: &mut Value, label| -> Result<()> {
+        let index = item["answer"].as_u64().context("missing answer")? as usize;
+        let number = item["paragraph"].as_u64().context("missing paragraph")? as usize;
+        let answer = jobs
+            .get(index.wrapping_sub(1))
+            .filter(|j| j["shared"] == true && j["job"] == item["source"])
+            .and_then(|j| j["answer"].as_str())
+            .context("missing quoted answer")?;
+        let parts = paragraphs(answer);
+        let text = parts
+            .get(number.wrapping_sub(1))
+            .context("missing paragraph")?;
+        item["excerpt"] = json!(scan.redact(label, text));
+        Ok(())
+    };
+    refresh(&mut pin, "quote")?;
+    if pin["against"].is_object() {
+        refresh(&mut pin["against"], "opposing quote")?;
+    }
+    if pin["question"].as_str().is_some_and(|q| !q.is_empty()) {
+        let question = &jobs.last().context("missing answer")?["point"]["question"];
+        pin["question"] = question.clone();
+        scan.field("question", &mut pin["question"]);
+        pin["repeat_question"] = json!(pin["question"] != *question);
+    }
+    scan.preview(&mut pin);
     db.execute(
         "INSERT INTO citations(thread,room,pin,expires) VALUES(?,?,?,unixepoch()+600)",
         params![thread, view["id"].as_str(), pin.to_string()],
@@ -290,6 +321,13 @@ mod tests {
         };
         let show = || apply(&db, Op::Show { thread: "t".into() }, &view);
         use MaterialChoice::{Argument, Original};
+        let secret = ["gh", "p_", &"k7Aa".repeat(9)].concat();
+        room.borrow_mut()["jobs"][0]["answer"] = json!(secret);
+        let checked = quote("a 1.1", Argument)?;
+        assert_eq!(checked["secrets"]["count"], 1);
+        assert!(!show()?.to_string().contains(&secret));
+        assert_eq!(quote("+ 2.1", Argument)?["secrets"]["count"], 1);
+        room.borrow_mut()["jobs"][0]["answer"] = json!("one\n\ntwo");
         let pin = quote("Ops team 1.2", Argument)?;
         assert_eq!(
             (&pin["seat"], &pin["excerpt"], &pin["of"], &pin["profile"]),

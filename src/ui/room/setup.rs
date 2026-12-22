@@ -3,6 +3,7 @@ use super::*;
 use crate::presets::Config;
 use gladsheim_core::meeting::{Role, Setup, Source};
 use gladsheim_core::participants::SEATS;
+use gladsheim_core::secrets::Scan;
 
 pub(super) fn ranged(text: &str) -> (String, Option<String>) {
     match text.split_once("..") {
@@ -11,11 +12,12 @@ pub(super) fn ranged(text: &str) -> (String, Option<String>) {
     }
 }
 
-fn preview_revision(repo: &Path, input: &str) -> Result<String> {
+fn preview_revision(repo: &Path, input: &str, scan: &mut Scan) -> Result<String> {
     let (revision, base) = ranged(input);
     let sha = gladsheim_core::resolve_commit(repo, &revision)?;
+    scan.committed = true;
     if let Some(base) = base {
-        let fork = gladsheim_core::workspace::review_base(repo, &base, &sha)?;
+        let fork = scan.review(repo, &base, &sha)?;
         return Ok(format!("{sha}\nBase · {fork}"));
     }
     Ok(sha)
@@ -49,16 +51,20 @@ fn context_resolves_both_ends_of_a_range() -> Result<()> {
     let base = gladsheim_core::resolve_commit(repo, "HEAD")?;
     git(&["commit", "--allow-empty", "-qm", "empty"])?;
     assert!(
-        preview_revision(repo, "HEAD^..HEAD")
+        preview_revision(repo, "HEAD^..HEAD", &mut Scan::default())
             .unwrap_err()
             .to_string()
             .contains("Nothing changed")
     );
-    std::fs::write(repo.join("file"), "changed")?;
+    let token = ["gl", "pat-", &"pL9a".repeat(5)].concat();
+    std::fs::write(repo.join("file"), format!("changed\n{token}"))?;
     git(&["add", "file"])?;
     git(&["commit", "-qm", "change"])?;
     let head = gladsheim_core::resolve_commit(repo, "HEAD")?;
-    let preview = preview_revision(repo, "HEAD~2 .. HEAD")?;
+    let mut scan = Scan::default();
+    let preview = preview_revision(repo, "HEAD~2 .. HEAD", &mut scan)?;
+    assert!(scan.notice().contains("file:2 GitLab"));
+    assert!(!scan.notice().contains(&token));
     assert!(preview.contains(&base) && preview.contains(&head));
     Ok(())
 }
@@ -480,6 +486,7 @@ enum View {
     Passage,
     ConfirmCheck,
     Read,
+    Snapshot,
     Suggestion,
     Attach,
     Remove,
@@ -487,11 +494,23 @@ enum View {
 }
 fn scroll(title: &str, source: &Source, mode: View) -> Result<bool> {
     let mut top = 0usize;
+    let checked;
+    let text = if matches!(
+        mode,
+        View::Attach | View::Remove | View::Passage | View::Snapshot
+    ) {
+        let mut scan = Scan::default();
+        let body = scan.redact(&source.label, &source.text);
+        checked = format!("{}\n\n{body}", scan.notice());
+        &checked
+    } else {
+        &source.text
+    };
     loop {
         let (mut screen, x, w, h) = panel(title)?;
         screen.put(x, 1, w, &source.label, GOLD);
         let size = h.saturating_sub(7).max(1);
-        let rows = wrap(&source.text.replace('\r', "␍").replace('\t', "    "), w);
+        let rows = wrap(&text.replace('\r', "␍").replace('\t', "    "), w);
         let end = rows.len().saturating_sub(size);
         top = top.min(end);
         for (i, row) in rows.iter().skip(top).take(size).enumerate() {
@@ -525,7 +544,7 @@ fn scroll(title: &str, source: &Source, mode: View) -> Result<bool> {
                 View::ConfirmCheck => "Enter approve one turn   Esc back to edit",
                 View::Passage => "Enter attach to draft   Esc adjust lines or omit text",
                 View::Decision => "Enter options   Esc back to list",
-                View::Read => "Enter / Esc back",
+                View::Read | View::Snapshot => "Enter / Esc back",
                 View::Suggestion => "Enter apply roles to draft   Esc keep existing roles",
                 View::Remove => {
                     "Delete removes future attachment only. Shared copies remain. Esc back"
@@ -944,11 +963,19 @@ impl Editor<'_> {
             } else {
                 "manual"
             };
+            let mut scan = Scan {
+                committed: c.original,
+                ..Default::default()
+            };
+            let role = scan.redact("role", role);
+            let question = scan.redact("question", &values[0]);
+            let quote = scan.redact("quote", self.quote.unwrap_or_default());
             let text = format!(
-                "{} · {profile}\n{role}\n{scope}\nFresh session. No history or other attachments. Reply visible in this room.\n\nQuestion\n{}\n\nSelected quote\n{}",
+                "{}\n{} · {profile}\n{role}\n{scope}\nFresh session. No history or other attachments. Reply visible in this room.\n\nQuestion\n{}\n\nSelected quote\n{}",
+                scan.notice(),
                 c.names[c.target],
-                values[0],
-                self.quote.unwrap_or_default()
+                question,
+                quote
             );
             return read("Check preview", "Check preview", &text);
         }
@@ -971,6 +998,8 @@ impl Editor<'_> {
         loop {
             let (mut screen, x, w, h) = panel("Context   ·   what leaves this room")?;
             let mut rows = Vec::new();
+            let mut scan = Scan::default();
+            scan.inspect("question", &values[0]);
             for (i, key) in gladsheim_core::participants::SEATS
                 .iter()
                 .take(audience)
@@ -993,14 +1022,14 @@ impl Editor<'_> {
                         .map_or("No assigned role", |r| r.name.as_str())
                 ));
                 if let Some(role) = role {
-                    rows.extend(wrap(&role.brief, w));
+                    rows.extend(wrap(&scan.redact("role", &role.brief), w));
                 }
             }
             let mut selected = String::new();
             if self.purpose == "review" && self.revision.is_none() {
                 // In a Git opening the final four fields are repo, ref, turns, hours.
                 let repo = Path::new(&values[values.len() - 4]);
-                selected = preview_revision(repo, &values[values.len() - 3])
+                selected = preview_revision(repo, &values[values.len() - 3], &mut scan)
                     .unwrap_or_else(|_| "unresolved · check repository and revision".into());
             }
             let material = gladsheim_core::material::Material::new(
@@ -1021,6 +1050,7 @@ impl Editor<'_> {
                 }
             ));
             if let Some(criteria) = &self.plan.criteria {
+                let criteria = scan.redact("criteria", criteria);
                 rows.extend(wrap(&format!("Acceptance criteria   {criteria}"), w));
             }
             for line in material.summary().lines() {
@@ -1046,7 +1076,7 @@ impl Editor<'_> {
             }
             if let Some(q) = self.quote {
                 rows.push(format!("Selected quote   {} bytes", q.len()));
-                rows.extend(wrap(q, w));
+                rows.extend(wrap(&scan.redact("quote", q), w));
             }
             if let Some(origin) = &self.plan.prior_context {
                 rows.extend(wrap(
@@ -1060,7 +1090,9 @@ impl Editor<'_> {
                     w,
                 ));
                 if s.label.starts_with("Prior context · ") {
-                    rows.extend(wrap(&s.text, w));
+                    rows.extend(wrap(&scan.redact(&s.label, &s.text), w));
+                } else {
+                    scan.inspect(&s.label, &s.text);
                 }
             }
             if values.iter().any(|v| v == "resume") {
@@ -1085,32 +1117,36 @@ impl Editor<'_> {
                 // Keep the complete quote visible even when the original turn
                 // is outside this history window. Only remove the wire framing.
                 if let Some(point) = j.get("point") {
-                    history.extend(wrap(field(&point["question"]), w));
+                    history.extend(wrap(&scan.redact("history", field(&point["question"])), w));
                     history.push(format!(
                         "P{} · quoted from {}",
                         point["number"],
                         field(&point["author"]).to_uppercase()
                     ));
-                    history.extend(wrap(field(&point["excerpt"]), w));
+                    history.extend(wrap(&scan.redact("quote", field(&point["excerpt"])), w));
                     if let Some(other) = point.get("against") {
                         history.push(format!(
                             "Opposing statement from {} · paragraph {}",
                             field(&other["author"]).to_uppercase(),
                             other["paragraph"]
                         ));
-                        history.extend(wrap(field(&other["excerpt"]), w));
+                        history.extend(wrap(
+                            &scan.redact("opposing quote", field(&other["excerpt"])),
+                            w,
+                        ));
                     }
                 } else {
-                    history.extend(wrap(ask, w));
+                    history.extend(wrap(&scan.redact("history", ask), w));
                 }
                 for a in j["additions"].as_array().into_iter().flatten() {
                     if a["state"] == "taken in" {
                         let text = field(&a["text"]);
                         bytes += text.len();
+                        let text = scan.redact("history", text);
                         history.extend(wrap(&format!("Owner addition\n{text}"), w));
                     }
                 }
-                history.extend(wrap(answer, w));
+                history.extend(wrap(&scan.redact("history", answer), w));
             }
             rows.push(format!(
                 "History   {included}/{} answers   ·   {bytes} bytes of questions and answers",
@@ -1132,6 +1168,7 @@ impl Editor<'_> {
                 );
             }
             rows.extend(history);
+            rows.splice(0..0, wrap(&scan.notice(), w));
             let page = h.saturating_sub(6).max(1);
             let last = rows.len().saturating_sub(page);
             top = top.min(last);
@@ -1173,7 +1210,7 @@ impl Editor<'_> {
                 }
                 Some(KeyCode::Char(n @ '1'..='8')) => {
                     if let Some(source) = self.plan.sources.get(n as usize - '1' as usize) {
-                        scroll("Shared snapshot   ·   read only", source, View::Read)?;
+                        scroll("Shared snapshot   ·   read only", source, View::Snapshot)?;
                     }
                 }
                 Some(KeyCode::F(4)) if self.editable => {

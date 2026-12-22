@@ -103,7 +103,7 @@ def preview(bridge, root, msg, room, view, choice, question, say, stamp):
                                   if "recorded locally" in detail or "local room" in detail else
                                   "Stand mit `!glad status` prüfen. ") + "Nichts gestartet.")
         return
-    text = "Frage\n" + question + "\n\nÜbernommen\n" + "\n".join(
+    text = addressing.secret_notice(shown) + "Frage\n" + shown.get("question",question) + "\n\nÜbernommen\n" + "\n".join(
         f"{LABELS.get(item['label'], item['label'])}: {item['text']}" for item in shown["items"])
     seats = ", ".join(f"{member} (`{profile}`)" for member, profile in zip(members, profiles))
     foot = (f"Empfänger: {addressing.safe(seats)}. Sie erhalten deine Frage und den Text oben.\n"
@@ -121,7 +121,7 @@ def preview(bridge, root, msg, room, view, choice, question, say, stamp):
     receipt = say(body)
     if receipt:
         bridge.db.execute("INSERT INTO continuations VALUES(?,?,?,?,?,?,?,?)",
-                          (root, room, json.dumps(args), shown["code"], question, msg, stamp, body))
+                          (root, room, json.dumps(args), shown["code"], shown.get("question",question), msg, stamp, body))
 
 
 def confirm(bridge, p, root, msg, room, view, choice, say, signature):
@@ -153,7 +153,14 @@ def confirm(bridge, p, root, msg, room, view, choice, say, signature):
         cancel(bridge, root, room, view)
         raise
     try:
-        opened = bridge.call(*args, "--approve", code, "--", question)
+        request = question
+        if "[removed]" in question:
+            original = bridge.channel.get(row[3])
+            parts = original["message"].strip().split(None, 2)
+            if signature(original) != row[4] or len(parts) != 3:
+                raise Blocked("Changed question")
+            request = parts[2].strip()
+        opened = bridge.call(*args, "--approve", code, "--", request)
     except Blocked:
         bridge.db.execute("DELETE FROM continuations WHERE root=?", (root,))
         say("Vorschau nicht mehr gültig: abgelaufen, zurückgezogen oder der Stand hat sich geändert. "

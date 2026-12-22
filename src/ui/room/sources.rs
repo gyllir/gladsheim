@@ -84,7 +84,9 @@ pub(super) fn file(home: &Path, git: bool) -> Result<Option<Source>> {
             md.is_file() && md.len() <= 2_097_152,
             "Choose a regular file up to 2 MiB"
         );
-        let text = fs::read_to_string(&path).context("Cannot read as UTF-8")?;
+        let bytes = fs::read(&path).context("Cannot read the file")?;
+        ensure!(!bytes.contains(&0), "Choose a text file");
+        let text = String::from_utf8_lossy(&bytes).into_owned();
         (
             Source {
                 label: path
@@ -159,7 +161,14 @@ pub(super) fn transcript(view: &Value) -> Result<Source> {
         text += &format!("Decision\n{d}\n");
     }
     Ok(Source {
-        label: format!("Thread · {}", browse::short(field(&view["question"]), 40)),
+        label: format!(
+            "Thread · {}",
+            browse::short(
+                &gladsheim_core::secrets::Scan::default()
+                    .redact("question", field(&view["question"])),
+                40
+            )
+        ),
         text,
     })
 }

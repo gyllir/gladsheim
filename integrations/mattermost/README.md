@@ -126,6 +126,15 @@ As in the terminal, the change starts at the last common commit.
 This needs local history. A single commit snapshot has none.
 `!glad project NAME --base BASE QUESTION` opens the same preview.
 
+The preview warns about likely secrets in the question and the supplied
+diff. It skips binary files and checks no other committed history.
+The warning shows a count and up to five locations. Only known forms
+are detected, so silence proves nothing. The same warning appears for
+quotes, a change of group and a follow-up from a decision. A preview
+masks matches with `[removed]`. Approval covers the warning and sends
+the original material to the model. Remove sensitive text and preview
+again if needed. Plain messages have no new step.
+
 Use `!glad project NAME --test QUESTION` or `!glad source NAME --test QUESTION`
 to run the permitted project test once on the pinned commit. Check the
 command and time limit before approval. This needs native clients. The
@@ -135,6 +144,8 @@ The thread shows **Projekttest läuft** while a worker runs the test in
 the assignment test box. It checks permission again before starting.
 The bridge posts the result once, even after a restart. The thread and
 each reviewer get the command, result and quoted last lines of output.
+The engine replaces likely secrets with `[removed]` before saving or
+sharing test output. The result records the removal, also in assignments.
 A failed test still starts the review. Room and client time limits start
 after the test. Use `!glad pause` or `!glad interrupt` to end the test
 and pause the room. Use `!glad stop` to close it. If the test is interrupted,
@@ -678,6 +689,11 @@ unit, so a turn inside the engine can ask for the rollout and end before
 the engine restarts. Clients that wait with `turn --follow` keep waiting.
 
 ## Record the outcome in a private thread
+
+Channel copies of an ADR, an export or a pull request command include
+the warning and mask matches. Local decision exports keep the original
+text. Use `gladsheim --channel-report export ROOM` to inspect the masked
+copy locally.
 
 Send `!glad inbox` in the private channel to see pending decisions. Follow
 a thread link, read the evidence with `!glad why` and use `!glad waiting`

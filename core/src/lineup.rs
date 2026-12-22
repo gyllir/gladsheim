@@ -264,11 +264,11 @@ impl send::Submission {
                 ..Default::default()
             },
         };
-        Ok((
-            send,
-            json!({"history":history,"question":question,"group":group,
-        "turns":limits.turns,"hours":limits.hours}),
-        ))
+        let mut scan = crate::secrets::Scan::default();
+        let mut preview = json!({"history":scan.redact("history",&history),"question":scan.redact("question",question),"group":group,
+            "turns":limits.turns,"hours":limits.hours});
+        scan.preview(&mut preview);
+        Ok((send, preview))
     }
 }
 
@@ -310,6 +310,13 @@ mod tests {
             other[key] = json!("blind");
             assert!(prepare(&other, "Team").is_err());
         }
+        let token = ["gl", "pat-", &"Pc8t".repeat(5)].concat();
+        view["jobs"][0]["answer"] = json!(token);
+        view["jobs"][2]["answer"] = json!(token);
+        let (send, preview) = prepare(&view, "Team")?;
+        assert_eq!(preview["secrets"]["count"], 1);
+        assert!(!preview.to_string().contains(&token));
+        assert!(json!(send).to_string().contains(&token));
         view["jobs"][1]["state"] = json!("ready");
         assert!(prepare(&view, "Team").is_err());
         Ok(())

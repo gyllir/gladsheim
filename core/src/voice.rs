@@ -375,6 +375,11 @@ fn place(db: &Connection, req: &Request) -> Result<(Value, Option<tempfile::Temp
         .context("unmarked request")?
         .trim_start();
     let bound = original.then_some(revision);
+    let mut scan = crate::secrets::Scan {
+        committed: original,
+        ..Default::default()
+    };
+    let shown_prompt = scan.redact("prompt", prompt);
     let guard = format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&(
@@ -385,13 +390,15 @@ fn place(db: &Connection, req: &Request) -> Result<(Value, Option<tempfile::Temp
             &profile,
             &req.template,
             prompt,
+            &scan,
             bound
         ))?)
     );
     if req.preview {
         let mut shown = json!({"id":id,"voice":{"kind":kind,"profile":profile,"template":req.template,
-            "role":role.map(|r| r.name),"request":question,"prompt":prompt,"material":material,
+            "role":role.map(|r| r.name),"request":crate::secrets::Scan::default().redact("question",&question),"prompt":shown_prompt,"material":material,
             "after":jobs.last().map(|j| &j["job"]),"revision":bound,"turns":1,"remaining":view["remaining"],"guard":guard}});
+        scan.preview(&mut shown["voice"]);
         if let Some(n) = repeat {
             shown["voice"]["repeat_turn"] = json!(n);
             shown["voice"]["warning"] = json!(recheck::warning(n));
