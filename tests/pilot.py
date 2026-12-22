@@ -1896,7 +1896,8 @@ class Pilot(unittest.TestCase):
         self.ok("seat",i,"a")
         self.ok("reply",a,"from a")
         before=self.ok("show",i)["remaining"]
-        view=self.ok("report",i,"a","- Tests are green")
+        self.assertEqual(sorted(self.ok("report",i,"a","- Tests are green")),["id","job","seat"])
+        view=self.ok("show",i)
         self.assertEqual((view["remaining"],view["can"]["ask"]),(before,"busy"))
         last=view["jobs"][-1]
         self.assertEqual((last["seat"],last["asked_by"],last["state"],last["answer"],last["shared"]),("a","a","done","- Tests are green",True))
@@ -1910,18 +1911,33 @@ class Pilot(unittest.TestCase):
         self.ok("reply",self.ok("prompt",i,"b")["job"],"b two")
         # A question in it follows the limits for turns among participants, a report does not use them up.
         for n in range(4):self.ok("report",i,"a",f"step {n}")
-        view=self.ok("report",i,"a","@b? please check")
+        self.ok("report",i,"a","@b? please check")
+        view=self.ok("show",i)
         self.assertEqual((view["jobs"][-1]["seat"],view["jobs"][-1]["state"]),("b","ready"))
         self.assertIn("Wait for the owner",self.exec("report",i,"a","one more").stderr)
         # Also paused, never blind or closed.
-        self.ok("discuss",i,"three","--order","together")
-        self.ok("pause",i)
+        round_=self.ok("discuss",i,"three","--order","together")["jobs"][-1]["job"]
         self.ok("report",i,"a","blocked")
+        # A report in the middle of a round does not keep the owner from ending it.
+        self.assertTrue(self.ok("interrupt",i,round_)["paused"])
+        self.ok("report",i,"a","still blocked")
         self.ok("stop",i)
         self.assertIn("open room",self.exec("report",i,"a","late").stderr)
         blind=self.ok("topic","q","A proposal")["id"]
         self.ok("seat",blind,"a")
         self.assertIn("open room",self.exec("report",blind,"a","my view").stderr)
+
+    def test_report_starts_who_it_asks(self):
+        calls=self.launch_fixture_pair()
+        two=self.ok("--send-id","two","--profile","claude:fixture:low","--profile","codex:fixture:low","chat","hello","--order","together")["id"]
+        self.ok("wait",two,"--seconds","8")
+        self.ok("seat",two,"a")
+        self.ok("report",two,"a","@b? please check this")
+        self.ok("wait",two,"--seconds","8")
+        last=self.ok("show",two)["jobs"][-1]
+        self.assertEqual((last["seat"],last["asked_by"],last["state"]),("b","a","done"))
+        self.assertIn("Codex",last["answer"])
+        self.assertEqual(len(calls.read_text().splitlines()),3)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_room_together(self):

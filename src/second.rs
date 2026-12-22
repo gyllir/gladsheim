@@ -104,7 +104,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
     let mut edits = None;
     let revision = match repo.as_deref() {
         Some(repo) if req.with_edits => {
-            let (sha, files) = gladsheim_core::workspace::snapshot(repo)?;
+            let (sha, files) = gladsheim_core::workspace::snapshot(repo, req.approve.is_some())?;
             edits = Some(files);
             Some(sha)
         }

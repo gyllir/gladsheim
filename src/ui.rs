@@ -336,7 +336,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|j| j["seat"] == j["asked_by"])
+            .filter(|j| gladsheim_core::mention::is_report(j))
             .count();
         // Both must see every state: neither may skip the other.
         let finished = notifications.completed(selection.as_deref(), !pending.is_empty());
@@ -1357,7 +1357,7 @@ fn details(
             } else {
                 "outside room history"
             };
-            let report = job["asked_by"] == job["seat"];
+            let report = gladsheim_core::mention::is_report(job);
             let from = match job["asked_by"].as_str() {
                 Some(asker) => name(v, asker),
                 None => "You".into(),

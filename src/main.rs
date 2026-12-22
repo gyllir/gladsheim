@@ -792,7 +792,8 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 ensure!(enable_native, "native execution disabled");
                 return native::launch(home, &mut db, cmd);
             }
-            let answered = matches!(cmd, Action::Answer { .. });
+            // Both can put a question to another participant.
+            let answered = matches!(cmd, Action::Answer { .. } | Action::Report { .. });
             let data = apply(&mut db, cmd)?;
             if answered && enable_native {
                 native::start_asked(home, &mut db);

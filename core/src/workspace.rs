@@ -36,7 +36,9 @@ pub fn local_edits(dir: &Path) -> Result<usize> {
 /// that Git does not ignore. The owner's index, branches and files stay as they are; the
 /// commit hangs from no branch, so Git clears it away later. Equal content gives an equal
 /// commit, which is what an approval binds to. Also returns the changed paths.
-pub fn snapshot(repo: &Path) -> Result<(String, Vec<String>)> {
+/// Without `keep` nothing is written to the repository: a preview leaves no copy behind.
+pub fn snapshot(repo: &Path, keep: bool) -> Result<(String, Vec<String>)> {
+    const LIMIT: u64 = 64 * 1024 * 1024;
     let head = resolve_commit(repo, "HEAD")?;
     let dir = tempfile::tempdir()?;
     let index = dir.path().join("index");
@@ -44,18 +46,34 @@ pub fn snapshot(repo: &Path) -> Result<(String, Vec<String>)> {
     if current.try_exists()? {
         std::fs::copy(current, &index)?;
     }
-    // local_git leaves the owner's Git config out. Their global ignore list still counts:
-    // it is what keeps private files out of commits.
-    let ignore = Command::new("git")
-        .current_dir(repo)
-        .args(["config", "--type=path", "--get", "core.excludesFile"])
-        .output()?;
-    let ignore = String::from_utf8(ignore.stdout)?;
+    // local_git leaves the owner's Git config out. What decides which files belong into a
+    // commit, and with which line endings, still counts.
+    let mut own = vec![];
+    for (key, kind) in [
+        ("core.excludesFile", "--type=path"),
+        ("core.autocrlf", "--no-type"),
+        ("core.eol", "--no-type"),
+    ] {
+        let value = Command::new("git")
+            .current_dir(repo)
+            .args(["config", kind, "--get", key])
+            .output()?;
+        let value = String::from_utf8(value.stdout)?;
+        if !value.trim().is_empty() {
+            own.push(format!("{key}={}", value.trim()));
+        }
+    }
+    let objects = repo.join(git(repo, &["rev-parse", "--git-path", "objects"])?);
+    let objects = std::path::absolute(objects)?;
     let run = |args: &[&str]| -> Result<String> {
         let mut cmd = local_git(repo)?;
         cmd.env("GIT_INDEX_FILE", &index);
-        if !ignore.trim().is_empty() {
-            cmd.args(["-c", &format!("core.excludesFile={}", ignore.trim())]);
+        if !keep {
+            cmd.env("GIT_OBJECT_DIRECTORY", dir.path().join("objects"))
+                .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &objects);
+        }
+        for set in &own {
+            cmd.args(["-c", set]);
         }
         let at = git(repo, &["show", "-s", "--format=%ct +0000", &head])?;
         for who in ["AUTHOR", "COMMITTER"] {
@@ -69,8 +87,20 @@ pub fn snapshot(repo: &Path) -> Result<(String, Vec<String>)> {
             "Uncommitted files could not be read: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         );
-        Ok(String::from_utf8(out.stdout)?.trim_end().to_owned())
+        Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
     };
+    std::fs::create_dir(dir.path().join("objects"))?;
+    let list = ["ls-files", "-z", "-m", "-o", "--exclude-standard"];
+    let size: u64 = run(&list)?
+        .split('\0')
+        .filter_map(|f| std::fs::symlink_metadata(repo.join(f)).ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum();
+    ensure!(
+        size <= LIMIT,
+        "The uncommitted files are larger than 64 MiB. Let Git ignore what the question does not need"
+    );
     run(&["add", "--all", "--", "."])?;
     let tree = run(&["write-tree"])?;
     if tree == git(repo, &["rev-parse", &format!("{head}^{{tree}}")])? {
@@ -78,15 +108,31 @@ pub fn snapshot(repo: &Path) -> Result<(String, Vec<String>)> {
     }
     let message = format!("Uncommitted changes on top of {head}");
     let sha = run(&["commit-tree", &tree, "-p", &head, "-m", &message])?;
-    let changed = run(&[
-        "diff-tree",
-        "-r",
-        "--name-status",
-        "--no-renames",
-        &head,
-        &sha,
-    ])?;
-    let changed = changed.lines().map(|l| l.replace('\t', "  ")).collect();
+    // Raw entries: OLDMODE NEWMODE OLD NEW STATUS, then the path as it is.
+    let raw = run(&["diff-tree", "-r", "-z", "--no-renames", &head, &sha])?;
+    // Lowercase or S: the owner told Git to overlook the file, so the index may hold an
+    // older version than the one they see.
+    let flags = run(&["ls-files", "-v", "-z"])?;
+    let overlooked: std::collections::HashSet<&str> = flags
+        .split('\0')
+        .filter(|l| l.starts_with(|c: char| c.is_ascii_lowercase() || c == 'S'))
+        .filter_map(|l| l.get(2..))
+        .collect();
+    let mut changed = vec![];
+    let mut parts = raw.split('\0');
+    while let (Some(entry), Some(path)) = (parts.next(), parts.next()) {
+        ensure!(
+            !overlooked.contains(path),
+            "{path} is marked assume-unchanged or skip-worktree, but another version is staged. Unstage it first"
+        );
+        let field: Vec<_> = entry.split(' ').collect();
+        ensure!(
+            field.get(1) != Some(&"160000"),
+            "{path} is a Git repository of its own and cannot go along. Let Git ignore it"
+        );
+        let shown = path.replace(char::is_control, "?");
+        changed.push(format!("{}  {shown}", field.last().unwrap_or(&"?")));
+    }
     Ok((sha, changed))
 }
 fn local_git(dir: &Path) -> Result<Command> {
@@ -1093,7 +1139,7 @@ mod tests {
     fn a_snapshot_leaves_the_checkout_alone() {
         let (dir, head) = repo();
         let p = dir.path();
-        assert_eq!(snapshot(p).unwrap(), (head.clone(), vec![]));
+        assert_eq!(snapshot(p, false).unwrap(), (head.clone(), vec![]));
         std::fs::write(p.join("a.txt"), "staged\n").unwrap();
         git(p, &["add", "a.txt"]).unwrap();
         std::fs::write(p.join("a.txt"), "newer\n").unwrap();
@@ -1108,10 +1154,18 @@ mod tests {
         git(p, &["config", "core.excludesFile", list]).unwrap();
         let status = || git(p, &["status", "--porcelain"]).unwrap();
         let before = (status(), git(p, &["show-ref"]).unwrap());
-        let (sha, files) = snapshot(p).unwrap();
-        assert_eq!(snapshot(p).unwrap().0, sha, "equal content, equal commit");
+        let (sha, files) = snapshot(p, false).unwrap();
+        assert!(
+            git(p, &["cat-file", "-e", &sha]).is_err(),
+            "a preview stores nothing"
+        );
+        assert_eq!(
+            snapshot(p, true).unwrap().0,
+            sha,
+            "equal content, equal commit"
+        );
         assert_eq!((status(), git(p, &["show-ref"]).unwrap()), before);
-        assert_eq!(files.len(), 2, "{files:?}");
+        assert_eq!(files, ["M  a.txt", "A  ü new.txt"]);
         assert_eq!(
             git(p, &["rev-parse", &format!("{sha}^")]).unwrap(),
             head,
@@ -1128,6 +1182,22 @@ mod tests {
         );
         assert!(copy.join("ü new.txt").exists());
         assert!(!copy.join("private").exists() && !copy.join("build").exists());
+        // Staged content the owner cannot see in the checkout never goes along.
+        git(p, &["update-index", "--assume-unchanged", "a.txt"]).unwrap();
+        let why = snapshot(p, false).unwrap_err().to_string();
+        assert!(why.contains("a.txt is marked"), "{why}");
+        git(p, &["update-index", "--no-assume-unchanged", "a.txt"]).unwrap();
+        // A repository inside cannot be copied. Say so before a code is spent.
+        std::fs::create_dir(p.join("inner")).unwrap();
+        let inner = p.join("inner");
+        git(&inner, &["init", "-q", "--template="]).unwrap();
+        std::fs::write(inner.join("x"), "x").unwrap();
+        git(&inner, &["add", "x"]).unwrap();
+        let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        let commit = [&who[..], &["commit", "-qm", "x", "--no-gpg-sign"]].concat();
+        git(&inner, &commit).unwrap();
+        let why = snapshot(p, false).unwrap_err().to_string();
+        assert!(why.contains("inner"), "{why}");
     }
 
     #[test]

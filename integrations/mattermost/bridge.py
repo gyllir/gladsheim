@@ -1083,7 +1083,8 @@ class Bridge:
                 shown = False
                 if busy:
                     ids, stage = self.db.execute("SELECT jobs,stage FROM pending WHERE id=?", (busy,)).fetchone()
-                    jobs = view["jobs"][-len(json.loads(ids)):]
+                    # This reply stays in the thread, so it leaves out the step of the moment.
+                    jobs = [dict(j, progress=None) for j in view["jobs"] if j["job"] in json.loads(ids)]
                     if [j["job"] for j in jobs] == json.loads(ids):
                         details = "\n" + self.activity(self.seated(choice, view), jobs, stage, view.get("paused"))[0]
                         shown = True

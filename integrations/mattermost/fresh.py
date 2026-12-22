@@ -63,7 +63,7 @@ def command(bridge, post, root, view, choice, op, question, say, signature):
 
 
 def withdraw(bridge, post, root, view, busy, say, signature):
-    job = view["jobs"][-1]
+    job = next(j for j in reversed(view["jobs"]) if j.get("asked_by") != j["seat"])
     if view["can"]["unrequest"] != "ok" or busy:
         say("Keine offene Einzelanfrage mit ungeklärtem Start. Bitte mit `!glad status` prüfen.")
         return

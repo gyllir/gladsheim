@@ -2043,10 +2043,7 @@ fn apply_room(
             event(&tx, &id, &format!("exchanges {count}"), None, "owner")?;
             state(&tx, &id)?
         }
-        Report { id, seat, text } => {
-            mention::report(&tx, &id, &seat, &text)?;
-            state(&tx, &id)?
-        }
+        Report { id, seat, text } => mention::report(&tx, &id, &seat, &text)?,
         Hear { id, seat } => {
             participants::hear(&id, &seat);
             state(&tx, &id)?
@@ -2138,7 +2135,15 @@ fn apply_room(
                         phase == "open" && pending > 0,
                         "expected an ongoing discussion"
                     );
-                    discussion::check_latest(&tx, id, Some(after))?;
+                    // What participants say among themselves does not end the owner's round.
+                    let round: String = tx.query_row(
+                        &format!("SELECT job FROM jobs j WHERE review=? AND NOT {} ORDER BY rowid DESC LIMIT 1", mention::ASKED),
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    if *after != round {
+                        discussion::check_latest(&tx, id, Some(after))?;
+                    }
                     let unknown:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE review=? AND state NOT IN ('ready','waiting','done','reserved','queued'))",[id],|r|r.get(0))?;
                     ensure!(!unknown, "inspect uncertain delivery first");
                     tx.execute("INSERT INTO omissions SELECT job,'missing' FROM jobs WHERE review=? AND state!='done'",[id])?;

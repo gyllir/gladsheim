@@ -446,8 +446,9 @@ Over SSH it rings the terminal bell instead.
 
 While a started client works, the room shows its current step, such as the
 file it reads or the command it runs, and how long nothing was heard. In a
-blind review only the number of steps appears. The step is a sign of life
-and is stored nowhere.
+blind review only the number of steps and that time appear. The step is a
+sign of life. Gladsheim does not store it; a linked Mattermost thread shows
+it in its status post.
 
 In the owner room press ? or F1 for the available actions. In config.toml,
 add a [keys] table with e.g. F7 = "g" to make F7 open a chat. F7 through
@@ -947,7 +948,7 @@ for the room with `gladsheim list` before you ask again. This needs a running
 | `--view "My answer"` | Records your session's own answer. The other agent starts first and does not see it. A later question with `--room` shows it. |
 | `--view "My answer" --challenge` | The other agent reads that answer and can attack it. |
 | `--repo .` | Hands over a copy of the current commit with its history. Uncommitted changes stay out, and the preview counts them. |
-| `--repo . --with-edits` | Also hands over uncommitted edits, deletions and new files, except those Git ignores. The preview names each file. If one changes before you approve, preview again. Your checkout, index and branches stay as they are. |
+| `--repo . --with-edits` | Also hands over uncommitted edits, deletions and new files, except those Git ignores. The preview names each file. The preview stores nothing. If a file changes before you approve, preview again. Up to 64 MiB; a nested Git repository has to be ignored first. Your checkout, index and branches stay as they are. |
 | `--room ROOM` | Asks again in the same room. The other agent reads the room's history and whatever participant B may already read there. |
 
 The other agent knows your question, the room and nothing else from your

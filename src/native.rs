@@ -184,7 +184,18 @@ impl Process {
 
 /// What a client event says about its current step, if anything.
 fn activity(v: &Value, base: &Path) -> Option<String> {
-    let base = format!("{}/", base.display());
+    // Clients name the resolved path, e.g. /private/var on macOS.
+    let real = base.canonicalize().unwrap_or_else(|_| base.into());
+    let local = |text: &str| {
+        [real.as_path(), base]
+            .iter()
+            .fold(text.to_owned(), |text, dir| {
+                let dir = dir.display().to_string();
+                let dir = dir.trim_start_matches(r"\\?\");
+                text.replace(&format!("{dir}/"), "")
+                    .replace(&format!("{dir}\\"), "")
+            })
+    };
     if v["type"] == "assistant" {
         let block = v["message"]["content"].as_array()?.last()?;
         return Some(match block["type"].as_str()? {
@@ -196,7 +207,7 @@ fn activity(v: &Value, base: &Path) -> Option<String> {
                     .iter()
                     .find_map(|k| input[k].as_str())
                     .unwrap_or_default();
-                format!("{} {}", block["name"].as_str()?, about.replace(&base, ""))
+                format!("{} {}", block["name"].as_str()?, local(about))
             }
             _ => return None,
         });
@@ -213,7 +224,7 @@ fn activity(v: &Value, base: &Path) -> Option<String> {
             // Codex wraps every command in the user's shell.
             let command = item["command"].as_str()?;
             let command = command.split_once(" -lc ").map_or(command, |(_, c)| c);
-            command.trim_matches(['\'', '"']).replace(&base, "")
+            local(command.trim_matches(['\'', '"']))
         }
         _ => return None,
     })

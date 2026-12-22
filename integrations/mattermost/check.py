@@ -1093,7 +1093,7 @@ class Test(unittest.TestCase):
         wire = Wire()
         jobs = [dict(job=s, seat=s, state="reserved", native=dict(state="started")) for s in "ab"]
         view = dict(id="room", jobs=jobs, phase="blind", deadline=now()//1000+120)
-        b = Bridge(wire, {"desktop":False,"profiles":["a","b"]}, ":memory:", lambda *args: view)
+        b = Bridge(wire, {"desktop":False,"profiles":["a","b"]}, ":memory:", lambda *args: None if args[0]=="correction" else view)
         self.addCleanup(b.db.close)
         root = wire.post("!glad review together")
         b.tick()
@@ -1103,6 +1103,14 @@ class Test(unittest.TestCase):
         b.tick()
         self.assertIn("arbeitet … · Schritt 3\n", wire.updates[-1][0])
         self.assertIn("Schritt 2 · `rg 'x'`", wire.updates[-1][0])
+        # A status answer stays in the thread, so the command of the moment is not in it.
+        posts = len(wire.out)
+        b.checkpoint = lambda data: ""
+        wire.post("!glad status", root)
+        b.tick()
+        self.assertIn("arbeitet …", wire.out[-1][1])
+        self.assertNotIn("rg", wire.out[-1][1])
+        del wire.out[posts:]
         jobs[1].update(state="done", answer="Hidden")
         b.tick()
         self.assertEqual(wire.updates[-1][1], {"a"})

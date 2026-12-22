@@ -21,7 +21,8 @@ ASSETS = ["README.md", "docs/screenshots/conversation.png", "docs/screenshots/re
           "integrations/mattermost/fresh.py", "integrations/mattermost/steps.py", "integrations/mattermost/successor.py",
           "integrations/mattermost/README.md", "integrations/mattermost/bridge.py",
           "integrations/mattermost/addressing.py", "integrations/mattermost/projects.py", "integrations/mattermost/transport.py", "integrations/mattermost/gladsheim-engine.service",
-          "integrations/mattermost/gladsheim-mattermost.service"]
+          "integrations/mattermost/gladsheim-mattermost.service", "GLOSSARY.md",
+          *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT/"docs/adr").glob("*.md"))]
 
 
 
@@ -35,8 +36,8 @@ def check_links(files):
                 continue
             target = link.partition("#")[0]
             if target:
-                ref = (ROOT / name).parent / target
-                if ref.resolve().relative_to(ROOT).as_posix() not in files:
+                ref = ((ROOT / name).parent / target).resolve().relative_to(ROOT).as_posix()
+                if not any(f == ref or f.startswith(ref + "/") for f in files):
                     raise ValueError(f"{name} links to missing asset {target}")
 
 

@@ -10,11 +10,21 @@ use super::*;
 use rusqlite::OptionalExtension;
 
 pub const DEFAULT_LIMIT: i64 = 2;
-const ASKED: &str = "EXISTS(SELECT 1 FROM events e WHERE e.job=j.job AND e.kind LIKE 'asked by %')";
+pub(super) const ASKED: &str =
+    "EXISTS(SELECT 1 FROM events e WHERE e.job=j.job AND e.kind LIKE 'asked by %')";
 /// A session spoke without being asked. Stored as asked by its own seat, so
 /// everything that sets turns among participants apart covers it too.
 pub(super) const REPORT: &str =
     "EXISTS(SELECT 1 FROM events e WHERE e.job=j.job AND e.kind='asked by '||j.seat)";
+/// The same question for a turn a surface already has. Reports arrive at any time, also
+/// in the middle of a round, so they never tell which turn the room is at.
+pub fn is_report(job: &Value) -> bool {
+    job["asked_by"].is_string() && job["asked_by"] == job["seat"]
+}
+/// The room's latest turn that is no report.
+pub fn latest(jobs: &[Value]) -> Option<&Value> {
+    jobs.iter().rev().find(|j| !is_report(j))
+}
 /// Reports per seat between two messages of the owner. They cost no turn, but
 /// everyone reads them later.
 const REPORTS: i64 = 5;
@@ -204,7 +214,7 @@ pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Resul
 /// A running session tells the room something nobody asked for. It starts no
 /// client, takes no turn and works in a paused or expired room as well. Only a
 /// question to someone else in it follows the usual limits, see `deliver`.
-pub(super) fn report(tx: &Connection, id: &str, seat: &str, text: &str) -> Result<()> {
+pub(super) fn report(tx: &Connection, id: &str, seat: &str, text: &str) -> Result<Value> {
     valid(text)?;
     let phase: String = tx.query_row("SELECT phase FROM reviews WHERE id=?", [id], |r| r.get(0))?;
     ensure!(
@@ -246,7 +256,9 @@ pub(super) fn report(tx: &Connection, id: &str, seat: &str, text: &str) -> Resul
     if dispatch::origin(tx, id)?.is_some() {
         tx.execute("INSERT INTO chat_dispatch(job) VALUES(?)", [&new])?;
     }
-    deliver(tx, id, &new, text)
+    deliver(tx, id, &new, text)?;
+    // The room's view stays with the owner: it may hold exchanges this session never saw.
+    Ok(json!({"id":id,"job":new,"seat":seat}))
 }
 
 /// The owner has the last word: a question among participants that nobody

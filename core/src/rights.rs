@@ -10,7 +10,7 @@ fn unfinished(jobs: &[Value]) -> impl Iterator<Item = &Value> {
 
 /// A fresh client whose start is unknown. Its turn can be withdrawn.
 fn unanswered_voice(jobs: &[Value]) -> Option<&Value> {
-    jobs.last().filter(|j| {
+    mention::latest(jobs).filter(|j| {
         j["voice"].is_object() && matches!(j["state"].as_str(), Some("ready" | "uncertain"))
     })
 }

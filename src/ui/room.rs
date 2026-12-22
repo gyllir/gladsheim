@@ -1085,7 +1085,8 @@ fn launch(home: &Path, view: &Value) -> Result<Option<(String, String)>> {
         && view["participants"]
             .as_array()
             .is_some_and(|p| p.len() == 2)
-        && let Some(next) = jobs.last().filter(|j| j["state"] == "waiting")
+        && let Some(next) =
+            gladsheim_core::mention::latest(jobs).filter(|j| j["state"] == "waiting")
     {
         ready.push(next);
         ready.sort_by_key(|j| field(&j["seat"]));
@@ -1135,7 +1136,9 @@ fn launch(home: &Path, view: &Value) -> Result<Option<(String, String)>> {
     let title = if shared {
         format!(
             "Send to {seats}   ·   {}",
-            field(&jobs.last().context("missing turn")?["discussion"]["summary"])
+            field(
+                &gladsheim_core::mention::latest(jobs).context("missing turn")?["discussion"]["summary"]
+            )
         )
     } else {
         format!("Send to {seats}   ·   {}", field(&view["revision"]))

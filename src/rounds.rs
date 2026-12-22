@@ -221,7 +221,8 @@ impl Plan {
             loop {
                 view = show()?;
                 ensure!(
-                    jobs(&view)?.last().is_some_and(|j| j["job"] == expected),
+                    gladsheim_core::mention::latest(jobs(&view)?)
+                        .is_some_and(|j| j["job"] == expected),
                     "another message arrived"
                 );
                 if ready(&view)? {
