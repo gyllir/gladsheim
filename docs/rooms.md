@@ -36,9 +36,9 @@ gladsheim room --enable-native
 ```
 
 The header shows the connected engine's mode and, at the right, the build
-of this window, for example `0.1.0 dd15387`. A `+` marks a build from
-uncommitted changes. If the engine is another build, the header names
-both. `gladsheim --version` and `!glad status` print the same stamp. A running engine keeps
+of this window, for example `0.1.0-alpha.1 dd15387`. A `+` marks a build from
+uncommitted changes. A narrow header shows only the commit. If the engine
+is another build, the header names both. `gladsheim --version` and `!glad status` print the same stamp. A running engine keeps
 its settings until shutdown. The flag cannot upgrade a running manual
 engine. Reopen the same home with `gladsheim room`. Use `gladsheim shutdown`
 to stop an idle engine. Your default home keeps conversations, groups and

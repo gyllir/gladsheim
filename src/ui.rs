@@ -567,14 +567,22 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             .lock()
             .map(|b| b.clone())
             .unwrap_or_default();
-        let stamp = match engine.as_str() {
-            e if e == super::BUILD => super::BUILD.to_owned(),
-            "" => format!("{}   engine older", super::BUILD),
-            e => format!("{}   engine {e}", super::BUILD),
+        let stamp = |own: &str, engine: &str| match engine {
+            e if e == own => own.to_owned(),
+            "" => format!("{own}   engine older"),
+            e => format!("{own}   engine {e}"),
         };
+        // A narrow header drops the version and keeps the commit.
+        let commit = |build: &str| build.rsplit(' ').next().unwrap_or(build).to_owned();
         let (columns, _) = terminal::size()?;
         let columns = usize::from(columns);
-        if title.chars().count() + stamp.chars().count() + 6 < columns {
+        if let Some(stamp) = [
+            stamp(super::BUILD, &engine),
+            stamp(&commit(super::BUILD), &commit(&engine)),
+        ]
+        .into_iter()
+        .find(|s| title.chars().count() + s.chars().count() + 6 < columns)
+        {
             let x = columns - stamp.chars().count() - 2;
             screen.put(x, 0, stamp.chars().count(), &stamp, layout::MUTED);
         }

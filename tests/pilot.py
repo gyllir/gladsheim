@@ -3058,8 +3058,10 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         # The header names the build, the same one --version prints.
         stamp=sp.run([BIN,"--version"],capture_output=True,text=True).stdout.split(None,1)[1].strip()
         self.assertRegex(stamp,r"^\d+\.\d+\.\d+(-\w+\.\d+)? \S+$")
-        self.assertIn(stamp.encode(),page)
-        self.assertNotIn(b"engine",page.split(stamp.encode())[1][:12])
+        # At this width the commit always fits, the version only when it is short.
+        build=stamp.split()[-1].encode()
+        self.assertIn(build,page)
+        self.assertNotIn(b"engine",page.split(build)[1][:12])
         step(b"typed here",b"\r")
         for _ in range(100):
             jobs=self.ok("show",i)["jobs"]
