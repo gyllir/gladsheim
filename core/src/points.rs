@@ -411,6 +411,52 @@ fn findings(answer: &str) -> Vec<(usize, &str)> {
         .collect()
 }
 
+fn missing_source(role: Option<&meeting::Role>, excerpt: &str) -> Option<&'static str> {
+    let role = role?;
+    if !role.brief.lines().any(|line| line == excerpt) {
+        return None;
+    }
+    match (role.name.as_str(), excerpt) {
+        (
+            "Requirements",
+            "FINDING medium No specification found. Requirements were not checked.",
+        ) => Some("specification"),
+        (
+            "Project rules",
+            "FINDING medium No written rules found. Project rules were not checked.",
+        ) => Some("written project rules"),
+        _ => None,
+    }
+}
+
+#[test]
+fn only_the_fixed_paragraph_marks_a_missing_source() {
+    for (name, text, source) in [
+        (
+            "Requirements",
+            "FINDING medium No specification found. Requirements were not checked.",
+            "specification",
+        ),
+        (
+            "Project rules",
+            "FINDING medium No written rules found. Project rules were not checked.",
+            "written project rules",
+        ),
+    ] {
+        let role = meeting::Role {
+            name: name.into(),
+            brief: format!("Use this paragraph.\n\n{text}"),
+        };
+        assert_eq!(missing_source(Some(&role), text), Some(source));
+        assert_eq!(missing_source(None, text), None);
+        assert_eq!(
+            missing_source(Some(&role), &format!("{text} Another claim.")),
+            None
+        );
+        assert_eq!(missing_source(Some(&role), &text.to_lowercase()), None);
+    }
+}
+
 /// Number the defects the independent answers report, after the points already here.
 pub(super) fn collect(db: &Connection, id: &str) -> Result<()> {
     let mut answers = db.prepare(
@@ -419,15 +465,26 @@ pub(super) fn collect(db: &Connection, id: &str) -> Result<()> {
     let answers: Vec<[String; 4]> = answers
         .query_map([id], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?]))?
         .collect::<rusqlite::Result<_>>()?;
+    let setup = meeting::latest(db, id)?;
     for [job, seat, answer, revision] in &answers {
+        let role = participants::SEATS
+            .into_iter()
+            .zip(setup.roles())
+            .find(|(s, _)| s == seat)
+            .and_then(|(_, r)| r.as_ref());
         for (paragraph, excerpt) in findings(answer) {
             let n: usize = db.query_row(
                 "SELECT coalesce(max(num),0)+1 FROM kept_points WHERE review=?",
                 [id],
                 |r| r.get(0),
             )?;
-            let body = json!({"number":n,"finding":true,"source":job,"paragraph":paragraph,"excerpt":excerpt,
+            let mut body = json!({"number":n,"finding":true,"source":job,"paragraph":paragraph,"excerpt":excerpt,
                 "question":"Is this finding right, and does it still hold?","check_job":null,"author":seat,"revision":revision});
+            if let Some(missing) = missing_source(role, excerpt) {
+                body["finding"] = json!(false);
+                body["missing_source"] = json!(missing);
+                body["question"] = json!(format!("Not checkable · missing {missing}"));
+            }
             db.execute(
                 "INSERT INTO kept_points VALUES(?,?,?)",
                 params![id, n, body.to_string()],

@@ -17,6 +17,7 @@ struct Counts {
     output: Option<u64>,
     reported_usd: Option<f64>,
     findings: u64,
+    not_checkable: u64,
     confirmed: u64,
     fixed: u64,
     rejected: u64,
@@ -159,11 +160,11 @@ pub(super) fn report(db: &Connection, days: Option<u32>) -> Result<Value> {
     // the last revealed assessment. Compare places before applying the time window.
     let mut findings = db.prepare(
         "WITH versions AS (
-            SELECT k.review,k.num,body->>'excerpt' AS excerpt,body->>'source' AS source,
+            SELECT k.review,k.num,body->>'missing_source' AS missing,body->>'excerpt' AS excerpt,body->>'source' AS source,
                 row_number() OVER (PARTITION BY body->>'source',body->>'paragraph'
                     ORDER BY coalesce(json_array_length(body,'$.past'),0) DESC,k.rowid DESC) AS version
             FROM kept_points k JOIN reviews r ON r.id=k.review
-            WHERE body->>'finding'=1 AND (phase IN ('open','decided','superseded')
+            WHERE (body->>'finding'=1 OR body->>'missing_source' IS NOT NULL) AND (phase IN ('open','decided','superseded')
                 OR (phase='stopped' AND EXISTS (SELECT 1 FROM events WHERE review=k.review
                     AND kind IN ('reveal','partial reveal'))))
          ), decisions AS (
@@ -178,7 +179,7 @@ pub(super) fn report(db: &Connection, days: Option<u32>) -> Result<Value> {
              (SELECT count(*) FROM participants WHERE review=j.review)>=2,
              ?1 IS NULL OR (SELECT at FROM events e WHERE e.job=j.job
                 AND kind IN ('reserved','done','uncertain','manual_recovery')
-                ORDER BY kind='reserved' DESC, seq DESC LIMIT 1)>=?1
+                ORDER BY kind='reserved' DESC, seq DESC LIMIT 1)>=?1,missing IS NOT NULL
          FROM versions v JOIN jobs j ON j.job=v.source LEFT JOIN native_runs USING(job)
          WHERE version=1 AND (native_runs.job IS NOT NULL OR EXISTS (
              SELECT 1 FROM events e WHERE e.review=j.review AND e.kind='seat '||j.seat
@@ -196,15 +197,20 @@ pub(super) fn report(db: &Connection, days: Option<u32>) -> Result<Value> {
                 r.get::<_, String>(3)?,
                 r.get::<_, bool>(4)?,
                 r.get::<_, Option<bool>>(5)?,
+                r.get::<_, bool>(6)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for room in items.chunk_by(|a, b| a.0 == b.0) {
-        for (_, profile, place, verdict, multi, recent) in room {
+        for (_, profile, place, verdict, multi, recent, missing) in room {
             if *recent != Some(true) {
                 continue;
             }
             let c = totals.entry(profile.clone()).or_default();
+            if *missing {
+                c.not_checkable += 1;
+                continue;
+            }
             c.findings += 1;
             c.no_location += u64::from(place.is_none());
             match verdict.as_str() {
@@ -248,6 +254,7 @@ pub(super) fn report(db: &Connection, days: Option<u32>) -> Result<Value> {
                             | "open"
                             | "alone"
                             | "no_location"
+                            | "not_checkable"
                     )
                 });
             }

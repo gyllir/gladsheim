@@ -76,6 +76,7 @@ fn decided(db: &mut Connection, home: &Path, scope: Option<&str>, via: &str) -> 
     let check = apply(
         db,
         Check {
+            again: false,
             id: id.clone(),
             source: jobs[1].clone(),
             seat: "a".into(),

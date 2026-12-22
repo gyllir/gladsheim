@@ -85,6 +85,7 @@ MANUAL_CODE = [
         ("repos", "freigegebene Projekte wählen"),
         ("source NAME Frage", "Projekt unabhängig prüfen"),
         ("source NAME --base main Frage", "nur die Änderung seit `main` prüfen"),
+        ("source NAME --test Frage", "vorher den freigegebenen Projekttest laufen lassen"),
         ('source NAME --template "Requirements and rules" Frage', "Anforderungen und Projektregeln getrennt prüfen"),
     ]),
     ("Änderungen beauftragen (im Git-Thread)", [
@@ -92,7 +93,7 @@ MANUAL_CODE = [
         ("work --template NAME Auftrag", "Kriterien aus einer Vorlage, `--criteria TEXT` hat Vorrang"),
         ("fix Auftrag", "direkte Korrektur ohne Beschluss"),
         ("work", "Stand des Auftrags"),
-        ("work accept", "Diff ansehen und mit ✅ abnehmen"),
+        ("work accept | Grund", "Diff ansehen und mit ✅ abnehmen, der Grund ist freiwillig"),
         ("work stop", "ablehnen oder beenden"),
         ("work adopt", "abgenommene Arbeit als Branch übernehmen"),
     ]),
@@ -104,6 +105,12 @@ def manual(groups):
                      for title, rows in groups)
 
 
+def point_question(item):
+    return {"specification":"nicht prüfbar · Spezifikation fehlt",
+            "written project rules":"nicht prüfbar · schriftliche Projektregeln fehlen"}.get(
+                item.get("missing_source"), addressing.safe(item.get("question") or ""))
+
+
 def tally_posts(data):
     days = data["days"]
     period = "alle Zeiträume" if days is None else ("letzte 24 Stunden" if days == 1 else f"letzte {days} Tage")
@@ -113,8 +120,8 @@ def tally_posts(data):
         return
     post = title
     for fields, labels in [
-        ("findings confirmed fixed rejected deferred open alone no_location",
-         "Befunde|Bestätigt|Behoben|Abgelehnt|Vertagt|Offen|Allein|Ohne Ort"),
+        ("findings confirmed fixed rejected deferred open alone no_location not_checkable",
+         "Befunde|Bestätigt|Behoben|Abgelehnt|Vertagt|Offen|Allein|Ohne Ort|Nicht prüfbar"),
         ("turns writer reviewer pass fix question input cached output reported_usd tool_issues unanswered",
          "Antworten|Schreibschritte|Prüfschritte|Bestanden|Nachbessern|Rückfrage|Eingabe|Davon im Cache|Ausgabe|USD|Werkzeugprobleme|Ohne Antwort"),
     ]:
@@ -487,8 +494,12 @@ class Bridge:
     @staticmethod
     def checkpoint(info):
         # This is the engine's receipt. A chat receipt only confirms publication.
+        if info.get("testing"):
+            return f"Stand {info['checkpoint']} · Projekttest läuft · {info['remaining']} Antworten übrig"
         deadline = time.strftime("%Y-%m-%d %H:%M UTC",time.gmtime(info["deadline"]))
-        return (f"Stand {info['checkpoint']} · {info['step']} · {info['phase']}"
+        step = {"Test did not finish": "Projekttest nicht abgeschlossen",
+                "project test finished": "Projekttest beendet"}.get(info["step"], info["step"])
+        return (f"Stand {info['checkpoint']} · {step} · {info['phase']}"
                 + (" · pausiert" if info["paused"] else "")
                 + f"\n{info['remaining']} Antworten übrig · bis {deadline}"
                 + f"\nRevision {info['revision']}")
@@ -1042,7 +1053,7 @@ class Bridge:
                 return
         else:
             self.checked(root, msg, signature(p))
-        accepting = not plain and op == "work" and question.lower() == "accept"
+        accepting = not plain and op == "work" and question.partition("|")[0].strip().lower() == "accept"
         order = None
         if not deferred and not readers:
             # A status read may be retried. Consume the command before the first diff post.
@@ -1358,7 +1369,7 @@ class Bridge:
         if op == "project" and question:
             parts = question.split()
             project = self.projects.get(parts[0],{})
-            if parts[1:2] in (["--base"], ["--template"], ["--criteria"]) or (msg == root and "github_snapshot" in project):
+            if parts[1:2] in (["--base"], ["--template"], ["--criteria"], ["--test"]) or (msg == root and "github_snapshot" in project):
                 op = "source"
         if op in ("link","source","pick","start","refresh","cancel","back"):
             approved=projects.prepare(self,p,root,room,op,question,say,signature)
@@ -1477,7 +1488,8 @@ class Bridge:
                     say("Unterbrechung unbestätigt oder Runde bereits geändert. Bitte !glad status prüfen.")
                     return
                 target,stamp=self.db.execute("SELECT root,stamp FROM pending WHERE id=?",(busy,)).fetchone()
-                self.db.execute("DELETE FROM pending WHERE id=?",(busy,))
+                if not view.get("project_test") or self.one("SELECT receipt FROM outbox WHERE id=?", "test-"+room):
+                    self.db.execute("DELETE FROM pending WHERE id=?",(busy,))
                 self.last.pop(busy,None)
                 self.update(busy,target,stamp,"Runde unterbrochen · Gespräch pausiert.",set())
                 self.advance(room)
@@ -1504,6 +1516,8 @@ class Bridge:
                 if not shown and view.get("current_limits"):
                     details += "\n" + addressing.limit_text(view["current_limits"])
                 checkpoint = self.checkpoint(self.call("progress",room))
+                if (test := view.get("project_test")) and not test.get("running"):
+                    details += "\n" + self.test_status(test)
                 details+=self.publication_status(root,room,view)
                 try:
                     draft=self.correction(room,root,view)
@@ -1569,7 +1583,8 @@ class Bridge:
                     target, stamp = self.db.execute("SELECT root,stamp FROM pending WHERE id=?", (busy,)).fetchone()
                     self.update(busy, target, stamp, "Runde gestoppt.", set())
                     self.last.pop(busy, None)
-                self.db.execute("DELETE FROM pending WHERE id=?", (busy,))
+                if not view.get("project_test") or self.one("SELECT receipt FROM outbox WHERE id=?", "test-"+room):
+                    self.db.execute("DELETE FROM pending WHERE id=?", (busy,))
                 self.advance(room)
                 say("Raum gestoppt. Bereits übermittelte Anfragen können weiterlaufen.")
                 return
@@ -1593,6 +1608,9 @@ class Bridge:
                 self.checked(root, msg, signature(p))
                 view = self.call("reveal", room)
                 self.track(p, root, view["jobs"], "publish")
+                missing=[f"P{point['number']} · {point_question(point)}" for point in view.get("points",[]) if point.get("missing_source")]
+                if missing:
+                    self.send(root,"missing-"+msg,"\n".join(missing))
                 return
             if can["ask_one"] not in ("ok","budget"):
                 say(REFUSED[can["ask_one"]])
@@ -1633,9 +1651,15 @@ class Bridge:
                 if not pin:
                     say("Zitat fehlt, ist veraltet oder war noch nicht bestätigt. Bitte erneut mit !glad quote Rolle auswählen.")
                     return
+                before, separator, suffix = question.rpartition("|")
+                again = not plain and separator == "|" and suffix.strip() == "jetzt"
+                if again:
+                    question = before.strip()
                 question = question or pin["question"]
                 action = ["check",room,pin["source"],pin["seat"],"--paragraph",str(pin["paragraph"]),
                           "--after",pin["after"],"--material",pin["material"],*addressing.against(pin)]
+                if again:
+                    action.append("--again")
             elif op in ("forseti", "step") or op in tuple(addressing.SEATS):
                 if op == "step":
                     planned = steps.plan(self, room, view, question, say)
@@ -1767,6 +1791,10 @@ class Bridge:
             if getattr(error, "detail", "") == assignment.CODEX_LOGIN:
                 say(assignment.CODEX_LOGIN)
                 return
+            repeat=re.search(r"Nothing changed since turn (\d+)",getattr(error,"detail",""))
+            if op=="ask" and repeat:
+                say(f"Seit Antwort {repeat[1]} hat sich nichts geändert. Für eine erneute Prüfung `!glad ask Frage | jetzt` senden.")
+                return
             if room:
                 current = self.checkpoint(self.call("progress",room))
                 self.checked(root,msg,signature(p))
@@ -1804,6 +1832,7 @@ class Bridge:
         args=["--send-id","mm-"+ticket["preview"],*opts,*opening,"--repo",path,
               *(["--template",template["name"]] if template else []),
               *(["--criteria",choice["criteria"]] if choice.get("criteria") else []),
+              *(["--test="+pin["test"]["stamp"]] if "test" in pin else []),
               *(["--base",pin["base"]] if "base" in pin else []),
               "--revision",pin["revision"],"--budget",str(choice["turns"]),
               "--seconds",str(choice["hours"]*3600),"--",question]
@@ -1843,7 +1872,9 @@ class Bridge:
                 raise Blocked("Approval changed while checking the receipt")
         promote = selection if ticket.get("channel") else None
         self.bind(root,view["id"],stamp,bool(parent),promote=promote)
-        self.started(p,root,self.call("show",view["id"]) if "launch" not in view else view,2,say)
+        if "launch" not in view:
+            view=self.call("show",view["id"])
+        self.started(p,root,view,2,say)
 
     def thread(self, root):
         """This channel's name for a thread in the engine."""
@@ -1879,8 +1910,22 @@ class Bridge:
             self.db.rollback()
             raise
 
+    @staticmethod
+    def test_status(test):
+        if test.get("running"):
+            return "Projekttest läuft"
+        if test.get("interrupted"):
+            return "Projekttest nicht abgeschlossen. Kein automatischer Neustart."
+        if test.get("summary", "").startswith("Project test permission"):
+            return "Projekttest nicht ausgeführt. Die Freigabe wurde geändert oder zurückgezogen."
+        if test.get("summary", "").startswith("Test could not run"):
+            return "Projekttest konnte nicht starten. Bitte am Rechner prüfen."
+        return "Projekttest · " + ("bestanden" if test["passed"] else "nicht bestanden")
+
     def started(self,p,root,view,count,say):
         if view.get("notice"):
+            if view.get("project_test") and len(view["jobs"]) == count:
+                self.track(p, root, view["jobs"], "test")
             if "Codex sandbox check failed" in view["notice"]:
                 say("Auftrag gespeichert. " + assignment.CODEX_SANDBOX + " Vor einem neuen Versuch den Stand prüfen.")
                 return
@@ -1892,6 +1937,9 @@ class Bridge:
         jobs = view["jobs"][-count:]
         stage = "blind" if view["phase"] == "blind" else "publish"
         self.track(p, root, jobs, stage)
+        if view.get("project_test", {}).get("running"):
+            say("Projekttest läuft. Mit `!glad pause`, `!glad interrupt` oder `!glad stop` abbrechen.")
+            return
         note = self.activity(self.seated(self.launched(view), view), jobs, stage)[0]
         if stage == "blind":
             note += "\nBitte hier im Thread bleiben und mit !glad reveal aufdecken."
@@ -1993,6 +2041,22 @@ class Bridge:
         room = self.one("SELECT room FROM active_threads WHERE root=?", root)
         selected = json.loads(ids)
         view = self.call("round", room, *selected)
+        test = view.get("project_test")
+        if test and view["jobs"][0]["job"] in selected:
+            if test.get("running"):
+                return
+            key = "test-" + room
+            if not self.one("SELECT receipt FROM outbox WHERE id=?", key):
+                self.checked(root, msg, stamp)
+                command = addressing.safe(json.dumps(test["command"], ensure_ascii=False))
+                output = "\n".join("> " + addressing.safe(line) for line in test["output"][-2000:].splitlines())
+                self.send(root, key, self.test_status(test) + " · " + command + "\n" + output)
+            if stage == "test" or test.get("interrupted") and (view.get("paused") or view["phase"] == "stopped"):
+                if stage != "test":
+                    self.update(msg, root, stamp, "Projekttest abgebrochen.", set())
+                self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
+                self.last.pop(msg, None)
+                return
         choice = self.seated(self.launched(view), view)
         jobs = [j for j in view["jobs"] if j["job"] in selected]
         failed = view["round"]["state"] == "failed"
@@ -2139,7 +2203,7 @@ class Bridge:
                     ref += " vertagt"
                 if not item["ready"]:
                     ref += " (wartet)"
-                question = addressing.safe(item.get("question") or "").replace("\n", " ")[:160]
+                question = point_question(item).replace("\n", " ")[:160]
                 points.append(f"  {ref}" + (f" · {question}" if question else "") + f" · {age}")
             if len(ordered)>8:
                 points.append(f"  +{len(ordered)-8} weitere")
@@ -2217,6 +2281,8 @@ class Bridge:
         if code != preview["approve"][:10]:
             labels = {"question": "Frage", "criterion": "Kriterium", "material": "Material", "commit": "Commit"}
             lines = [f"**P{number} erneut prüfen?** Aussage: {(preview.get('excerpt') or '')[:300]}"]
+            if preview.get("repeat_turn"):
+                lines.append(f"Seit Antwort {preview['repeat_turn']} hat sich nichts geändert.")
             if preview.get("against"):
                 lines.append("Gegenposition: "+preview["against"]["excerpt"][:300])
             if preview["proposed"].get("commit") and "commit" not in preview["changed"]:
@@ -2237,6 +2303,8 @@ class Bridge:
             return
         self.checked(root, msg, signature(p))
         try:
+            if preview.get("repeat_turn"):
+                cmd.append("--again")
             sent = self.call("--send-id", "mm-" + msg, *cmd, "--approve", preview["approve"])
         except Blocked as error:
             say(addressing.safe("Nicht gestartet: " + (getattr(error, "detail", "") or "lokalen Stand prüfen.")[:300]))
@@ -2377,7 +2445,7 @@ class Bridge:
                 if item.get("withdrawn"):
                     line += " · Prüfung zurückgezogen"
                 if item.get("question"):
-                    line += " · " + addressing.safe(item["question"])[:200]
+                    line += " · " + point_question(item)[:200]
                 if item.get("with","me") != "me":
                     line += " · liegt bei " + ("Betrieb" if item["with"]=="operator" else "Umsetzung")
                 if changed:
@@ -2441,6 +2509,10 @@ class Bridge:
         if op == "defer":
             self.point_card(root,room,msg,stamp)
         report = addressing.safe(self.call("why",room))
+        for p in view.get("points",[]):
+            if p.get("missing_source"):
+                report=report.replace("Not checkable · missing "+p["missing_source"],point_question(p))
+        report = report.replace("\nAccepted commit ", "\nAbgenommener Commit ").replace("\nAcceptance reason\n","\nAbnahmegrund\n")
         for turn, job in enumerate(view["jobs"], 1):
             if job.get("coverage_text"):
                 original = f"Coverage · Turn {turn}\n    " + job["coverage_text"].replace("\n", "\n    ")
@@ -2556,7 +2628,7 @@ class Bridge:
         for args in self.db.execute("SELECT * FROM pending").fetchall():
             try:
                 self.deliver(*args)
-            except Blocked:
+            except (Blocked, OSError):
                 print("Delivery held. Check source, audience and local state.", file=sys.stderr)
         for key, root, msg, stamp, body, tries in self.db.execute("SELECT * FROM notices").fetchall():
             try:

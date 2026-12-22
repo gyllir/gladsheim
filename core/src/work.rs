@@ -43,7 +43,13 @@ pub enum Command {
     /// Resume a paused handover, preserving the original deadline.
     Resume,
     /// Accept the unchanged local commit after its test and all required reviews pass.
-    Accept { revision: String, stamp: String },
+    Accept {
+        revision: String,
+        stamp: String,
+        /// Record why you accepted this revision.
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// List earlier assignments and decisions, without provider session identifiers.
     History,
     /// Show the plan, missing fields and the diff from the base to the reviewed commit.
@@ -970,6 +976,38 @@ fn summary(p: &Value) -> String {
     lines.join("\n")
 }
 
+pub(super) fn normalize_questions(result: &mut Value) {
+    if let Some(history) = result.get_mut("history").and_then(Value::as_array_mut) {
+        for record in history.iter_mut().filter(|r| r["verdict"] == "question") {
+            let (reason, step) = question_reason(record);
+            record["reason"] = json!(reason);
+            record["next_step"] = json!(step);
+        }
+    }
+}
+
+pub fn question_reason(record: &Value) -> (&'static str, &'static str) {
+    match text(&record["reason"]) {
+        "requirements" => ("requirements", "Answer the requirement."),
+        "permission" => ("permission", "Extend the permission."),
+        "environment" => ("environment", "Repair the environment and start again."),
+        _ => ("other", "Answer the question."),
+    }
+}
+
+pub(super) fn acceptances(db: &Connection, id: &str) -> Result<String> {
+    let mut q = db.prepare("SELECT result->>'accepted', result->>'acceptance_reason' FROM work_orders WHERE review=? AND state='accepted' AND result->>'accepted' IS NOT NULL ORDER BY rowid")?;
+    let mut rows = q.query([id])?;
+    let mut out = String::new();
+    while let Some(row) = rows.next()? {
+        out += &format!("\nAccepted commit {}\n", row.get::<_, String>(0)?);
+        if let Some(reason) = row.get::<_, Option<String>>(1)? {
+            out += &format!("Acceptance reason\n{}\n", super::block(&json!(reason)));
+        }
+    }
+    Ok(out)
+}
+
 /// Only the latest attempt. Leave findings, code and test output in the room.
 pub(super) fn notice(plan: &Value, result: &Value) -> Value {
     let history = result["history"].as_array().map_or(&[][..], Vec::as_slice);
@@ -984,6 +1022,9 @@ pub(super) fn notice(plan: &Value, result: &Value) -> Value {
         .unwrap_or_else(|| reviewers(plan, Some("")));
     for (review, record) in required.iter_mut().zip(attempt.iter().skip(1)) {
         review["verdict"] = record["verdict"].clone();
+        if record["verdict"] == "question" {
+            review["reason"] = json!(question_reason(record).0);
+        }
     }
     let reason = text(&result["message"])
         .split(['.', ':'])
@@ -1229,23 +1270,25 @@ pub fn apply_with_policy(
             let mut out = vec![];
             while let Some(row) = rows.next()? {
                 let p: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
-                let r: Value = serde_json::from_str(
+                let mut r: Value = serde_json::from_str(
                     row.get::<_, Option<String>>(3)?
                         .as_deref()
                         .unwrap_or("null"),
                 )?;
+                normalize_questions(&mut r);
                 let findings: Vec<_> = r["history"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter(|h| h["role"] == "reviewer")
                     .collect();
-                out.push(json!({"ticket":row.get::<_,String>(0)?,"state":row.get::<_,String>(1)?,"task":p["task"],"base":review_base(&p),"findings":findings,"accepted":r["accepted"],"adopted":r["adopted"]}));
+                out.push(json!({"ticket":row.get::<_,String>(0)?,"state":row.get::<_,String>(1)?,"task":p["task"],"base":review_base(&p),"findings":findings,"accepted":r["accepted"],"acceptance_reason":r["acceptance_reason"],"adopted":r["adopted"]}));
             }
             return Ok(json!(out));
         }
         Command::Accept {
             revision,
+            reason,
             stamp: token,
         } => {
             ensure!(
@@ -1281,6 +1324,10 @@ pub fn apply_with_policy(
                 );
             }
             result["accepted"] = json!(revision);
+            if let Some(reason) = reason.filter(|s| !s.trim().is_empty()) {
+                super::valid(&reason)?;
+                result["acceptance_reason"] = json!(reason);
+            }
             result["message"] =
                 json!("Owner accepted the local revision. The source project is unchanged.");
             stage = "accepted".into();
@@ -1351,6 +1398,7 @@ pub fn apply_with_policy(
             params![text(&data["ticket"]),id,stage,serde_json::to_string(&data)?,stamp,if result.is_null(){None}else{Some(result.to_string())}])?;
         event(db, id, &format!("assignment {stage}"), None, "owner")?;
     }
+    normalize_questions(&mut result);
     let mut description = summary(&data);
     let mut pending = Vec::new();
     if data["transport"] == "native" && !result.is_null() {
@@ -1361,6 +1409,9 @@ pub fn apply_with_policy(
             text(&result["next"]),
             text(&result["message"])
         ));
+        if let Some(reason) = result["acceptance_reason"].as_str() {
+            description.push_str(&format!("\nAcceptance reason · {reason}"));
+        }
         for taken in result["adopted"].as_array().into_iter().flatten() {
             description.push_str(&format!(
                 "\nAdopted as branch {} in {}",
@@ -1396,6 +1447,10 @@ pub fn apply_with_policy(
                     if stated { "" } else { " · no coverage stated" },
                     text(&record["finding"])
                 ));
+                if record["verdict"] == "question" {
+                    let (reason, step) = question_reason(record);
+                    description.push_str(&format!("\nReason · {reason}. {step}"));
+                }
                 if stated {
                     let coverage = super::coverage_text(&record["coverage"]);
                     description.push_str(&format!("\n{coverage}"));
@@ -1500,6 +1555,30 @@ pub fn verify_state(db: &Connection, p: &Value, stamp: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn question_reasons_include_one_action_and_default_to_other() {
+        for (input, expected, action) in [
+            ("permission", "permission", "Extend"),
+            ("requirements", "requirements", "Answer"),
+            ("environment", "environment", "Repair"),
+            ("unknown", "other", "Answer"),
+            ("", "other", "Answer"),
+        ] {
+            let mut r = json!({"history":[{"verdict":"question"}]});
+            if !input.is_empty() {
+                r["history"][0]["reason"] = json!(input);
+            }
+            normalize_questions(&mut r);
+            assert_eq!(r["history"][0]["reason"], expected);
+            assert!(
+                r["history"][0]["next_step"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(action)
+            );
+        }
+    }
+
     #[test]
     fn old_reviews_resume_without_a_profile_or_test_flag() -> Result<()> {
         let plan = json!({"writer":"w","reviewer":"r","budget":4,"fixes":1});
@@ -1614,6 +1693,7 @@ mod tests {
             params![plan.to_string(), result.to_string()],
         )?;
         let accept = Command::Accept {
+            reason: None,
             revision: "commit".into(),
             stamp: "stamp".into(),
         };

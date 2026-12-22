@@ -73,7 +73,7 @@ def review(provider, prompt):
                 assert "+from the session" in context["candidate"]["diff"]
                 assert "-return 3" in context["candidate"]["diff"]
         if mode=="question" and provider=="Claude":
-            return json.dumps(dict(verdict="question",finding="Who may approve a permissions change?"))
+            return json.dumps(dict(verdict="question",reason="permission",finding="Who may approve a permissions change?"))
         if "correct" in mode:
             if "previous_review" in context:
                 assert context["previous_review"]["finding"]=="Missing install option"

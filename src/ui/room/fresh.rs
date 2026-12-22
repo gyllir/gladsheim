@@ -56,7 +56,7 @@ pub(super) fn write(
         Ask::Moderate => (
             "Forseti · independent moderator",
             "Focus · optional",
-            "Published discussion only. One fresh client, one turn, no seat or vote.".into(),
+            "Published discussion. One fresh client, one turn, no seat or vote.".into(),
         ),
         Ask::Step => (
             "Decide step by step · independent moderator",
@@ -92,13 +92,14 @@ pub(super) fn write(
     } else {
         "Enter send   Tab profile"
     };
-    let Some(input) = edit_fields(
-        title,
-        &hint,
-        &[(label, String::new()), ("Profile · fresh client", profile)],
-        Submit::Message(submit, None),
-    )?
-    else {
+    let mut fields = vec![(label, String::new()), ("Profile · fresh client", profile)];
+    if !checking && view["purpose"] == "review" {
+        fields.push((
+            "Read Git checkout and history for this turn? Type yes to allow",
+            String::new(),
+        ));
+    }
+    let Some(input) = edit_fields(title, &hint, &fields, Submit::Message(submit, None))? else {
         return Ok(None);
     };
     let question = input[0].trim().to_owned();
@@ -128,6 +129,8 @@ pub(super) fn write(
         task,
         profile: Some(profile.clone()),
         template: None,
+        again: false,
+        checkout: input.get(2).is_some_and(|s| s.trim() == "yes"),
         preview: true,
         guard: None,
     };
@@ -137,6 +140,26 @@ pub(super) fn write(
         proof["after"] == latest["job"],
         "The room changed. Review the latest replies first. Nothing sent."
     );
+    if let Some(n) = proof["repeat_turn"].as_u64() {
+        if !setup::confirm_check(
+            "Send again?".into(),
+            format!("Nothing changed since turn {n}."),
+        )? {
+            return Ok(None);
+        }
+        req.again = true;
+    }
+    if req.checkout
+        && !setup::confirm_check(
+            "Send to Forseti?".into(),
+            format!(
+                "Read-only Git checkout and history at {}",
+                field(&proof["revision"])
+            ),
+        )?
+    {
+        return Ok(None);
+    }
     req.guard = Some(proof["guard"].as_str().context("missing preview")?.into());
     req.preview = false;
     let mut send = Submission {

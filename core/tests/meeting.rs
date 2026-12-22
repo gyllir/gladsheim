@@ -131,6 +131,8 @@ fn saved_group_reuses_only_roles_on_a_new_git_review() -> Result<()> {
         }
         let catalog = json!([group]);
         let new = |reviewer| New {
+            test: None,
+            test_sources: None,
             template: None,
             criteria: None,
             setup: None,
@@ -248,6 +250,7 @@ fn reader_can_attribute_a_quote_without_a_synthetic_commit() -> Result<()> {
     let check = apply(
         &mut db,
         Check {
+            again: false,
             id: id.clone(),
             source: jobs[2].clone(),
             seat: "a".into(),

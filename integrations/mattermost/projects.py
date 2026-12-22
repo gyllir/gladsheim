@@ -216,13 +216,14 @@ def deadline(bridge, ticket, kind="valid"):
     return created + seconds*1000 if created and seconds else 0
 
 
-def preview(bridge, root, name, request, *, live, before, base=None, template=None, criteria=None):
+def preview(bridge, root, name, request, *, live, before, base=None, template=None, criteria=None, test=False):
     """The engine resolves commit, recipients and limits and binds one approval to them."""
     pin = bridge.call("offer","preview","--scope","mm:"+root,
                       "--source",json.dumps(bridge.projects[name],sort_keys=True),
                       *(["--base",base] if base else []),
                       *(["--template",template] if template else []),
                       *(["--criteria",criteria] if criteria else []),
+                      *(["--test"] if test else []),
                       *(["--live"] if live else []),
                       *(["--before",json.dumps(before)] if before else []),"--",request)
     return dict(pin,name=name)
@@ -335,6 +336,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
     bridge.checked(root, ticket["origin"], ticket["stamp"])
     text = original["message"].strip()
     base = template = criteria = None
+    test = False
     if ticket.get("renewal"):
         names = [ticket["name"]] if ticket["name"] in bridge.projects else []
         request = re.sub(r"^!glad\s+(?:next|w20|d20)\s+", "", text, flags=re.I)
@@ -361,7 +363,10 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         request = text.split(None, 3)[3] if len(text.split(None, 3)) == 4 else ""
         while request:
             fields = request.split(None, 2)
-            if fields[0] == "--base":
+            if fields[0] == "--test":
+                test = True
+                request = request[len("--test"):].strip()
+            elif fields[0] == "--base":
                 if base or len(fields) < 2 or fields[1].startswith("-"):
                     say("Beispiel `!glad source NAME --base main Frage`.")
                     return
@@ -546,10 +551,16 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
     previous=ticket.pop("pin", None)
     save()
     try:
-        pin = preview(bridge, root, name, request, live=ticket["remote"], before=previous, base=base, template=template, criteria=criteria)
+        pin = preview(bridge, root, name, request, live=ticket["remote"], before=previous, base=base, template=template, criteria=criteria, test=test)
     except (Blocked, OSError, subprocess.SubprocessError) as error:
         if hasattr(error,"describe"):
             say(error.describe() + f" Mit !glad pick {names.index(name)+1} erneut prüfen.")
+            return
+        if test and "needs native clients" in getattr(error,"detail",""):
+            say("Der Projekttest braucht native Clients. Die Engine mit `--enable-native` starten.")
+            return
+        if test and "source allow" in getattr(error,"detail",""):
+            say(f"Projekttest fehlt. Am Rechner freigeben mit `gladsheim source allow {name} --profile PROFIL --profile PRÜFER -- BEFEHL`.")
             return
         if template:
             say("Vorschau nicht möglich. Prüfe den Namen der Vorlage, die Rollen für A und B und das Projekt. Nichts gestartet.")
@@ -578,6 +589,8 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             changes.append("Basis")
         if "request" in pin["changed"]:
             changes.append("Frage")
+        if "test" in pin["changed"]:
+            changes.append("Projekttest oder Freigabe")
         if "choice" in pin["changed"]:
             changes.append("Empfänger, Vorlage oder Grenzen")
         delta=("Geändert · "+", ".join(changes) if changes else "Neue Vorschau · bisherige Freigabe ungültig")+"\n"
@@ -597,6 +610,10 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
     if "base" in pin:
         revision = (f"Basis `{pin['base']}`\nStand `{revision}`\n"
                     "Die Änderung beginnt beim letzten gemeinsamen Commit.")
+    if "test" in pin:
+        policy=pin["test"]
+        mode="ohne Sandbox mit Netzwerk und deinen Rechten" if policy.get("test_unsandboxed") else "in der Sandbox"
+        revision += addressing.safe(f"\nProjekttest · {json.dumps(policy['test'],ensure_ascii=False)} · bis zu {policy['test_minutes']} Minuten · {mode}")
     if template:
         roles = pin["choice"]["template"]
         if value := pin["choice"].get("criteria", roles.get("criteria")):

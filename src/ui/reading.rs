@@ -131,6 +131,9 @@ pub(super) fn seconds_left(view: &Value) -> u64 {
 }
 
 pub(super) fn time_left(view: &Value) -> String {
+    if view["project_test"]["running"] == true {
+        return "Project test running".into();
+    }
     match seconds_left(view) {
         0 => "time expired".into(),
         n if n < 60 => format!("{n}s left"),
@@ -140,6 +143,18 @@ pub(super) fn time_left(view: &Value) -> String {
 }
 
 pub(super) fn guidance(view: &Value, native: bool) -> (&'static str, &'static str) {
+    if view["project_test"]["running"] == true {
+        return (
+            "Project test running",
+            "Pause or interrupt to end the test.",
+        );
+    }
+    if view["paused"] == true && view["project_test"]["interrupted"] == true {
+        return (
+            "Test did not finish",
+            "Resume and start the ready turns to continue without another test.",
+        );
+    }
     match room::commands(view, native)[0].0 {
         'l' => (
             "Time expired",

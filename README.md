@@ -597,6 +597,12 @@ before retrying. **k** or `!glad unrequest` withdraws a pending one-off
 request. A client that has already started can keep running and the turn
 stays spent. Resume a paused room explicitly.
 
+In a Git room, Forseti checks facts in the checkout before asking you
+and cites the file and line. A fresh moderator only gets this access if
+you enter `yes` in the form or add `--checkout` before `moderation`, `step`
+or `answer` in `gladsheim voice`. The preview names the commit. This gives
+read-only access to that snapshot and its Git history for one turn.
+
 For scripts, preview the exact input first. Use a unique send ID and the
 returned guard for the same request. Repeating that delivery starts nothing.
 
@@ -668,7 +674,8 @@ Limits and errors:
 * Keep running sessions in place with **Independent moderator** or
   `!glad step start fresh B`. Each decision step receives the shared
   discussion and the source snapshots selected for the room. A one-off
-  summary receives the published discussion alone.
+  summary receives the published discussion alone by default. Add
+  `--checkout` for read-only access to the pinned Git commit and history.
 * A new question after `start` begins again. Without one, the steps continue
   from your earlier answers.
 * The same question in different words is not recognized as a repetition.
@@ -1004,6 +1011,7 @@ account and `GLADSHEIM_HOME`.
 | `--view "My answer" --challenge` | The other agent reads that answer and can attack it. |
 | `--repo .` | Hands over a copy of the current commit with its history. Uncommitted changes stay out, and the preview counts them. |
 | `--repo . --with-edits` | Also hands over uncommitted edits, deletions and new files, except those Git ignores. The preview names each file. The preview stores nothing. If a file changes before you approve, preview again. Up to 64 MiB; a nested Git repository has to be ignored first. Your checkout, index and branches stay as they are. The other agent also gets the diff since your last commit. |
+| `--repo . --test` | Runs the permitted [project test](#review-a-change) on that commit before asking. Check the command and time limit in the preview. |
 | `--repo . --base main` | Also hands over the diff since the work left that branch or commit. |
 | `--room ROOM` | Asks again in the same room. The other agent reads the room's history and whatever participant B may already read there. |
 
@@ -1144,6 +1152,32 @@ with the checkout. Claude has no shell in a review and could not ask Git for it.
 gladsheim new "Can this lose data?" --repo . --base main
 ```
 
+Add `--test` to run the project test once before the review. This needs
+native clients. In the terminal press **n**, **F4**, then **x**. Check
+the command and time limit. In the CLI supply one profile per seat.
+
+```sh
+gladsheim --send-id review-1 --profile claude:sonnet:low --profile codex:gpt-6.1-sol:low new "Can this lose data?" --repo . --base main --test
+```
+
+The room opens immediately and shows **Project test running**. One worker
+makes a separate copy of the reviewed commit and checks the permission
+again. A withdrawn or changed permission skips the test. The test uses
+the assignment test box. The worker removes the copy when it finishes.
+The room and all reviewers get the same command, result and quoted last
+lines of output. A failed test still starts the review. The room and
+client time limits start after the test.
+
+Pause or interrupt ends the test and pauses the room. Stop closes it.
+If the worker or engine exits during the test, look for **Test did not
+finish** in the paused room. Nothing retries automatically. Inspect the
+room, resume it and start the ready turns to continue without another test.
+
+This needs an owner permission with a test. The command
+`gladsheim source allow NAME --profile PROFILE --profile REVIEWER -- COMMAND`
+also grants assignment rights. Check the profiles and test permissions
+before granting it. Only request tests whose output the room may see.
+
 The diff starts where the work left `main`. Up to 100 kB of it go into the
 prompt, whole files only; the rest is named and can be read in the checkout.
 In the terminal write `main..HEAD` as the revision. **F6** shows the resolved
@@ -1170,11 +1204,15 @@ with `!glad source NAME --template "Requirements and rules" Question`.
   missing, wrong or not asked for.
 * **B · Project rules** lists the files read and quotes the written rule
   and path for each finding. A design concern without a rule stays ordinary
-  text marked “Design judgement”.
+  text marked “Design judgement”. If the checkout has `GLOSSARY.md`, the
+  reviewer quotes the glossary line for any conflicting term.
 
 If either seat finds no specification or no written rules for its check,
 it reports one medium finding and says what would settle it. Reveal gives
-the gap a point number. A decision lists it while it remains unresolved.
+the gap a point number. Only the two built-in roles' fixed paragraphs
+count as **not checkable**. The points list, decision form and `waiting`
+name the missing source. A decision lists the point while it remains
+unresolved. You can close it like any other point.
 
 Every independent Git review ends with two lines. This includes a second
 opinion with `--repo`, a revised review, a recheck and a pair.
@@ -1407,6 +1445,13 @@ can answer the turn. Release a running session's seat before a recheck.
 Changing the assessment or profile invalidates approval. Unchanged
 inputs return zero turns without an approval token.
 
+For a check, recheck or fresh review, Gladsheim names the earlier turn
+if this room already has an answer for the same commit, material, question
+and criterion. Only case and surrounding whitespace are ignored. Confirm
+with `--again` or press **Enter** a second time in the terminal. In a
+Mattermost thread use `!glad ask Question | jetzt` for a repeated question.
+This cannot override an unchanged recheck.
+
 If delivery to that seat is uncertain, check `gladsheim trace JOB`. Wait
 for the client to end. For an unknown client, verify that it ended and run
 `gladsheim recover JOB --ended`. Then use `gladsheim pass JOB` to withdraw
@@ -1468,7 +1513,10 @@ Run `gladsheim tally` for all turns in this home or `gladsheim tally --days 30`
 for the last 30 days. Add `--json` for the rows as data. The tally reads
 existing records. It starts no clients and saves nothing.
 
-Each revealed `FINDING` paragraph counts once for the profile that reported
+Missing specifications and written rules have their own **Not checkable**
+column. They stay out of all finding counts.
+
+Each other revealed `FINDING` paragraph counts once for the profile that reported
 it. A recheck or `revise` updates the verdict and keeps the original turn
 time. Fixed findings also count as confirmed. Points marked by the owner
 and points still under blind review stay out. Running sessions share a
@@ -2091,6 +2139,11 @@ Gladsheim matches the files again and starts all required reviews afresh.
 A question, changed rights or a failed check
 leaves the work with its owner.
 
+For a `question` verdict, the reviewer gives a `reason`. For `requirements`,
+answer the requirement. For `permission`, extend the permission. For
+`environment`, repair the environment and start again. Read the question
+for `other`. Missing or unknown reasons count as `other`.
+
 Each reviewer returns a JSON `coverage` string with the same `CHECKED:`
 and `NOT CHECKED:` lines. The result shows these next to the verdict.
 Older results and missing coverage do not prevent acceptance.
@@ -2112,6 +2165,10 @@ Final acceptance is local to the owner. For the CLI use
 `gladsheim work REVIEW accept REVISION STAMP` with the reviewed revision
 and current mandate from `status`. Use `gladsheim work REVIEW history`
 to compare previous verdicts and the owner's recorded decisions.
+
+Add `--reason "The migration test covers the risk"` to the acceptance
+command or fill in the optional reason in the terminal. The reason stays
+with the acceptance in the record, `why`, the export and the adoption preview.
 
 ### Take accepted work into your repository
 

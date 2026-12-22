@@ -989,7 +989,7 @@ fn which(program: &str) -> Option<std::path::PathBuf> {
 /// Run the owner's test argv with a time limit. Returns a summary and the output tail.
 /// The test runs model-written code: by default without network, with the home
 /// directory hidden and only a minimal environment (bubblewrap on Linux).
-fn project_test(
+pub(crate) fn project_test(
     dir: &Path,
     policy: &serde_json::Value,
     stop: &dyn Fn() -> bool,

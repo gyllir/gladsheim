@@ -73,6 +73,11 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         "paused" => format!(
             "Paused before the next handover. {status} To continue, run gladsheim work {room} resume."
         ),
+        "held" if review["verdict"] == "question" => format!(
+            "{} Then end this attempt with gladsheim work {room} cancel {} and start again.",
+            review["next_step"].as_str().unwrap_or(&status),
+            order["stamp"].as_str().unwrap_or_default()
+        ),
         "held" | "uncertain" => format!(
             "{status} Check the retained working copy before cancelling with gladsheim work {room} cancel {}.",
             order["stamp"].as_str().unwrap_or_default()
@@ -82,7 +87,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
     Ok(
         json!({"sent":true,"room":room,"ticket":ticket,"state":state,"stamp":order["stamp"],
         "revision":result["revision"],"started":result["started"],"message":result["message"],
-        "tests":latest("writer")["tests"],"verdict":review["verdict"],"finding":review["finding"],
+        "tests":latest("writer")["tests"],"verdict":review["verdict"],"reason":review["reason"],"next_step":review["next_step"],"finding":review["finding"],
         "coverage":review["coverage"],"reviews":reviews,"reviewed":review["revision"],"next":next}),
     )
 }
@@ -106,6 +111,9 @@ pub fn text(out: &Value) -> String {
                 f("profile"),
                 f("finding")
             ));
+            if review["verdict"] == "question" {
+                lines.push(format!("Reason · {}", f("reason")));
+            }
             if review["native"]["family_mismatch"] == true {
                 lines.push(
                     review["native"]["model_note"]

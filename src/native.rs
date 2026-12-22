@@ -1077,7 +1077,29 @@ pub fn launch_one(
     }
     let reply = json!({"job":job,"state":"queued"});
     let home = home.to_owned();
+    let testing = info["test_pending"] == true;
     thread::spawn(move || {
+        if testing {
+            let run = || {
+                delivery::review_test(
+                    &mut worker,
+                    &id,
+                    &job,
+                    &presets::Config::sources_dir(&home)?,
+                )
+            };
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+                Ok(Ok(Some(evidence))) => {
+                    adapter.prompt.push('\n');
+                    adapter.prompt.push_str(&evidence);
+                }
+                Ok(Ok(None)) => return,
+                _ => {
+                    let _ = delivery::abandon_test(&mut worker, &id);
+                    return;
+                }
+            }
+        }
         let state = delivery::dispatch(&mut worker, &job, &mut adapter);
         // Release allows a new attempt on this same job. Never touch the
         // replacement worker's status from the old attempt.

@@ -130,7 +130,7 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
             if phase == "open" && jobs.iter().any(|j| j["state"] == "ready") {
                 keys.push(('k', "Pass turn"));
             }
-            if phase == "open" && jobs.iter().any(|j| j["state"] != "done") {
+            if view["can"]["interrupt"] == "ok" {
                 keys.push(('x', "Interrupt"));
             }
             if jobs.iter().any(|j| {
@@ -138,7 +138,8 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
             }) {
                 keys.push(('+', "Add detail"));
             }
-            let expired = reading::seconds_left(view) == 0;
+            let expired =
+                view["project_test"]["running"] != true && reading::seconds_left(view) == 0;
             if expired
                 && !jobs
                     .iter()
@@ -740,7 +741,10 @@ pub(super) fn perform(
                 }
             }
             actions.push("Inspect source and replies");
-            if point["check_job"].is_string() || point["finding"] == true {
+            if point["check_job"].is_string()
+                || point["finding"] == true
+                || point["missing_source"].is_string()
+            {
                 actions.push("Recheck only this claim");
             }
             if commands(view, native_enabled)
@@ -782,10 +786,22 @@ pub(super) fn perform(
                 else {
                     return Ok(None);
                 };
+                let sha = gladsheim_core::resolve_commit(Path::new(&v[0]), &v[1])?;
+                let repeat =
+                    gladsheim_core::recheck::repeated_review(view, Some(number), None, &sha);
+                if let Some(n) = repeat
+                    && !setup::confirm_review(
+                        "Review again?".into(),
+                        format!("Nothing changed since turn {n}."),
+                    )?
+                {
+                    return Ok(None);
+                }
                 Action::Revise {
+                    again: repeat.is_some(),
                     id,
                     repo: Path::new(&v[0]).canonicalize()?,
-                    revision: v[1].clone(),
+                    revision: sha,
                     root: env::var_os("GLADSHEIM_WORK")
                         .map(fs::canonicalize)
                         .transpose()?,
@@ -857,7 +873,7 @@ pub(super) fn perform(
             return Ok(Some((id, String::new())));
         }
         's' => return launch(home, view),
-        'x' if view["phase"] == "open" && view["paused"] == false => {
+        'x' if view["can"]["interrupt"] == "ok" => {
             let Some(v) = form(
                 "Interrupt this round",
                 "Keep spent turns. Cancel outstanding replies and pause. Remote work may continue.",
@@ -914,7 +930,8 @@ pub(super) fn perform(
         }
         'l' => {
             let remaining = view["remaining"].as_u64().unwrap_or(0);
-            let expired = reading::seconds_left(view) == 0;
+            let expired =
+                view["project_test"]["running"] != true && reading::seconds_left(view) == 0;
             let Some(v) = form(
                 "Extend this thread",
                 &format!(
@@ -1014,7 +1031,18 @@ pub(super) fn perform(
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|n| format!("P{n}"))
+                .map(|n| {
+                    match view["points"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|p| p["number"] == *n)
+                        .and_then(|p| p["missing_source"].as_str())
+                    {
+                        Some(source) => format!("P{n} not checkable · missing {source}"),
+                        None => format!("P{n}"),
+                    }
+                })
                 .collect();
             let hint = if left.is_empty() {
                 "This closes the thread. Include the reason or a reference.".to_owned()

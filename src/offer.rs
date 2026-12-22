@@ -38,6 +38,9 @@ pub enum Op {
         /// Compare the pinned revision with this local Git revision.
         #[arg(long)]
         base: Option<String>,
+        /// Preview the project test for a review with native clients.
+        #[arg(long)]
+        test: bool,
         /// Preview the roles, criteria and guide for a two-seat Git review.
         #[arg(long, value_name = "NAME")]
         template: Option<String>,
@@ -138,6 +141,9 @@ fn binding(pin: &Value) -> Result<String> {
         &pin["choice"],
         &pin["request"],
     ];
+    if let Some(test) = pin.get("test") {
+        fields.push(test);
+    }
     if let Some(base) = pin.get("base") {
         fields.push(base);
     }
@@ -161,6 +167,7 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
             base,
             template,
             criteria,
+            test,
             before,
             request,
         } => {
@@ -199,10 +206,18 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
                 }
                 pin["revision"] = json!(found);
             }
+            if test {
+                pin["test"] = call(
+                    home,
+                    Action::ProjectTest {
+                        revision: pin["revision"].as_str().context("missing commit")?.into(),
+                    },
+                )?;
+            }
             if let Some(old) = before {
                 let old: Value = serde_json::from_str(&old).context("invalid pin")?;
                 pin["changed"] = json!(
-                    ["revision", "base", "request", "choice"]
+                    ["revision", "base", "request", "choice", "test"]
                         .into_iter()
                         .filter(|k| old[*k] != pin[*k])
                         .collect::<Vec<_>>()
@@ -234,6 +249,20 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
             let pin: Value = serde_json::from_str(&pin).context("invalid pin")?;
             let (config, request) = facts(&source, &request)?;
             let same = || -> Result<bool> {
+                if let Some(test) = pin.get("test")
+                    && *test
+                        != call(
+                            home,
+                            Action::ProjectTest {
+                                revision: pin["revision"]
+                                    .as_str()
+                                    .context("missing commit")?
+                                    .into(),
+                            },
+                        )?
+                {
+                    return Ok(false);
+                }
                 let mut choice = spec.choice(home, pin["choice"]["template"]["name"].as_str())?;
                 if let Some(value) = pin["choice"].get("criteria") {
                     choice["criteria"] = value.clone();

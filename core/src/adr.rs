@@ -63,9 +63,9 @@ pub(super) fn draft(view: &Value, numbers: &[usize]) -> Result<String> {
     ensure!(
         !numbers.is_empty()
             || (view["phase"] == "decided"
-                && view["points"]
-                    .as_array()
-                    .is_none_or(|all| all.iter().all(|p| p["finding"] == true))),
+                && view["points"].as_array().is_none_or(|all| all
+                    .iter()
+                    .all(|p| p["finding"] == true || p["missing_source"].is_string()))),
         "select at least one point"
     );
     let mut selected = vec![];

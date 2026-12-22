@@ -123,6 +123,21 @@ As in the terminal, the change starts at the last common commit.
 This needs local history. A single commit snapshot has none.
 `!glad project NAME --base BASE QUESTION` opens the same preview.
 
+Use `!glad project NAME --test QUESTION` or `!glad source NAME --test QUESTION`
+to run the permitted project test once on the pinned commit. Check the
+command and time limit before approval. This needs native clients. The
+owner must first [grant a project test](../../README.md#review-a-change).
+
+The thread shows **Projekttest läuft** while a worker runs the test in
+the assignment test box. It checks permission again before starting.
+The bridge posts the result once, even after a restart. The thread and
+each reviewer get the command, result and quoted last lines of output.
+A failed test still starts the review. Room and client time limits start
+after the test. Use `!glad pause` or `!glad interrupt` to end the test
+and pause the room. Use `!glad stop` to close it. If the test is interrupted,
+check `!glad status`. Nothing retries automatically. Resume and start the
+ready turns in the terminal to continue without another test.
+
 For two independent checks, send
 `!glad source sample --template "Requirements and rules" Does this meet the plan?`.
 You can add `--base main` before the question. The same options work with
@@ -134,9 +149,13 @@ override its criteria. Change the request and refresh the preview before
 approving it. Only home templates can supply criteria.
 Seat A checks requirements against your question, attached sources and
 specification, issue or plan files. Seat B quotes written project rules
-with their paths. Unwritten design concerns stay ordinary text.
+with their paths. It checks terms against `GLOSSARY.md` when present and
+quotes the line for each conflict. Unwritten design concerns stay ordinary text.
 Use `!glad reveal` to see the findings as numbered points. A missing
-specification or missing written rules get a point too. The decision lists
+specification or missing written rules get a point too. The built-in
+roles' fixed paragraphs appear as **nicht prüfbar** with the missing source.
+They stay open in `!glad waiting` and count separately in `!glad tally`.
+Close them like other points. The decision lists
 unresolved points. If the roles or guide change, use `!glad refresh`
 and approve the new preview.
 
@@ -240,6 +259,9 @@ profile review the tested commit independently. A correction starts a new
 set of reviews against the original base. If the remaining calls cannot
 cover all required reviews, the assignment stops before the first one.
 Use `!glad work` to see each verdict, its reason and the reported coverage.
+For a question, follow the suggested step. Answer the requirement, extend
+the permission or repair the environment and start again. For an unknown
+reason, read the question.
 The acceptance card also shows coverage. Missing coverage leaves acceptance available.
 
 After all required reviews pass, send `!glad work accept` in the original assignment
@@ -247,6 +269,10 @@ thread. The bridge posts the diff from the approved base to the reviewed
 commit in up to four code blocks. If it needs more space, you get the file
 list and the number of omitted lines. Read the full diff under **8** in the
 terminal. The card still allows acceptance.
+
+Use `!glad work accept | Grund` to include an optional reason. Check it on
+the card. Approval records it with the acceptance. It appears in `!glad why`,
+the export and the adoption preview.
 
 Check the commit, base, files and line counts, project test, each reviewer's
 verdict and reason, the end of each review and the limits on the card. Only the owner's ✅ on the latest
@@ -690,7 +716,12 @@ original threads. These commands do not call a model.
   one summary or `!glad step start fresh B` for the next question. B
   selects a model profile for one turn. The client sees the shared
   discussion. Decision steps also receive the room's selected source
-  snapshots. Both turns run without a Git working copy, even in a Git room.
+  snapshots. Both turns run without a Git working copy by default.
+  In a Git room, use `!glad step start fresh B --checkout Question` or
+  `!glad forseti fresh B --checkout Focus`. Check the commit and confirm
+  with `jetzt CODE` as shown. This grants read-only access to the snapshot
+  and history for one turn. Use `!glad step --checkout 2` for the next turn.
+  With access, Forseti checks facts there first and cites the file and line.
   A session, notebook and vote stay with their owner.
   `!glad step 2` continues a step with that profile. A step opened on
   the desktop with a profile outside the thread must be answered there.
@@ -763,6 +794,12 @@ the preview. The selected profile checks the excerpt in a new client without
 the role or the participant's session. Everyone in the thread sees the result.
 A request to a participant who holds the seat can draw on their own session.
 A regular native quote check includes the seat's role brief.
+If the same commit, material, question and criterion already have an answer
+in this room, the preview names the earlier turn. Only case and surrounding
+whitespace are ignored. Confirm with `!glad ask Question | jetzt`.
+In `!glad ask Was machen wir jetzt`, the last word stays in the question.
+For a fresh client, repeat the message with `jetzt CODE` as shown.
+A recheck still needs a change to its current basis.
 For `!glad recheck`, the preview names the fresh client. Release the
 seat first if a running session holds it. Changing the profile requires
 a new approval.

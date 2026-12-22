@@ -201,13 +201,14 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
             "UPDATE reviews SET decision=NULL WHERE id=?",
             "UPDATE attribution SET details=NULL WHERE review=?",
             "UPDATE point_decisions SET verdict='removed',objection=NULL WHERE review=?",
-            "UPDATE work_orders SET plan=json_set(plan,'$.task','[removed]','$.instruction','[removed]','$.choices',json_object(),'$.criteria','','$.scope',''),result=json_remove(result,'$.accepted','$.example.criterion'),state=CASE WHEN state='accepted' THEN 'retired' ELSE state END WHERE review=?",
+            "UPDATE work_orders SET plan=json_set(plan,'$.task','[removed]','$.instruction','[removed]','$.choices',json_object(),'$.criteria','','$.scope',''),result=json_remove(result,'$.accepted','$.acceptance_reason','$.example.criterion'),state=CASE WHEN state='accepted' THEN 'retired' ELSE state END WHERE review=?",
         ]);
     }
     if expired.contains(&"evidence") {
         statements.extend([
             "UPDATE reviews SET evidence=NULL WHERE id=?",
             "DELETE FROM review_sources WHERE review=?",
+            "DELETE FROM review_tests WHERE review=?",
             "DELETE FROM citations WHERE room=?",
             "DELETE FROM counter_statements WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "UPDATE participants SET owner='local-owner' WHERE review=? AND owner LIKE 'session:%'",
@@ -230,6 +231,31 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
     for sql in statements {
         db.execute(sql, [id])?;
     }
+    Ok(())
+}
+
+#[test]
+fn review_tests_expire_with_evidence_and_acceptance_reasons_with_decisions() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = gladsheim_core::open(&dir.path().join("state.sqlite3"))?;
+    db.execute_batch(
+        r#"INSERT INTO reviews(id,question,revision,remaining,deadline) VALUES('r','q','abc',0,0);
+           INSERT INTO review_tests VALUES('r','{"output":"test log"}');
+           INSERT INTO work_orders(ticket,review,state,plan,stamp,result)
+           VALUES('t','r','accepted','{}','s','{"accepted":"def","acceptance_reason":"covered"}');"#,
+    )?;
+    let reason = || {
+        db.query_row(
+            "SELECT result->>'acceptance_reason' FROM work_orders",
+            [],
+            |row| row.get::<_, Option<String>>(0),
+        )
+    };
+    scrub(&db, "r", &["evidence"])?;
+    assert!(!db.prepare("SELECT 1 FROM review_tests")?.exists([])?);
+    assert_eq!(reason()?.as_deref(), Some("covered"));
+    scrub(&db, "r", &["decision"])?;
+    assert_eq!(reason()?, None);
     Ok(())
 }
 

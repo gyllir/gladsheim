@@ -234,10 +234,14 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
                 ],
                 |r| r.get(0),
             )?;
+            let question = match p["missing_source"].as_str() {
+                Some(source) => format!("Not checkable · missing {source}"),
+                None => short(&p["question"]),
+            };
             items.push(
                 json!({"id":room,"room":title,"number":p["number"],"kind":"point","age":seconds,
-                "status":p["status"],"version":p["version"],"question":short(&p["question"]),
-                "claim":short(&p["excerpt"]),"routes":routes,"reason":reason,"ready":ready,
+                "status":p["status"],"version":p["version"],"question":question,
+                "missing_source":p["missing_source"],"claim":short(&p["excerpt"]),"routes":routes,"reason":reason,"ready":ready,
                 "withdrawn":p["withdrawn"]==true,
                 "changes":changes(p),"guard":guard(&view,p)?,"with":with}),
             );

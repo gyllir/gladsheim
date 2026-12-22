@@ -602,6 +602,7 @@ pub(super) fn write(
         selected
     };
     let mut editor = setup::Editor {
+        test: false,
         flexible_group: key == '3'
             && native
             && saved.is_none_or(|g| g.get("name").is_none() && g.get("from").is_none()),
@@ -997,6 +998,8 @@ pub(super) fn write(
                 'G' => {
                     let (revision, base) = setup::ranged(&v[settings + 2]);
                     Action::ProjectChat {
+                        test: None,
+                        test_sources: None,
                         setup,
                         question,
                         order: match v[settings].as_str() {
@@ -1016,7 +1019,28 @@ pub(super) fn write(
                 }
                 'n' => {
                     let (revision, base) = setup::ranged(&v[settings + 1]);
+                    let test = if editor.test {
+                        let sha =
+                            gladsheim_core::resolve_commit(Path::new(&v[settings]), &revision)?;
+                        let info = call(home, Action::ProjectTest { revision: sha })?;
+                        if !setup::confirm_review(
+                            "Run project test and start review".into(),
+                            field(&info["preview"]).into(),
+                        )? {
+                            anyhow::bail!("Review cancelled");
+                        }
+                        Some(
+                            info["stamp"]
+                                .as_str()
+                                .context("missing test permission")?
+                                .to_owned(),
+                        )
+                    } else {
+                        None
+                    };
                     Action::New {
+                        test,
+                        test_sources: None,
                         template: None,
                         criteria: None,
                         question,
@@ -1078,13 +1102,31 @@ pub(super) fn write(
             if key == '!' {
                 gladsheim_core::forseti::moderation(view, seat, Some(&question))?
             } else if let Some((source, paragraph)) = quote {
+                let against = opposing.map(|(i, n)| format!("{}:{n}", field(&jobs[i]["job"])));
+                let repeat = gladsheim_core::recheck::repeated_check(
+                    view,
+                    field(&source["job"]),
+                    paragraph,
+                    against.as_deref(),
+                    &question,
+                    material,
+                );
+                if let Some(n) = repeat
+                    && !setup::confirm_check(
+                        "Send again?".into(),
+                        format!("Nothing changed since turn {n}."),
+                    )?
+                {
+                    anyhow::bail!("Check cancelled");
+                }
                 Action::Check {
+                    again: repeat.is_some(),
                     id,
                     source: field(&source["job"]).into(),
                     seat: seat.into(),
                     question,
                     paragraph,
-                    against: opposing.map(|(i, n)| format!("{}:{n}", field(&jobs[i]["job"]))),
+                    against,
                     material,
                     after,
                 }

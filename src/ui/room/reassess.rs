@@ -11,7 +11,10 @@ pub(super) fn start(
     let prior = jobs.iter().find(|j| j["job"] == p["check_job"]);
     let mut seat = prior.map_or("a", |j| field(&j["seat"]));
     let mut independent = false;
-    if p["finding"] == true || prior.is_some_and(|j| j["voice"].is_object()) {
+    if p["finding"] == true
+        || p["missing_source"].is_string()
+        || prior.is_some_and(|j| j["voice"].is_object())
+    {
         let seats = view["participants"]
             .as_array()
             .context("missing participants")?;
@@ -98,6 +101,7 @@ pub(super) fn start(
                 None
             },
             revision: git.then(|| v[3].clone()),
+            again: false,
             approve: None,
         };
         let preview = call(home, Action::Recheck(Box::new(req.clone())))?;
@@ -142,6 +146,15 @@ pub(super) fn start(
             body,
         )? {
             continue;
+        }
+        if let Some(n) = preview["repeat_turn"].as_u64() {
+            if !setup::confirm_check(
+                "Send again?".into(),
+                format!("Nothing changed since turn {n}."),
+            )? {
+                continue;
+            }
+            req.again = true;
         }
         req.approve = Some(hash.into());
         let reply = call(

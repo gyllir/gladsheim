@@ -21,6 +21,15 @@ pub fn submit(
             submission.message,
             Action::Chat { .. } | Action::ProjectChat { .. }
         );
+    if matches!(
+        submission.message,
+        Action::New { test: Some(_), .. } | Action::ProjectChat { test: Some(_), .. }
+    ) {
+        ensure!(
+            opening || !profiles.is_empty(),
+            "A project test needs native clients. Supply one --profile per seat."
+        );
+    }
     let resume = submission.resume.clone();
     ensure!(enabled || profiles.is_empty(), "native execution disabled");
     let mut approved = None;
@@ -130,6 +139,19 @@ pub fn start(
             Ok(())
         };
         if let Err(e) = start() {
+            if view["project_test"]["running"] == true {
+                let id = view["id"].as_str().unwrap_or_default().to_owned();
+                if !db
+                    .prepare("SELECT 1 FROM jobs WHERE review=? AND state='queued'")
+                    .and_then(|mut q| q.exists([&id]))
+                    .unwrap_or(true)
+                {
+                    let _ = gladsheim_core::delivery::abandon_test(db, &id);
+                    if let Ok(updated) = apply(db, Action::Show { id }) {
+                        *view = updated;
+                    }
+                }
+            }
             view["notice"] = json!(format!("Saved. Check turns before retrying. {e:#}"));
         }
     }

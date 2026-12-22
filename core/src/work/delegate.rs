@@ -220,6 +220,8 @@ pub fn run(
         "Project or permission changed"
     );
     let message = Action::ProjectChat {
+        test: None,
+        test_sources: None,
         setup: None,
         question: req.task.clone(),
         repo,
@@ -251,10 +253,9 @@ fn status(db: &Connection, room: &str, task: &str) -> Result<Value> {
         question == task,
         "This code already started another task in room {room}"
     );
-    Ok(
-        json!({"sent":true,"room":room,"ticket":ticket,"state":state,"stamp":stamp,
-        "result":serde_json::from_str::<Value>(&result)?}),
-    )
+    let mut result = serde_json::from_str::<Value>(&result)?;
+    super::normalize_questions(&mut result);
+    Ok(json!({"sent":true,"room":room,"ticket":ticket,"state":state,"stamp":stamp,"result":result}))
 }
 
 /// Save the room, used code, receipt and approved assignment in one transaction.

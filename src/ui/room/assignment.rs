@@ -77,12 +77,11 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
                 "paused" => "resume continues the handover · stop ends the assignment · Esc back",
                 _ => "stop closes this attempt and retains the work · Esc back",
             };
-            let Some(v) = form(
-                "Implementation controls",
-                hint,
-                &[("Command", String::new())],
-            )?
-            else {
+            let mut fields = vec![("Command", String::new())];
+            if state == "complete" {
+                fields.push(("Acceptance reason (optional)", String::new()));
+            }
+            let Some(v) = form("Implementation controls", hint, &fields)? else {
                 return Ok("No change.".into());
             };
             let command = match v[0].as_str() {
@@ -98,6 +97,7 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
                 }
                 _ if state == "accepted" => return Ok("No change.".into()),
                 "accept" if state == "complete" => Command::Accept {
+                    reason: v.get(1).cloned(),
                     revision: field(&order["result"]["reviewed"]).into(),
                     stamp: field(&order["stamp"]).into(),
                 },

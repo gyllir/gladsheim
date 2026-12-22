@@ -151,6 +151,146 @@ fn pause(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()> {
     queue::withdraw(tx, id)
 }
 
+pub(super) fn testing(db: &Connection, id: &str) -> Result<bool> {
+    Ok(db
+        .prepare("SELECT 1 FROM review_tests WHERE review=? AND result->>'running'=1")?
+        .exists([id])?)
+}
+
+// No client has started while the test runs. Give the owner back every pending turn.
+pub(super) fn release_review(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()> {
+    let jobs = tx
+        .prepare(
+            "SELECT job FROM jobs JOIN deliveries USING(job)
+        WHERE review=? AND jobs.state='queued' AND deliveries.state='pending'",
+        )?
+        .query_map([id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for job in jobs {
+        release(tx, id, &job)?;
+    }
+    Ok(())
+}
+
+fn finish_test(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    outcome: Option<(bool, String, String)>,
+) -> Result<()> {
+    if !testing(tx, id)? {
+        return Ok(());
+    }
+    let test: Value = serde_json::from_str(&test_result(tx, id)?.context("missing project test")?)?;
+    let stopped: bool = tx.query_row(
+        "SELECT phase='stopped' FROM reviews WHERE id=?",
+        [id],
+        |r| r.get(0),
+    )?;
+    let mut result =
+        if let Some((passed, summary, output)) = outcome.filter(|_| enabled(tx, id).is_ok()) {
+            event(tx, id, "project test finished", None, "engine")?;
+            json!({"passed":passed,"summary":summary,"output":output})
+        } else {
+            release_review(tx, id)?;
+            if !stopped {
+                pause(tx, id)?;
+            }
+            event(tx, id, "Test did not finish", None, "engine")?;
+            json!({"passed":false,"summary":"Test did not finish","output":"","interrupted":true})
+        };
+    tx.execute(
+        "UPDATE reviews SET deadline=unixepoch()+? WHERE id=?",
+        params![test["seconds"].as_i64(), id],
+    )?;
+    result["command"] = test["command"].clone();
+    result["minutes"] = test["minutes"].clone();
+    tx.execute(
+        "UPDATE review_tests SET result=? WHERE review=?",
+        params![result.to_string(), id],
+    )?;
+    Ok(())
+}
+
+// Pause or stop may reach the room before the first worker does.
+pub(super) fn cancel_unclaimed_test(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()> {
+    if tx
+        .prepare(
+            "SELECT 1 FROM review_tests WHERE review=? AND result->>'running'=1
+         AND result->>'claim' IS NULL",
+        )?
+        .exists([id])?
+    {
+        finish_test(tx, id, None)?;
+    }
+    Ok(())
+}
+
+/// A worker that cannot finish its test leaves the room paused, just as on restart.
+pub fn abandon_test(db: &mut Connection, id: &str) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    finish_test(&tx, id, None)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// One worker claims the test. The others wait without a transaction.
+pub fn review_test(
+    db: &mut Connection,
+    id: &str,
+    job: &str,
+    sources: &Path,
+) -> Result<Option<String>> {
+    ensure!(db.is_autocommit(), "A project test needs its own worker");
+    if db.execute(
+        "UPDATE review_tests SET result=json_set(result,'$.claim',?2)
+        WHERE review=?1 AND result->>'running'=1 AND result->>'claim' IS NULL
+        AND EXISTS(SELECT 1 FROM jobs WHERE review=?1 AND job=?2 AND state='queued')",
+        params![id, job],
+    )? == 1
+    {
+        let (path, sha, stamp): (String, String, String) = db.query_row(
+            "SELECT path,revision,result->>'stamp' FROM jobs JOIN reviews ON jobs.review=id
+             JOIN review_tests t ON t.review=id WHERE job=?",
+            [job],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let path = Path::new(&path);
+        let stop = || enabled(db, id).is_err();
+        let run = || -> Result<(bool, String, String)> {
+            let (_, dirs) = workspace::prepare(path, &sha, path.parent(), 1)?;
+            let Ok(policy) = sources::test_preview(sources, db, &sha) else {
+                return Ok((
+                    false,
+                    "Project test permission withdrawn".into(),
+                    String::new(),
+                ));
+            };
+            if policy["stamp"] != stamp {
+                return Ok((
+                    false,
+                    "Project test permission changed".into(),
+                    String::new(),
+                ));
+            }
+            ensure!(!stop(), "Room paused or stopped");
+            workspace::project_test(dirs[0].path(), &policy, &stop)
+        };
+        let outcome =
+            run().unwrap_or_else(|e| (false, format!("Test could not run. {e}"), String::new()));
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        finish_test(&tx, id, Some(outcome))?;
+        tx.commit()?;
+    }
+    while testing(db, id)? {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let result = test_result(db, id)?.context("missing project test")?;
+    Ok(
+        (serde_json::from_str::<Value>(&result)?["interrupted"] != true)
+            .then(|| discussion::test_evidence(&result)),
+    )
+}
+
 /// Preparation was refused before any prompt was sent. The caller gets
 /// the reason, so the room stays open.
 pub fn release_pending(db: &mut Connection, job: &str) -> Result<()> {
@@ -174,6 +314,7 @@ pub fn dispatch(db: &mut Connection, job: &str, adapter: &mut impl Adapter) -> R
         params![job, adapter.name()],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
+    ensure!(!testing(&tx, &id)?, "Project test running");
     if status != "pending" {
         return Ok(status);
     }
@@ -250,6 +391,13 @@ pub fn dispatch(db: &mut Connection, job: &str, adapter: &mut impl Adapter) -> R
 /// already have handed off work to an independent external process.
 pub fn recover(db: &mut Connection) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let unfinished = tx
+        .prepare("SELECT review FROM review_tests WHERE result->>'running'=1")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in unfinished {
+        finish_test(&tx, &id, None)?;
+    }
     tx.execute(
         "UPDATE local_workers SET status=CASE WHEN job IN
          (SELECT job FROM jobs j JOIN deliveries d USING(job)

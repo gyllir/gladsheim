@@ -19,6 +19,7 @@ pub struct Accepted {
     /// Retained private checkout whose HEAD is that commit.
     pub checkout: PathBuf,
     pub task: String,
+    pub acceptance_reason: Option<String>,
     pub adopted: Vec<Record>,
 }
 
@@ -125,6 +126,7 @@ pub(crate) fn accepted(db: &Connection, room: &str, ticket: Option<&str>) -> Res
         stamp,
         base: field(crate::work::review_base(&plan))?,
         revision: field(&result["accepted"])?,
+        acceptance_reason: result["acceptance_reason"].as_str().map(String::from),
         checkout: field(&result["checkout"])?.into(),
         task: plan["task"].as_str().unwrap_or_default().into(),
         adopted: match &result["adopted"] {
@@ -595,6 +597,10 @@ fn plan(
         plan.steps.join("\n"),
     ]
     .join("\n");
+    if let Some(reason) = &work.acceptance_reason {
+        plan.summary
+            .push_str(&format!("\nAcceptance reason · {reason}"));
+    }
     Ok(plan)
 }
 
@@ -956,6 +962,8 @@ mod tests {
         let room = crate::apply(
             &mut db,
             Action::ProjectChat {
+                test: None,
+                test_sources: None,
                 setup: None,
                 question: "discuss".into(),
                 repo: project.clone(),
@@ -1012,6 +1020,7 @@ mod tests {
                 &self.db,
                 &self.room,
                 work::Command::Accept {
+                    reason: Some("Tests passed".into()),
                     revision: self.revision.clone(),
                     stamp: self.stamp.clone(),
                 },
@@ -1110,6 +1119,12 @@ mod tests {
         let (state, refs) = (w.checkout_state(), w.refs());
 
         let preview = w.branch("topic", None)?["preview"].clone();
+        assert!(
+            preview["summary"]
+                .as_str()
+                .unwrap()
+                .contains("Tests passed")
+        );
         assert_eq!(preview["state"], "current");
         assert_eq!(
             (&preview["revision"], &preview["base"], &preview["tip"]),
@@ -1218,6 +1233,12 @@ mod tests {
         assert!(fails(w.branch("topic", Some(&stale))).contains("Preview again"));
         assert!(!w.refs().contains("topic") && !w.has(&w.revision));
         let preview = w.branch("topic", None)?["preview"].clone();
+        assert!(
+            preview["summary"]
+                .as_str()
+                .unwrap()
+                .contains("Tests passed")
+        );
         assert_eq!(
             (&preview["state"], &preview["behind"], &preview["conflicts"]),
             (&json!("advanced"), &json!(1), &json!([]))
@@ -1236,6 +1257,12 @@ mod tests {
         let refs = w.refs();
         assert!(fails(w.branch("topic", Some(&clean))).contains("Preview again"));
         let preview = w.branch("topic", None)?["preview"].clone();
+        assert!(
+            preview["summary"]
+                .as_str()
+                .unwrap()
+                .contains("Tests passed")
+        );
         assert_eq!(
             (&preview["state"], &preview["behind"], &preview["conflicts"]),
             (&json!("conflict"), &json!(2), &json!(["f"]))
@@ -1526,6 +1553,12 @@ mod tests {
         // the record is missing, and approving it completes the adoption.
         assert!(fails(w.branch("topic", Some(&code))).contains("Preview again"));
         let preview = w.branch("topic", None)?["preview"].clone();
+        assert!(
+            preview["summary"]
+                .as_str()
+                .unwrap()
+                .contains("Tests passed")
+        );
         assert_eq!(preview["exists"], true);
         assert!(
             preview["summary"]

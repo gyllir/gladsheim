@@ -75,7 +75,7 @@ fn tally_follows_the_original_turn() -> Result<()> {
     assert_eq!(
         a,
         &json!({"profile":"claude:one:high","turns":1,"writer":2,"reviewer":0,
-        "findings":3,"confirmed":2,"fixed":1,"alone":1,"rejected":0,"open":1,"deferred":0,"no_location":0,
+        "findings":3,"confirmed":2,"fixed":1,"alone":1,"rejected":0,"open":1,"deferred":0,"not_checkable":0,"no_location":0,
         "input":20,"cached":5,"output":7,"reported_usd":0.25,"pass":0,"fix":0,"question":0,"unanswered":0,"tool_issues":0})
     );
     assert_eq!(rows[1]["unanswered"], 1);
@@ -85,7 +85,7 @@ fn tally_follows_the_original_turn() -> Result<()> {
     assert_eq!(
         b,
         &json!({"profile":"codex:two:low","turns":3,"writer":0,"reviewer":2,
-        "findings":2,"confirmed":1,"fixed":0,"alone":0,"rejected":1,"open":0,"deferred":0,"no_location":0,
+        "findings":2,"confirmed":1,"fixed":0,"alone":0,"rejected":1,"open":0,"deferred":0,"not_checkable":0,"no_location":0,
         "input":30,"cached":9,"output":18,"reported_usd":null,"pass":1,"fix":1,"question":0,"unanswered":0,"tool_issues":1})
     );
     assert_eq!(rows[3]["profile"], "running session");
@@ -125,7 +125,14 @@ fn released_session_keeps_only_its_revealed_findings() -> Result<()> {
             root: Some(dir.path().into()),
             budget: 2,
             seconds: 3600,
-            setup: None,
+            setup: Some(Box::new(gladsheim_core::meeting::Setup {
+                a: Some(gladsheim_core::meeting::Role {
+                    name: "Requirements".into(),
+                    brief: "FINDING medium No specification found. Requirements were not checked."
+                        .into(),
+                }),
+                ..Default::default()
+            })),
         },
     )?;
     let id = view["id"].as_str().unwrap().to_string();
@@ -143,12 +150,15 @@ fn released_session_keeps_only_its_revealed_findings() -> Result<()> {
             &mut db,
             Respond {
                 job: j["job"].as_str().unwrap().into(),
-                text: "FINDING high Private text".into(),
+                text: "FINDING high Private text\n\nFINDING medium No specification found. Requirements were not checked.".into(),
             },
         )?;
     }
     assert_eq!(apply(&mut db, Tally { days: None })?["rows"], json!([]));
-    apply(&mut db, Reveal { id: id.clone() })?;
+    let revealed = apply(&mut db, Reveal { id: id.clone() })?;
+    assert_eq!(revealed["points"][1]["missing_source"], "specification");
+    assert!(revealed["points"][3]["missing_source"].is_null());
+    assert_eq!(revealed["unresolved"], json!([1, 2, 3, 4]));
     apply(&mut db, seat(true))?;
     apply(
         &mut db,
@@ -163,7 +173,7 @@ fn released_session_keeps_only_its_revealed_findings() -> Result<()> {
     assert_eq!(
         result["rows"],
         json!([{"profile":"running session","findings":1,"confirmed":0,
-        "fixed":0,"open":1,"rejected":0,"deferred":0,"alone":0,"no_location":1}])
+        "fixed":0,"open":1,"rejected":0,"deferred":0,"alone":0,"not_checkable":1,"no_location":1}])
     );
     Ok(())
 }

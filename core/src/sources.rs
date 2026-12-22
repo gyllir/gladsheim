@@ -1376,6 +1376,32 @@ fn fast_forward(sources: &Path, entry: &Entry) -> Result<String> {
     Ok(new)
 }
 
+/// Bind a test to the exact commit and permission.
+pub fn test_preview(sources: &Path, db: &Connection, revision: &str) -> Result<Value> {
+    ensure!(
+        matches!(revision.len(), 40 | 64) && revision.bytes().all(|c| c.is_ascii_hexdigit()),
+        "Expected a full commit"
+    );
+    let mut policy=work_policy(sources,db,revision)?
+        .filter(|p|p["test"].as_array().is_some_and(|t|!t.is_empty()))
+        .context("Grant a project test with gladsheim source allow NAME --profile PROFILE --profile REVIEWER -- COMMAND")?;
+    policy["stamp"] = json!(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(revision, &policy))?)
+    ));
+    policy["preview"] = json!(format!(
+        "Project test at {revision} · {} · up to {} min · {}",
+        policy["test"],
+        policy["test_minutes"],
+        if policy["test_unsandboxed"] == true {
+            "unsandboxed, with network and owner access"
+        } else {
+            "sandboxed"
+        }
+    ));
+    Ok(policy)
+}
+
 /// The one project permitted for work that contains this commit.
 pub fn work_policy(sources: &Path, db: &Connection, base: &str) -> Result<Option<Value>> {
     let found: Vec<_> = list(db)?
@@ -2454,6 +2480,8 @@ mod tests {
         let room = crate::apply(
             &mut w.db,
             Action::ProjectChat {
+                test: None,
+                test_sources: None,
                 setup: None,
                 question: "discuss".into(),
                 repo: copy.clone(),

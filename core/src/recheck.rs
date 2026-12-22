@@ -7,6 +7,10 @@ use sha2::{Digest, Sha256};
 #[derive(Debug, Clone, Serialize, Deserialize, clap::Args)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
+    /// Confirm a repeat of an answered question on the same material.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
     pub id: String,
     pub number: usize,
     /// Ask this seat for the next assessment.
@@ -40,7 +44,7 @@ pub struct Request {
 pub(super) fn basis(point: &Value) -> Value {
     let commit = if point["material"] == "original" {
         &point["input_revision"]
-    } else if point["finding"] == true {
+    } else if point["finding"] == true || point["missing_source"].is_string() {
         &point["revision"]
     } else {
         &Value::Null
@@ -49,8 +53,127 @@ pub(super) fn basis(point: &Value) -> Value {
            "material":point["supplement"].as_str().unwrap_or_default(),"commit":commit})
 }
 
+fn folded(text: &str) -> String {
+    // Fold both forms of sharp S and final sigma. Dotless i stays distinct.
+    let mut key = String::new();
+    for c in text.trim().chars().flat_map(char::to_lowercase) {
+        if c == '\u{131}' {
+            key.push(c);
+        } else {
+            key.extend(c.to_uppercase());
+        }
+    }
+    key
+}
+
+fn same(a: &Value, b: &Value) -> bool {
+    folded(a.as_str().unwrap_or_default()) == folded(b.as_str().unwrap_or_default())
+}
+
+#[test]
+fn fold_case_and_trim_only_the_edges() {
+    assert_eq!(folded(" Straße Σ "), folded("STRASSE ς"));
+    assert_ne!(folded("two words"), folded("two  words"));
+    assert_ne!(folded("i"), folded("ı"));
+}
+
+fn answered(view: &Value, excerpt: &str, other: &Value, wanted: &Value) -> Option<usize> {
+    let jobs = view["jobs"].as_array()?;
+    let mut latest = None;
+    for p in view["points"].as_array().into_iter().flatten() {
+        if folded(p["excerpt"].as_str()?) != folded(excerpt)
+            || !same(&p["against"]["excerpt"], other)
+        {
+            continue;
+        }
+        let current = basis(p);
+        let (job, _) = prior(p, jobs);
+        for (fields, id) in p["past"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|a| (&a["basis"], &a["check_job"]))
+            .chain(std::iter::once((&current, job)))
+        {
+            if ["commit", "material", "question", "criterion"]
+                .iter()
+                .all(|k| same(&fields[*k], &wanted[*k]))
+                && let Some(i) = jobs
+                    .iter()
+                    .position(|j| j["job"] == *id && j["answer"].is_string())
+            {
+                latest = latest.max(Some(i + 1));
+            }
+        }
+    }
+    latest
+}
+
+pub fn warning(turn: usize) -> String {
+    format!("Nothing changed since turn {turn}. Repeat with --again to send.")
+}
+
+pub fn repeated_check(
+    view: &Value,
+    source: &str,
+    paragraph: Option<usize>,
+    against: Option<&str>,
+    question: &str,
+    material: Option<MaterialChoice>,
+) -> Option<usize> {
+    let quote = |job: &str, n: Option<usize>| {
+        let text = view["jobs"].as_array()?.iter().find(|j| j["job"] == job)?["answer"].as_str()?;
+        match n {
+            Some(n) => paragraphs(text).get(n.checked_sub(1)?).copied(),
+            None => Some(text),
+        }
+    };
+    let other = if let Some(spec) = against {
+        let (id, n) = spec.split_once(':')?;
+        Some(quote(id, Some(n.parse().ok()?))?)
+    } else {
+        None
+    };
+    let commit = (material == Some(MaterialChoice::Original)).then_some(&view["revision"]);
+    answered(
+        view,
+        quote(source, paragraph)?,
+        &json!(other),
+        &json!({"question":question,"commit":commit}),
+    )
+}
+
+pub fn repeated_review(
+    view: &Value,
+    point: Option<usize>,
+    question: Option<&str>,
+    sha: &str,
+) -> Option<usize> {
+    if let Some(n) = point {
+        let p = points::find(view, n).ok()?;
+        return answered(
+            view,
+            p["excerpt"].as_str()?,
+            &p["against"]["excerpt"],
+            &json!({"question":question.unwrap_or(p["question"].as_str()?),"commit":sha}),
+        );
+    }
+    (view["revision"] == sha
+        && question
+            .is_none_or(|q| folded(q) == folded(view["question"].as_str().unwrap_or_default())))
+    .then(|| {
+        view["jobs"]
+            .as_array()?
+            .iter()
+            .take(view["participants"].as_array()?.len())
+            .position(|j| j["answer"].is_string())
+            .map(|i| i + 1)
+    })?
+}
+
 pub(super) fn prior<'a>(point: &'a Value, jobs: &'a [Value]) -> (&'a Value, Option<&'a Value>) {
-    let finding = point["check_job"].is_null() && point["finding"] == true;
+    let finding = point["check_job"].is_null()
+        && (point["finding"] == true || point["missing_source"].is_string());
     let job = if finding {
         &point["source"]
     } else {
@@ -230,7 +353,7 @@ pub(super) fn prepare(
     }
     let changes: Vec<_> = ["question", "criterion", "material", "commit"]
         .into_iter()
-        .filter(|k| old[*k] != new[*k])
+        .filter(|k| !same(&old[*k], &new[*k]))
         .collect();
     let version = p["version"].as_u64().context("missing point version")? + 1;
     let mut preview = json!({"client":req.client,"independent":req.independent,"source":source,
@@ -252,6 +375,16 @@ pub(super) fn prepare(
             .any(|p| p["seat"] == seat && p["session"] == true),
         "A running session holds this seat. Run gladsheim seat {id} {seat} --release before a recheck."
     );
+    if let Some(n) = answered(
+        &view,
+        p["excerpt"].as_str().context("missing excerpt")?,
+        &p["against"]["excerpt"],
+        &new,
+    ) {
+        preview["repeat_turn"] = json!(n);
+        preview["warning"] = json!(warning(n));
+        ensure!(req.approve.is_none() || req.again, "{}", warning(n));
+    }
     let body = format!(
         "P{} v{version} · Check only this claim\n{}\nQuestion: {}\nCriterion: {}\nAdditional material: {}",
         req.number,

@@ -5,6 +5,8 @@ module only maps `!glad step ...` to it and words the replies. It sends
 nothing itself: `plan` returns what the bridge's ordinary send path needs,
 or None after telling the owner why nothing was sent.
 """
+import re
+
 import addressing
 from transport import Blocked
 
@@ -38,8 +40,10 @@ def plan(bridge, room, view, text, say):
     if not text.strip():
         say(body(step))
         return None
+    checkout = fields[0] == "--checkout"
+    answer = re.sub(r" jetzt [0-9a-f]{10}$", "", text).removeprefix("--checkout").strip() if checkout else text
     try:
-        move = bridge.call("forseti", room, "--answer", text)
+        move = bridge.call("forseti", room, "--answer", answer)
     except Blocked:
         say("Diese Antwort passt nicht zum offenen Schritt. Nichts gesendet.\n" + body(step))
         return None
@@ -53,13 +57,16 @@ def plan(bridge, room, view, text, say):
         return None
     if move.get("profile"):
         return None, text, move["profile"]
+    if checkout:
+        say("Diese Option gilt nur für einen neuen Moderator. Nichts gesendet.")
+        return None
     return move["seat"], text, ["--step", "answer"]
 
 
 def body(step):
     """A step as the thread shows it: plain German lines, no tags from the reply form."""
     safe = addressing.safe
-    refs = lambda ground: ", ".join(ground["refs"])
+    refs = lambda ground: ", ".join("Git-Stand" if ref == "checkout" else ref for ref in ground["refs"])
     kind = step["kind"]
     if kind == "decision":
         lines = ["**Entscheidung:** " + safe(step["question"]), "Kriterium: " + safe(step["criterion"])]

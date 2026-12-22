@@ -536,6 +536,29 @@ fn request_version(cmd: &Action) -> u8 {
         Action::Send(s) => &s.message,
         _ => cmd,
     };
+    if matches!(
+        message,
+        Action::Check { again: true, .. } | Action::Revise { again: true, .. }
+    ) || matches!(message,Action::Recheck(r) if r.again)
+        || matches!(message,Action::Voice(r) if r.again||r.checkout)
+    {
+        return 24;
+    }
+    if matches!(
+        message,
+        Action::ProjectTest { .. }
+            | Action::New { test: Some(_), .. }
+            | Action::ProjectChat { test: Some(_), .. }
+            | Action::Work {
+                command: gladsheim_core::work::Command::Accept {
+                    reason: Some(_),
+                    ..
+                },
+                ..
+            }
+    ) {
+        return 24;
+    }
     if matches!(message, Action::Cite{op:gladsheim_core::cite::Op::Set{target,..}} if target.starts_with("+ "))
         || matches!(
             message,
@@ -869,7 +892,7 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 req["job_scope"].is_null() || req["job_scope"].is_string(),
                 "invalid job scope"
             );
-            let cmd = serde_json::from_value(req["cmd"].take())?;
+            let mut cmd = serde_json::from_value(req["cmd"].take())?;
             ensure!(
                 req["v"] == request_version(&cmd),
                 "Room visibility changed. Restart the client and engine before sending."
@@ -880,6 +903,40 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 check_guide(home, guide, req["guide_project"].as_str())?;
             }
             gladsheim_core::check_actor(req["job_scope"].as_str(), &cmd)?;
+            if let Action::ProjectTest { revision } = &cmd {
+                ensure!(
+                    enable_native,
+                    "A project test needs native clients. Start the engine with --enable-native."
+                );
+                let test = gladsheim_core::sources::test_preview(
+                    &presets::Config::sources_dir(home)?,
+                    &db,
+                    revision,
+                )?;
+                return Ok(json!({"stamp":test["stamp"], "preview":test["preview"],
+                    "test":test["test"], "test_minutes":test["test_minutes"], "test_unsandboxed":test["test_unsandboxed"]}));
+            }
+            let (message, submitted) = match &mut cmd {
+                Action::Send(s) => (&mut s.message, true),
+                cmd => (cmd, false),
+            };
+            if let Action::New {
+                test: Some(_),
+                test_sources,
+                ..
+            }
+            | Action::ProjectChat {
+                test: Some(_),
+                test_sources,
+                ..
+            } = message
+            {
+                ensure!(
+                    enable_native && submitted,
+                    "A project test needs native clients. Use --send-id and one --profile per seat."
+                );
+                *test_sources = Some(presets::Config::sources_dir(home)?);
+            }
             if let Action::Exchange { job, cwd, request } = cmd {
                 ensure!(
                     job.as_deref() == req["job_scope"].as_str(),
@@ -954,7 +1011,7 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 return send::follow_up(home, &mut db, cmd, enable_native);
             }
             if matches!(cmd, Action::Shutdown) {
-                let active:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM deliveries WHERE state IN ('claimed','pending','started')) OR EXISTS(SELECT 1 FROM local_workers WHERE status='active') OR EXISTS(SELECT 1 FROM work_orders WHERE state='running') OR EXISTS(SELECT 1 FROM work_steps WHERE outcome='running')",[],|r|r.get(0))?;
+                let active:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM deliveries WHERE state IN ('claimed','pending','started')) OR EXISTS(SELECT 1 FROM local_workers WHERE status='active') OR EXISTS(SELECT 1 FROM work_orders WHERE state='running') OR EXISTS(SELECT 1 FROM work_steps WHERE outcome='running') OR EXISTS(SELECT 1 FROM review_tests WHERE result->>'running'=1)",[],|r|r.get(0))?;
                 ensure!(!active, "stop or reconcile outstanding native jobs first");
                 stop = true;
             }
@@ -1725,6 +1782,8 @@ fn run() -> Result<()> {
                 call(
                     &home,
                     Action::New {
+                        test: None,
+                        test_sources: None,
                         template: None,
                         criteria: None,
                         question,
@@ -1974,7 +2033,8 @@ fn run() -> Result<()> {
                     .duration_since(std::time::UNIX_EPOCH)?
                     .as_secs();
                 ensure!(
-                    now < view["deadline"].as_u64().context("missing deadline")?,
+                    view["project_test"]["running"] == true
+                        || now < view["deadline"].as_u64().context("missing deadline")?,
                     "review expired"
                 );
                 let remaining = limit.saturating_sub(start.elapsed());
@@ -2159,6 +2219,38 @@ fn run() -> Result<()> {
                 _ => {}
             }
             if let Action::New {
+                test: Some(stamp),
+                revision,
+                repo,
+                ..
+            }
+            | Action::ProjectChat {
+                test: Some(stamp),
+                revision,
+                repo,
+                ..
+            } = &mut cmd
+                && stamp.is_empty()
+            {
+                *revision = gladsheim_core::resolve_commit(repo, revision)?;
+                let preview = call(
+                    &home,
+                    Action::ProjectTest {
+                        revision: revision.clone(),
+                    },
+                )?;
+                eprintln!(
+                    "{}",
+                    preview["preview"]
+                        .as_str()
+                        .context("missing test preview")?
+                );
+                *stamp = preview["stamp"]
+                    .as_str()
+                    .context("missing test permission")?
+                    .into();
+            }
+            if let Action::New {
                 repo,
                 reviewer,
                 template,
@@ -2334,13 +2426,16 @@ fn run() -> Result<()> {
                 print!("{}", clean(&tally::text(&data)));
             } else if let Some(prompt) = data["voice"]["prompt"].as_str() {
                 let proof = &data["voice"];
+                if let Some(w) = proof["warning"].as_str() {
+                    println!("{w}");
+                }
                 println!(
                     "Preview · {} · one fresh client · one turn\n{}",
                     clean(proof["profile"].as_str().unwrap_or_default()),
                     clean(prompt)
                 );
                 if let Some(sha) = proof["revision"].as_str() {
-                    println!("Checkout: {sha}");
+                    println!("Read-only Git checkout and history at {sha}");
                 }
                 println!(
                     "Nothing sent. To send, repeat with --send-id ID before voice and --guard {} before the task.",

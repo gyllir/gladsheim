@@ -13,8 +13,8 @@ pub fn text(data: &Value) -> String {
     for (title, fields, labels) in [
         (
             "Findings",
-            "findings confirmed fixed rejected deferred open alone no_location",
-            "Reported Confirmed Fixed Rejected Deferred Open Alone No-location",
+            "findings confirmed fixed rejected deferred open alone no_location not_checkable",
+            "Reported Confirmed Fixed Rejected Deferred Open Alone No-location Not-checkable",
         ),
         (
             "Room answers, assignment steps and usage",

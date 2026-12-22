@@ -34,6 +34,9 @@ pub struct Request {
     /// Hand over the current commit and its history. Ask what was checked and what was left out.
     #[arg(long, value_name = "DIR")]
     repo: Option<PathBuf>,
+    /// Run the permitted project test once before asking. Needs native clients.
+    #[arg(long, requires = "repo")]
+    test: bool,
     /// Hand over the uncommitted files of --repo as well. The preview names each one.
     #[arg(long, requires = "repo")]
     with_edits: bool,
@@ -232,6 +235,10 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         "Update the engine before asking for a second opinion."
     );
     ensure!(
+        native || !req.test,
+        "A project test needs native clients. Start the engine with --enable-native."
+    );
+    ensure!(
         native,
         "This engine starts no models. Finish its work, then run gladsheim shutdown and gladsheim engine --enable-native"
     );
@@ -249,6 +256,16 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
             "A running session holds seat B here. Ask it with gladsheim challenge ROOM b QUESTION --shared-context"
         );
     }
+    let test = if req.test {
+        Some(call(
+            home,
+            Action::ProjectTest {
+                revision: revision.clone().context("--test requires --repo")?,
+            },
+        )?)
+    } else {
+        None
+    };
     let spec = client(home, &req, repo.as_deref(), view.as_ref())?;
     // Keep the approved context in the code so a retry can read its own answer.
     let mut parts = req.approve.as_deref().map(|s| s.split(':'));
@@ -289,7 +306,8 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
             req.challenge,
             repo,
             revision,
-            base
+            base,
+            test
         ]))?
     };
     let Some(code) = code else {
@@ -321,7 +339,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         return Ok(
             json!({"sent":false,"client":spec,"question":req.question,"room":room,
             "view":req.view,"view_sent":req.challenge,"repo":repo,"revision":revision,"base":base,
-            "edits":edits,"local_edits":repo.as_deref().map(gladsheim_core::local_edits).transpose()?,
+            "project_test":test,"edits":edits,"local_edits":repo.as_deref().map(gladsheim_core::local_edits).transpose()?,
             "code":after.zip(stamp).map_or(code.to_owned(), |(a, s)| format!("{code}:{a}:{s}"))}),
         );
     };
@@ -365,6 +383,8 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
             after: after.clone(),
         },
         (None, Some(repo), Some(revision)) => Action::ProjectChat {
+            test: test.and_then(|t| t["stamp"].as_str().map(String::from)),
+            test_sources: None,
             setup: None,
             question,
             repo,
@@ -412,8 +432,18 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
     }
     let begun = Instant::now();
     let mut steps = json!(0);
+    let mut testing = req.test;
+    if opened["project_test"]["running"] == true {
+        eprintln!("Project test running");
+    }
     loop {
         let view = show()?;
+        if testing && view["project_test"]["running"] != true {
+            if let Some(summary) = view["project_test"]["summary"].as_str() {
+                eprintln!("Project test · {}", crate::clean(summary));
+            }
+            testing = false;
+        }
         let turn = turn(&view, "b", after.as_deref())?;
         // On stderr: a session reads the answer from stdout and sees signs of life meanwhile.
         let seen = &turn["progress"];
@@ -581,6 +611,9 @@ pub fn text(out: &Value) -> String {
             s("revision"),
             out["local_edits"]
         ));
+    }
+    if let Some(preview) = out["project_test"]["preview"].as_str() {
+        lines.push(preview.into());
     }
     if out["base"].is_string() {
         lines.push(format!("Also the diff since {}.", s("base")));

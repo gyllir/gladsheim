@@ -214,6 +214,7 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
         assert!(writer["diff"].as_str().unwrap().contains(line));
     }
     let accept = || work::Command::Accept {
+        reason: Some("Two independent passes".into()),
         revision: revision.clone(),
         stamp: sent["stamp"].as_str().unwrap().into(),
     };
@@ -248,6 +249,12 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
     };
     let preview = branch(&mut db, None)?;
     assert_eq!(preview["preview"]["base"], head);
+    assert!(
+        preview["preview"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Two independent passes")
+    );
     branch(
         &mut db,
         Some(preview["preview"]["approval"].as_str().unwrap().into()),

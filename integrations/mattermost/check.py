@@ -2,7 +2,7 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import json
 import os
 import re
@@ -162,9 +162,11 @@ def proposal(call, pair, args):
             call("offer-commit", pin["revision"])
             if value("--base"):
                 pin["base"] = call("offer-commit", value("--base"))["revision"]
+        if "--test" in opts:
+            pin["test"]=call("project-test",pin["revision"])
         old = json.loads(value("--before") or "null")
         if old:
-            pin["changed"] = [k for k in ("revision", "base", "request", "choice") if old.get(k) != pin.get(k)]
+            pin["changed"] = [k for k in ("revision", "base", "request", "choice", "test") if old.get(k) != pin.get(k)]
         return dict(pin, code=Ledger().grant(scope, json.dumps(facts, sort_keys=True), replace=True))
     pin = json.loads(value("--pin"))
     if any(pin[k] != v for k, v in facts.items()):
@@ -269,7 +271,7 @@ class Test(unittest.TestCase):
         wire=Wire()
         calls=[]
         row=dict(turns=3,writer=1,reviewer=2,findings=2,confirmed=1,fixed=1,rejected=0,
-                 deferred=0,open=1,alone=1,no_location=1,tool_issues=0,unanswered=0,
+                 deferred=0,open=1,alone=1,no_location=1,not_checkable=2,tool_issues=0,unanswered=0,
                  input=100,cached=31,output=5,reported_usd=None,**{"pass":1,"fix":1,"question":0})
         rows=[dict(row,profile="running session"),dict(row,profile="codex:small:low",path="private"),
               dict(row,profile="claude:small:low",reported_usd=.0029057)]
@@ -295,7 +297,7 @@ class Test(unittest.TestCase):
         self.assertFalse(calls)
         b.incoming(wire.get(wire.post("!glad tally")))
         body=wire.out[-1][1]
-        for expected in ("|Profil|Befunde|Bestätigt|","Behoben zählt auch als bestätigt",
+        for expected in ("|Profil|Befunde|Bestätigt|","Nicht prüfbar","Behoben zählt auch als bestätigt",
                          "Gelöschte Räume","|100|31|5|–|","|100|31|5|0,0029|","Werkzeugprobleme"):
             self.assertIn(expected,body)
         self.assertEqual(body.count("Laufende Sitzung"),1)
@@ -971,6 +973,117 @@ class Test(unittest.TestCase):
         args, = starts
         self.assertEqual(args[args.index("--base")+1], base)
         self.assertEqual(args[-1], "What changed?")
+
+    def test_ask_keeps_jetzt_until_explicit_confirmation(self):
+        wire = Wire()
+        sent = []
+        question = "Was machen wir jetzt"
+        def local(*args):
+            if args[0] == "--send-id":
+                sent.append(args)
+                if "--again" not in args:
+                    error = Blocked()
+                    error.detail = "Nothing changed since turn 4"
+                    raise error
+            return dict(id="room", jobs=[dict(job="turn", state="done", seat="a", answer="Text")])
+        b = Bridge(wire, dict(desktop=False), ":memory:", local)
+        self.addCleanup(b.db.close)
+        root = wire.post("Frage")
+        b.bind(root, "room", bridge_module.signature(wire.get(root)), False)
+        pin = dict(source="turn", seat="a", paragraph=1, after="turn", material="argument")
+        with patch.object(bridge_module.addressing, "request", return_value=pin):
+            b.incoming(wire.get(wire.post("!glad ask " + question, root)))
+            self.assertNotIn("--again", sent[-1])
+            self.assertIn("!glad ask Frage | jetzt", wire.out[-1][1])
+            b.incoming(wire.get(wire.post("!glad ask " + question + " | jetzt", root)))
+        self.assertIn("--again", sent[-1])
+        self.assertEqual([args[-1] for args in sent], [question, question])
+
+    def test_fresh_preview(self):
+        for kind, text, expected in (("step", "--checkout", "nur lesen"),
+                                     ("check", "Was machen wir jetzt", "Seit Antwort 4")):
+            b = Mock()
+            guard = "d"*64
+            shown = dict(profile="profile", guard=guard, after="job", revision="a"*40)
+            if kind == "check":
+                shown["repeat_turn"] = 4
+            b.call.side_effect = [dict(voice=shown)]*3 + [{}, {}]
+            notes = []
+            for suffix in ("", " jetzt 0123456789", " jetzt "+guard[:10]):
+                bridge_module.fresh.send(b, dict(id="msg"), "root", dict(id="room", jobs=[dict(job="job")]),
+                                         {}, "profile", [kind, "--", text+suffix], notes.append, lambda _: "sig")
+            self.assertEqual(len(notes), 2)
+            self.assertIn(expected, notes[0])
+            self.assertIn("jetzt "+guard[:10], notes[0])
+            b.started.assert_called_once()
+            sent = b.call.call_args_list[-2].args
+            self.assertIn("--checkout" if kind == "step" else "--again", sent)
+            self.assertEqual(sent[-1], "" if kind == "step" else text)
+        b = Mock()
+        b.call.side_effect = [dict(answers=[], open=True), dict(move="step", profile="profile")]
+        choice = "--checkout 2 jetzt "+guard[:10]
+        self.assertEqual(bridge_module.steps.plan(b, "room", {}, choice, notes.append), (None, choice, "profile"))
+        b.call.assert_called_with("forseti", "room", "--answer", "2")
+        b.call.side_effect = [dict(answers=[], open=True), dict(move="step", profile="profile")]
+        bridge_module.steps.plan(b, "room", {}, "--checkout Was machen wir jetzt", notes.append)
+        b.call.assert_called_with("forseti", "room", "--answer", "Was machen wir jetzt")
+
+    def test_project_test_preview(self):
+        wire=Wire()
+        cfg=dict(desktop=False,projects=dict(sample=dict(path=str(Path.cwd()),revision="b"*40)))
+        starts=[]
+        allowed=False
+        test = dict(command=["cargo","test"], running=True)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        state = str(Path(tmp.name) / "bridge.db")
+        def local(*args):
+            if args[0]=="project-test":
+                if not allowed:
+                    error=Blocked()
+                    error.detail="gladsheim source allow"
+                    raise error
+                return dict(test=["cargo","test"],test_minutes=3,stamp="stamp")
+            if args[0]=="--send-id":
+                starts.append(args)
+            return dict(id="room",phase="blind",jobs=[dict(job="turn",seat="a",state="reserved")],
+                        project_test=test)
+        b=Bridge(wire,cfg,state,local)
+        self.addCleanup(b.db.close)
+        for allowed in (False,True):
+            root=wire.post("Frage")
+            wire.post("!glad source sample --test Sicher?",root)
+            b.tick()
+            card=wire.out[-1][1]
+            self.assertFalse(starts)
+            if not allowed:
+                self.assertIn("source allow",card)
+                continue
+            self.assertIn("3 Minuten",card)
+            self.assertIn("cargo",card)
+            wire.post(approve(card),root)
+            b.tick()
+            self.assertIn("--test=stamp",starts[0])
+            self.assertIn("Projekttest läuft", wire.out[-1][1])
+            test = dict(command=["cargo","test"],passed=False,output="Fehler")
+            def lose(root, body, key):
+                Wire.reply(wire, root, body, key)
+                raise Blocked("Lost receipt")
+            for attempt in range(2):
+                b.db.close()
+                b = Bridge(wire, cfg, state, local)
+                self.addCleanup(b.db.close)
+                if attempt == 0:
+                    with patch.object(wire, "reply", side_effect=lose):
+                        b.tick()
+                    continue
+                b.tick()
+                b.tick()
+            self.assertTrue(b.one("SELECT receipt FROM outbox WHERE id=?", "test-room"))
+            results = [text for _,text in wire.out if "nicht bestanden" in text]
+            self.assertEqual(len(results), 1)
+            self.assertIn("> Fehler", results[0])
+            self.assertEqual(len(starts), 1)
 
     def test_review_template(self):
         wire = Wire()
@@ -1874,6 +1987,12 @@ class Test(unittest.TestCase):
             self.assertIn(hint,wire.out[-1][1])
             self.assertIn("nichts geändert",wire.out[-1][1])
 
+        msg=wire.post("!glad work accept | Getestet: Größe stimmt",root)
+        b.incoming(wire.get(msg))
+        self.assertIn("Abnahmegrund: Getestet: Größe stimmt",wire.out[-1][1])
+        vote("work-"+msg)
+        self.assertEqual(actions[-1],("work","room","accept","c"*40,"new","--reason=Getestet: Größe stimmt"))
+
         # A start card can only approve the draft, even with a complete status.
         msg=wire.post("!glad work",root)
         assignment.card(b,"room",root,wire.get(msg),signature,"Entwurf","start")
@@ -1902,6 +2021,17 @@ class Test(unittest.TestCase):
                 vote(key)
             vote(key)
             lost.assert_called_once_with("work","room","accept","c"*40,"new")
+
+    def test_question_reasons_and_missing_sources(self):
+        import assignment
+        for reason,hint in (("requirements","Anforderung"),("permission","Erweitere die Freigabe"),
+                            ("environment","Repariere die Umgebung"),("unknown","Sonstiges"),(None,"Sonstiges")):
+            item=dict(verdict="question",reason=reason)
+            self.assertIn(hint,assignment.judgment(dict(reviewer="A"),item))
+        for source,label in (("specification","Spezifikation"),("written project rules","Projektregeln")):
+            text=bridge_module.point_question(dict(missing_source=source))
+            self.assertIn("nicht prüfbar",text)
+            self.assertIn(label,text)
 
     def test_file_review_cards(self):
         import assignment

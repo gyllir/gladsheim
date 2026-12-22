@@ -37,7 +37,10 @@ fn read(view: &Value, now: i64) -> Value {
     } else {
         OK
     };
-    let alive = if running == OK && view["deadline"].as_i64().unwrap_or(0) <= now {
+    let alive = if running == OK
+        && view["project_test"]["running"] != true
+        && view["deadline"].as_i64().unwrap_or(0) <= now
+    {
         "expired"
     } else {
         running
@@ -73,7 +76,7 @@ fn read(view: &Value, now: i64) -> Value {
         "queue": turns(seats, open),
         "reveal": if phase == "open" { "revealed" } else { idle(running) },
         "record": record,
-        "interrupt": if phase == "blind" { "blind" } else if running != OK { running }
+        "interrupt": if phase == "blind" && view["project_test"]["running"] != true { "blind" } else if running != OK { running }
             else if busy { OK } else { "idle" },
         "edit": editable,
         "unrequest": if unanswered_voice(jobs).is_some() { OK } else { "none" },
@@ -100,7 +103,9 @@ pub(super) fn round(view: &Value, wanted: &[String], now: i64) -> Result<Value> 
         || round
             .iter()
             .any(|j| j["state"] == "uncertain" || j["omission"].is_string())
-        || (!finished && view["deadline"].as_i64().unwrap_or(0) <= now);
+        || (!finished
+            && view["project_test"]["running"] != true
+            && view["deadline"].as_i64().unwrap_or(0) <= now);
     let reason = if unanswered_voice(jobs).is_some() {
         "start_unknown"
     } else if round
@@ -132,6 +137,18 @@ mod tests {
             .collect();
         json!({"phase":phase,"paused":false,"remaining":4,"deadline":100,"jobs":jobs,
             "participants":[{"seat":"a"},{"seat":"b"}]})
+    }
+
+    #[test]
+    fn project_test_can_be_interrupted_before_the_room_clock_starts() -> Result<()> {
+        let mut view = room("blind", &["queued"]);
+        view["deadline"] = Value::Null;
+        view["project_test"] = json!({"running":true});
+        assert_eq!(read(&view, 200)["interrupt"], "ok");
+        assert_eq!(round(&view, &["j0".into()], 200)?["state"], "running");
+        view["paused"] = json!(true);
+        assert_eq!(read(&view, 200)["interrupt"], "paused");
+        Ok(())
     }
 
     #[test]

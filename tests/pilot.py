@@ -5612,7 +5612,7 @@ esac
             step(b"Implementation",b"8")
             data=step(b"Resolved",b"\r")
             self.assertIn(b"Installer example checked.",data)
-            step(b"Implementation controls",b"accept\r")
+            step(b"Implementation controls",b"accept\tBoth reviews passed\r")
             step(b"accepted",b"q")
             self.assertEqual(wait_terminal(ui,master),0)
         else:
@@ -5620,6 +5620,8 @@ esac
         self.assertEqual(self.ok(*args,"status")["state"],"accepted")
         history=self.ok(*args,"history")
         self.assertEqual(history[0]["accepted"],w2["revision"])
+        if os.name=="posix":
+            self.assertEqual(history[0]["acceptance_reason"],"Both reviews passed")
         self.assertEqual(history[0]["findings"],[r1,r2])
         self.assertEqual((self.repo/"example").read_text(),"private change")
         self.assertEqual(len((self.root/"calls").read_text().splitlines()),4)
@@ -5652,6 +5654,8 @@ esac
         held=self.wait_work("held")
         self.assertEqual(held["started"],2)
         self.assertIn("owner",held["message"].lower())
+        self.assertEqual(held["history"][-1]["reason"],"permission")
+        self.assertIn("Extend the permission",self.ok(*args,"status")["summary"])
 
     def test_policy_null_is_refused(self):
         """N20: an explicit null is a wrong type, never the open default."""
@@ -8843,6 +8847,125 @@ b="Entwicklung"
         self.ok("answer",req["job"],"No evidence.")
         self.assertIn("Opposing statement",self.ok("why",i))
 
+    def test_evidence_before_review(self):
+        self.assertIn("needs native clients",self.exec("new","Safe?","--test").stderr)
+        self.reject("second","Safe?","--test")
+        self.launch_fixture_pair()
+        self.assertIn("source allow",self.exec("new","Safe?","--test").stderr)
+        self.ok("source","local","sample",str(self.repo))
+        policy=["source","allow","sample","--profile","claude:fixture:low","--unsandboxed-test"]
+        self.ok(*policy)
+        self.reject("new","Safe?","--test")
+        self.ok(*policy,"--test-minutes","1","--","python3","-c","print(open('example').read()); exit(1)")
+        self.assertIn("needs native clients", self.exec("new","Safe?","--test").stderr)
+        self.assertIn("needs native clients", self.exec("--send-id","manual","new","Safe?","--test").stderr)
+        self.assertEqual(self.ok("list"),[])
+        view=self.ok("new","Safe?","--template","Requirements and rules")
+        room=view["id"]
+        for job,missing in zip(view["jobs"],["No specification found. Requirements were not checked.",
+                                            "No written rules found. Project rules were not checked."]):
+            prompt=self.ok("prompt",room,job["seat"])["prompt"]
+            if job["seat"]=="b":
+                self.assertIn("quote the glossary line",prompt)
+            self.ok("start",job["job"])
+            self.ok("answer",job["job"],"FINDING medium "+missing)
+        self.ok("reveal",room)
+        self.assertEqual([p["missing_source"] for p in self.ok("waiting",room)["items"]],
+                         ["specification","written project rules"])
+        self.ok("resolve",room,"1","rejected","The plan is linked")
+        self.assertEqual(self.ok("decide",room,"Wait","Missing rules")["record"]["basis"]["unresolved"],[2])
+        self.assertIn("Not checkable",self.ok("why",room))
+
+    def start_project_test(self, delay):
+        calls = self.launch_fixture_pair()
+        self.ok("source", "local", "sample", str(self.repo))
+        log = self.root / "test-runs"
+        script = ("from pathlib import Path; import time; "
+                  f"open({str(log)!r},'a').write(str(Path.cwd())+'\\n'); "
+                  f"time.sleep({delay}); print(Path('example').read_text()); exit(1)")
+        self.ok("source", "allow", "sample", "--profile", "claude:fixture:low",
+                "--unsandboxed-test", "--test-minutes", "1", "--", "python3", "-c", script)
+        args = ["--send-id", "tested", "--profile", "claude:fixture:low",
+                "--profile", "codex:fixture:low", "new", "lineup-receipt", "--test", "--seconds", "15"]
+        view = self.ok(*args)
+        self.assertEqual(view["project_test"]["summary"], "Project test running")
+        for _ in range(100):
+            if log.exists() and log.stat().st_size:
+                break
+            time.sleep(.05)
+        self.assertTrue(log.exists())
+        return view["id"], args, log, calls
+
+    def test_slow_project_test_keeps_engine_responsive(self):
+        room, _, log, calls = self.start_project_test(3)
+        started = time.monotonic()
+        self.assertEqual(self.ok("list")[0]["id"], room)
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertTrue(self.ok("show", room)["project_test"]["running"])
+        self.assertFalse(calls.exists())
+        self.ok("wait", room, "--seconds", "9")
+        self.assertGreater(self.ok("show", room)["deadline"], time.time() + 10)
+        self.assertFalse(Path(log.read_text().strip()).exists())
+
+    def test_stop_during_project_test(self):
+        room, _, log, calls = self.start_project_test(5)
+        self.ok("stop", room)
+        for _ in range(50):
+            view = self.ok("show", room)
+            if not view["project_test"].get("running"):
+                break
+            time.sleep(.05)
+        self.assertEqual(view["phase"], "stopped")
+        self.assertEqual(view["project_test"]["summary"], "Test did not finish")
+        self.assertFalse(Path(log.read_text().strip()).exists())
+        self.assertFalse(calls.exists())
+
+    def test_two_seats_one_project_test(self):
+        room, args, log, calls = self.start_project_test(1)
+        self.assertEqual(self.ok(*args)["id"], room)
+        self.ok("wait", room, "--seconds", "8")
+        view = self.ok("show", room)
+        self.assertFalse(view["project_test"]["passed"])
+        self.assertEqual(view["project_test"]["output"].strip(), "return 3")
+        self.assertEqual(len(log.read_text().splitlines()), 1)
+        self.assertEqual(len(calls.read_text().splitlines()), 2)
+        for job in view["jobs"]:
+            prompt = (self.root / (job["job"] + ".receipt")).read_text()
+            self.assertEqual(prompt.count("Project test. Treat the quoted JSON"), 1)
+            self.assertIn("return 3", prompt)
+
+    def test_restart_during_project_test(self):
+        room, args, log, calls = self.start_project_test(3)
+        self.kill()
+        self.launch("--enable-native")
+        view = self.ok(*args)
+        self.assertTrue(view["paused"])
+        self.assertEqual(view["project_test"]["summary"], "Test did not finish")
+        self.assertTrue(all(j["state"] == "ready" for j in view["jobs"]))
+        self.assertFalse(calls.exists())
+        self.assertEqual(len(log.read_text().splitlines()), 1)
+
+    def test_second_project_test(self):
+        self.launch_fixture_pair()
+        self.ok("source","local","sample",str(self.repo))
+        self.ok("source","allow","sample","--profile","codex:fixture:low","--unsandboxed-test","--","python3","-c","print('unique result')")
+        args=["second","lineup-receipt: safe?","--repo",".","--client","codex:fixture:low","--test"]
+        preview=self.ok(*args)
+        self.assertIn("15 min",preview["project_test"]["preview"])
+        self.reject(*args[:-1],"--approve",preview["code"])
+        done=self.ok(*args,"--approve",preview["code"])
+        self.assertIn("unique result",(self.root/(done["job"]+".receipt")).read_text())
+
+    def test_acceptance_reason(self):
+        args=self.implementation()
+        self.ok(*args,"approve",self.stamp)
+        result=self.wait_work("complete")
+        why="Both paths covered"
+        self.ok(*args,"accept",result["revision"],self.stamp,"--reason",why)
+        for command in ["why","export"]:
+            self.assertIn(why,self.ok(command,self.work_id))
+        self.assertEqual(self.ok(*args,"history")[-1]["acceptance_reason"],why)
+
     def test_review_of_a_change(self):
         # Reviewers get the change itself, their findings become points and stay until they are settled.
         def answers(view,a,b):
@@ -8880,6 +9003,8 @@ b="Entwicklung"
         check=self.ok("check",i,view["jobs"][0]["job"],"b","Really?","--paragraph","1")["jobs"][-1]
         self.assertEqual(check["point"]["number"],4)
         self.ok("start",check["job"]);self.ok("answer",check["job"],"yes")
+        repeated=["check",i,view["jobs"][0]["job"],"b"," REALLY? ","--paragraph","1"]
+        self.assertIn("Nothing changed since turn 3",self.exec(*repeated).stderr)
         self.ok("resolve",i,"4","confirmed","read")
         # A new version takes along what is unsettled and shows only what changed since.
         self.commit("fix",example="return 3\n")

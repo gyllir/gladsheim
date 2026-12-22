@@ -93,6 +93,8 @@ fn moderation(id: &str, focus: Option<&str>) -> Request {
         profile: Some(CLAUDE.into()),
         template: None,
         guard: None,
+        again: false,
+        checkout: false,
         preview: false,
     }
 }
@@ -223,6 +225,8 @@ fn two_statements_share_one_guard_and_no_attribution() -> Result<()> {
         profile: Some(CODEX.into()),
         template: None,
         guard: None,
+        again: false,
+        checkout: false,
         preview: false,
         task: Task::Check {
             source: a.clone(),
@@ -298,6 +302,7 @@ fn recheck_keeps_its_approved_fresh_client() -> Result<()> {
     let checked = apply(
         &mut db,
         Check {
+            again: false,
             id: id.clone(),
             seat: "a".into(),
             source,
@@ -327,6 +332,7 @@ fn recheck_keeps_its_approved_fresh_client() -> Result<()> {
         seat: None,
         independent: false,
         client: Some(CODEX.into()),
+        again: false,
         approve: None,
     };
     let preview = apply(&mut db, Recheck(Box::new(req.clone())))?;
@@ -399,6 +405,16 @@ fn forseti_moderates_rooms_whose_seats_are_all_held() -> Result<()> {
 
         // A preview shows the request and stores nothing.
         let recorded = events(&mut db, &id)?;
+        assert!(
+            preview(
+                &mut db,
+                Request {
+                    checkout: true,
+                    ..moderation(&id, None)
+                }
+            )
+            .is_err()
+        );
         let shown = preview(&mut db, moderation(&id, Some("failover")))?;
         let request = shown["prompt"].as_str().unwrap();
         assert_eq!(show(&mut db, &id)?, before);
@@ -793,6 +809,8 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
     let view = apply(
         &mut db,
         New {
+            test: None,
+            test_sources: None,
             template: None,
             criteria: None,
             setup: Some(Box::new(setup)),
@@ -859,6 +877,7 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
     // Asking the running session stays possible, and it stays that session's
     // answer: against the original it is refused, never quietly replaced.
     let ask = |seat: &str, material| Check {
+        again: false,
         id: id.clone(),
         source: first.clone(),
         seat: seat.into(),
@@ -884,8 +903,20 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
         profile: Some(CODEX.into()),
         template: template.map(String::from),
         guard: None,
+        again: false,
+        checkout: false,
         preview: false,
     };
+    let mut moderator = moderation(&id, None);
+    moderator.task = Task::Step { focus: None };
+    let limited = preview(&mut db, moderator.clone())?;
+    assert!(limited["revision"].is_null());
+    moderator.checkout = true;
+    let with_files = preview(&mut db, moderator.clone())?;
+    assert_eq!(with_files["revision"], revision);
+    assert!(with_files["prompt"].as_str().unwrap().contains("path:line"));
+    moderator.guard = limited["guard"].as_str().map(String::from);
+    assert!(send(&mut db, "wrong-access", moderator).is_err());
     // Seat B is the template: its role is copied, the seat stays untouched.
     let shown = preview(&mut db, check(MaterialChoice::Original, None, Some("b")))?;
     assert_eq!(show(&mut db, &id)?, before);
@@ -969,6 +1000,13 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
     assert_eq!(view["points"][0]["status"], "open");
     assert_eq!(last(&view)["answer"], "Confirmed.\n\n@Ada? Agree?");
 
+    let repeat = check(MaterialChoice::Original, None, Some("b"));
+    assert!(preview(&mut db, repeat.clone())?["repeat_turn"].is_number());
+    assert!(confirmed(&mut db, "duplicate", repeat).is_err());
+    assert!(
+        preview(&mut db, check(MaterialChoice::Argument, None, Some("b")))?["repeat_turn"]
+            .is_null()
+    );
     // The owner judges the point. A new assessment is a new commission.
     let mut again = recheck::Request {
         id: id.clone(),
@@ -981,6 +1019,7 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
         material: None,
         repo: None,
         revision: None,
+        again: false,
         approve: None,
     };
     let error = apply(&mut db, Recheck(Box::new(again.clone()))).unwrap_err();
@@ -1040,13 +1079,36 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
     complete_native(&mut db, job, "Tests missing.".into())?;
 
     // The sessions' next question reads both results under their own names.
-    let view = apply(&mut db, ask("b", MaterialChoice::Argument))?;
+    let mut repeated = ask("b", MaterialChoice::Argument);
+    if let Check { again, .. } = &mut repeated {
+        *again = true;
+    }
+    let view = apply(&mut db, repeated)?;
     let turn = last(&view);
     assert_eq!(turn["seat"], "b");
     assert!(turn["voice"].is_null());
     assert_eq!(view["participants"], before["participants"]);
     let round = apply(&mut db, Pass { job: key(turn) })?;
     assert_eq!(round["state"], "done");
+    let (asked, _) = confirmed(
+        &mut db,
+        "with-checkout",
+        Request {
+            checkout: true,
+            task: Task::Step { focus: None },
+            ..moderation(&id, None)
+        },
+    )?;
+    let job = key(last(&asked));
+    assert_eq!(
+        std::fs::read_to_string(path(&db, &job)?.join("claim.txt"))?,
+        "ORIGINAL\n"
+    );
+    start(&mut db, &job, CLAUDE)?;
+    complete_native(&mut db, job, "DECISION: Keep the file?\nCRITERION: Accuracy\nOPTION: Keep | Keep the words\nOPTION: Drop | Remove them\nRECOMMEND: Keep | The claim holds.\nBASIS: checkout | claim.txt:1 says ORIGINAL.".into())?;
+    let shown = show(&mut db, &id)?;
+    let choices = forseti::choices::read(&shown, None)?;
+    assert_eq!(choices["kind"], "decision", "{choices}");
     let round = apply(
         &mut db,
         Discuss {
@@ -1059,7 +1121,7 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
             after: None,
         },
     )?;
-    assert_eq!(round["jobs"].as_array().unwrap().len(), 9);
+    assert_eq!(round["jobs"].as_array().unwrap().len(), 10);
     let turn = apply(
         &mut db,
         Prompt {

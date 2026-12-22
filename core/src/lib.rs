@@ -166,6 +166,7 @@ pub enum Action {
         op: approvals::Op,
     },
     /// Prepare a bounded implementation and independent review for this room.
+    /// A question gives a reason and a next step. Accept with an optional --reason.
     /// Status shows each verdict and its coverage. Missing coverage does not prevent acceptance.
     Work {
         id: String,
@@ -211,6 +212,10 @@ pub enum Action {
         id: String,
         text: String,
     },
+    #[command(hide = true)]
+    ProjectTest {
+        revision: String,
+    },
     /// Create an independent review of a local Git commit.
     /// Reviewers report findings and end with CHECKED and NOT CHECKED lines.
     New {
@@ -230,6 +235,15 @@ pub enum Action {
         repo: PathBuf,
         #[arg(long, default_value = "HEAD")]
         revision: String,
+        /// Run the permitted project test once before the clients start.
+        /// Needs native clients. Supply --send-id and one --profile per seat.
+        /// A failed test still goes to review.
+        #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="",value_name="STAMP")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        test: Option<String>,
+        #[arg(skip)]
+        #[serde(skip)]
+        test_sources: Option<PathBuf>,
         /// Compare with this commit or branch: reviewers get the changed files and the diff since then.
         #[arg(long)]
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -258,6 +272,15 @@ pub enum Action {
         repo: PathBuf,
         #[arg(long)]
         revision: String,
+        /// Run the permitted project test once before the clients start.
+        /// Needs native clients. Supply --send-id and one --profile per seat.
+        /// A failed test still goes to review.
+        #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="",value_name="STAMP")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        test: Option<String>,
+        #[arg(skip)]
+        #[serde(skip)]
+        test_sources: Option<PathBuf>,
         /// Compare with this commit or branch: reviewers get the changed files and the diff since then.
         #[arg(long)]
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -313,6 +336,10 @@ pub enum Action {
     },
     /// Supersede an open round. Keep its roles, deadline and remaining budget.
     Revise {
+        /// Confirm a repeat of an answered question on the same material.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        again: bool,
         id: String,
         /// Send only this point and its question for a fresh independent review.
         #[arg(long)]
@@ -447,6 +474,7 @@ pub enum Action {
         id: String,
     },
     /// Count room answers, findings, assignment steps and usage by profile.
+    /// Checks missing a specification or written rules count separately as not checkable.
     Tally {
         /// Include the last N days. Omit for all turns.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
@@ -575,7 +603,7 @@ pub enum Action {
         #[arg(long, default_value_t = 0)]
         hours: i64,
     },
-    /// End pending discussion turns as missing and pause for a correction.
+    /// Interrupt a running project test or end pending discussion turns and pause.
     Interrupt {
         id: String,
         after: String,
@@ -650,6 +678,10 @@ pub enum Action {
     Voice(Box<voice::Request>),
     /// Try to refute a published statement or compare two paragraphs with --against.
     Check {
+        /// Confirm a repeat of an answered question on the same material.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        again: bool,
         id: String,
         source: String,
         seat: String,
@@ -711,7 +743,7 @@ pub enum Action {
         #[arg(long)]
         objection: Option<String>,
     },
-    /// Read the decision with evidence and the history of unresolved points.
+    /// Read the decision with evidence, unresolved points and acceptance reasons.
     Why {
         id: String,
     },
@@ -860,7 +892,9 @@ pub fn open(path: &Path) -> Result<Connection> {
     }
     // Also install these tables in homes already on this schema.
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS round_profiles(
+        "CREATE TABLE IF NOT EXISTS review_tests(
+        review TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE, result TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS round_profiles(
         job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE, profile TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS counter_statements(job TEXT PRIMARY KEY REFERENCES jobs(job),
         source TEXT NOT NULL REFERENCES jobs(job),paragraph INTEGER NOT NULL,excerpt TEXT NOT NULL);
@@ -963,6 +997,17 @@ fn enabled(db: &Connection, id: &str) -> Result<()> {
     ensure!(ok, "review paused, expired or closed");
     Ok(())
 }
+fn test_result(db: &Connection, id: &str) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    Ok(db
+        .query_row(
+            "SELECT result FROM review_tests WHERE review=?",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 fn state(db: &Connection, id: &str) -> Result<Value> {
     room_state(db, id, false)
 }
@@ -1207,6 +1252,15 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
                 view["unresolved"] = left.iter().map(|p| p["number"].clone()).collect();
             }
         }
+    }
+    if let Some(test) = test_result(db, id)? {
+        let test: Value = serde_json::from_str(&test)?;
+        view["project_test"] = if test["running"] == true {
+            view["deadline"] = Value::Null;
+            json!({"running":true,"summary":"Project test running","command":test["command"],"minutes":test["minutes"]})
+        } else {
+            test
+        };
     }
     view["material"] = json!(material::Material::new(
         view["purpose"].as_str().context("missing purpose")?,
@@ -1568,6 +1622,8 @@ fn apply_room(
     }
     let cmd = match cmd {
         ProjectChat {
+            test,
+            test_sources,
             setup,
             question,
             repo,
@@ -1581,6 +1637,8 @@ fn apply_room(
             // Keep the Git material contract. Only the opening sequence differs.
             opening = Some(order);
             New {
+                test,
+                test_sources,
                 template: None,
                 criteria: None,
                 question,
@@ -1645,6 +1703,8 @@ fn apply_room(
             source = workspace::topic_source(&brief, root.as_deref())
                 .map_err(|e| capacity::failure(&path, count, &e))?;
             New {
+                test: None,
+                test_sources: None,
                 template: None,
                 criteria: None,
                 question,
@@ -1663,6 +1723,8 @@ fn apply_room(
     };
     if let New {
         criteria,
+        test,
+        test_sources,
         template,
         question,
         repo,
@@ -1729,9 +1791,34 @@ fn apply_room(
             event(&tx, &id, "role advice", None, "owner")?;
         }
         meeting::save(&tx, &id, setup.as_deref())?;
+        if let Some(stamp) = test {
+            let policy = sources::test_preview(
+                test_sources
+                    .as_deref()
+                    .context("Start the project test through the engine")?,
+                &tx,
+                &sha,
+            )?;
+            ensure!(
+                policy["stamp"] == stamp,
+                "Project test or commit changed. Preview again."
+            );
+            // Keep the room live until the worker sets the actual deadline.
+            tx.execute(
+                "UPDATE reviews SET deadline=unixepoch('9999-12-31') WHERE id=?",
+                [&id],
+            )?;
+            let result = json!({"command":policy["test"],"minutes":policy["test_minutes"],
+                "running":true,"stamp":stamp,"seconds":seconds});
+            tx.execute(
+                "INSERT INTO review_tests VALUES(?,?)",
+                params![id, result.to_string()],
+            )?;
+        }
         return publish_round(tx, id, question, dirs, opening, receipt);
     }
     if let Revise {
+        again,
         id: previous,
         point,
         repo,
@@ -1752,6 +1839,12 @@ fn apply_room(
             old["phase"] == "open" && old["remaining"].as_i64().unwrap_or(0) >= labels.len() as i64,
             "need an open review and one remaining turn for each reviewer"
         );
+        let wanted = workspace::resolve_commit(&repo, &revision)?;
+        if !again
+            && let Some(n) = recheck::repeated_review(&old, point, question.as_deref(), &wanted)
+        {
+            anyhow::bail!("{}", recheck::warning(n));
+        }
         let question = if let Some(n) = point {
             let item = points::find(&old, n)?;
             format!(
@@ -1769,11 +1862,7 @@ fn apply_room(
         };
         valid(&question)?;
         let (sha, dirs, source) =
-            workspace::prepare_source(&repo, &revision, root.as_deref(), labels.len())?;
-        ensure!(
-            sha != old["revision"] || question != old["question"],
-            "no change to question or commit"
-        );
+            workspace::prepare_source(&repo, &wanted, root.as_deref(), labels.len())?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = fresh();
         ensure!(tx.execute("UPDATE reviews SET phase='superseded' WHERE id=? AND phase='open' AND paused=0 AND deadline>unixepoch() AND remaining>=? AND NOT EXISTS(SELECT 1 FROM jobs WHERE review=reviews.id AND state!='done')",params![previous,labels.len() as i64])?==1,"finish outstanding work before revising");
@@ -2000,6 +2089,7 @@ fn apply_room(
         | Exchange { .. }
         | Send(_)
         | ConfirmReview(_)
+        | ProjectTest { .. }
         | CheckClients { .. }
         | Run { .. }
         | RunRound { .. } => {
@@ -2034,7 +2124,7 @@ fn apply_room(
             ensure!(view["phase"] == "decided", "human decision required");
             json!(reader::render(&tx, view)?)
         }
-        Why { id } => json!(adr::reasons(&state(&tx, &id)?)?),
+        Why { id } => json!(adr::reasons(&state(&tx, &id)?)? + &work::acceptances(&tx, &id)?),
         Adr { id, points } => json!(adr::draft(&state(&tx, &id)?, &points)?),
         Lineups => lineup::list(&tx)?,
         SourceList => json!(sources::list(&tx)?),
@@ -2217,6 +2307,12 @@ fn apply_room(
             if let Some((stage,raw))=tx.query_row("SELECT state,result FROM work_orders WHERE review=? ORDER BY rowid DESC LIMIT 1",[&id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,Option<String>>(1)?))).optional()?{
                 let result:Value=serde_json::from_str(raw.as_deref().unwrap_or("null"))?;
                 view["implementation"]=json!({"state":stage,"next":result["next"],"started":result["started"],"message":result["message"],"pause":result["pause"]});
+                view["implementation"]["acceptance_reason"]=result["acceptance_reason"].clone();
+                if let Some(record) = result["history"].as_array().and_then(|h|h.last()).filter(|r|r["verdict"]=="question") {
+                    let (reason,step) = work::question_reason(record);
+                    view["implementation"]["reason"]=json!(reason);
+                    view["implementation"]["next_step"]=json!(step);
+                }
                 view["implementation"]["progress"]=work::running(&tx,&id)?;
             }
             view
@@ -2293,7 +2389,11 @@ fn apply_room(
                 original.as_deref(),
                 &q,
             )?;
-            json!({"job":job,"path":path,"prompt":prompt})
+            let mut info = json!({"job":job,"path":path,"prompt":prompt});
+            if delivery::testing(&tx, &id)? {
+                info["test_pending"] = json!(true);
+            }
+            info
         }
         RevealPartial { id } => {
             ensure!(tx.execute("UPDATE reviews SET phase='open' WHERE id=?1 AND phase='blind' AND paused=0
@@ -2638,7 +2738,9 @@ fn apply_room(
                 tx.query_row("SELECT phase FROM reviews WHERE id=?", [id], |r| r.get(0))?;
             if matches!(action, Export { .. }) {
                 ensure!(phase == "decided", "human decision required");
-                return Ok(json!(markdown(&state(&tx, id)?, false)));
+                return Ok(json!(
+                    markdown(&state(&tx, id)?, false) + &work::acceptances(&tx, id)?
+                ));
             }
             ensure!(phase == "blind" || phase == "open", "review closed");
             if matches!(action, Discuss { .. } | Challenge { .. }) {
@@ -2650,6 +2752,12 @@ fn apply_room(
                 |r| r.get(0),
             )?;
             let kind = match &action {
+                Interrupt { after, .. } if delivery::testing(&tx, id)? => {
+                    discussion::check_latest(&tx, id, Some(after))?;
+                    tx.execute("UPDATE reviews SET paused=1 WHERE id=?", [id])?;
+                    queue::withdraw(&tx, id)?;
+                    "interrupt"
+                }
                 Interrupt { after, .. } => {
                     ensure!(
                         phase == "open" && pending > 0,
@@ -2682,6 +2790,10 @@ fn apply_room(
                     "pause"
                 }
                 Resume { .. } => {
+                    ensure!(
+                        !delivery::testing(&tx, id)?,
+                        "Wait for the project test to end."
+                    );
                     let busy:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM local_workers JOIN jobs USING(job) JOIN omissions USING(job) WHERE review=? AND status!='finished')",[id],|r|r.get(0))?;
                     ensure!(
                         !busy,
@@ -2700,6 +2812,9 @@ fn apply_room(
                     "resume"
                 }
                 Stop { .. } => {
+                    if delivery::testing(&tx, id)? {
+                        delivery::release_review(&tx, id)?;
+                    }
                     tx.execute(
                         "UPDATE reviews SET phase='stopped',paused=0 WHERE id=?",
                         [id],
@@ -2769,6 +2884,7 @@ fn apply_room(
                     "discuss"
                 }
                 Check {
+                    again,
                     seat,
                     source,
                     paragraph,
@@ -2780,6 +2896,18 @@ fn apply_room(
                 } => {
                     ensure!(phase == "open" && pending == 0, "finish the current round");
                     discussion::check_latest(&tx, id, after.as_deref())?;
+                    if !again
+                        && let Some(n) = recheck::repeated_check(
+                            &state(&tx, id)?,
+                            source,
+                            *paragraph,
+                            against.as_deref(),
+                            question,
+                            *material,
+                        )
+                    {
+                        anyhow::bail!("{}", recheck::warning(n));
+                    }
                     isolated = points::check(
                         &tx,
                         id,
@@ -2920,6 +3048,9 @@ fn apply_room(
                 _ => unreachable!(),
             };
             event(&tx, id, kind, None, "owner")?;
+            if matches!(kind, "interrupt" | "pause" | "stop") {
+                delivery::cancel_unclaimed_test(&tx, id)?;
+            }
             state(&tx, id)?
         }
     };

@@ -33,6 +33,7 @@ Say in a separate paragraph what would settle it."""
 name = "Project rules"
 brief = """Check only written rules in the checkout. Look for AGENTS.md, CLAUDE.md, CONTRIBUTING.md, \
 GLOSSARY.md, decision records and the README. List the files you read. \
+If GLOSSARY.md exists, compare the terms in the change with it. Report each contradicting term as a finding and quote the glossary line. \
 Quote the rule and its path in every finding. Write concerns without a rule as ordinary text \
 under "Design judgement". Never report them as findings. \
 If there are no written rules, use this exact paragraph as your only finding.

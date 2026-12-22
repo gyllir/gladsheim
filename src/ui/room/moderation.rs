@@ -21,7 +21,10 @@ pub(super) fn select(view: &Value) -> Result<Option<&Value>> {
                     } else {
                         field(&p["status"]).into()
                     },
-                    field(&p["excerpt"])
+                    match p["missing_source"].as_str() {
+                        Some(source) => format!("Not checkable · missing {source}"),
+                        None => field(&p["excerpt"]).to_owned(),
+                    }
                 ),
                 format!("{}\n{}", browse::short(field(&p["question"]), 90), reason),
             )

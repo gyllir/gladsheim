@@ -201,6 +201,8 @@ fn pin_and_opening_survive_restart() -> Result<()> {
     let blind = apply(
         &mut db,
         Action::New {
+            test: None,
+            test_sources: None,
             template: None,
             criteria: None,
             setup: None,
@@ -218,6 +220,8 @@ fn pin_and_opening_survive_restart() -> Result<()> {
     let chat = apply(
         &mut db,
         Action::ProjectChat {
+            test: None,
+            test_sources: None,
             setup: None,
             question: "discuss".into(),
             repo,
@@ -245,6 +249,7 @@ fn pin_and_opening_survive_restart() -> Result<()> {
     let revised = apply(
         &mut db,
         Action::Revise {
+            again: false,
             id,
             point: None,
             question: Some("check twin".into()),

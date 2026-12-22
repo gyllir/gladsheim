@@ -106,6 +106,10 @@ pub(super) fn progress(db: &Connection, id: &str) -> Result<Value> {
     use sha2::{Digest, Sha256};
     let hash = format!("{:x}", Sha256::digest(format!("{id}:{seq}")));
     result["checkpoint"] = json!(&hash[..12]);
+    if delivery::testing(db, id)? {
+        result["testing"] = json!(true);
+        result["deadline"] = Value::Null;
+    }
     result["step"] = if result["phase"] == "blind" && step == "proposal" {
         json!("review")
     } else {

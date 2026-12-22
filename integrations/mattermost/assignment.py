@@ -1,9 +1,13 @@
 """One approval on the exact assignment in its original private thread."""
+import hashlib
 import re
 import time
 
 from addressing import SEATS, safe, limit_text, model_note, coverage_text
 from transport import Blocked
+
+
+AFTER_QUESTION="Danach `!glad work stop` und den Auftrag neu stellen. Kein automatischer Neustart."
 
 
 def next_step(order):
@@ -94,7 +98,7 @@ def adoption(b, room, root, post, words, ticket, say):
     except Blocked as error:
         say("Nicht ausgeführt:"+verbatim(getattr(error,"detail","") or "Engine nicht erreichbar.")+WAY)
         return
-    body,refusal=sources.shown("**Abgenommenen Commit übernehmen**",p["summary"],
+    body,refusal=sources.shown("**Abgenommenen Commit übernehmen**",p["summary"].replace("\nAcceptance reason · ", "\nAbnahmegrund · "),
         "✅ auf genau diese Nachricht legt den Branch an. Gültig für 10 Minuten. Kein Push, kein Merge.",
         f"gladsheim adopt branch {room} --source {p['source']} --branch {p['branch']}")
     if refusal:
@@ -109,7 +113,8 @@ def adoption(b, room, root, post, words, ticket, say):
 def card(b, room, root, post, signature, body, binding):
     msg=post["id"]
     b.checked(root,msg,signature(post))
-    code=b.approvals.grant("mm:work:"+room,binding,replace=True)
+    approval=hashlib.sha256(binding.encode()).hexdigest() if binding.count(":")>=3 else binding
+    code=b.approvals.grant("mm:work:"+room,approval,replace=True)
     body+=" Gültig für 10 Minuten."
     receipt=b.send(root,"work-"+msg,body)
     b.db.execute("INSERT OR REPLACE INTO work_cards VALUES(?,?,?,?,?,?,?,?)",
@@ -121,6 +126,12 @@ def judgment(plan, review):
     reasons=["Auftragsplan"] if profile==plan["reviewer"] else []
     reasons.extend(review.get("paths",[]))
     verdict={"pass":"bestanden","fix":"Korrektur nötig","question":"Rückfrage",None:"noch kein Urteil"}[review.get("verdict")]
+    if review.get("verdict")=="question":
+        verdict+=" · "+{
+            "requirements":"Anforderungen · Beantworte die Frage zur Anforderung.",
+            "permission":"Berechtigung · Erweitere die Freigabe.",
+            "environment":"Umgebung · Repariere die Umgebung und starte erneut.",
+        }.get(review.get("reason"),"Sonstiges · Beantworte die Rückfrage.")
     return safe(f"Urteil von {profile} · {verdict} · Grund: {', '.join(reasons)}")
 
 
@@ -178,7 +189,9 @@ def notice(item):
     lines.append("Projekttest: "+(test if plan["project_test"] else "nicht eingerichtet · nur Diff-Prüfung"))
     if state!="complete":
         lines.append(reason(plan["reason"]) or "Der Auftrag konnte nicht sicher fortgesetzt werden.")
-    lines.extend(["Einzelheiten mit `!glad work`.",next_step(item)])
+    lines.append("Einzelheiten mit `!glad work`.")
+    asked=any(r.get("verdict") == "question" for r in plan["reviews"])
+    lines.append(AFTER_QUESTION if asked else next_step(item))
     return "\n".join(lines)
 
 
@@ -216,7 +229,7 @@ def assignment_text(order):
     return safe("\n".join(lines))
 
 
-def acceptance(b, room, root, post, signature, order, say):
+def acceptance(b, room, root, post, signature, order, say, explanation):
     if order["state"]!="complete":
         say("Keine Abnahme möglich. "+next_step(order))
         return
@@ -293,11 +306,19 @@ def acceptance(b, room, root, post, signature, order, say):
         blocks("files",listing)
         listing=f"{len(files)} Dateien · Liste oben"
     body=header+"```\n"+listing+"\n```\n"+details+"✅ auf genau diese Nachricht nimmt nur diesen Commit ab. Kein Push oder Merge."
-    card(b,room,root,post,signature,body,"accept:"+revision+":"+order["stamp"])
+    binding="accept:"+revision+":"+order["stamp"]
+    if explanation:
+        body+="\nAbnahmegrund: "+safe(explanation)
+        if len(body)>3900:
+            say("Grund zu lang für die Karte. Bitte kürzen.")
+            return
+        binding+=":"+explanation
+    card(b,room,root,post,signature,body,binding)
 
 
 def request(b, room, root, post, op, question, signature, say, order=None):
-    accepting=op=="work" and question.lower()=="accept"
+    command,_,explanation=question.partition("|")
+    accepting=op=="work" and command.strip().lower()=="accept"
     if accepting and (not room or not post.get("root_id")):
         say("Bitte im ursprünglichen Thread des Auftrags mit `!glad work accept` antworten.")
         return
@@ -337,7 +358,7 @@ def request(b, room, root, post, op, question, signature, say, order=None):
             say("Der Auftrag gehört zu einem anderen Verlauf. Im ursprünglichen Thread oder im Terminal mit 8 öffnen.")
             return
         if accepting:
-            acceptance(b,room,root,post,signature,order,say)
+            acceptance(b,room,root,post,signature,order,say,explanation.strip())
             return
         if op=="work" and question in ("pause","resume"):
             order=work(question)
@@ -364,11 +385,16 @@ def request(b, room, root, post, op, question, signature, say, order=None):
                "uncertain":"Ausführung unklar","complete":"geprüft","accepted":"abgenommen",
                "cancelled":"beendet"}.get(order["state"],"im Terminal prüfen")
         title="Übergebener Auftrag" if order["plan"].get("delegated") else "Umsetzung"
-        lines=[title+" · "+state,next_step(order),notice]
+        history=result.get("history",[])
+        # An ended assignment needs no advice about its last question.
+        asked = order["state"]=="held" and history and history[-1].get("verdict") == "question"
+        step = AFTER_QUESTION if asked else next_step(order)
+        lines=[title+" · "+state,step,notice]
         if "started" in result:
             lines.append(f"Bisherige Aufrufe: {result['started']}")
         lines.append(reason(result.get("message","")))
-        history=result.get("history",[])
+        if result.get("acceptance_reason"):
+            lines.append("Abnahmegrund: "+safe(result["acceptance_reason"]))
         for item in history:
             if item["role"]=="writer":
                 lines.append("Commit "+item["revision"])
@@ -447,11 +473,11 @@ def reactions(b, signature):
                 raise Blocked("Assignment changed")
             # Consume before either engine call. A lost reply must never repeat the action.
             b.db.execute("DELETE FROM work_cards WHERE room=?",(room,))
-            b.approvals.redeem(code,"mm:work:"+room,binding)
+            b.approvals.redeem(code,"mm:work:"+room,hashlib.sha256(binding.encode()).hexdigest() if binding.count(":")>=3 else binding)
             if accepting:
-                _,revision,mandate=binding.split(":")
+                _,revision,mandate,*why=binding.split(":",3)
                 try:
-                    order=b.call("work",room,"accept",revision,mandate)
+                    order=b.call("work",room,"accept",revision,mandate,*["--reason="+s for s in why])
                 except Blocked as error:
                     b.send(root,"held-"+card,refusal(error))
                     continue

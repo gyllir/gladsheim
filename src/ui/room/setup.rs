@@ -86,6 +86,7 @@ pub(super) struct Editor<'a> {
     pub native: bool,
     pub purpose: &'a str,
     pub git_chat: bool,
+    pub test: bool,
     pub together: bool,
     pub keep_draft: bool,
     pub revision: Option<&'a str>,
@@ -370,9 +371,12 @@ pub(super) fn activity(profile: &str) -> Result<()> {
     print(screen)
 }
 
+pub(super) fn confirm_review(label: String, text: String) -> Result<bool> {
+    scroll("Confirm review", &Source { label, text }, View::FollowUp)
+}
 pub(super) fn confirm_check(label: String, text: String) -> Result<bool> {
     scroll(
-        "Recheck only this claim",
+        "Confirm request",
         &Source { label, text },
         View::ConfirmCheck,
     )
@@ -609,6 +613,7 @@ impl Editor<'_> {
 
     pub fn edit(&mut self, values: &[String]) -> Result<()> {
         let original = self.plan.clone();
+        let original_test = self.test;
         let mut notice = String::new();
         loop {
             let (mut screen, x, w, h) = panel("Room setup   ·   applies from this message")?;
@@ -616,7 +621,13 @@ impl Editor<'_> {
                 x,
                 2,
                 w,
-                if self.count == 1 {
+                if self.purpose == "review" && self.revision.is_none() && !self.git_chat {
+                    if self.test {
+                        "[t] Template   [s] Swap A/B   [m] Moderator   [x] Project test on"
+                    } else {
+                        "[t] Template   [s] Swap A/B   [m] Moderator   [x] Project test off"
+                    }
+                } else if self.count == 1 {
                     "[t] Template   [m] Moderator"
                 } else {
                     "[t] Template   [s] Swap A/B   [m] Moderator"
@@ -741,8 +752,14 @@ impl Editor<'_> {
             match k {
                 KeyCode::Enter | KeyCode::F(4) => return Ok(()),
                 KeyCode::Esc => {
+                    self.test = original_test;
                     self.plan = original;
                     return Ok(());
+                }
+                KeyCode::Char('x')
+                    if self.purpose == "review" && self.revision.is_none() && !self.git_chat =>
+                {
+                    self.test = !self.test
                 }
                 KeyCode::Char(c) => {
                     notice = match self.select(c, values) {
@@ -948,6 +965,7 @@ impl Editor<'_> {
             })
             .collect();
         let original = self.plan.clone();
+        let original_test = self.test;
         let mut from = self.plan.history_start;
         let mut top = 0usize;
         loop {
@@ -1143,6 +1161,7 @@ impl Editor<'_> {
             print(screen)?;
             match key()? {
                 Some(KeyCode::Esc) => {
+                    self.test = original_test;
                     self.plan = original;
                     return Ok(());
                 }

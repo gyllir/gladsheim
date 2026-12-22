@@ -1223,6 +1223,17 @@ fn details(
         (screen.page.saturating_sub(9).min(6) / writers).max(1)
     };
     let mut text = String::new();
+    if v["project_test"]["running"] == true {
+        rows.extend(wrap("Project test running", width));
+    } else if let Some(summary) = v["project_test"]["summary"].as_str() {
+        rows.extend(wrap(
+            &format!(
+                "Project test · {summary}\n{}",
+                field(&v["project_test"]["output"])
+            ),
+            width,
+        ));
+    }
     if reading && !matches!(field(&v["purpose"]), "chat" | "brainstorm") {
         headers.push(rows.len());
         rows.extend(wrap(field(&v["question"]), width));
@@ -1253,6 +1264,15 @@ fn details(
             field(&a["message"])
         );
         rows.extend(wrap(&msg, width));
+        if let Some(reason) = a["acceptance_reason"].as_str() {
+            rows.extend(wrap(&format!("Acceptance reason · {reason}"), width));
+        }
+        if let Some(reason) = a["reason"].as_str() {
+            rows.extend(wrap(
+                &format!("{reason} · {}", field(&a["next_step"])),
+                width,
+            ));
+        }
         if a["progress"].is_object() {
             rows.extend(wrap(&step(&a["progress"], width, live_rows), width));
         }
@@ -1263,7 +1283,10 @@ fn details(
                 "P{} · {} · {}",
                 p["number"],
                 field(&p["status"]),
-                clip(field(&p["excerpt"]), 64)
+                match p["missing_source"].as_str() {
+                    Some(source) => format!("Not checkable · missing {source}"),
+                    None => clip(field(&p["excerpt"]), 64),
+                }
             ),
             width,
         ));
