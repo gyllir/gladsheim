@@ -6,7 +6,7 @@ and let active providers finish before switching. Inventory every machine
 using the current client. An earlier client without this command is legacy.
 
     gladsheim --json compatibility
-    gladsheim compatibility --peer gungnir --peer laptop=12/9 --peer desktop=legacy
+    gladsheim compatibility --peer server --peer laptop=12/9 --peer desktop=legacy
 
 A bare host name is asked over SSH (BatchMode) for its own report. It shows
 `unreachable` without an answer, `missing` without `gladsheim` on that host's
