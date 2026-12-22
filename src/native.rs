@@ -13,6 +13,8 @@ use std::{
     time::Instant,
 };
 
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
 struct Process {
     child: Child,
     reaped: bool,
@@ -114,7 +116,7 @@ impl Process {
             input: (!single).then_some(input),
             lines,
             // The review deadline and stop state are checked separately in next().
-            until: Instant::now() + Duration::from_secs(600),
+            until: Instant::now() + IDLE_TIMEOUT,
         })
     }
     fn send(&mut self, value: Value) -> Result<()> {
@@ -129,7 +131,7 @@ impl Process {
             .try_send(value)
             .map_err(|_| anyhow::anyhow!("harness input unavailable"))
     }
-    fn next(&self, db: &Connection, job: &str, claude_session: Option<&str>) -> Result<Value> {
+    fn next(&mut self, db: &Connection, job: &str, claude_session: Option<&str>) -> Result<Value> {
         loop {
             let (active,expired):(bool,bool)=db.query_row(if job.starts_with("impl-"){"SELECT state='running' AND outcome='running', unixepoch()>=deadline FROM work_steps JOIN work_orders USING(ticket) WHERE job=?"}else{"SELECT state='reserved' AND phase!='stopped', unixepoch()>=deadline FROM jobs JOIN reviews ON review=id WHERE job=?"},[job],|r|Ok((r.get(0)?,r.get(1)?)))?;
             ensure!(active, "job stopped");
@@ -139,6 +141,7 @@ impl Process {
             }
             match self.lines.recv_timeout(Duration::from_millis(250)) {
                 Ok(msg) => {
+                    self.until = Instant::now() + IDLE_TIMEOUT;
                     // A provider notice is best effort. Never lose a reply or mask a
                     // rejection because the separate notice could not be stored.
                     if let Some(session) = claude_session {
@@ -488,7 +491,8 @@ impl Adapter for Native {
         if self.provider == "claude" {
             let mut check =
                 Process::read_process(self.command(job).args(["auth", "status", "--json"]), true)?;
-            check.until = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            check.until = deadline;
             let auth = check.next(&self.db, job, None)?;
             if auth["loggedIn"] != true
                 || auth["authMethod"] != "claude.ai"
@@ -497,7 +501,7 @@ impl Adapter for Native {
                 delivery::login_required(&self.db, job)?;
                 bail!("owner sign-in required");
             }
-            check.finish_document(check.until)?;
+            check.finish_document(deadline)?;
             drop(check);
             let mut p = Process::spawn(cmd.args([
                 "-p",
@@ -646,8 +650,8 @@ pub fn launch(home: &Path, db: &mut Connection, cmd: Action) -> Result<Value> {
 
 /// A participant asked another one for an answer: start a fresh client for
 /// every such turn whose seat no running session holds.
-pub fn start_asked(home: &Path, db: &mut Connection) {
-    for (job, profile) in gladsheim_core::mention::startable(db).unwrap_or_default() {
+pub fn start_asked(home: &Path, db: &mut Connection, answer: &Value) {
+    for (job, profile) in gladsheim_core::mention::startable(db, answer).unwrap_or_default() {
         // A failed start leaves the turn visible for a manual start.
         if let Ok(run) = run_request(&job, &profile, None) {
             let _ = launch(home, db, run);
@@ -720,22 +724,13 @@ fn launch_one(
     } else {
         uuid::Uuid::new_v4().to_string()
     };
-    let notebook = if notes {
-        let profile = format!("{provider}:{model}:{effort}");
-        knowledge::exchange::bind(
-            home,
-            db,
-            &id,
-            &seat,
-            &profile,
-            &job,
-            continue_from.as_deref(),
-        )?;
-        knowledge::exchange::brief(home, db, &id, &seat, &profile, &job)?
-    } else {
-        String::new()
-    };
-    let info = apply(db, Action::Prompt { id, seat })?;
+    let info = apply(
+        db,
+        Action::Prompt {
+            id: id.clone(),
+            seat: seat.clone(),
+        },
+    )?;
     ensure!(info["job"] == job, "stale job");
     let checkout = PathBuf::from(info["path"].as_str().context("missing checkout")?);
     let path = home.join("state.sqlite3");
@@ -744,7 +739,7 @@ fn launch_one(
         model,
         effort,
         path: PathBuf::from(info["path"].as_str().unwrap()),
-        prompt: info["prompt"].as_str().unwrap().to_owned() + &notebook,
+        prompt: info["prompt"].as_str().unwrap().to_owned(),
         db: open(&path)?,
         session,
         continuing: continue_from.is_some(),
@@ -756,8 +751,29 @@ fn launch_one(
     let mut worker = open(&path)?;
     ensure!(
         delivery::reserve_native(db, &t, &adapter.model, &adapter.effort)?,
-        "already reserved"
+        "Turn already reserved or seat held by a running session."
     );
+    // Only the reservation holder may write the marker for this turn.
+    if notes {
+        let profile = format!("{}:{}:{}", adapter.provider, adapter.model, adapter.effort);
+        let notebook = knowledge::exchange::bind(
+            home,
+            db,
+            &id,
+            &seat,
+            &profile,
+            &job,
+            continue_from.as_deref(),
+        )
+        .and_then(|_| knowledge::exchange::brief(home, db, &id, &seat, &profile, &job));
+        match notebook {
+            Ok(text) => adapter.prompt.push_str(&text),
+            Err(error) => {
+                delivery::release_pending(db, &job)?;
+                return Err(error);
+            }
+        }
+    }
     let reply = json!({"job":job,"state":"queued"});
     let home = home.to_owned();
     thread::spawn(move || {
@@ -772,23 +788,23 @@ fn launch_one(
             let text = adapter.finish(&job)?;
             drop(adapter.proc.take());
             let text = knowledge::exchange::submit(&home, &worker, &job, &checkout, &text)?;
-            gladsheim_core::complete_native(&mut worker, job.clone(), text)?;
-            start_asked(&home, &mut worker);
+            let answer = gladsheim_core::complete_native(&mut worker, job.clone(), text)?;
+            start_asked(&home, &mut worker, &answer);
             Ok(())
         })();
         // The authorization lives only in this worker. Never replay it after
         // recovery. Pause, stop and expiry are checked again at reservation.
         if result.is_err() {
+            drop(adapter);
             let _ = gladsheim_core::lost_native(&mut worker, job.clone());
+            let _ = worker.execute(
+                "UPDATE local_workers SET status='finished' WHERE job=? AND status='active'",
+                [job],
+            );
         } else if let Some(next) = then.pop() {
             // A failed handoff leaves the second job visible for manual start.
             let _ = launch_one(&home, &mut worker, next, then);
         }
-        drop(adapter);
-        let _ = worker.execute(
-            "UPDATE local_workers SET status='finished' WHERE job=? AND status='active'",
-            [job],
-        );
     });
     Ok(reply)
 }
@@ -1089,6 +1105,31 @@ pub fn assignment(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn events_renew_idle_time_but_never_the_room_deadline() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = open(&dir.path().join("db"))?;
+        db.execute_batch(
+            "INSERT INTO reviews(id,question,revision,remaining,deadline)
+            VALUES('r','q','x',1,unixepoch()+7200);
+            INSERT INTO jobs(job,review,state) VALUES('j','r','reserved');",
+        )?;
+        let start = Instant::now();
+        let mut p = Process::spawn(Command::new("printf").arg("{}\n{}\n"))?;
+        assert!(p.until >= start + Duration::from_secs(1800));
+        p.until = Instant::now() + Duration::from_secs(5);
+        p.next(&db, "j", None)?;
+        assert!(p.until >= start + Duration::from_secs(1800));
+        db.execute("UPDATE reviews SET deadline=unixepoch()", [])?;
+        assert!(p.next(&db, "j", None).is_err());
+        assert!(
+            db.prepare("SELECT 1 FROM events WHERE kind='timed_out'")?
+                .exists([])?
+        );
+        Ok(())
+    }
+
     #[test]
     fn steps_leave_local_paths_out() {
         let read = |path: &str| {

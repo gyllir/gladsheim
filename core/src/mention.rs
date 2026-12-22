@@ -136,11 +136,20 @@ pub(super) fn address(view: &Value, text: &str) -> Value {
 pub(super) fn people(db: &Connection, id: &str) -> Result<Vec<(String, String, Option<String>)>> {
     let mut q = db.prepare(
         "SELECT seat,label,(SELECT provider FROM native_runs n JOIN jobs j USING(job)
-            WHERE j.review=p.review AND j.seat=p.seat ORDER BY n.rowid DESC LIMIT 1)
+            JOIN deliveries d USING(job) WHERE j.state='done' AND d.state='done'
+            AND j.review=p.review AND j.seat=p.seat ORDER BY n.rowid DESC LIMIT 1)
          FROM participants p WHERE review=? ORDER BY seat",
     )?;
     let rows = q.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn recipients(db: &Connection, id: &str) -> Result<Vec<(String, String)>> {
+    Ok(people(db, id)?
+        .into_iter()
+        .flat_map(|(seat, label, client)| [Some((seat.clone(), label)), client.map(|c| (seat, c))])
+        .flatten()
+        .collect())
 }
 
 pub(super) fn limit(db: &Connection, id: &str) -> Result<i64> {
@@ -158,26 +167,48 @@ pub(super) fn limit(db: &Connection, id: &str) -> Result<i64> {
 
 /// Called with a finished answer: every `@Name?` in it becomes a turn for that
 /// participant, while the limit and the room's budget allow.
-pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Result<()> {
+pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Result<Vec<String>> {
+    let mut asked = vec![];
     if !matches!(discussion::purpose(tx, id)?.as_str(), "chat" | "brainstorm") {
-        return Ok(());
+        return Ok(asked);
     }
     let (open, author, question): (bool, String, String) = tx.query_row(
-        "SELECT phase='open' AND paused=0 AND deadline>unixepoch(),seat,jobs.question FROM jobs JOIN reviews ON review=id WHERE job=?",
+        "SELECT phase='open' AND paused=0 AND deadline>unixepoch()
+         AND EXISTS(SELECT 1 FROM shared_turns WHERE job=jobs.job),seat,jobs.question FROM jobs JOIN reviews ON review=id WHERE job=?",
         [job],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     // A moderator's reply hands nobody a turn: one explicit call, one answer.
     // The same holds for every commissioned voice.
     if !open || forseti::turn(&question) || voice::is(tx, job)? {
-        return Ok(());
+        return Ok(asked);
     }
-    let people: Vec<(String, String)> = people(tx, id)?
-        .into_iter()
-        .flat_map(|(seat, label, client)| [Some((seat.clone(), label)), client.map(|c| (seat, c))])
-        .flatten()
-        .collect();
-    let limit = limit(tx, id)?;
+    // Only this answer can hand off to a question already waiting for its seat.
+    // Capture it now, before another participant can create a new question.
+    if let Some(next) = tx
+        .query_row(
+            &format!(
+                "SELECT j.job FROM jobs j WHERE review=?1 AND seat=?2 AND state='ready'
+                  AND {ASKED} AND j.rowid>(SELECT rowid FROM jobs WHERE job=?3)
+                  ORDER BY j.rowid LIMIT 1"
+            ),
+            [id, &author, job],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        asked.push(next);
+    }
+    let people = recipients(tx, id)?;
+    // Reports during an approved round also stay within its turn count.
+    let series = tx
+        .prepare(
+            "SELECT 1 FROM events e JOIN round_turns t ON t.first_job=e.job
+         JOIN jobs j ON j.job=t.job WHERE e.kind='approved series' AND e.review=?1
+         AND (j.job=?2 OR j.state NOT IN ('done','cancelled'))",
+        )?
+        .exists([id, job])?;
+    let limit = if series { 0 } else { limit(tx, id)? };
     for (seat, ask, body) in parse(text, &people, &author) {
         // Turns among participants since the owner's last message.
         let used: i64 = tx.query_row(
@@ -209,8 +240,9 @@ pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Resul
         tx.execute("INSERT INTO direct_replies VALUES(?)", [&new])?;
         tx.execute("INSERT INTO room_replies VALUES(?)", [&new])?;
         event(tx, id, &format!("asked by {author}"), Some(&new), "engine")?;
+        asked.push(new);
     }
-    Ok(())
+    Ok(asked)
 }
 
 /// A running session tells the room something nobody asked for. It starts no
@@ -258,9 +290,9 @@ pub(super) fn report(tx: &Connection, id: &str, seat: &str, text: &str) -> Resul
     if dispatch::origin(tx, id)?.is_some() {
         tx.execute("INSERT INTO chat_dispatch(job) VALUES(?)", [&new])?;
     }
-    deliver(tx, id, &new, text)?;
+    let asked = deliver(tx, id, &new, text)?;
     // The room's view stays with the owner: it may hold exchanges this session never saw.
-    Ok(json!({"id":id,"job":new,"seat":seat}))
+    Ok(json!({"id":id,"job":new,"seat":seat,"asked":asked}))
 }
 
 const SILENT: &str = "Ended its turn without a report.";
@@ -335,22 +367,30 @@ pub(super) fn asked_by(db: &Connection, job: &str) -> Result<Option<String>> {
         .optional()?)
 }
 
-/// (job, profile) of questions among participants that a fresh client should
-/// answer: the seat is not held by a session and has answered natively before.
-pub fn startable(db: &Connection) -> Result<Vec<(String, String)>> {
+/// Only start questions handed off by this answer. A failed start stays manual.
+pub fn startable(db: &Connection, answer: &Value) -> Result<Vec<(String, String)>> {
+    if answer["asked"].as_array().is_none_or(Vec::is_empty) {
+        return Ok(vec![]);
+    }
     let mut q = db.prepare(&format!(
         "SELECT j.job,(SELECT provider||':'||model||':'||effort FROM native_runs n JOIN jobs o USING(job)
-            WHERE o.review=j.review AND o.seat=j.seat ORDER BY n.rowid DESC LIMIT 1) AS profile
+            JOIN deliveries d USING(job) WHERE o.review=j.review AND o.seat=j.seat
+            AND o.state='done' AND d.state='done' ORDER BY n.rowid DESC LIMIT 1) AS profile
          FROM jobs j JOIN participants p ON p.review=j.review AND p.seat=j.seat
          JOIN reviews r ON r.id=j.review
-         WHERE j.state='ready' AND {ASKED} AND p.owner NOT LIKE 'session:%' AND r.paused=0
+         JOIN jobs source ON source.review=j.review AND source.job=?1
+         WHERE j.job IN (SELECT value FROM json_each(?2))
+         AND j.state='ready' AND {ASKED} AND p.owner NOT LIKE 'session:%' AND r.paused=0
          AND r.phase='open' AND profile IS NOT NULL
          -- one client per seat: a later question starts when the running answer is in
          AND NOT EXISTS(SELECT 1 FROM jobs o WHERE o.review=j.review AND o.seat=j.seat
-            AND o.state NOT IN ('ready','waiting','done'))
-         GROUP BY j.review,j.seat"
+            AND (o.state IN ('queued','reserved','uncertain')
+              OR (o.state IN ('ready','waiting') AND o.rowid<j.rowid)))"
     ))?;
-    let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let rows = q.query_map(
+        params![answer["job"].as_str(), answer["asked"].to_string()],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 

@@ -262,6 +262,9 @@ enum Cmd {
     /// Inspect evidence. Never resume or submit a turn.
     Recover {
         job: String,
+        /// Confirm that the client process is gone. Never resend the turn.
+        #[arg(long, conflicts_with = "mode")]
+        ended: bool,
         #[arg(long,default_value="native",value_parser=["manual","native","native-atuin"])]
         mode: String,
     },
@@ -444,6 +447,7 @@ fn check_isolation(cmd: &Action, client: &Value) -> Result<()> {
             | Action::RunRound { .. }
             | Action::Discuss { .. }
             | Action::Start { .. }
+            | Action::Respond { .. }
             | Action::Prompt { .. }
             | Action::Brief { .. }
             | Action::Extend { .. }
@@ -816,11 +820,17 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 ensure!(enable_native, "native execution disabled");
                 return native::launch(home, &mut db, cmd);
             }
-            // Both can put a question to another participant.
-            let answered = matches!(cmd, Action::Answer { .. } | Action::Report { .. });
-            let data = apply(&mut db, cmd)?;
-            if answered && enable_native {
-                native::start_asked(home, &mut db);
+            // Answers and reports can ask another participant for a turn.
+            let answered = matches!(
+                cmd,
+                Action::Answer { .. } | Action::Respond { .. } | Action::Report { .. }
+            );
+            let mut data = apply(&mut db, cmd)?;
+            if answered {
+                if enable_native && data["new"] != false {
+                    native::start_asked(home, &mut db, &data);
+                }
+                data.as_object_mut().unwrap().remove("asked");
             }
             Ok(data)
         })();
@@ -1576,9 +1586,12 @@ fn run() -> Result<()> {
             );
             engine(&home, enable_native)
         }
-        Cmd::Recover { job, mode } => {
-            let trace = call(&home, Action::Trace { job })?;
-            let result = native::evidence(trace, &mode);
+        Cmd::Recover { job, mode, ended } => {
+            let result = if ended {
+                call(&home, Action::ConfirmEnded { job })?
+            } else {
+                native::evidence(call(&home, Action::Trace { job })?, &mode)
+            };
             if args.json {
                 println!("{}", json!({"v":1,"data":result}))
             } else {
@@ -1683,13 +1696,12 @@ fn run() -> Result<()> {
                 // A watcher also hears what others address to this seat without a turn.
                 if follow {
                     let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
-                    let people: Vec<(String, String)> = view["participants"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|p| (text(&p["seat"]), text(&p["label"])))
-                        .collect();
+                    let people: Vec<(String, String)> =
+                        serde_json::from_value(view["recipients"].clone())?;
                     for j in view["jobs"].as_array().into_iter().flatten() {
+                        if j["shared"] != true {
+                            continue;
+                        }
                         let (Some(answer), Some(from)) = (j["answer"].as_str(), j["seat"].as_str())
                         else {
                             continue;
@@ -1727,9 +1739,7 @@ fn run() -> Result<()> {
             if text == "-" {
                 piped(&mut text)?;
             }
-            call(&home, Action::Start { job: job.clone() })
-                .context("no such turn in this Gladsheim home; check GLADSHEIM_HOME")?;
-            let result = call(&home, Action::Answer { job, text })?;
+            let result = call(&home, Action::Respond { job, text })?;
             if args.json {
                 println!("{}", json!({"v":1,"data":result}))
             } else {

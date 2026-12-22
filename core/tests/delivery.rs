@@ -198,6 +198,10 @@ fn late_worker_cannot_resolve_uncertainty() -> Result<()> {
         },
     )?;
     assert!(late(&mut db).is_err());
+    assert_eq!(
+        apply(&mut db, Trace { job: job.clone() })?["local_worker"],
+        "finished"
+    );
     assert_eq!(dispatch(&mut db, &job, &mut fake)?, "manual_recovery");
     assert_eq!(fake.calls, 1);
     Ok(())
@@ -694,5 +698,411 @@ fn held_seat_needs_no_client_and_shows_who_listens() -> Result<()> {
         assert!(needed.is_empty());
         Ok(())
     })?;
+    Ok(())
+}
+
+#[test]
+fn worker_completion_and_recovery() -> Result<()> {
+    let (_dir, mut db, _, [a, b]) = fixture()?;
+    let mut fake = Fake {
+        calls: 0,
+        fail: false,
+    };
+    for job in [&a, &b] {
+        let t = prepare(&db, job, &fake)?;
+        assert!(reserve_native(&mut db, &t, "fixture", "low")?);
+        assert_eq!(dispatch(&mut db, job, &mut fake)?, "started");
+    }
+    let trace = |job: &String| Trace { job: job.clone() };
+    let ended = || ConfirmEnded { job: b.clone() };
+    assert!(apply(&mut db, ended()).is_err());
+    gladsheim_core::complete_native(&mut db, a.clone(), "finished".into())?;
+    assert_eq!(apply(&mut db, trace(&a))?["local_worker"], "finished");
+    // Simulate the old gap between storing the answer and finishing the worker.
+    db.execute("UPDATE local_workers SET status='active'", [])?;
+    recover(&mut db)?;
+    assert_eq!(apply(&mut db, trace(&a))?["local_worker"], "finished");
+    assert_eq!(apply(&mut db, trace(&b))?["local_worker"], "unknown");
+    apply(&mut db, ended())?;
+    assert!(apply(&mut db, ended()).is_err());
+    let saved = apply(&mut db, trace(&b))?;
+    assert_eq!(saved["delivery"], "uncertain");
+    assert_eq!(saved["local_worker"], "finished");
+    assert_eq!(
+        saved["history"].as_array().unwrap().last().unwrap()["kind"],
+        "client ended"
+    );
+    assert_eq!(fake.calls, 2);
+    Ok(())
+}
+
+#[test]
+fn a_session_can_take_the_seat_after_preparation() -> Result<()> {
+    let (_dir, mut db, id, [job, _]) = fixture()?;
+    let t = prepare(
+        &db,
+        &job,
+        &Fake {
+            calls: 0,
+            fail: false,
+        },
+    )?;
+    apply(
+        &mut db,
+        Seat {
+            id,
+            seat: "a".into(),
+            release: false,
+            session: None,
+        },
+    )?;
+    assert!(!reserve_native(&mut db, &t, "fixture", "low")?);
+    let trace = apply(&mut db, Trace { job })?;
+    assert_eq!(trace["remaining"], 2);
+    assert_eq!(trace["state"], "ready");
+    Ok(())
+}
+
+#[test]
+fn questions_wait_for_the_regular_turn_on_the_same_seat() -> Result<()> {
+    let (_dir, mut db, id, [a, b]) = fixture()?;
+    let fake = Fake {
+        calls: 0,
+        fail: false,
+    };
+    db.execute_batch("UPDATE reviews SET phase='open',remaining=10;
+        INSERT OR REPLACE INTO purposes SELECT id,'chat' FROM reviews;
+        UPDATE jobs SET state='waiting' WHERE seat='b';
+        INSERT INTO jobs SELECT 'previous',review,seat,path,'first','done','ok' FROM jobs WHERE seat='b';
+        INSERT INTO native_runs(job,provider,model,effort) VALUES('previous','claude','fixture','low');
+        INSERT INTO deliveries VALUES('previous','claude','x','done');")?;
+    let answer = apply(
+        &mut db,
+        Respond {
+            job: a,
+            text: "@B? next".into(),
+        },
+    )?;
+    let asked = answer["asked"][0].as_str().unwrap();
+    assert!(gladsheim_core::mention::startable(&db, &answer)?.is_empty());
+    let extra = prepare(&db, asked, &fake)?;
+    assert!(reserve(&mut db, &extra).is_err());
+    db.execute("UPDATE jobs SET state='ready' WHERE job=?", [&b])?;
+    let first = prepare(&db, &b, &fake)?;
+    assert!(reserve(&mut db, &first)?);
+    assert!(reserve(&mut db, &extra).is_err());
+    let mut fake = fake;
+    dispatch(&mut db, &b, &mut fake)?;
+    let done = apply(
+        &mut db,
+        Answer {
+            job: b,
+            text: "ready".into(),
+        },
+    )?;
+    assert_eq!(gladsheim_core::mention::startable(&db, &done)?[0].0, asked);
+    assert!(reserve(&mut db, &extra)?);
+    assert_eq!(apply(&mut db, Show { id })?["remaining"], 7);
+    Ok(())
+}
+
+#[test]
+fn the_owner_never_waits_for_an_unstarted_question() -> Result<()> {
+    let (_dir, mut db, id, [a, _]) = fixture()?;
+    let fake = Fake {
+        calls: 0,
+        fail: false,
+    };
+    db.execute_batch(
+        "UPDATE reviews SET phase='open',remaining=10;
+        INSERT OR REPLACE INTO purposes SELECT id,'chat' FROM reviews;
+        UPDATE jobs SET state='done',answer='ok' WHERE seat='b';",
+    )?;
+    let answer = apply(
+        &mut db,
+        Respond {
+            job: a,
+            text: "@B? next".into(),
+        },
+    )?;
+    assert_eq!(answer["asked"].as_array().unwrap().len(), 1);
+    // The question stays unstarted. The owner's next message to the same seat runs.
+    db.execute(
+        "INSERT INTO jobs(job,review,seat,path,question) SELECT 'owner',review,seat,path,'now'
+         FROM jobs WHERE review=? AND seat='b' LIMIT 1",
+        [&id],
+    )?;
+    let own = prepare(&db, "owner", &fake)?;
+    assert!(reserve(&mut db, &own)?);
+    Ok(())
+}
+
+#[test]
+fn failed_attempt_changes_neither_profile_nor_alias() -> Result<()> {
+    let (_dir, mut db, id, [a, _]) = fixture()?;
+    db.execute_batch("UPDATE reviews SET phase='open',remaining=10;
+        INSERT OR REPLACE INTO purposes SELECT id,'chat' FROM reviews;
+        UPDATE jobs SET state='done',answer='ok' WHERE seat='b';
+        INSERT INTO native_runs(job,provider,model,effort) SELECT job,'claude','fixture','low' FROM jobs WHERE seat='b';
+        INSERT INTO deliveries SELECT job,'claude','x','done' FROM jobs WHERE seat='b';
+        INSERT INTO jobs SELECT 'later',review,seat,path,'second','done',NULL FROM jobs WHERE seat='b';
+        INSERT INTO native_runs(job,provider,model,effort) VALUES('later','codex','other','high');
+        INSERT INTO deliveries VALUES('later','codex','x','uncertain');")?;
+    let answer = apply(
+        &mut db,
+        Respond {
+            job: a,
+            text: "@Claude? next".into(),
+        },
+    )?;
+    let ready = gladsheim_core::mention::startable(&db, &answer)?;
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].1, "claude:fixture:low");
+    let hear = apply(
+        &mut db,
+        Hear {
+            id: id.clone(),
+            seat: "b".into(),
+        },
+    )?;
+    let recipients = serde_json::from_value::<Vec<(String, String)>>(hear["recipients"].clone())?;
+    let notes = gladsheim_core::mention::parse("@Claude check", &recipients, "a");
+    assert_eq!(notes, [("b".into(), false, "check".into())]);
+    // Neither an unrelated answer here nor one in a different room retries it.
+    db.execute_batch(
+        "INSERT INTO reviews(id,question,revision,remaining,deadline)
+        VALUES('other','other','x',1,unixepoch()+60);
+        INSERT INTO jobs(job,review,seat,state,answer) VALUES('outside','other','b','done','ok');",
+    )?;
+    for trigger in ["later", "outside"] {
+        let other = serde_json::json!({"job":trigger,"asked":[]});
+        assert!(gladsheim_core::mention::startable(&db, &other)?.is_empty());
+    }
+    let view = apply(&mut db, Show { id })?;
+    assert_eq!(view["jobs"][3]["question"], "next");
+    Ok(())
+}
+
+#[test]
+fn interrupted_and_cancelled_conversations() -> Result<()> {
+    for interrupted in [true, false] {
+        let (_dir, mut db, id, [a, b]) = fixture()?;
+        db.execute_batch(
+            "UPDATE reviews SET phase='open';
+            INSERT OR REPLACE INTO purposes SELECT id,'chat' FROM reviews;",
+        )?;
+        let mut fake = Fake {
+            calls: 0,
+            fail: false,
+        };
+        let t = prepare(&db, &a, &fake)?;
+        reserve_native(&mut db, &t, "fixture", "low")?;
+        if interrupted {
+            dispatch(&mut db, &a, &mut fake)?;
+            apply(
+                &mut db,
+                Interrupt {
+                    id: id.clone(),
+                    after: b,
+                },
+            )?;
+            let delete = || Delete { id: id.clone() };
+            assert!(apply(&mut db, delete()).is_err());
+            db.execute("UPDATE local_workers SET status='finished'", [])?;
+            assert!(
+                apply(&mut db, delete()).is_err(),
+                "delivery is still uncertain"
+            );
+            db.execute_batch("UPDATE deliveries SET state='cancelled'; UPDATE local_workers SET status='unknown';")?;
+            assert!(apply(&mut db, delete()).is_err());
+        } else {
+            apply(&mut db, Stop { id: id.clone() })?;
+            assert_eq!(apply(&mut db, Delete { id: id.clone() })?["deleted"], id);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn delivery_pause_drops_the_waiting_question() -> Result<()> {
+    use gladsheim_core::queue::Op;
+    for cause in ["lost", "restart", "acknowledgement"] {
+        let (_dir, mut db, id, [a, b]) = fixture()?;
+        db.execute_batch(
+            "UPDATE reviews SET phase='open',remaining=5;
+            INSERT OR REPLACE INTO purposes SELECT id,'chat' FROM reviews;",
+        )?;
+        apply(
+            &mut db,
+            Respond {
+                job: a,
+                text: "first".into(),
+            },
+        )?;
+        let mut fake = Fake {
+            calls: 0,
+            fail: cause == "acknowledgement",
+        };
+        let ticket = prepare(&db, &b, &fake)?;
+        reserve(&mut db, &ticket)?;
+        let queued = apply(
+            &mut db,
+            Queue {
+                op: Op::Put {
+                    room: id.clone(),
+                    origin: "next".into(),
+                },
+            },
+        )?;
+        assert_eq!(queued["queued"], true, "{queued}");
+        dispatch(&mut db, &b, &mut fake)?;
+        match cause {
+            "lost" => {
+                apply(&mut db, Lost { job: b.clone() })?;
+            }
+            "restart" => recover(&mut db)?,
+            _ => {}
+        }
+        apply(
+            &mut db,
+            Answer {
+                job: b,
+                text: "checked".into(),
+            },
+        )?;
+        apply(&mut db, Resume { id: id.clone() })?;
+        assert_eq!(
+            apply(
+                &mut db,
+                Queue {
+                    op: Op::Take { room: id }
+                }
+            )?["ready"],
+            false,
+            "{cause}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn late_answers_stay_unread_and_invalid_replies_cost_nothing() -> Result<()> {
+    let (_dir, mut db, id, [a, b]) = fixture()?;
+    db.execute("UPDATE reviews SET phase='open'", [])?;
+    let show = || Show { id: id.clone() };
+    let read = |through| CatchUp {
+        id: id.clone(),
+        through,
+    };
+    for text in ["  ".into(), "x".repeat(65537)] {
+        assert!(
+            apply(
+                &mut db,
+                Respond {
+                    job: a.clone(),
+                    text
+                }
+            )
+            .is_err()
+        );
+    }
+    let before = apply(&mut db, show())?;
+    assert_eq!(before["remaining"], 2);
+    assert_eq!(before["jobs"][0]["state"], "ready");
+    apply(
+        &mut db,
+        Respond {
+            job: b.clone(),
+            text: "early".into(),
+        },
+    )?;
+    apply(&mut db, read(Some(b.clone())))?;
+    apply(
+        &mut db,
+        Respond {
+            job: a.clone(),
+            text: "late".into(),
+        },
+    )?;
+    let view = apply(&mut db, show())?;
+    assert_eq!(view["unread"], 1);
+    assert_eq!(gladsheim_core::first_unread(&view), Some(0));
+    assert_eq!(apply(&mut db, read(None))?["new"][0]["job"], a);
+    apply(&mut db, read(Some(a)))?;
+    apply(&mut db, read(Some(b)))?;
+    assert_eq!(apply(&mut db, show())?["unread"], 0);
+    Ok(())
+}
+
+#[test]
+fn private_and_approved_answers_give_no_extra_turn() -> Result<()> {
+    let (_dir, mut db, id, [a, b]) = fixture()?;
+    db.execute_batch(
+        "UPDATE reviews SET phase='open',remaining=10;
+        INSERT OR REPLACE INTO purposes SELECT id,'chat' FROM reviews;",
+    )?;
+    for job in [a, b] {
+        apply(
+            &mut db,
+            Respond {
+                job,
+                text: "initial".into(),
+            },
+        )?;
+    }
+    let private = apply(
+        &mut db,
+        Challenge {
+            id: id.clone(),
+            seat: "a".into(),
+            question: "private".into(),
+            shared_context: false,
+            criterion: false,
+            after: None,
+        },
+    )?;
+    let job = private["jobs"][2]["job"].as_str().unwrap().to_owned();
+    apply(
+        &mut db,
+        Respond {
+            job,
+            text: "@B? hidden".into(),
+        },
+    )?;
+    let heard = apply(
+        &mut db,
+        Hear {
+            id: id.clone(),
+            seat: "b".into(),
+        },
+    )?;
+    assert!(!heard.to_string().contains("hidden"));
+    let before = apply(&mut db, Show { id: id.clone() })?;
+    assert_eq!(before["jobs"].as_array().unwrap().len(), 3);
+    let series = apply(
+        &mut db,
+        Discuss {
+            id: id.clone(),
+            question: "approved".into(),
+            guard: Some(format!("series:{}", gladsheim_core::guide::guard(&before)?)),
+            guide: None,
+            order: Some(gladsheim_core::Order::Together),
+            setup: None,
+            after: None,
+        },
+    )?;
+    for j in &series["jobs"].as_array().unwrap()[3..] {
+        let job = j["job"].as_str().unwrap().to_owned();
+        apply(
+            &mut db,
+            Respond {
+                job,
+                text: "@B? more".into(),
+            },
+        )?;
+    }
+    let view = apply(&mut db, Show { id })?;
+    assert_eq!(view["jobs"].as_array().unwrap().len(), 5);
+    assert_eq!(view["remaining"], 5);
     Ok(())
 }

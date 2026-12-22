@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS reviews(id TEXT PRIMARY KEY,question TEXT NOT NULL,re
     CREATE INDEX IF NOT EXISTS events_for_job ON events(job,seq);
 INSERT OR IGNORE INTO participants
         SELECT review,seat,lower(hex(randomblob(16))),coalesce((SELECT CASE seat WHEN 'a' THEN a ELSE b END FROM attribution a WHERE a.review=j.review),upper(seat)),'local-owner'
-        FROM jobs j WHERE NOT EXISTS(SELECT 1 FROM participants p WHERE p.review=j.review AND p.seat=j.seat) GROUP BY review,seat;
+        FROM jobs j WHERE seat GLOB '[a-h]' AND NOT EXISTS(SELECT 1 FROM participants p WHERE p.review=j.review AND p.seat=j.seat) GROUP BY review,seat;
         INSERT OR IGNORE INTO round_turns SELECT first_job,first_job,0,summary FROM discussions;
         INSERT OR IGNORE INTO round_turns SELECT second_job,first_job,1,summary FROM discussions;
 CREATE TABLE IF NOT EXISTS chat_origins(

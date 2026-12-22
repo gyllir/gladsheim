@@ -1674,6 +1674,92 @@ class Pilot(unittest.TestCase):
         step(b"D20 each round")
         self.assertEqual(self.ok("show",i)["order"],"d20")
 
+    def test_private_notes_and_client_alias(self):
+        import select
+        self.launch_fixture_pair()
+        room=self.ok("chat","hello","--order","together")
+        i=room["id"]
+        a,b=[j["job"] for j in room["jobs"]]
+        self.ok("name",i,"b","Operations")
+        self.ok("reply",a,"first")
+        self.ok("run",b,"codex","--model","fixture","--effort","low")
+        self.ok("wait",i,"--seconds","8")
+        self.ok("discuss",i,"next","--order","together")
+        watch=sp.Popen([BIN,"turn",i,"b","--follow"],env=self.env,text=True,stdout=sp.PIPE)
+        self.addCleanup(watch.wait)
+        self.addCleanup(watch.stdout.close)
+        self.addCleanup(watch.kill)
+        def line():
+            self.assertTrue(select.select([watch.stdout],[],[],5)[0],"watcher did not report")
+            return json.loads(watch.stdout.readline())
+        self.ok("reply",line()["job"],"ready")
+        self.ok("reply",self.ok("prompt",i,"a")["job"],"ready")
+        private=self.ok("challenge",i,"a","private")["jobs"][-1]
+        self.ok("reply",private["job"],"@B hidden note\n\n@B? hidden question")
+        self.assertEqual(len(self.ok("show",i)["jobs"]),5)
+        shared=self.ok("challenge",i,"a","shared","--shared-context")["jobs"][-1]
+        self.ok("reply",shared["job"],"@Codex visible")
+        self.assertEqual(line()["note"]["text"],"visible")
+
+    def test_notebook_only_after_reservation(self):
+        _,_,_,_,a,_,grant,_,_=self.notebook_setup()
+        grant("a","base.md","propose")
+        job=a["job"]
+        marker=self.home/"notebook"/(job+".json")
+        marker.parent.mkdir(exist_ok=True)
+        marker.write_text("original")
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+            db.execute("INSERT INTO note_sessions VALUES(?, 'original')",(job,))
+            db.execute("""CREATE TRIGGER reject_reservation BEFORE UPDATE OF state ON jobs
+                          WHEN NEW.state='queued' BEGIN SELECT RAISE(ABORT,'reservation lost'); END""")
+            db.commit()
+            self.reject("run",job,"claude","--model","fixture","--effort","low")
+            self.assertEqual(marker.read_text(),"original")
+            self.assertEqual(db.execute("SELECT rights FROM note_sessions WHERE job=?",(job,)).fetchone(),("original",))
+
+    def test_approved_questions_get_no_extra_turn(self):
+        calls=self.launch_fixture_pair()
+        stub=self.root/"claude"
+        stub.write_text(stub.read_text().replace('return provider + " fixture"', 'return "@B? One more?"'))
+        room=self.ok("chat","hello","--order","together")
+        for j in room["jobs"]:
+            self.ok("reply",j["job"],"ready")
+        cmd=["rounds",room["id"],"--ask","Next?","--participant","claude:fixture:low",
+             "--participant","codex:fixture:low"]
+        preview=self.ok(*cmd)
+        self.ok(*cmd,"--approve",preview["approve"])
+        jobs=self.ok("show",room["id"])["jobs"]
+        self.assertEqual(len(jobs),4)
+        self.assertEqual(next(j for j in jobs[2:] if j["seat"]=="a")["unasked"],["b"])
+        self.assertEqual(len(calls.read_text().splitlines()),preview["max_turns"])
+
+    def test_reply_rejects_empty_before_start(self):
+        room=self.ok("chat","hello")
+        first=room["jobs"][0]["job"]
+        self.reject("reply",first,"  ")
+        view=self.ok("show",room["id"])
+        self.assertEqual(view["remaining"],room["remaining"])
+        self.assertEqual(view["jobs"][0]["state"],"ready")
+
+    def test_other_room_cannot_restart_a_question(self):
+        calls=self.launch_fixture_pair()
+        room=self.ok("chat","first room","--order","together")
+        a,b=[j["job"] for j in room["jobs"]]
+        self.ok("run",b,"claude","--model","fixture","--effort","low")
+        for _ in range(100):
+            if self.ok("trace",b)["state"]=="done":break
+            time.sleep(.05)
+        self.assertEqual(self.ok("trace",b)["state"],"done")
+        auth=self.root/"auth-mode"
+        auth.write_text("failed")
+        self.ok("reply",a,"@B? wait")
+        auth.unlink()
+        pending=self.ok("show",room["id"])["jobs"][-1]["job"]
+        other=self.ok("chat","second room")
+        self.ok("reply",other["jobs"][0]["job"],"unrelated")
+        self.assertEqual(self.ok("trace",pending)["state"],"ready")
+        self.assertEqual(calls.read_text().splitlines(),[b])
+
     def test_asked_seat_is_started(self):
         # A participant asks a seat that fresh clients answer: the engine starts one.
         calls=self.launch_fixture_pair()

@@ -292,7 +292,9 @@ fn forseti_moderates_rooms_whose_seats_are_all_held() -> Result<()> {
         };
         let ticket = delivery::prepare(&db, &job, &manual)?;
         assert!(delivery::reserve(&mut db, &ticket).is_err());
-        assert!(gladsheim_core::mention::startable(&db)?.is_empty());
+        assert!(
+            gladsheim_core::mention::startable(&db, &json!({"job":job, "asked":[job]}))?.is_empty()
+        );
         assert_eq!(show(&mut db, &id)?, view);
 
         // The delivered request is the previewed one, in a folder of its own.
@@ -321,6 +323,16 @@ fn forseti_moderates_rooms_whose_seats_are_all_held() -> Result<()> {
         // The reply asks Ada for a turn. A voice hands out none.
         assert_eq!(view["jobs"].as_array().unwrap().len(), turns + 1);
         assert_eq!(view["participants"], before["participants"]);
+        // Neither the upgrade nor a database already upgraded may add a seat for a voice.
+        db.pragma_update(None, "user_version", 0)?;
+        db = open(&home.path().join("test.db"))?;
+        assert_eq!(show(&mut db, &id)?["participants"], before["participants"]);
+        db.execute(
+            "INSERT INTO participants VALUES(?,'forseti1','extra','Extra','local-owner')",
+            [&id],
+        )?;
+        db = open(&home.path().join("test.db"))?;
+        assert_eq!(show(&mut db, &id)?["participants"], before["participants"]);
         // The summary cites seats only. The voice is no voter and never silent.
         let Review::Summary {
             agreement, silent, ..

@@ -5,6 +5,14 @@ use rusqlite::OptionalExtension;
 fn shown(job: &Value) -> bool {
     job["state"] == "done" && job["answer"].is_string() && job["omission"].is_null()
 }
+// Keep the room in speaking order. Bookmarks follow answers as they arrive.
+// Older answers without an event retain their original order.
+fn published(jobs: &[Value]) -> Vec<usize> {
+    let mut order: Vec<_> = (0..jobs.len()).filter(|&i| shown(&jobs[i])).collect();
+    order.sort_by_key(|&i| jobs[i]["answer_seq"].as_i64());
+    order
+}
+
 pub(super) fn read(db: &Connection, id: &str, through: Option<&str>) -> Result<Value> {
     let view = state(db, id)?;
     ensure!(
@@ -15,20 +23,24 @@ pub(super) fn read(db: &Connection, id: &str, through: Option<&str>) -> Result<V
         "no public conversation yet"
     );
     let jobs = view["jobs"].as_array().context("missing turns")?;
-    let start = position(db, id, jobs)?.unwrap_or(0);
+    let order = published(jobs);
+    let start = order
+        .iter()
+        .position(|&i| jobs[i]["job"] == view["last_read"])
+        .map_or(0, |i| i + 1);
     if let Some(job) = through {
-        let at = jobs
+        let at = order
             .iter()
-            .position(|j| j["job"] == job && shown(j))
+            .position(|&i| jobs[i]["job"] == job)
             .context("expected a visible answer in this room")?;
         if at >= start {
             db.execute("INSERT INTO bookmarks VALUES(?,?) ON CONFLICT(review) DO UPDATE SET job=excluded.job",params![id,job])?;
         }
         return Ok(json!({"id":id}));
     }
-    let entries = jobs[start..]
+    let entries = order[start..]
         .iter()
-        .filter(|j| shown(j))
+        .map(|&i| &jobs[i])
         .map(|j| {
             json!({
                 "seat":j["seat"],"job":j["job"],"author":channel::short_author(j),
@@ -44,21 +56,18 @@ pub(super) fn read(db: &Connection, id: &str, through: Option<&str>) -> Result<V
         .collect::<Vec<_>>();
     Ok(json!({"id":id,"new":entries,"points":points,"question":view["question"]}))
 }
-fn position(db: &Connection, id: &str, jobs: &[Value]) -> Result<Option<usize>> {
+pub(super) fn annotate(db: &Connection, id: &str, jobs: &[Value], view: &mut Value) -> Result<()> {
     let prior: Option<String> = db
         .query_row("SELECT job FROM bookmarks WHERE review=?", [id], |r| {
             r.get(0)
         })
         .optional()?;
-    Ok(prior
-        .as_ref()
-        .and_then(|job| jobs.iter().position(|j| j["job"] == job.as_str()))
-        .map(|i| i + 1))
-}
-pub(super) fn annotate(db: &Connection, id: &str, jobs: &[Value], view: &mut Value) -> Result<()> {
-    if let Some(pos) = position(db, id, jobs)? {
-        view["last_read"] = jobs[pos - 1]["job"].clone();
-        view["unread"] = json!(jobs[pos..].iter().filter(|j| shown(j)).count());
+    if let Some(last) = prior {
+        let order = published(jobs);
+        if let Some(pos) = order.iter().position(|&i| jobs[i]["job"] == last) {
+            view["last_read"] = json!(last);
+            view["unread"] = json!(order.len() - pos - 1);
+        }
     }
     Ok(())
 }
@@ -68,12 +77,9 @@ pub(super) fn annotate(db: &Connection, id: &str, jobs: &[Value], view: &mut Val
 pub fn first_unread(view: &Value) -> Option<usize> {
     let jobs = view["jobs"].as_array()?;
     let last = view["last_read"].as_str()?;
-    let start = jobs.iter().position(|j| j["job"] == last)? + 1;
-    jobs.iter()
-        .enumerate()
-        .skip(start)
-        .find(|(_, j)| shown(j))
-        .map(|(i, _)| i)
+    let order = published(jobs);
+    let pos = order.iter().position(|&i| jobs[i]["job"] == last)?;
+    order.get(pos + 1).copied()
 }
 
 #[cfg(test)]

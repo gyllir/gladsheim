@@ -424,7 +424,8 @@ Use F2 to rename, F3 to mark a favorite and F4 to archive or restore.
 **Delete** removes a chat or brainstorm from this computer with all its
 messages, after a confirmation where Keep is the default. There is no undo.
 Reviews and rooms with a decision or an assignment stay; archive them
-instead. A room with an answer in progress waits for it. A Mattermost
+instead. Deletion waits for active clients, clients with unknown status
+and unresolved deliveries. Cancelled turns do not block deletion. A Mattermost
 thread stays in Mattermost; a later reply there is answered with “Dieser
 Raum wurde gelöscht” and starts nothing. `gladsheim delete ROOM` does the
 same without the confirmation.
@@ -1055,12 +1056,14 @@ limited per message from you, 2 by default, for the whole room. Set 0 to 8
 with `gladsheim exchanges ROOM 0` or under `[l] Limits`. A question past
 the limit stays in the answer and the room says that it got no turn. Your
 next message opens new turns and never waits for a question nobody has
-started. With native start enabled, a seat that fresh clients answer
-starts on its own with its last profile. A watcher on `turn --follow`
-gets a `note` line for what others address to its seat without a turn,
-and keeps waiting while the engine restarts. A seat also answers to the
-name of the client that last answered for it, so `@Codex` reaches seat B
-of a new chat.
+started. With fresh clients enabled, a participant's question waits for
+the seat's earlier turns. It uses the last profile that answered successfully
+for that seat in this room. If the start fails, start the turn by hand.
+A running session that takes the seat before the handoff answers it instead.
+A watcher on `turn --follow` gets a `note` line for what others address
+to its seat without a turn. It keeps waiting while the engine restarts.
+A seat also answers to the name of its last successful client. For example,
+`@Codex` reaches seat B after Codex answers for it.
 
 ### Review a change
 
@@ -1158,7 +1161,9 @@ Review the room, input sources, recipients, questions and maximum turns.
 Repeat the command with the returned --approve HASH to run the sequence once.
 The client waits between rounds. Leave it open. Pause the room to prevent
 new starts. An incomplete delivery or another incoming turn stops the plan.
-At most ten questions can be authorized. The owner still makes the decision.
+At most ten questions can be authorized. During an approved series,
+questions from participants stay in their answers and get no extra turns.
+The owner still makes the decision.
 
 Press **!** to ask an existing participant to moderate one turn as Forseti.
 Choose the speaker and optionally type a focus. The brief itself is fixed
@@ -1342,10 +1347,11 @@ or spending a turn. Already delivered prompts remain unchanged.
 ### Leave, return or extend
 
 The room defaults to 20 turns and 24 hours. Each started answer uses
-one turn, including uncertain deliveries. Each native process has a
-ten-minute limit and remains subject to the thread deadline. **l** adds
-turns or hours to an idle, unfinished thread, even after expiry. This
-never starts a model. Limits are 100 remaining turns and 30 days ahead.
+one turn, including uncertain deliveries. A fresh client stops at the room
+or assignment deadline. It also times out after 30 minutes without an event.
+Each event resets that timer. **l** adds turns or hours to an idle,
+unfinished room, even after expiry. This never starts a model.
+Limits are 100 remaining turns and 30 days ahead.
 **p** pauses new starts and **u** resumes. Work in progress may finish.
 
 Press **q** then **k** to keep an active thread and leave. **b** returns to
@@ -1422,8 +1428,10 @@ from the index or a new search takes you to the first unread answer.
 Returning to an existing search keeps your place. Use **F9** to jump
 to the last answer you marked read. **Shift+L** also works if you have reassigned F9. **]** moves to the next reply.
 
-Press **,** to catch up on new replies and unresolved points. Enter saves
-the reading position through the last reply in that preview. Esc leaves
+Press **,** to catch up on new replies and unresolved points. Replies appear
+in the order they arrive. A late reply stays unread even if its turn comes
+earlier in the room. Enter saves the reading position through the last
+reply in that preview. Esc leaves
 the bookmark alone. Quitting with **q** at the bottom of an open thread
 also saves the position. Replies arriving during the exit dialog still
 count as new. Browsing the thread list leaves reading positions alone.
@@ -1450,9 +1458,10 @@ commands `new` and `topic` keep their defaults of four turns and one hour.
 Use `--budget` and `--seconds` to change them. Use `challenge --shared-context`
 for a room mention. A plain CLI `challenge` keeps the original question
 and excludes prior answers unless quoted. It also keeps the new exchange
-out of subsequent room prompts. Both kinds appear in the owner's view
-and detailed decision export. Only the shared exchange appears in the
-reader copy.
+out of subsequent room prompts. Notes and questions in that answer reach
+no other seat, including running sessions using `turn --follow`.
+Both kinds appear in the owner's view and detailed decision export.
+Only the shared exchange appears in the reader copy.
 
 ## Run your first council
 
@@ -1788,6 +1797,8 @@ review. Details: [Git handover](docs/git-handover.md).
 - `pause REVIEW` prevents new starts. A running turn may finish.
   `resume REVIEW` cannot clear uncertainty.
 - `lost JOB` marks a reservation uncertain and pauses the review.
+  A pause after a delivery failure drops any waiting question.
+  Resuming the room does not restore it.
   `recover JOB --mode manual` shows the review, commit, remaining budget
   and up to twelve recent job events in order. It omits prompt text,
   answers and session identifiers. Times are Unix seconds. The default native
@@ -1798,10 +1809,16 @@ review. Details: [Git handover](docs/git-handover.md).
 - On restart the local engine releases a queued turn only if the worker
   never claimed it and no session was recorded. The review stays paused.
   Inspect it before resuming. Claimed turns keep their budget charge.
+  A completed turn counts as finished on restart. If `local_worker` is
+  `unknown`, first verify that the client process has ended. The owner can
+  then run `gladsheim recover JOB --ended`. This records the confirmation
+  in the event log and marks the client as finished. It leaves delivery
+  unchanged and never resends anything.
 - Verify the original job, commit and transcript before entering a late
   answer with `gladsheim answer JOB - < checked.txt`. A running native
   turn rejects manual answers. After an interruption the export labels
-  a manual recovery. Resume explicitly or stop the review.
+  a manual recovery. A verified answer to an uncertain turn also marks
+  its client as finished. Resume explicitly or stop the review.
   `stop REVIEW` closes the review. The native worker attempts to terminate
   the process group on Unix and the direct child on Windows. Detached
   helpers and remote activity may survive.

@@ -457,6 +457,15 @@ pub enum Action {
         job: String,
         text: String,
     },
+    #[command(skip)]
+    Respond {
+        job: String,
+        text: String,
+    },
+    #[command(skip)]
+    ConfirmEnded {
+        job: String,
+    },
     /// Mark a lost delivery as uncertain.
     Lost {
         job: String,
@@ -794,6 +803,13 @@ pub fn open(path: &Path) -> Result<Connection> {
         tx.pragma_update(None, "user_version", SCHEMA)?;
         tx.commit()?;
     }
+    // A previous upgrade also copied one-time voices into the seat list.
+    if db
+        .prepare("SELECT 1 FROM participants WHERE seat NOT GLOB '[a-h]'")?
+        .exists([])?
+    {
+        db.execute("DELETE FROM participants WHERE seat NOT GLOB '[a-h]'", [])?;
+    }
     db.prepare(contract)?;
     db.prepare(sources)?;
     db.prepare(approvals)?;
@@ -890,7 +906,9 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
     1+(SELECT count(*) FROM amendments a JOIN jobs k ON k.job=a.job WHERE a.review=j.review AND k.rowid<=j.rowid),
     EXISTS(SELECT 1 FROM amendments a WHERE a.job=j.job), EXISTS(SELECT 1 FROM tool_issues t WHERE t.job=j.job),
     EXISTS(SELECT 1 FROM direct_replies d WHERE d.job=j.job),
-    EXISTS(SELECT 1 FROM room_replies r WHERE r.job=j.job), EXISTS(SELECT 1 FROM shared_turns t WHERE t.job=j.job)
+    EXISTS(SELECT 1 FROM room_replies r WHERE r.job=j.job), EXISTS(SELECT 1 FROM shared_turns t WHERE t.job=j.job),
+    (SELECT min(seq) FROM events e WHERE e.job=j.job AND
+        (kind IN ('done','manual_recovery') OR kind='asked by '||j.seat))
     FROM jobs j WHERE review=? ORDER BY j.rowid")?;
     let jobs=q.query_map([id],|r|{
         let mut item=json!({"job":r.get::<_,String>(0)?,"seat":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,"question":r.get::<_,String>(3)?});
@@ -901,6 +919,9 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
         if r.get::<_,bool>(8)? {item["room_reply"]=json!(r.get::<_,bool>(9)?);}
         if public {
             item["answer"]=json!(r.get::<_,Option<String>>(4)?);
+            if let Some(seq) = r.get::<_,Option<i64>>(11)? {
+                item["answer_seq"] = json!(seq);
+            }
             if r.get::<_,bool>(7)? {item["tool_issue"]=json!(true);}
         }
         Ok(item)
@@ -1674,6 +1695,19 @@ fn apply_room(
                 [&job], |r| Ok((r.get(0)?,r.get(1)?))).context("expected a job from a closed review")?;
             json!({"job":job,"path":path,"revision":revision})
         }
+        ConfirmEnded { job } => {
+            ensure!(
+                tx.execute(
+                    "UPDATE local_workers SET status='finished' WHERE job=? AND status='unknown'",
+                    [&job]
+                )? == 1,
+                "Only a client with unknown status can be confirmed as ended."
+            );
+            let id: String =
+                tx.query_row("SELECT review FROM jobs WHERE job=?", [&job], |r| r.get(0))?;
+            event(&tx, &id, "client ended", Some(&job), "owner")?;
+            json!({"job":job,"local_worker":"finished","automatic_retry":false})
+        }
         Trace { job } => {
             let mut trace=tx.query_row(
                 "SELECT j.state,input_sha,n.provider,n.session,d.state,r.id,r.paused,r.remaining
@@ -1918,7 +1952,9 @@ fn apply_room(
             response
         }
         Pass { job } if voice::is(&tx, &job)? => voice::withdraw(&tx, &job)?,
-        Start { job } | Answer { job, .. } if !worker && voice::is(&tx, &job)? => {
+        Start { job } | Answer { job, .. } | Respond { job, .. }
+            if !worker && voice::is(&tx, &job)? =>
+        {
             anyhow::bail!(voice::OWN_CLIENT)
         }
         Checkpoint { id, text } => notes::manual(&tx, &id, &text)?,
@@ -1967,12 +2003,36 @@ fn apply_room(
             event(&tx, &id, "partial reveal", None, "owner")?;
             state(&tx, &id)?
         }
-        action @ (Pass { .. } | Start { .. } | Lost { .. } | Answer { .. }) => {
+        action @ (Pass { .. } | Start { .. } | Lost { .. } | Answer { .. } | Respond { .. }) => {
             let job = match &action {
-                Pass { job } | Start { job } | Lost { job } | Answer { job, .. } => job,
+                Pass { job }
+                | Start { job }
+                | Lost { job }
+                | Answer { job, .. }
+                | Respond { job, .. } => job,
                 _ => unreachable!(),
             };
             let (id,old,prior,path,rev):(String,String,Option<String>,String,String)=tx.query_row("SELECT review,state,answer,path,input_sha FROM jobs JOIN job_inputs USING(job) JOIN reviews ON review=id WHERE job=?",[job],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+            if let Respond { text, .. } | Answer { text, .. } = &action {
+                valid(text)?;
+            }
+            let mut old = old;
+            if old == "ready" && matches!(action, Start { .. } | Respond { .. }) {
+                enabled(&tx, &id)?;
+                delivery::available(&tx, job)?;
+                workspace::verify(Path::new(&path), &rev)?;
+                ensure!(
+                    tx.execute(
+                        "UPDATE reviews SET remaining=remaining-1 WHERE id=? AND remaining>0",
+                        [&id]
+                    )? == 1,
+                    "budget exhausted"
+                );
+                if matches!(action, Respond { .. }) {
+                    event(&tx, &id, "reserved", Some(job), "owner")?;
+                    old = "reserved".into();
+                }
+            }
             let mut answer = None;
             let next = match &action {
                 Pass { .. } => {
@@ -1982,18 +2042,7 @@ fn apply_room(
                     queue::withdraw(&tx, &id)?;
                     "done"
                 }
-                Start { .. } if old == "ready" => {
-                    enabled(&tx, &id)?;
-                    workspace::verify(Path::new(&path), &rev)?;
-                    ensure!(
-                        tx.execute(
-                            "UPDATE reviews SET remaining=remaining-1 WHERE id=? AND remaining>0",
-                            [&id]
-                        )? == 1,
-                        "budget exhausted"
-                    );
-                    "reserved"
-                }
+                Start { .. } if old == "ready" => "reserved",
                 Start { .. } => return Ok(json!({"job":job,"state":old,"new":false})),
                 Lost { .. } => {
                     ensure!(
@@ -2010,10 +2059,10 @@ fn apply_room(
                         event(&tx, &id, "timed_out", Some(job), "adapter")?;
                     }
                     tx.execute("UPDATE reviews SET paused=1 WHERE id=?", [&id])?;
+                    queue::withdraw(&tx, &id)?;
                     "uncertain"
                 }
-                Answer { text, .. } => {
-                    valid(text)?;
+                Answer { text, .. } | Respond { text, .. } => {
                     if old == "done" && prior.as_ref() == Some(text) {
                         return Ok(json!({"job":job,"state":old,"new":false}));
                     }
@@ -2045,9 +2094,6 @@ fn apply_room(
                 "UPDATE jobs SET state=?,answer=? WHERE job=?",
                 params![next, answer, job],
             )?;
-            if let Some(text) = answer {
-                mention::deliver(&tx, &id, job, text)?;
-            }
             if next == "done" {
                 tx.execute("UPDATE jobs SET state='ready' WHERE state='waiting' AND job=(SELECT n.job FROM round_turns t JOIN round_turns n ON t.first_job=n.first_job AND n.position=t.position+1 WHERE t.job=?)",[job])?;
             }
@@ -2060,6 +2106,14 @@ fn apply_room(
                 "UPDATE deliveries SET state=? WHERE job=?",
                 params![delivery_state, job],
             )?;
+            let mut result = json!({"job":job,"state":next,"new":true});
+            if let Some(text) = answer {
+                tx.execute(
+                    "UPDATE local_workers SET status='finished' WHERE job=?",
+                    [job],
+                )?;
+                result["asked"] = json!(mention::deliver(&tx, &id, job, text)?);
+            }
             event(
                 &tx,
                 &id,
@@ -2071,7 +2125,7 @@ fn apply_room(
                 Some(job),
                 if worker { "adapter" } else { "owner" },
             )?;
-            json!({"job":job,"state":next,"new":true})
+            result
         }
         Name { id, seat, label } => {
             let label = label.trim();
@@ -2118,7 +2172,12 @@ fn apply_room(
         Report { id, seat, text } => mention::report(&tx, &id, &seat, &text)?,
         Hear { id, seat } => {
             participants::hear(&id, &seat);
-            state(&tx, &id)?
+            let mut view = state(&tx, &id)?;
+            if let Some(jobs) = view["jobs"].as_array_mut() {
+                jobs.retain(|j| j["shared"] == true || j["seat"] == seat);
+            }
+            view["recipients"] = json!(mention::recipients(&tx, &id)?);
+            view
         }
         Seat {
             id,
@@ -2309,10 +2368,11 @@ fn apply_room(
                         "reveal answers and finish the current round"
                     );
                     discussion::check_latest(&tx, id, after.as_deref())?;
-                    if let Some(expected) = guard {
+                    let series = guard.as_deref().and_then(|g| g.strip_prefix("series:"));
+                    if let Some(expected) = series.or(guard.as_deref()) {
                         let current = state(&tx, id)?;
                         ensure!(
-                            *expected == guide::guard(&current)?,
+                            expected == guide::guard(&current)?,
                             "Room or evidence changed."
                         );
                         ensure!(
@@ -2326,6 +2386,15 @@ fn apply_room(
                         None => discussion::standing(&tx, id)?.unwrap_or(Order::RoundRobin),
                     };
                     discussion::queue(&tx, id, question, order, None)?;
+                    if series.is_some() {
+                        let first: String = tx.query_row(
+                            "SELECT first_job FROM round_turns JOIN jobs USING(job)
+                             WHERE review=? ORDER BY jobs.rowid DESC LIMIT 1",
+                            [id],
+                            |r| r.get(0),
+                        )?;
+                        event(&tx, id, "approved series", Some(&first), "owner")?;
+                    }
                     "discuss"
                 }
                 Check {
