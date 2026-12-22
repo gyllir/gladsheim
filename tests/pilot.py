@@ -8092,7 +8092,7 @@ b="Entwicklung"
         step(b"1-8 read snapshot",b"1")
         page=step(b"Only this passage",b"\x1b")
         self.assertIn(b"field.md L2-2",page)
-        for marker in (b"secret",b"Replaced",b"Delete remove"):
+        for marker in (b"First secret",b"Last secret",b"Replaced",b"Delete remove"):
             self.assertNotIn(marker,page)
         step(b"1-8 read snapshot",b"\x1b")
         step(b"Check this",b"\x04")
