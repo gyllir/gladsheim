@@ -120,6 +120,19 @@ class Demo(unittest.TestCase):
 
 
 class Scripts(unittest.TestCase):
+    def test_documentation_links(self):
+        import runpy
+        package = runpy.run_path(str(ROOT / "scripts/package.py"))
+        files = {path: (ROOT / path).read_bytes() for path in package["ASSETS"]}
+        pages = sp.check_output(["git", "ls-files", "-co", "--exclude-standard", "*.md"],
+                                cwd=ROOT, text=True).splitlines()
+        self.assertFalse([p for p in pages if (ROOT / p).is_file() and p not in files])
+        check = package["check_links"]
+        check(files)
+        for link in ("#absent", "docs/rooms.md#absent", "docs/absent.md"):
+            with self.subTest(link=link), self.assertRaisesRegex(ValueError, "missing"):
+                check({**files, "test.md": f"[missing]({link})".encode()})
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

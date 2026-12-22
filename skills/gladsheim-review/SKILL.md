@@ -5,6 +5,9 @@ description: Review one explicitly assigned Gladsheim job in its local Git check
 
 # Review a single assignment
 
+The owner guide to findings and review criteria is in `docs/reviews.md`
+in the Gladsheim checkout or pilot ZIP.
+
 Use the supplied checkout. Request only the assigned brief with
 `gladsheim --json brief JOB`, replacing JOB with the assigned UUID. Check
 that the response has version 1 and the expected job ID. Compare

@@ -5,7 +5,7 @@ directly takes fewer steps. A room earns its keep when you want to check
 a specific claim, hear a different view and return to the evidence later.
 That can happen in the middle of work with one agent, when you call in a
 second one, or from the start with several. Both are intended uses.
-Try the [paired reader exercise](reader-trial.md) before drawing conclusions
+Try the [paired reader exercise](development/reader-trial.md) before drawing conclusions
 about time saved or the quality of a decision.
 
 ## One person, their agents
@@ -28,9 +28,9 @@ spend its turns is a licensing question Gladsheim does not take on.
 
 | Job | Try this in the local pilot | What remains outside |
 |---|---|---|
-| Get a second opinion while you work | Run [`gladsheim second`](../README.md#call-in-a-second-opinion-while-you-work) or tell your session to. | The second agent knows only the question and the room. Your wording can steer it. |
+| Get a second opinion while you work | Run [`gladsheim second`](second-opinion.md#call-in-a-second-opinion-while-you-work) or tell your session to. | The second agent knows only the question and the room. Your wording can steer it. |
 | Get independent opinions | Ask one participant with **o** or review a topic with **t**. Reveal the two opinions with **r**. Check one paragraph with **c**. | A single answer has no independent corroboration. Two sessions of the same model can share the same blind spots. |
-| Keep several running sessions in view | Let each [hold a seat](../README.md#seat-a-running-agent-session) and `report` when work is done or blocked. | A report is the session's own claim. It proves no result. |
+| Keep several running sessions in view | Let each [hold a seat](second-opinion.md#seat-a-running-agent-session) and `report` when work is done or blocked. | A report is the session's own claim. It proves no result. |
 | Convene specialists | Reuse a group with **z**, set the order with **Shift+O**, roll once with **w** or ask Forseti for one moderation turn with **!**. | The owner controls the local room. Other people's accounts are outside Gladsheim, see above. |
 | Return to an interrupted thread | Catch up with **,**, inspect a missing reply, then choose whether to continue. | The [private Mattermost pilot](../integrations/mattermost/README.md) requires separate setup. Check the original thread before retrying an uncertain delivery. |
 | Resolve one disagreement | Select the claim, request a countercheck and defer the point with **j**. Reopen the room and save a draft with **y**. | One human still checks evidence and decides. Generating a draft does not assign an implementation or close a task. |

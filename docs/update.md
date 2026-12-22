@@ -16,10 +16,10 @@ PATH and `legacy` for a client without this command. All three block.
 
 Run `gladsheim doctor` as the engine owner. Update Codex if the sandbox
 check fails. Use a ChatGPT file login as described in
-[Codex file access](../README.md#codex-file-access). Fresh clients no longer
+[Codex file access](reviews.md#codex-file-access). Fresh clients no longer
 load the owner's `~/.codex/AGENTS.md`, skills or MCP servers. Fresh Claude
 clients no longer load `~/.claude/CLAUDE.md`, user settings or any hooks. Commit
-[project instructions](../README.md#project-instructions) instead. When you continue an older session,
+[project instructions](reviews.md#project-instructions) instead. When you continue an older session,
 the engine copies only its matching session file from the owner's
 `CODEX_HOME` (default `~/.codex`) if present. The original stays there.
 
@@ -44,13 +44,13 @@ Update the engine before using `gladsheim second` with this client.
 Keep the previous programs and matching backups of both the engine home
 and the bridge database. Update engine, clients and the complete bridge
 together, including `fresh.py`, `steps.py` and `successor.py`. Follow the
-[host rollout instructions](../integrations/mattermost/README.md#roll-out-a-new-build-on-the-host)
+[host rollout instructions](mattermost/setup.md#roll-out-a-new-build-on-the-host)
 for an existing systemd installation.
 
 The engine migrates supported older databases on first open. There is no
 need to install each intermediate build. Schema 13 introduced one-off
 reviews, decision steps and linked follow-up rooms. Schema 14 adds
-[provider notices](../README.md#provider-limits) to turns and work steps.
+[provider notices](reviews.md#provider-limits) to turns and work steps.
 Old turns have no retrospective usage information. A protocol match alone
 cannot distinguish 17/13 from 17/14.
 
@@ -66,7 +66,7 @@ Schema 16 lets a room take over more than one point from the previous
 version and stores the base of a review. Older programs refuse the migrated
 database, so a rollback needs the backup made before the update.
 The bridge now requires `shared_defaults` in `room.json`; see
-[one settings file](../integrations/mattermost/README.md#one-settings-file-for-the-terminal-and-chat).
+[one settings file](mattermost/setup.md#one-settings-file-for-the-terminal-and-chat).
 
 Protocol 12 and schema 9 introduced local checkout identity for reviews.
 An existing Git room without

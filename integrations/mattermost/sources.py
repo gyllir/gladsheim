@@ -356,7 +356,7 @@ def command(bridge, root, text, say, reply):
 def remember(bridge, post, root, args, scope=None):
     if post:
         # The engine keeps deadline and single use of every card. With a scope, a newer
-        # preview in the same thread withdraws this one (docs/git-handover.md).
+        # preview in the same thread withdraws this one (docs/development/git-handover.md).
         scope = scope or "mm:source:" + post
         args = {"args": args, "scope": scope, "grant": bridge.approvals.grant(scope, json.dumps(args), replace=True)}
         # A card is bound to its own preview. A used or expired card never comes back.

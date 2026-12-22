@@ -3,7 +3,7 @@
 //! checkout: previewed first, then approved on its own. Nothing is checked
 //! out, merged, pushed or overwritten, and no existing branch moves.
 //! Git work runs in the owner's process. The engine names the accepted commit
-//! and keeps the record. Contract for the surfaces: docs/git-handover.md.
+//! and keeps the record. Contract for the surfaces: docs/development/git-handover.md.
 use super::*;
 use sources::Entry;
 

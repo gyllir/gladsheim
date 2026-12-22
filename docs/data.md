@@ -1,5 +1,21 @@
 # Follow a question from the keyboard to the decision
 
+Follow the shared material, stored copies and recovery steps for one room.
+
+**Contents**
+
+- [What leaves the machine](#what-leaves-the-machine)
+  - [Before inviting a fresh client](#before-inviting-a-fresh-client)
+  - [Who can see a provider limit](#who-can-see-a-provider-limit)
+- [What survives a decision](#what-survives-a-decision)
+- [Start with one ticket](#start-with-one-ticket)
+- [Where to look](#where-to-look)
+- [Check the project picker and outstanding shares](#check-the-project-picker-and-outstanding-shares)
+- [Apply a local retention policy](#apply-a-local-retention-policy)
+- [Lose a machine, keep the discussion](#lose-a-machine-keep-the-discussion)
+- [Rotate access without replay](#rotate-access-without-replay)
+- [Local Git identity](#local-git-identity)
+
 ## What leaves the machine
 
 One OS account runs an engine for one private home. The terminal UI, CLI
@@ -47,12 +63,12 @@ setup needs no inbound webhook and exposes no engine port to channel users.
 A private channel controls the audience on Mattermost. It cannot retract
 a provider request or an excerpt someone has already copied. Check client
 settings, account terms and permission to disclose the material before
-sending it. Use [the context preview](../README.md#limit-what-you-share)
+sending it. Use [the context preview](sources.md#limit-what-you-share)
 to inspect the planned inputs.
 
 ### Before inviting a fresh client
 
-A [one-off check](../README.md#ask-for-one-independent-turn) can send a claim to
+A [one-off check](moderation.md#ask-for-one-independent-turn) can send a claim to
 a different provider. The reviewer gets the selected quote, your question
 and any assigned role. It receives no room history. In a Git review,
 requesting the original code gives the client a checkout at the reviewed
@@ -65,7 +81,7 @@ linked thread, check the channel audience before requesting a reply.
 
 ### Who can see a provider limit
 
-The engine stores [limit notices](../README.md#provider-limits) in
+The engine stores [limit notices](reviews.md#provider-limits) in
 `provider_limits` in `state.sqlite3`. Each row identifies the room, job or
 work step, provider, usage window, status and optional reset time. These
 rows contain no account identifier, diagnostic text or remaining balance.
@@ -104,13 +120,13 @@ The room database, working directories and exported files have separate
 lifetimes. Choose a persistent private work directory if later access to
 the copies matters. Create it before setting `GLADSHEIM_WORK`.
 
-A [work assignment](../README.md#assign-the-implementation-and-review)
+A [work assignment](assignments.md#assign-the-implementation-and-review)
 defaults to rehearsal. Actual changes require explicit host permissions
 and approval of the plan. Inspect the test result and reviewed revision
 before integrating. If a merge changes the result, test and review the new
 revision. A decision record alone cannot prove that anything was deployed.
 
-**Follow-up rooms.** [Continuing a decision](../README.md#continue-from-a-decision)
+**Follow-up rooms.** [Continuing a decision](decisions.md#continue-from-a-decision)
 copies the decision and the selected supporting material into a separate
 room. A commit reference carries no files. The engine links the rooms
 through `successors` and the send receipt. It records labels and hashes
@@ -120,14 +136,14 @@ inspect each when tracing copies. Expiring the original cannot clear text copied
 room. A terminal follow-up stays local until shared. In Mattermost the
 preview itself is already visible to the channel, even if you cancel.
 
-**Git branches.** [Adopting accepted work](git-handover.md) adds a branch
+**Git branches.** [Adopting accepted work](development/git-handover.md) adds a branch
 in a registered local checkout and records the adoption in the engine.
 The working files and current branch stay in place. The owner chooses
 whether to push or merge. Check the local branch, any remote copies and
 pull requests separately when retiring a room. Clearing the private
 writer clone does not delete the adopted branch.
 
-Use [backup and restore](../README.md#back-up-and-restore-locally) for the
+Use [backup and restore](maintenance.md#back-up-and-restore-locally) for the
 engine. Preserve the matching bridge state separately. The inventory below
 helps trace copies for one ticket, including systems outside your control.
 
@@ -175,7 +191,7 @@ To answer a request for access, deletion or recovery, use the ticket from
 | Note and history owners | A selected excerpt can become local input. Original Atuin or CLI records, Git repositories, Markdown vaults, previous versions and sync replicas remain independently managed. | **External copies, periods unknown.** Review each source and destination, including accepted writes and Git history. |
 | Recipients and backup administrators | Exports, ADRs, terminal logs, rescues, quarantines, snapshots and backups, possibly containing the entire project | **Independent copies, periods unknown.** Track recipients, restrict access, expire or replace copies with their custodians and reapply deletions before a restore returns to use. |
 
-Fresh Codex clients use [a private configuration](../README.md#codex-file-access).
+Fresh Codex clients use [a private configuration](reviews.md#codex-file-access).
 The engine reads the owner's file login for each start. If the access token
 will expire within six hours or by an earlier deadline, it first asks the owner's Codex client to
 refresh it without a prompt. The private copy has no refresh token or
@@ -304,10 +320,10 @@ compaction and file removal do not erase snapshots, old media or cloud copies.
 
 For planned rotation pause intake. Replace the protected bridge access file
 atomically with a new credential for the same bot. Revoke the old token,
-restart the bridge and check identity, private channel and both members
-using the [bridge instructions](../integrations/mattermost/README.md).
-Keep the state directory and IDs. A changed identity or audience needs
-fresh state. For a suspected leak revoke first. Rotate native CLI logins,
+restart the bridge and check identity, private channel and membership
+using the [bridge instructions](mattermost/setup.md#recovery-and-limits).
+Keep the state directory and IDs. A changed identity or channel needs
+fresh state. For a change of readers, [confirm the readers](mattermost/setup.md#let-others-read-along). For a suspected leak revoke first. Rotate native CLI logins,
 database access and any vault credentials separately with their custodians.
 Check access with the replacement, verify that old access fails and inspect
 the logs for ambiguous calls before reopening intake.

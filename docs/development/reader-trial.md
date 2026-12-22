@@ -5,6 +5,15 @@ Keep personal prompts, credentials and transcripts out of the results.
 The preparation script uses only Git. Running live reviewers separately
 requires account permission and consumes model quota.
 
+**Contents**
+
+- [Prepare](#prepare)
+- [Compare](#compare)
+- [Independent reading](#independent-reading)
+- [Local architecture discussion](#local-architecture-discussion)
+- [Two claims, two revisions](#two-claims-two-revisions)
+- [Repeat use and interruption](#repeat-use-and-interruption)
+
 ## Prepare
 
 Run `python3 scripts/reader-trial.py /path/to/private-parent`. The script
@@ -31,7 +40,7 @@ then until the record is ready. Track tool refusals and retries separately.
 
 1. For the direct run, open independent terminals in a and b. Send the
    question to both. Keep replies separate until both are available.
-2. For the Gladsheim run, follow [the native workflow](../README.md#start-two-local-reviewers)
+2. For the Gladsheim run, follow [the native workflow](../reviews.md#start-two-local-reviewers)
    using quota as the repository. Use a budget of three. Reveal only after
    both answers arrive.
 3. In the delegated run, use the operator's usual approved coordinator to

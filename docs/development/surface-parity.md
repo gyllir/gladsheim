@@ -1,10 +1,10 @@
 # Moving between the terminal and Mattermost
 
-You can work entirely in the [terminal](../README.md#work-in-a-local-room)
-or entirely in [Mattermost after host setup](../integrations/mattermost/README.md#configure-on-a-linux-host-with-user-systemd).
+You can work entirely in the [terminal](../rooms.md#work-in-a-local-room)
+or entirely in [Mattermost after host setup](../mattermost/setup.md#configure-on-a-linux-host-with-user-systemd).
 To switch between them, use the **same running engine and home**. If the bridge
 runs on a different computer, open the room there, preferably
-[through herdr](../README.md#work-with-an-engine-on-another-machine). Reopen a
+[through herdr](../rooms.md#work-with-an-engine-on-another-machine). Reopen a
 running terminal client after updating the executable. An old process keeps
 its old menus.
 
@@ -17,7 +17,7 @@ its old menus.
 | Summarize the discussion | **!** and choose a speaker. **;** lists agreement, disagreement, gaps and the next question or decision draft | `!glad forseti B` in the open thread. Optionally add a focus after the seat. Nothing is sent or decided. |
 | Ask without taking a seat | **!** → **Independent moderator** or **Decide step by step**. In **c** select a paragraph and press **i** (excerpt) or **Shift+I** (include original code) | `!glad forseti fresh A` or `!glad step start fresh A`. For a check use `!glad quote B 1.1`, optionally `!glad original B`, then `!glad fresh Question` |
 | Hear from a running session unasked | It appears in the room as “A reports” | It appears in the thread and mentions you |
-| Review a change with its diff | **n**, revision `main..HEAD` | Open it on the command line with `new --base` |
+| Review a change with its diff | **n**, revision `main..HEAD` | `!glad source NAME --base main Question` or open it on the command line with `new --base` |
 | Settle a finding | **j** → Confirm, Reject, Defer or Fixed at a descendant commit | `!glad confirm P1 &#124; Evidence`, also `reject`, `defer`, `fixed` |
 | Decide step by step | **!**, then **Decide step by step** below the seats. **!** again answers the open step with a number, a short text or `stop` | `!glad step start B` in the open thread, then `!glad step 1`, `!glad step ok`, a short text or `!glad step stop`. Nothing is decided. |
 | Continue from a decision | **Shift+C** in a decided thread: question, choice of carried parts, preview, **Enter** starts. **Shift+K** jumps between decision and follow-ups | `!glad weiter Question` in the decided thread, then `!glad weiter ja` or `nein`. `!glad weiter` lists the linked threads. Only decisions recorded in the channel; no points, sources or commits. |
@@ -32,7 +32,7 @@ its old menus.
 | Ask a specific participant | **@** in a group | `@C Question` or `!glad c Question`. The answer stays shared. |
 | Inspect another answer | **c** to cross-check | `!glad quote C 2.1`, then `!glad ask Question` |
 | Share a local conversation with Mattermost | **Shift+M**, inspect audience and text, Enter to publish | Wait for the linked status and reply in the new thread. The same room keeps its remaining turns. |
-| Check [provider limits](../README.md#provider-limits) | Look below the participant or open **8** for the assignment | `!glad status` for the current round or `!glad work` for the assignment |
+| Check [provider limits](../reviews.md#provider-limits) | Look below the participant or open **8** for the assignment | `!glad status` for the current round or `!glad work` for the assignment |
 | Find pending decisions | **7** opens Waiting for me across local rooms | `!glad inbox` lists linked threads in this private channel. Open one and use `!glad waiting` and `!glad why`. |
 | Return to the keyboard | **/** to find the room. Open it and look for the shared message field. | A shared reply returns to its original thread. |
 | Assign implementation and review | **8** in a revealed Git review | `!glad work Codex implement, Claude review` in that review. Check the preview and execution mode before authorizing. |
@@ -65,7 +65,7 @@ its old menus.
 
 ## Updating code and integrating work
 
-Use the repository picker, the CLI or [the private channel](../integrations/mattermost/README.md#manage-repositories-from-the-channel).
+Use the repository picker, the CLI or [the private channel](../mattermost/projects.md#manage-repositories-from-the-channel).
 In the terminal press **Shift+R** with the command keys, or **Ctrl+P** and
 choose **Repositories**. Neither needs a thread or a draft.
 If the picker opens automatically, choose **Manage repositories** directly.
@@ -109,7 +109,7 @@ keep their original revision. Start a new room to discuss the new one.
 
 ### What happens if integration conflicts?
 
-A [work assignment](../README.md#assign-the-implementation-and-review)
+A [work assignment](../assignments.md#assign-the-implementation-and-review)
 defaults to rehearsal. For native work the owner configures permissions
 on the host and approves the plan separately from the decision.
 Gladsheim commits the writer's changes in a private clone. The reviewer

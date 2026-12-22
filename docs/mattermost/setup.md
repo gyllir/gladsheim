@@ -1,0 +1,253 @@
+# Configure on a Linux host with user systemd
+
+These steps cover a **new** installation. For an existing service see
+[rollout](#roll-out-a-new-build-on-the-host). Use a normal account with
+user systemd, LoadCredential support, Git, Python 3.11+ and your chosen
+native clients on the service PATH. Sign in as the engine owner. Check
+that the services can run while you are away from the terminal.
+
+For Codex, run `gladsheim doctor` with the service environment. The engine
+needs a ChatGPT file login and a working permission profile. Each seat in
+each room and each assignment step has a private Codex home. The bridge
+receives no login copy. See [Codex file access](../reviews.md#codex-file-access).
+
+**Contents**
+
+- [Install the host files](#install-the-host-files)
+- [Connect one private channel](#connect-one-private-channel)
+- [Start and check the services](#start-and-check-the-services)
+- [Roll out a new build on the host](#roll-out-a-new-build-on-the-host)
+- [One settings file for the terminal and chat](#one-settings-file-for-the-terminal-and-chat)
+- [Let others read along](#let-others-read-along)
+- [Recovery and limits](#recovery-and-limits)
+- [Rehearse](#rehearse)
+
+## Install the host files
+
+Run these commands in one shell from the root of an extracted Linux
+pilot ZIP. For a source build, set `binary=./target/debug/gladsheim`
+instead after [building](../install.md#try-it-offline).
+
+```sh
+umask 077
+binary=./gladsheim
+lib="$HOME/.local/lib/gladsheim-mattermost"
+cfg="$HOME/.config/gladsheim-mattermost"
+state="$HOME/.local/share/gladsheim-mattermost"
+units="$HOME/.config/systemd/user"
+export GLADSHEIM_HOME="$state/home" GLADSHEIM_WORK="$state/work"
+mkdir -p "$lib" "$cfg" "$GLADSHEIM_HOME" "$GLADSHEIM_WORK" "$units"
+"$binary" compatibility
+install -m 700 "$binary" "$lib/gladsheim"
+cd integrations/mattermost
+install -m 600 bridge.py addressing.py assignment.py projects.py sources.py fresh.py steps.py successor.py transport.py texts.py de.json "$lib/"
+install -m 600 gladsheim-engine.service gladsheim-mattermost.service "$units/"
+python3 "$lib/bridge.py" --help
+"$lib/gladsheim" setup
+"$lib/gladsheim" defaults --global
+```
+
+Choose two profiles in `setup`. You can repeat a number to use the same
+model twice. Check that the output of `defaults` names both seats.
+If setup finds no usable profiles, check sign-in on this host and repeat
+setup. For an existing config use `configure`. The prompt to open
+`room` after setup is optional. The units start the native engine for you.
+
+## Connect one private channel
+
+Create a private channel with only the owner and a separate service
+identity. Give that identity a limited-lifetime access token and store
+only the token in `$cfg/access` with mode 0600. Keep it out of Git, logs
+and command arguments. Save the following as `$cfg/room.json`. Replace
+the origin and IDs with your own immutable Mattermost IDs.
+
+```json
+{
+  "url": "https://mattermost.example.org",
+  "team": "TEAM_ID",
+  "channel": "PRIVATE_CHANNEL_ID",
+  "owner": "USER_ID",
+  "language": "en",
+  "conversation": false,
+  "bot": "SERVICE_ACCOUNT_ID",
+  "shared_defaults": true
+}
+```
+
+The optional `language` setting controls channel messages. Omit it or use
+`"en"` for English. Set it to `"de"` for German and restart the bridge.
+Existing rooms stay linked. The terminal and command line stay English.
+The bridge leaves questions, answers and code as written.
+
+Both languages accept the German aliases. For example, `mehr`, `neu`,
+`wechsel`, `punkte`, `vergleich` and `weiter` correspond to `extend`, `catch-up`,
+`change-group`, `points`, `compare` and `continue`. You can still use
+`teil`, `jetzt`, `lesbar`, `bis`, `ohne`, `ja`, `nein`, `frisch`, `frage`,
+`kriterium`, `rot-grün`, `reihum`, `gleichzeitig` and `w20`.
+
+To add a language, put a UTF-8 file named `xx.json` next to `bridge.py`.
+Use two lower-case letters for `xx` and set `language` to that code.
+Copy the English keys from `de.json` and translate the values. Keep all
+placeholders such as `{name}` and use working commands. Missing entries
+use English. The bridge refuses an invalid code or a missing catalog.
+The engine supplies English handover text for languages other than German.
+
+Run the read check first. It verifies the channel and service identity
+and reports additional readers. Resolve any unexpected audience before
+enabling the bridge.
+
+```sh
+python3 "$lib/transport.py" "$cfg/room.json" "$cfg/access"
+```
+
+## Start and check the services
+
+Enabling the bridge allows the owner to spend turns on these accounts.
+The first poll starts at setup time. Leave `conversation` off to require
+explicit commands.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now gladsheim-mattermost.service
+systemctl --user is-active gladsheim-engine.service gladsheim-mattermost.service
+```
+
+Look for two `active` lines. In the channel, send `!glad help` and
+`!glad defaults`. Check the replies and profiles before spending turns.
+Then try a text-only review entirely in Mattermost.
+
+1. Post `!glad review Does remaining >= 0 reject zero?` in the channel.
+2. In its thread, wait for both replies to be ready and send `!glad reveal`.
+3. Send `!glad b Evaluate the expression at zero.` in that thread.
+4. After the answer, send `!glad decide Require a positive balance | 0 >= 0 is true`.
+   Inspect the result with `!glad why`.
+
+The review uses two model turns and the follow-up uses one. The decision
+records your conclusion. For missing replies, inspect
+[status and delivery](#recovery-and-limits) before retrying.
+
+## Roll out a new build on the host
+
+From the root of a source checkout on the host that runs both units,
+run the rollout script. It is only available in the source tree.
+
+    scripts/rollout.sh
+
+It builds the checkout, stops the bridge and waits up to 15 minutes for
+the engine to become idle. With both units stopped, it saves the programs
+and checks SQLite backups of both databases under
+`~/.local/state/gladsheim-rollouts/`. The new engine opens each room on a
+copy of the backup with native work disabled. If this fails, the previous
+services restart. Otherwise the script installs the new engine and the
+bridge files from the commit. After a successful rollout it keeps the
+newest five of its backups and removes older ones.
+
+The engine service can start approved turns immediately. If either service
+fails its checks, keep the new programs and both databases. The bridge
+stays stopped. Check the [rollout
+recovery steps](../update.md#recover-from-a-failed-rollout).
+
+With `--detach` the script runs as its own user
+unit, so a turn inside the engine can ask for the rollout and end before
+the engine restarts. Clients that wait with `turn --follow` keep waiting.
+
+## One settings file for the terminal and chat
+
+With the service home selected, use `gladsheim configure` to change
+`[profiles]` and `[limits]`. In a checkout, `gladsheim configure --project`
+edits the full project override. Compare `gladsheim defaults` with
+`!glad defaults sample` in chat. For text-only questions the bridge uses
+home settings. `!glad defaults` previews those settings without starting a
+turn. An invalid pair blocks new sends. Use `!glad status` in an existing
+thread to see its pinned profiles and remaining turns.
+
+For a legacy room.json containing profiles, keep the same binary directory,
+service home and bridge database. Stop the bridge and run
+
+```sh
+export GLADSHEIM_HOME="$HOME/.local/share/gladsheim-mattermost/home"
+gladsheim configure --import-room "$HOME/.config/gladsheim-mattermost/room.json"
+gladsheim defaults --global
+```
+
+Restart the bridge. The import keeps the previous pair and limits
+(12 turns, 24 hours) and enables shared settings. If home settings already
+differ, the command refuses to overwrite either file. Compare the values
+and explicitly opt into the desired defaults by setting `shared_defaults`
+to `true` in room.json. Keep the legacy profiles there unchanged. They
+keep existing threads assigned to this channel. The bridge no longer starts
+without `shared_defaults`. Verify project overrides
+before creating project reviews. The engine stores the recipients, limits and
+project of every conversation when it opens, so existing conversations keep
+their choices across restarts.
+
+## Let others read along
+
+Gladsheim works for one person. To let colleagues follow, invite them to
+the channel in Mattermost and send `!glad readers`. The reply names the
+readers the service now accepts.
+
+- Readers see **everything in the channel, including its earlier history**:
+  questions, answers, previews, project names and paths.
+- Only the owner's posts and reactions count. A reader's `!glad` command, ✅
+  or plain message starts and approves nothing.
+- Any change of members holds the service ("Channel or audience changed")
+  until the owner sends `!glad readers` again. This includes changes made
+  by an administrator or while the bridge was offline. The bridge checks
+  the owner's post and thread before accepting the new readers.
+  If that check fails, send `!glad readers` again. The bridge never retries
+  this command on its own.
+- Platform administrators remain trusted, and a reader can copy a post.
+
+Letting other people ask or steer an agent is outside Gladsheim; see
+[One person, their agents](../scope.md#one-person-their-agents).
+
+## Recovery and limits
+
+- Verify the channel membership before use. The bridge checks exact IDs,
+  a private channel and the current source before starting and publishing.
+  Membership checks and remote posting are separate network requests.
+  Previously posted messages remain on the server. Adding another member
+  can expose history. Local processes under the same OS identity remain trusted.
+- Keep one bridge per channel and one state directory per configuration.
+  Changes to legacy profile IDs, origin, team, channel, owner or service account
+  require a fresh bridge database and new threads. For changes to readers,
+  [confirm the readers](#let-others-read-along) instead. Preserve the previous state. For a token rotation replace only
+  the protected access file, then restart the bridge and verify access.
+- Check `journalctl --user -u gladsheim-mattermost` and the engine view after
+  interruptions. The local bridge.db records incoming IDs and outbound
+  intents. The bridge looks for an exact match when a round notice loses
+  its receipt. It never posts a second copy. A missing notice does not
+  block reveal. Check the thread and engine before retrying.
+  An interrupted or blocked command may require a new message.
+  Avoid replaying an old database. There is no guaranteed delivery.
+- The bridge reads the backlog in pages, oldest first. It saves its place
+  and skips handled posts. If a channel or post check fails before the
+  command takes effect, the bridge can retry within two minutes of the post.
+  It checks the original message and room again. For controls such as
+  `!glad stop` and `!glad pause`, it records the engine's last turn when
+  it first sees the command. If the turn is unknown or has changed, send
+  the command again. This includes rounds started in the terminal.
+  The bridge never repeats a start after an uncertain reply.
+  It refuses model commands older than two minutes when it first reads them.
+  A question accepted in time can wait longer than two minutes. The bridge
+  checks the post again and sends it when the running round finishes.
+  Keep both host clocks synchronized.
+  Stop intake with `systemctl --user disable --now gladsheim-mattermost`.
+  Inspect active jobs before stopping the separate engine.
+- Working files, command arguments, provider histories and chat data can
+  contain sensitive text. Gladsheim is single-user: it does not implement
+  delegation to other people or independent approvals.
+
+## Rehearse
+
+On Linux with a debug build from the repository root, run
+`PATH="$PWD/target/debug:$PATH" python3 integrations/mattermost/check.py`.
+This drives the actual engine with local fixtures and a simulated channel.
+For a live rehearsal use a separate two-account private test channel.
+Open two unrelated topics with distinct markers, restart the bridge, check
+that an unrelated reveal leaves the first review hidden, pause in the TUI,
+inspect status from chat, resume, reveal and compare the answers in attach.
+Run one D20 follow-up. Count provider turns and unresolved receipts.
+
+See [channel commands](use.md#use-it) and [repository setup](projects.md#manage-repositories-from-the-channel).

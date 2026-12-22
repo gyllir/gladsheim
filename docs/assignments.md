@@ -1,0 +1,332 @@
+# Assign the implementation and review
+
+Start from a revealed Git review or [hand over unfinished work](second-opinion.md#hand-over-unfinished-work)
+from a running session. The owner approves the plan and accepts the result
+separately. For channel commands see [work in a thread](mattermost/projects.md#assign-work-in-a-thread).
+
+**Contents**
+
+- [Start from a Git review](#start-from-a-git-review)
+- [Enable a local writer and a separate reviewer](#enable-a-local-writer-and-a-separate-reviewer)
+- [Run the project test](#run-the-project-test)
+- [Follow or pause an assignment](#follow-or-pause-an-assignment)
+- [Correct and review again](#correct-and-review-again)
+- [Answer a question](#answer-a-question)
+- [Accept or decline the work](#accept-or-decline-the-work)
+- [Take accepted work into your repository](#take-accepted-work-into-your-repository)
+  - [Prepare the pull request](#prepare-the-pull-request)
+
+## Start from a Git review
+
+In a revealed Git review press **8**. In the original private Mattermost
+thread use the same sentence after `!glad work`, or send it directly in
+conversation mode. Each name takes the verb of its own clause, in any
+order ("Codex implements, Claude reviews"). Without `!glad
+work` a sentence counts only if it names Claude or Codex and is no
+question or report of finished work ("Claude fixed it yesterday ...");
+with seat names (Lead, Second) use `!glad work`. If the roles are unclear
+Gladsheim asks instead of guessing.
+
+> Codex, implement the agreed feature. Claude, review it afterwards.
+
+The plan uses the existing decision, Git revision, scope, acceptance criteria
+and matching room profiles. The verbs propose the assignment.
+The plan uses the review criteria when the decision supplies none.
+Use `work REVIEW plan "Codex implement, Claude review" --template NAME`
+to take criteria from a home template. `--criteria TEXT` takes precedence.
+The preview shows the criteria. Edit them with `work REVIEW set criteria TEXT`.
+Separate lines request individual verdicts for up to 20 criteria.
+The terminal, `gladsheim work REVIEW status`, export and the acceptance
+card show the latest attempt by reviewer. A `pass` with a `not met`
+criterion adds an owner note. It leaves acceptance available.
+
+For a bug fix, add `--red-green` to `gladsheim work REVIEW plan` or to both
+`delegate` calls. In the terminal enter `on` in the **Red-green** field.
+In Mattermost start with `!glad fix red-green` or `!glad work red-green`.
+The option is off by default. It needs a configured project test. Changing
+it with `work REVIEW set red-green on` or `off` changes the approval stamp.
+
+Check the direction before approving. To request a direct fix, prefix the
+instruction with **+** in the terminal or use `!glad fix` in the thread.
+If several decisions apply, choose only the reference, e.g. `reference p2`.
+A point reference records the assessment version and a fingerprint of its
+question, criterion, additional text and commit. The assignment includes the
+claim, criterion and evidence. Additional text stays in the room. A new
+assessment invalidates the draft. If the point and room commits differ,
+the preview shows both. Choose a full commit as the base before approval.
+The point commit needs a clean working copy in this room.
+Use `gladsheim work REVIEW set base SHA` or `!glad adjust base SHA`.
+Gladsheim checks project permissions for that commit.
+
+The terminal collects missing values in one form. Use **F2** for Claude or **F3** for Codex in a profile field. A saved draft survives leaving the room. Press **8** again or use `!glad work`.
+
+During an assignment, `!glad work` shows the current step and the time
+since the last sign of activity. The bridge edits the status in place.
+A blind room shows only the step count.
+
+* Edit a single field with **Esc** at the preview or `!glad adjust fixes 0`.
+  Use `writer`, `reviewer`, `reference`, `base`, `criteria`, `scope`, `tests`,
+  `fixes`, `budget` or `minutes`. In an eight-person review, for example,
+  choose `writer H` and `reviewer C`. The letters A–H always refer to seats.
+  In Mattermost use `!glad adjust writer H` in the same thread. Check the
+  actual profiles in the updated preview. Each role starts a fresh session.
+  Supply a full profile in the terminal for a missing client. A private
+  draft stays in the terminal. To discard a draft use `drop` or `!glad drop`.
+* The thread accepts `!glad decide Decision | Evidence | Objection | Criteria | Scope`.
+  The final three fields are optional in order. A review decision and a
+  work authorization are separate.
+* Approve the complete plan once with **Enter** or ✅ on the current bot
+  preview within ten minutes. Every edit invalidates older previews.
+  The preview labels each run. **Enter rehearse only** simulates the handovers with synthetic results by default. It
+  starts no provider and changes no checkout. Inspect the result with
+  `gladsheim work REVIEW status`.
+
+CLI equivalent for the review owner
+
+```sh
+gladsheim work "$REVIEW" plan "Codex implement, Claude review"
+gladsheim work "$REVIEW" set criteria "Show an installer example"
+gladsheim work "$REVIEW" status
+gladsheim work "$REVIEW" approve "$STAMP"
+```
+
+## Enable a local writer and a separate reviewer
+
+Use a private, persistent home outside the system temp directory. Start
+the engine with `--enable-native`. The owner permits work per project on
+the engine host, naming the allowed profiles, an optional mandatory
+reviewer and the project's own test command:
+
+```sh
+gladsheim source local app ~/src/app          # or: source add app URL
+gladsheim source allow app \
+  --profile codex:YOUR_MODEL:high --profile claude:sonnet:high \
+  --reviewer claude:sonnet:high --test-minutes 15 -- cargo test --locked
+gladsheim source revoke app                   # stops at the next step
+```
+
+Use `--review-files PATH=PROFILE` up to eight times. Each profile must
+also appear under `--profile`. Give a relative file or directory without
+a trailing slash. The same path rules apply as for `files`. A directory
+matches everything below it. A review rule grants no write access.
+
+```sh
+gladsheim source allow app \
+  --profile codex:YOUR_MODEL:high --profile claude:sonnet:high \
+  --profile codex:gpt-6.3-astra:high --profile claude:opus:high \
+  --reviewer claude:sonnet:high \
+  --review-files core=codex:gpt-6.3-astra:high \
+  --review-files scripts/deploy.sh=claude:opus:high -- cargo test --locked
+```
+
+Check the rules with `gladsheim source list`. Update the engine and clients
+together. An older engine can ignore stored file rules. Keep this home on
+the updated engine once you use them.
+
+A room whose commit is contained in exactly one permitted project uses that
+permission. The preview then says **native** and names the project, the
+test, recipients, base, time and turn budget. One approval covers the
+displayed handovers. Revoking or changing the permission stops subsequent
+starts, and acceptance of an older revision. A pending rehearsal cannot
+become a native run. A `work-policy.json` in the home (fields `profiles`,
+`required_reviewer`, optional `base`, `files`, `test`, `test_minutes`)
+still overrides the project permission for every project in that home.
+It accepts the same rules as a list of strings, for example
+`"review_files": ["core=codex:gpt-6.3-astra:high"]`. Changing a rule
+invalidates approval.
+
+The writer works in a new private Git clone without remote: Claude with
+Read, Edit, Write, Glob and Grep and no shell, Codex in its
+`workspace-write` sandbox, which must report no network access and no
+writable roots outside the clone. It must not commit. The writer returns
+one nonempty summary or a question for the owner. Each reply must contain
+exactly one JSON object valid for that role. A sentence or code fence around
+it is fine. A missing or ambiguous reply holds the assignment.
+Gladsheim saves allowed edits before a question in the private working copy.
+The next writer continues there. Tests and review wait for a finished change.
+On success Gladsheim removes ignored build output. It checks that the
+clone's Git settings
+(config, info, hooks, HEAD) are unchanged, stages all changes and refuses
+files in dot directories, agent instruction files (`CLAUDE.md`,
+`AGENTS.md` and variants) or anything outside `files`, links and
+submodules. It runs `git diff --cached --check`, commits locally and runs
+the owner's test command in that clone with the time limit.
+
+## Run the project test
+
+Before the first writer call, the assignment worker runs the configured
+project test on a separate copy of the base. For `delegate --with-edits`
+this includes the session's edits. A failure may be the bug to fix.
+The writer gets the command and output tail as untrusted evidence. The
+work view, `delegate` and the linked thread flag the existing failure.
+A test that cannot start or runs out of time holds the assignment before
+any model call.
+
+With `--red-green`, after the writer passes the project test, Gladsheim
+runs the same command once more on a private copy of the review base.
+It applies only the changed test files, including deletions. The same
+permissions, sandbox, time limit and assignment controls apply.
+For `delegate --with-edits` the review base is the original HEAD.
+
+- **proven** means the project test fails without the change. A build failure counts.
+- **not proven** means it passes there too. This and **no test files changed**
+  each use one correction. With none left, the assignment holds.
+- **could not run** goes to the reviewers and owner. Review can continue.
+
+The record keeps the result and output tail for each attempt.
+
+**The project test runs code the model wrote** (tests, build scripts,
+package hooks). On Linux it runs under bubblewrap: no network, only the
+system paths (`/nix`, `/usr`, `/bin`, `/lib`, `/etc`, `/opt`) readable, so
+other host data such as `/srv` stays out, the home directory hidden, `/run` (service sockets such as Docker or D-Bus) and
+the nix daemon socket hidden, a private `/tmp`, only `PATH`, `LANG`,
+`LC_ALL`, `TZ` and `TERM` from the environment, write access only to the
+clone and `.git` read-only. A dependency cache can be made readable with
+`--test-read PATH` (repeatable, e.g. `~/.cargo/registry`); the test must
+then run offline (`cargo test --offline`). A path in the home outside the
+known caches is refused if anything inside is hidden (`.env`, `.git`). Without
+`bwrap` on the engine host the test is refused, unless the owner passes
+`--unsandboxed-test` to `source allow`; then it runs with network and the
+owner's account, still with the minimal environment, and the test summary
+says *unsandboxed*. Ignored files the writer left behind are removed before the
+commit and named in the record (`dropped_ignored`). Build output is
+removed afterwards; a test that changes tracked files
+stops the work, and stopping the work or its deadline ends a running
+test. A failing test on a writer's change sends the command and output
+tail back to the same writer. It uses one correction just like a **fix**.
+Only a passing revision goes to review. A timeout, interrupted test,
+start failure or exhausted limit holds the assignment. Inspect the output
+tail with **8** or `gladsheim work REVIEW status`. Stop the attempt and plan
+again if needed. After the tests pass, Gladsheim compares
+the entire candidate with the approved base. Deleted files and both names
+of a rename count. The plan's reviewer goes first. Each additional matching
+profile reviews once, even if several rules match. Each reviewer starts
+as a fresh client and sees no other verdict on this commit. Each gets
+a separate read-only checkout at that exact commit, the diff, criteria,
+test summary and output tail. The writer's summary stays with the owner.
+Read it in the room, under **8** or at acceptance. Acceptance checks the
+recorded test result for that commit again. No automated push or adoption occurs. A
+project is matched by its commit: a mirror that contains the same commit
+counts as the same project.
+
+## Follow or pause an assignment
+
+Closing the TUI leaves the engine running. Open the same room and press
+**8** for details, the diff and controls. In the thread use `!glad work`,
+`!glad work pause`, `!glad work resume` or `!glad work stop`. Pause takes
+effect before the next handover. It interrupts a running base test.
+Resume restarts an interrupted base test and keeps the original deadline.
+Stopping cannot recall a remote request.
+A missing receipt requires investigation. Inspect the retained checkout
+under `implementations/` using the path in `gladsheim work REVIEW status`.
+Copy it separately when moving a home. A cancelled assignment keeps its
+registered working copies. The engine refuses shutdown until the active
+step finishes.
+
+In a linked room the bridge mentions you in the assignment thread when
+the assignment is complete, held or uncertain. This also applies to an
+assignment started with `gladsheim work`. The notice shows the short task,
+writer, required reviewers and verdicts, project test and next step.
+Use `!glad work` for details. Corrections in progress, pauses, acceptance
+and cancellation send no notice.
+
+## Correct and review again
+
+A **fix** verdict sends the finding and its commit back to the original
+writer. The writer uses the same checkout. A new review receives a fresh
+copy of the revised commit, the full diff from the approved base, the
+previous finding and the new test result. Gladsheim checks the policy,
+roles, time and budget before each start. The default allows one correction
+and four total calls. With file rules the preview budgets one writer and
+every possible distinct reviewer for each attempt, up to 40 calls with
+three corrections. Set **fixes** to zero for one attempt. A custom **budget**
+is a hard limit. A correction requires at least two calls left. If the
+tested candidate needs more reviews than fit, the assignment stops before
+the first review. The first **fix** ends that attempt. After a correction,
+Gladsheim matches the files again and starts all required reviews afresh.
+Changed rights or a failed file check leave the assignment with its owner.
+
+## Answer a question
+
+A writer or reviewer can ask the owner a question. The assignment stays
+`held` with `awaiting_answer` set. Read the question under **8**, press
+**Enter** and type `answer TEXT`. In the original thread use
+`!glad work answer Text`. From the command line use
+`gladsheim work ROOM answer "Your answer"`. For scripts, pass
+`--expected STAMP` with `result.answer_stamp` from `work ROOM status`.
+Each question accepts one answer. The history and export keep both.
+
+The same role and profile get the question and answer in a fresh call.
+It costs one approved call. Gladsheim refuses if too few calls remain
+to finish. It adds the time spent waiting for the owner to the deadline.
+An ordinary pause adds no time. The approved scope, files, profiles and
+permissions still apply. Assignments from older builds keep their original
+rules for questions and failed tests.
+
+For a `question` verdict, the reviewer gives a `reason`. For `requirements`,
+answer the requirement. For `permission`, clarify what the current permission
+allows. To extend it, stop and approve a new plan. For `environment`,
+repair the environment and answer or start again. Read the question for
+`other`. Missing or unknown reasons count as `other`.
+
+## Accept or decline the work
+
+Each reviewer returns a JSON `coverage` string with the same `CHECKED:`
+and `NOT CHECKED:` lines. The result shows these next to the verdict.
+Older results and missing coverage do not prevent acceptance.
+See [review a change](reviews.md#review-a-change) for the two lines.
+
+Open **8**, read the results and press **Enter** for controls. After a
+pass from every required reviewer and a passing test on the same commit,
+type **accept** to record acceptance in this home, or
+**stop** to decline. The checkout must still match the approved commit.
+The source repository stays untouched. In chat, inspect with `!glad work`.
+
+In the original assignment thread, send `!glad work accept`. Read the diff
+from the approved base to the reviewed commit. Check the files, line counts,
+project test, each reviewer's verdict and reason, and limits on the card.
+Before the diff, the terminal, CLI and acceptance card list changed test
+files with line counts. Deleted files come first, then files that lost more
+lines than they gained. Gladsheim looks for `test`, `tests`, `spec` and
+`__tests__` directories and names like `test_*`, `*_test.*`, `*.test.*`
+and `*.spec.*`. It flags new skip markers. Reviewers get the same list
+and check for weakened tests. The list alone never blocks acceptance.
+If the diff needs more than four posts, the card lists the files and the number of omitted
+lines. Read the full diff under **8** in the terminal. You can still accept
+with ✅ on the latest card within ten minutes. Use `!glad work stop` to decline.
+
+Final acceptance is local to the owner. For the CLI use
+`gladsheim work REVIEW accept REVISION STAMP` with the reviewed revision
+and current mandate from `status`. Use `gladsheim work REVIEW history`
+to compare previous verdicts and the owner's recorded decisions.
+
+Add `--reason "The migration test covers the risk"` to the acceptance
+command or fill in the optional reason in the terminal. The reason stays
+with the acceptance in the record, `why`, the export and the adoption preview.
+
+## Take accepted work into your repository
+
+After acceptance, open **8** again and type **adopt**. Gladsheim offers the
+accepted commit, your registered checkout and a branch name, shows a preview
+and creates the branch after you confirm. Your files, your other branches and
+every remote stay as they are. Nothing is merged or pushed.
+
+```sh
+gladsheim adopt branch "$REVIEW"                    # preview, ends with the next command
+gladsheim adopt branch "$REVIEW" --source app --branch accepted-1a2b3c4d --approve CODE
+gladsheim adopt handover "$REVIEW"                  # push and pull request commands to run yourself
+```
+
+### Prepare the pull request
+
+The pull request includes the criteria, project test and result, red-green
+result if requested, each required review and its coverage, the correction
+count, short questions and owner answers, and the acceptance reason when
+available. Only the accepted assignment supplies this evidence.
+The handover masks likely secrets in the pull request title and body.
+Check the warning and edit the text before running the command.
+
+In the work thread use `!glad work adopt` and `!glad work handover`. If the
+target branch moved on, the preview names the conflicting files and a safe
+way to resolve them. The resolved commit is a new revision and needs its own
+review. Details: [Git handover](development/git-handover.md).

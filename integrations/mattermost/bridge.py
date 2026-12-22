@@ -3575,7 +3575,9 @@ def write_catalog(home,bridge,config):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="See docs/mattermost/setup.md for host settings and docs/mattermost/use.md for channel commands.")
     parser.add_argument("config", type=Path, help="Bridge JSON with optional channel language (en by default, de for German)")
     parser.add_argument("state", type=Path)
     parser.add_argument("credential", type=Path)

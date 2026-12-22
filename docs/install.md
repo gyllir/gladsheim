@@ -1,0 +1,136 @@
+# Install Gladsheim
+
+Choose a pilot ZIP or build from source. Try the offline review before
+using a signed-in client. Run examples from the root of the ZIP or checkout.
+
+## Start from a pilot ZIP
+
+[Verify a signed internal package and rehearse rollback](update.md)
+before upgrading. The local packager also produces unsigned archives.
+Compare their SHA-256 with a digest received through a trusted channel. Extract the archive into a private directory.
+Use a normal account, Git supporting `git --no-lazy-fetch --version`
+and Python 3.11 or later. Check `gladsheim compatibility` before setup.
+Even conversations without a project need Git for the private workspace. Run the following in
+that directory. The demo uses scripted answers and a temporary home.
+
+On Linux or macOS run
+
+```sh
+./gladsheim compatibility
+./gladsheim doctor
+PATH="$PWD:$PATH" python3 scripts/demo.py --tui
+```
+
+On Windows 11 run in PowerShell
+
+```powershell
+.\gladsheim.exe compatibility
+.\gladsheim.exe doctor
+$env:Path = "$PWD;$env:Path"
+python.exe scripts\demo.py --interactive
+```
+
+To ask your first question with a signed-in client, run
+`./gladsheim room --enable-native` (Windows `.\gladsheim.exe room --enable-native`).
+Press **o**, type the question and press **F7**. This checks both clients
+and lists available profiles. Inside the list, **F2** jumps to Claude and
+**F3** to Codex. If a client needs attention, its shortcut highlights
+the next step. Enter on that line leaves the list open. Use the other
+client's shortcut to continue. Confirm a profile with Enter or press Esc
+to keep the previous choice. In the message field press **Enter** on Unix or **F2** on Windows to send. If a client needs sign-in, keep the draft open,
+sign in from another terminal and press **F7** again. Your saved defaults
+stay intact. For a manual room use `./gladsheim room` or `.\gladsheim.exe room`.
+The client check reads local login status and model lists. An expired
+session can still fail at the provider. If that happens, sign in again on
+the engine host and check delivery before retrying.
+For native clients read [what gets shared](sources.md#limit-what-you-share) first.
+The rest of this guide assumes a source build or a binary on PATH.
+The [operations skill](../skills/gladsheim-ops/SKILL.md) covers setup and recovery.
+Run `gladsheim skill --operations` to print it. Saved as
+`~/.claude/skills/gladsheim-ops/SKILL.md` or `~/.codex/skills/gladsheim-ops/SKILL.md`
+it also lets your session [call in a second opinion](second-opinion.md#call-in-a-second-opinion-while-you-work).
+
+## Try it offline
+
+Requires a recent stable Rust toolchain, a C compiler for bundled SQLite,
+Git and Python 3 for the example. On NixOS you can enter a development
+shell with `nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#gcc nixpkgs#git nixpkgs#python3`.
+
+```sh
+cargo build --locked
+python3 scripts/demo.py
+```
+
+Run `python3 scripts/demo.py --tui` for a guided offline review.
+The center shows the conversation and the next step. Wider terminals add
+a workspace sidebar with participants and a guide explaining each step.
+Use Tab or Shift-Tab to select an action and Enter to run it.
+The `>` marker shows which action Enter will run. You can also click
+an action or use its shortcut. Reveal both answers
+with r, choose a or b to challenge one reviewer, then f to record a fix
+or d to defer. Selecting a reviewer highlights their answer.
+Press q to leave at any stage. The demo discards its temporary review on
+exit. Regular `gladsheim attach` remains a read-only viewer.
+Set `NO_COLOR=1` for monochrome output.
+
+For a separate text walkthrough where you make the decision, run `python3 scripts/demo.py --interactive`.
+Each menu takes a single key. Reveal the two answers together, choose who should recheck the boundary
+case and decide whether to fix or defer. Press q at any prompt to leave
+without recording a decision. Redirect stdout to save the resulting Markdown.
+
+The demo uses a temporary repository and engine. Reviewer answers are scripted.
+The text demo prints a Markdown decision. Both demos remove their temporary directory on exit.
+No account, model, daemon installation or Docker is required.
+
+### Windows 11 with PowerShell
+
+**Experimental.** The [Windows check on 19 December](development/verification.md#windows-launch-and-console-checks)
+confirmed that the executable launches on Windows 11 Pro. The offline demo
+and a conversation with two held seats ran there. The Windows Server
+console check also passed. Coverage of Git source management remains
+partial, and two checkout recovery tests have known failures. Use
+disposable test data. These checks cover no live provider calls.
+
+To check an extracted pilot ZIP on Windows 11, run these commands from its
+root in a regular PowerShell console with Git and Python 3 on PATH.
+This check opens a temporary console and a manual engine with its own
+data. It needs no model login.
+
+```powershell
+.\gladsheim.exe --version
+python.exe scripts\check-windows-room.py .\gladsheim.exe
+```
+
+Record the Windows version, build stamp and result. `ROOM_OK` means the
+script opened a chat, entered a two-line draft, reopened it, queued it
+with F2, exited and checked the saved text. A failure at a later step can
+still mean that the executable launched. Check the first failing step.
+
+To try the demo from source, use a terminal with Cargo, the C build tools,
+Git and Python 3 on PATH.
+Run from the Gladsheim checkout in a private directory. Use your regular
+account. The demo starts and stops its own engine.
+
+```powershell
+cargo build --locked
+if ($LASTEXITCODE) { throw "Build failed" }
+python.exe scripts\demo.py --interactive
+```
+
+Try `r`, then `b`, then `f` to reveal the answers, challenge the maintainer
+and record a fix. The prompts and replies go to stderr. To save just the
+decision, pipe stdout to `Out-File -Encoding utf8 -NoClobber decision.md`.
+
+The [room examples](rooms.md#work-in-a-local-room) use POSIX shell syntax.
+
+## Private local packages
+
+Build the release binary with `cargo build --locked --release` on the target
+or with a matching cross toolchain. Run
+`python3 scripts/package.py BINARY TARGET EXISTING_DIRECTORY`. Supported labels are linux-x86_64-musl,
+nixos-x86_64, macos-arm64 and windows-x86_64. The label is supplied by the
+builder. Verify the architecture and run doctor on the intended system.
+The native NixOS build references its store. Use the static musl binary
+for a standalone Linux installation. Keep the printed archive digest
+separately. Check SHA256SUMS after extraction and preserve executable bits.
+These local ZIPs contain both skills. The builder signs them separately when a trusted key is available.

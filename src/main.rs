@@ -37,7 +37,8 @@ static ENGINE_BUILD: std::sync::Mutex<String> = std::sync::Mutex::new(String::ne
 #[command(
     version = BUILD,
     about = "Review and discuss with your local AI clients",
-    before_help = "First time? Run gladsheim room --enable-native, then press o for one question and F7 to check client logins. Use gladsheim room for manual operation."
+    before_help = "First time? Run gladsheim room --enable-native, then press o for one question and F7 to check client logins. Use gladsheim room for manual operation.",
+    after_help = "See README.md for the guide. Start with docs/rooms.md or docs/second-opinion.md."
 )]
 struct Args {
     #[arg(long, global = true)]

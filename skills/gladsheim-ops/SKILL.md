@@ -5,6 +5,11 @@ description: Get a second opinion from another agent (Codex, Claude) through Gla
 
 # Operate a local Gladsheim home
 
+In the checkout or pilot ZIP, see `docs/second-opinion.md` for questions
+and handover, `docs/assignments.md` for acceptance and adoption, and
+`docs/decisions.md` for points. Use `docs/install.md` for setup and
+`docs/maintenance.md` for recovery.
+
 ## Get a second opinion
 
 Use this when the owner asks for another agent's view during your work.
