@@ -1126,7 +1126,8 @@ fn up(home: &Path, enable_native: bool) -> Result<Value> {
             &mut STARTUPINFO::default(),
         )?
     };
-    for _ in 0..100 {
+    // Measured on a Windows CI host: five seconds until ready. An exit is reported at once.
+    for _ in 0..600 {
         #[cfg(unix)]
         let (pid, running) = (child.id(), child.try_wait()?.is_none());
         #[cfg(windows)]
