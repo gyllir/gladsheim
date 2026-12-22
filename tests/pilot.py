@@ -2252,7 +2252,7 @@ os.execv({shutil.which("git")!r}, sys.argv)
             with ThreadPoolExecutor(1) as pool:
                 result=pool.submit(self.exec,"second","Question","--client","codex:fixture:low")
                 with server.accept()[0] as peer:
-                    peer.recv(4096)
+                    peer.makefile("rb").readline()
                     peer.sendall(b'{"v":1,"data":{},"protocol":20,"native_enabled":true}\n')
                 server.close()
                 self.assertIn("Update the engine",result.result().stderr)

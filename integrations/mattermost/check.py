@@ -2536,6 +2536,10 @@ exec """ + shlex.quote(git) + ' "$@"\n')
 
     def test_link_becomes_source(self):
         """AP04: an unknown GitHub link in the conversation is offered as a source."""
+        # A local folder stands in for GitHub here.
+        local=patch("sources.REMOTE",re.compile(".+"))
+        local.start()
+        self.addCleanup(local.stop)
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             work=root/"work"
