@@ -7,6 +7,7 @@ import time
 
 import addressing
 import sources
+from texts import t
 from transport import Blocked
 
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
@@ -17,41 +18,43 @@ def offer(bridge, p, root, room, name, say, signature, *, detailed):
     sources.refresh(bridge)
     body = sources.inventory(bridge)
     if name and name not in bridge.projects:
-        say(body + "\nDieses Projekt ist nicht freigegeben.")
+        say(body + t("\nThis project is not enabled."))
         return
     try:
         detail, active = bridge.context(room, detailed=detailed)
     except (Blocked, OSError, subprocess.SubprocessError):
-        say(body + "\nAktueller Gesprächskontext nicht verfügbar. Kein Modell gestartet.")
+        say(body + t("\nConversation context unavailable. No model started."))
         return
     body += "\n\n" + detail
     if not bridge.projects or (active and not name):
         if active and bridge.projects:
-            body += "\nAnderes Repo mit `!glad context NAME` auswählen."
+            body += t("\nSelect another repository with `!glad context NAME`.")
         say(body)
         return
     saved = bridge.one("SELECT data FROM proposals WHERE root=?", root)
     ticket = json.loads(saved) if saved else {}
     if saved and not ticket.get("attach"):
-        say(body + "\nEin Review-Vorschlag ist offen. Mit `!glad refresh` anzeigen oder mit `!glad cancel` verwerfen.")
+        say(body + t("\nReview proposal pending. See `!glad refresh` or discard with `!glad cancel`."))
         return
     if saved and not name:
         if 0 < deadline(bridge,ticket) < int(time.time()*1000):
-            say(body + "\nAuswahl abgelaufen. Mit `!glad refresh` erneuern.")
+            say(body + t("\nSelection expired. Renew with `!glad refresh`."))
         elif ticket.get("ready"):
-            say(body + f"\n**{ticket['name']}** ist für deine nächste Frage {scope_hint(ticket)} ausgewählt. "
-                "Mit `!glad cancel` abwählen.")
+            say(body + t(
+                "\n**{name}** selected for your next question {scope}. Clear with `!glad cancel`.",
+                name=ticket['name'], scope=scope_hint(ticket),
+            ))
         elif ticket.get("attach") and not ticket.get("pin"):
-            say(body + "\nAntworte mit der Nummer des Projekts.")
+            say(body + t("\nReply with the project number."))
         else:
-            say(body + "\nDieser Thread hat einen Vorschlag. Mit `!glad refresh` erneut anzeigen.")
+            say(body + t("\nThis thread has a proposal. See it again with `!glad refresh`."))
         return
     if len(bridge.projects) > 1 and not name:
         data = dict(origin=p["id"], stamp=signature(p), room=room, remote=False,
                     attach=True, names=list(bridge.projects))
         bridge.db.execute("INSERT INTO proposals VALUES(?,?)", (root,json.dumps(data)))
-        say(body + "\nFür ein Review in diesem Thread die Nummer wählen, z. B. `!glad pick 1`."
-            + (" Die Zahl allein genügt." if bridge.conversation else ""))
+        say(body + t("\nChoose a number for a review in this thread. Try `!glad pick 1`.")
+            + (t(" The number alone works too.") if bridge.conversation else ""))
         return
     name = name or next(iter(bridge.projects))
     prepare(bridge,p,root,room,"attach",name,say,signature,prefix=body + "\n\n")
@@ -103,14 +106,19 @@ def pending_notice(bridge, ticket):
     if pin:
         title += " · `"+pin["revision"][:12]+"`"
     if ticket.get("renewal"):
-        action = ("Bestätige die Vorschau dort mit ✅." if pin and selection_current(bridge,ticket)
-                  else "Erneuere die Vorschau dort mit `!glad refresh`.")
-        return (f"{title} · Die Frage im ursprünglichen Projektthread wartet auf Freigabe. {action} "
-                "Im Kanal oder im ursprünglichen Thread mit `!glad cancel` abbrechen. "
-                "Diese Nachricht wurde an kein Modell gesendet.")
-    where = "im Kanal oder im Auswahlthread" if ticket.get("channel") else "hier im Thread"
-    return (f"{title} ausgewählt. Stelle deine nächste Frage {where}. "
-            "Mit `!glad w20 Frage` würfeln oder mit `!glad cancel` abwählen. Noch kein neuer Checkout.")
+        action = (t("Approve the preview there with ✅.") if pin and selection_current(bridge,ticket)
+                  else t("Renew the preview there with `!glad refresh`."))
+        return (t(
+            "{title} · Your question in the original project thread awaits approval. {action} Cancel with "
+            "`!glad cancel` in the channel or the original thread. No model received this message.",
+            title=title, action=action,
+        ))
+    where = t("in the channel or the selection thread") if ticket.get("channel") else t("here in the thread")
+    return (t(
+        "{title} selected. Ask your next question {where}. Roll with `!glad d20 Question` or clear with "
+        "`!glad cancel`. No new checkout yet.",
+        title=title, where=where,
+    ))
 
 
 def expired_choice(bridge, selected):
@@ -139,7 +147,7 @@ def expired_choice(bridge, selected):
 
 
 def scope_hint(ticket):
-    return "im Kanal oder hier im Thread" if ticket.get("channel") else "hier im Thread"
+    return t("in the channel or here in the thread") if ticket.get("channel") else t("here in the thread")
 
 
 def reply_action(bridge, root, question):
@@ -166,14 +174,15 @@ def github_alias(spec):
 
 
 def unavailable(projects, *, first):
-    reason = ("Quelle nicht freigegeben. " if first else "Der Link allein gibt den Modellen keinen Lesezugriff. ")
-    return (reason + ("Hier sind nur diese Projekte eingerichtet: " + ", ".join(projects) + ". "
-                      if projects else "In diesem Kanal ist kein Git-Projekt eingerichtet. ")
-            + "Der Betreiber muss auf dem Rechner der Engine eine lokale Kopie und den gewünschten Commit freigeben. "
-              "Bei einem privaten Repository kann er den Link diesem Stand zuordnen. "
-              "Die Anfrage bleibt im ursprünglichen Thread. Dort nach der Einrichtung mit "
-              "`!glad refresh` die Vorschau öffnen oder mit `!glad cancel` verwerfen. "
-              "Kein Checkout, kein Modellaufruf.")
+    reason = (t("Source not enabled. ") if first else t("A link alone gives models no read access. "))
+    return (reason + (t("Enabled projects: ") + ", ".join(projects) + ". "
+                      if projects else t("No Git project configured in this channel. "))
+            + t(
+                "The operator must enable a local copy and commit on the engine host. For a private "
+                "repository they can link the URL to this revision. The request stays in the original "
+                "thread. After setup use `!glad refresh` there to preview or `!glad cancel` to discard. No "
+                "checkout or model call."
+            ))
 
 
 def explain(bridge, root, msg):
@@ -189,8 +198,10 @@ def explain(bridge, root, msg):
     if not ticket.get("unavailable") or (channel_post and ticket["origin"] != root):
         return
     if bridge.projects:
-        return ("Für diese Anfrage fehlte die Projektfreigabe. Mit `!glad refresh` im ursprünglichen "
-                "Thread prüfen, ob der Betreiber den Zugriff inzwischen eingerichtet hat. Kein Modellaufruf.")
+        return (t(
+            "This request lacked project approval. Use `!glad refresh` in the original thread to check for "
+            "access. No model call."
+        ))
     return unavailable(bridge.projects, first=False)
 
 
@@ -216,17 +227,19 @@ def deadline(bridge, ticket, kind="valid"):
     return created + seconds*1000 if created and seconds else 0
 
 
-MATERIAL_ERROR = ("Quelle nicht verfügbar. Für öffentliche GitHub-Issues und Pull Requests den vollständigen "
-                  "Link prüfen. Bei privaten oder fehlenden Einträgen bitte den Text einfügen. "
-                  "Alle Quellen zusammen dürfen höchstens 64 KiB haben. Nichts gesendet.")
+def material_error():
+    return t(
+        "Source unavailable. Check the full link for public GitHub issues and pull requests. Paste the text "
+        "for private or missing items. All sources together must fit in 64 KiB. Nothing sent."
+    )
 
 
 def material_summary(pin):
     lines = []
     for item in pin.get("material", []):
         when = item.get("snapshot", "").removeprefix("Snapshot ")
-        lines.append(f"Quelle · `{item['label']}` · {item['bytes']} Bytes"
-                     + (f" · Stand {when}" if when else "") + f" · SHA-256 `{item['sha256']}`\n")
+        lines.append(t("Source · `{label}` · {bytes} bytes", label=item['label'], bytes=item['bytes'])
+                     + (t(" · as of {when}", when=when) if when else "") + f" · SHA-256 `{item['sha256']}`\n")
     return "".join(lines)
 
 
@@ -283,26 +296,26 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         sources.cancel(bridge, root)
         db.execute("DELETE FROM proposals WHERE root=?", (root,))
         say(
-            "Vorschlag verworfen. Das Gespräch bleibt erhalten."
+            t("Proposal discarded. Conversation kept.")
             if ticket
-            else "Kein offener Vorschlag."
+            else t("No pending proposal.")
         )
         return
     if op == "back":
         if bridge.one("SELECT id FROM pending WHERE root=?", root):
-            say("Die Runde läuft. Erst abschließen oder mit !glad stop beenden.")
+            say(t("Round in progress. Wait for it to finish or use !glad stop."))
             return
         if db.execute("DELETE FROM review_threads WHERE root=?", (root,)).rowcount:
             db.execute("DELETE FROM proposals WHERE root=?", (root,))
-            say("Zurück im Gespräch. Das Review bleibt im Terminal verfügbar.")
+            say(t("Back in the conversation. The review remains available in the terminal."))
         else:
-            say("Kein übergeordnetes Gespräch.")
+            say(t("No parent conversation."))
         return
     if bridge.one(
         "SELECT id FROM pending JOIN active_threads USING(root) WHERE room=?", room
     ):
         say(
-            "Die aktuelle Runde läuft. Warte auf die Antworten, bevor du das Projekt wechselst."
+            t("Round in progress. Wait for answers before changing projects.")
         )
         return
     if op in ("renew-d20","renew-next"):
@@ -321,7 +334,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             if (not bridge.links(origin.get("message", "")) or origin.get("type")
                     or origin.get("edit_at") or origin.get("delete_at") or origin.get("file_ids")
                     or origin.get("props", {}).get("from_webhook")):
-                say("Im ersten Beitrag fehlt ein unveränderter GitHub-Link. Bitte als neue Anfrage senden.")
+                say(t("No unchanged GitHub link in the first post. Send a new request."))
                 return
         ticket = dict(
             origin=origin["id"], stamp=signature(origin), room=room, remote=op == "link"
@@ -331,22 +344,22 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         db.execute("DELETE FROM proposals WHERE root=?", (root,))
     elif not ticket or ticket["room"] != room:
         say(
-            "Kein aktueller Vorschlag. Teile einen freigegebenen Link oder nutze !glad source NAME Frage."
+            t("No current proposal. Share an enabled link or use !glad source NAME Question.")
         )
         return
     original = bridge.channel.get(ticket["origin"])
     if signature(original) != ticket["stamp"]:
         if ticket.get("attach") or ticket.get("renewal"):
             db.execute("DELETE FROM proposals WHERE root=? AND data=?", (root,saved))
-            say("Die Auswahl wurde bearbeitet. Kein Start. Bitte mit !glad repos neu auswählen.")
+            say(t("Selection edited. Nothing started. Select again with !glad repos."))
             return
         if op!="refresh":
-            say("Die ursprüngliche Frage wurde bearbeitet. Kein Start. Mit !glad refresh die Änderung als Entwurf prüfen.")
+            say(t("Original question edited. Nothing started. Preview the change with !glad refresh."))
             return
         words=original["message"].strip().split(None, 3)
         if (original.get("file_ids") or original.get("type") or original.get("props",{}).get("from_webhook")
                 or (not ticket["remote"] and (words[:2] not in (["!glad","source"],["!glad","project"]) or len(words)<3))):
-            say("Quelle nicht mehr eindeutig. Mit !glad source NAME Frage neu vorschlagen.")
+            say(t("Source no longer unique. Propose it again with !glad source NAME Question."))
             return
         ticket["stamp"]=signature(original)
         if not ticket["remote"]:
@@ -358,20 +371,20 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
     issues = []
     if "args" in ticket:
         if op != "start":
-            say("Bitte die Frage mit den Quellen neu senden.")
+            say(t("Resend the question with its sources."))
             return
         names, request = [None], text[-ticket["length"]:]
     elif ticket.get("renewal"):
         names = [ticket["name"]] if ticket["name"] in bridge.projects else []
         request = re.sub(r"^!glad\s+(?:next|w20|d20)\s+", "", text, flags=re.I)
         if not request or len(request.encode())>8192 or request == "-":
-            say("Bitte eine Frage mit höchstens 8192 UTF-8-Bytes stellen.")
+            say(t("Ask a question of at most 8192 UTF-8 bytes."))
             return
     elif ticket.get("attach") and not ticket["remote"]:
         names = ticket.get("names") or [ticket["name"]]
         if ("names" in ticket and names != list(bridge.projects)) or any(name not in bridge.projects for name in names):
             db.execute("DELETE FROM proposals WHERE root=? AND data=?", (root,saved))
-            say("Projektliste geändert. Mit !glad repos neu anzeigen.")
+            say(t("Project list changed. Check !glad repos."))
             return
         request = ""
     elif ticket["remote"]:
@@ -389,7 +402,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             fields = request.split(None, 2)
             if fields[0] == "--issue":
                 if len(fields) != 3:
-                    say("Beispiel `!glad source NAME --issue URL Frage`.")
+                    say(t("Try `!glad source NAME --issue URL Question`."))
                     return
                 issues.append(fields[1])
                 request = fields[2]
@@ -398,21 +411,21 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
                 request = request[len("--test"):].strip()
             elif fields[0] == "--base":
                 if base or len(fields) < 2 or fields[1].startswith("-"):
-                    say("Beispiel `!glad source NAME --base main Frage`.")
+                    say(t("Try `!glad source NAME --base main Question`."))
                     return
                 base = fields[1]
                 request = fields[2] if len(fields) == 3 else ""
             elif fields[0] == "--criteria":
                 match = re.match(r'--criteria\s+(?:"([^"]+)"|([^"\s]+))(?=\s|$)', request)
                 if criteria or not match or (match[1] or match[2]).startswith("-"):
-                    say('Kriterien angeben, z. B. --criteria "Alle Tests bestehen".')
+                    say(t("Give criteria such as --criteria \"All tests pass\"."))
                     return
                 criteria = match[1] or match[2]
                 request = request[match.end():].strip()
             elif fields[0] == "--template":
                 match = re.match(r'--template\s+(?:"([^"]+)"|([^"\s]+))(?=\s|$)', request)
                 if template or not match or (match[1] or match[2]).startswith("-"):
-                    say('Eine Vorlage angeben, z. B. `!glad source NAME --template "Requirements and rules" Frage`.')
+                    say(t("Give a template such as `!glad source NAME --template \"Requirements and rules\" Question`."))
                     return
                 template = match[1] or match[2]
                 request = request[match.end():].strip()
@@ -425,8 +438,10 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         db.execute("INSERT OR REPLACE INTO proposals VALUES(?,?)", (root, json.dumps(waiting)))
         if ticket["remote"]:
             if not sources.offer(bridge, root, ticket["origin"], text):
-                say("Ich prüfe die Links ohne Zugangsdaten des Rechners. Die Vorschläge folgen hier. "
-                    "Noch kein Checkout und kein Modellaufruf.")
+                say(t(
+                    "Checking links without host credentials. Suggestions will appear here. No checkout or "
+                    "model call yet."
+                ))
             return
         say(unavailable(bridge.projects, first=True))
         return
@@ -434,9 +449,9 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
     if not ticket.get("attach") and not request and room:
         request = bridge.call("show", room)["question"]
     if not request and not ticket.get("attach"):
-        request = "Prüfe diesen Commit."
+        request = t("Review this commit.")
     if len(request.encode()) > 8192 or request == "-":
-        say("Bitte eine kürzere Frage stellen (maximal 8192 UTF-8-Bytes).")
+        say(t("Shorten the question to at most 8192 UTF-8 bytes."))
         return
 
     def save():
@@ -446,13 +461,15 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
 
     if op in ("start", "use"):
         if ticket.get("channel") and (not bridge.conversation or ticket["topic"] != current_topic(bridge)):
-            say("Das aktuelle Gespräch hat gewechselt. Kein Start. Mit !glad repos erneut auswählen.")
+            say(t("Current conversation changed. Nothing started. Select again with !glad repos."))
             return
         pin = ticket.get("pin")
         key = ticket.get("code")
         if not pin or not key or (op == "start" and question != key):
-            say("Diese Freigabe passt nicht zur aktuellen Vorschau. Kein Start. "
-                "Mit !glad refresh den Entwurf in diesem Thread anzeigen.")
+            say(t(
+                "Approval does not match the current preview. Nothing started. Use !glad refresh in this "
+                "thread to see the draft."
+            ))
             return
         row=db.execute("SELECT stamp,created FROM previews WHERE post=? AND root=? AND code=? AND consumed=?",
                        (ticket["preview"],root,key,int("ready" in ticket))).fetchone()
@@ -460,31 +477,31 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         when = reaction if reaction is not None else p["create_at"]
         if op == "use":
             if not ticket.get("attach") or not question or len(question.encode()) > 8192 or question == "-":
-                say("Bitte eine Frage mit höchstens 8192 UTF-8-Bytes stellen.")
+                say(t("Ask a question of at most 8192 UTF-8 bytes."))
                 return
             # A reaction and the first question can arrive in the same poll.
             at = ticket.get("ready")
             if not at or ticket.get("reaction"):
                 vote = bridge.channel.approval(ticket["preview"])
                 if at and at != vote:
-                    say("Freigabe zurückgezogen oder geändert. Kein Start. Mit !glad refresh erneut auswählen.")
+                    say(t("Approval withdrawn or changed. Nothing started. Select again with !glad refresh."))
                     return
                 at = vote
             elif ticket.get("approval_post"):
                 try:
                     bridge.checked(root, ticket["approval_post"], ticket["approval_stamp"])
                 except Blocked:
-                    say("Freigabe geändert. Kein Start. Mit !glad refresh erneut auswählen.")
+                    say(t("Approval changed. Nothing started. Select again with !glad refresh."))
                     return
             if not row:
-                say("Auswahl abgelaufen. Mit !glad refresh erneut auswählen.")
+                say(t("Selection expired. Select again with !glad refresh."))
                 return
             if not at or not row[1] <= at <= when:
-                say("Zuerst das Repo mit ✅ auswählen. Keine Frage gesendet.")
+                say(t("Select the repository with ✅ first. No question sent."))
                 return
         if not row or not row[1] <= when <= int(time.time()*1000)+30000 or int(time.time()*1000)>deadline(bridge,ticket):
-            say("Freigabe abgelaufen. Im Kanal mit !glad repos neu auswählen. Kein Start."
-                if ticket.get("channel") else "Freigabe abgelaufen. !glad refresh zeigt deine Frage als Entwurf. Kein Start.")
+            say(t("Approval expired. Select again in the channel with !glad repos. Nothing started.")
+                if ticket.get("channel") else t("Approval expired. !glad refresh shows your draft question. Nothing started."))
             return
         try:
             bridge.checked(root,ticket["trigger"],ticket["trigger_stamp"])
@@ -492,7 +509,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             if signature(display)!=row[0] or display["root_id"]!=root or display["user_id"]!=bridge.channel.bot:
                 raise Blocked("preview changed")
         except Blocked:
-            say("Vorschau fehlt oder wurde geändert. Mit !glad refresh neu prüfen.")
+            say(t("Preview missing or changed. Check again with !glad refresh."))
             return
         spec = bridge.projects.get(pin.get("name"))
         destination = p.get("root_id") or p["id"]
@@ -501,7 +518,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         bridge.checked(destination, p["id"], signature(p))
         bridge.checked(root, ticket["origin"], ticket["stamp"])
         if ticket.get("ready") and op != "use":
-            say("Bereits ausgewählt. Antworte in diesem Thread mit deiner Frage.")
+            say(t("Already selected. Reply with your question in this thread."))
             return
         if not ticket.get("ready") and not db.execute("UPDATE previews SET consumed=1 WHERE post=? AND NOT consumed AND EXISTS "
                           "(SELECT 1 FROM proposals WHERE root=? AND data=?)",
@@ -514,7 +531,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
                 verify_posts(bridge,ticket,root,destination,p,row,vote,signature)
                 bridge.start_material(ticket,original,root,p,say)
             except (Blocked,OSError,ValueError,subprocess.SubprocessError):
-                say("Start nicht bestätigt. Bitte vor einem neuen Versuch den Stand prüfen.")
+                say(t("Start unconfirmed. Check status before trying again."))
             return
         selecting = ticket.get("attach") and op == "start"
         try:
@@ -524,15 +541,19 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             if not refused and ("acquire" in pin or "material" in pin) and not selecting:
                 verify_posts(bridge,ticket,root,destination,p,row,vote,signature)
         except (Blocked,OSError,ValueError,subprocess.SubprocessError) as error:
-            detail = error.describe() if hasattr(error,"describe") else "Quelle oder Freigabe nicht mehr bestätigt. Kein Modell gestartet."
-            say(detail+" Mit !glad refresh erneut prüfen.")
+            detail = error.describe() if hasattr(error,"describe") else t("Source or approval no longer confirmed. No model started.")
+            say(detail+t(" Check again with !glad refresh."))
             return
         if refused:
-            say({"changed": "Quelle, Frage, Vorlage oder Empfänger geändert. Mit !glad refresh erneut prüfen.",
-                 "source": "Die freigegebene Git-Kopie ist nicht verfügbar. Kein Modell gestartet. "
-                           "Betreiber informieren und danach mit !glad refresh erneut prüfen."}.get(
-                refused, "Freigabe abgelaufen, verbraucht, zurückgezogen oder Inhalt geändert. Kein Start. "
-                         "Mit !glad refresh neu prüfen."))
+            say({"changed": t("Source, question, template or recipients changed. Check again with !glad refresh."),
+                 "source": t(
+                     "Approved Git working copy unavailable. No model started. Contact the operator and "
+                     "check again with !glad refresh."
+                 )}.get(
+                refused, t(
+                    "Approval expired, used or withdrawn, or content changed. Nothing started. Check again "
+                    "with !glad refresh."
+                )))
             return
         if ticket.get("attach") and op == "start":
             ticket["ready"] = when
@@ -543,9 +564,12 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
                 # Replacing a selection never allows an older choice to reappear.
                 db.execute("DELETE FROM proposals WHERE root!=? AND json_extract(data,'$.channel')=1",(root,))
             save()
-            hint = "deiner Frage" if bridge.conversation else "`!glad next Frage`"
-            say(f"**{pin['name']}** ausgewählt. Antworte {scope_hint(ticket)} mit {hint}. "
-                "Noch kein Modell gestartet. Abbrechen mit `!glad cancel`.")
+            hint = t("your question") if bridge.conversation else t("`!glad next Question`")
+            say(t(
+                "**{name}** selected. Reply {scope} with {hint}. No model started yet. Cancel with `!glad "
+                "cancel`.",
+                name=pin['name'], scope=scope_hint(ticket), hint=hint,
+            ))
             return
         if not db.execute("DELETE FROM proposals WHERE root=? AND data=?", (root,saved)).rowcount:
             return
@@ -566,15 +590,15 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             or len(question) > 3
             or not 1 <= int(question) <= len(names)
         ):
-            say("Bitte mit !glad pick und der Nummer auswählen.")
+            say(t("Use !glad pick and the number."))
             return
         name = names[int(question) - 1]
     elif len(names) > 1:
         save()
         say(
-            "Welches Projekt? "
+            t("Which project? ")
             + " · ".join(f"{i} {name}" for i, name in enumerate(names, 1))
-            + "\n!glad pick 1 oder !glad pick 2 · !glad cancel"
+            + t("\n!glad pick 1 or !glad pick 2 · !glad cancel")
         )
         return
     else:
@@ -595,7 +619,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
     if original.get("file_ids"):
         files, errors = bridge.channel.files(original)
         if errors:
-            say("\n".join(errors) + "\nNichts gesendet.")
+            say("\n".join(errors) + t("\nNothing sent."))
             return
         bridge.checked(root,ticket["origin"],ticket["stamp"])
     try:
@@ -603,26 +627,33 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
                       template=template, criteria=criteria, test=test, issues=issues, files=files)
     except (Blocked, OSError, subprocess.SubprocessError) as error:
         if hasattr(error,"describe"):
-            say(error.describe() + f" Mit !glad pick {names.index(name)+1} erneut prüfen.")
+            say(error.describe() + t(" Check again with !glad pick {number}.", number=names.index(name)+1))
             return
         if issues or files:
-            say(MATERIAL_ERROR)
+            say(material_error())
             return
         if test and "needs native clients" in getattr(error,"detail",""):
-            say("Der Projekttest braucht native Clients. Die Engine mit `--enable-native` starten.")
+            say(t("The project test needs native clients. Start the engine with `--enable-native`."))
             return
         if test and "source allow" in getattr(error,"detail",""):
-            say(f"Projekttest fehlt. Am Rechner freigeben mit `gladsheim source allow {name} --profile PROFIL --profile PRÜFER -- BEFEHL`.")
+            say(t(
+                "Project test missing. Enable on the host with `gladsheim source allow {name} --profile "
+                "PROFILE --profile REVIEWER -- COMMAND`.",
+                name=name,
+            ))
             return
         if template:
-            say("Vorschau nicht möglich. Prüfe den Namen der Vorlage, die Rollen für A und B und das Projekt. Nichts gestartet.")
+            say(t("Cannot preview. Check the template name, roles for A and B and the project. Nothing started."))
             return
         if base:
-            say("Vorschau der Änderung nicht möglich. Lokales Projekt, Basis und Profile prüfen. Nichts gestartet.")
+            say(t("Cannot preview the change. Check the local project, base and profiles. Nothing started."))
             return
         say(
-            f"Quelle {name} nicht verfügbar. Zugriff, lokalen Git-Stand und Profile prüfen. "
-            f"Frage bleibt erhalten. !glad pick {names.index(name) + 1} wiederholt die Prüfung. !glad cancel"
+            t(
+                "Source {name} unavailable. Check access, local Git revision and profiles. Question kept. "
+                "!glad pick {number} checks again. !glad cancel",
+                name=name, number=names.index(name) + 1,
+            )
         )
         return
     bridge.checked(root, ticket["origin"], ticket["stamp"])
@@ -630,7 +661,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
     summary = pin.get("shown_request", request).replace("@", "@\u200b").replace("![", "! [")
     summary = "\n".join("> " + line for line in summary.splitlines())
     if len(summary) > 2000:
-        summary = summary[:2000] + "… (vollständige Frage im ursprünglichen Beitrag)"
+        summary = summary[:2000] + t("… (full question in the original post)")
     code = pin["code"]
     delta=""
     if previous:
@@ -638,64 +669,85 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         if "revision" in pin["changed"]:
             changes.append("Commit "+previous["revision"][:12]+" → "+pin["revision"][:12])
         if "base" in pin["changed"]:
-            changes.append("Basis")
+            changes.append(t("Base"))
         if "request" in pin["changed"]:
-            changes.append("Frage")
+            changes.append(t("Question"))
         if "test" in pin["changed"]:
-            changes.append("Projekttest oder Freigabe")
+            changes.append(t("Project test or approval"))
         if "choice" in pin["changed"]:
-            changes.append("Empfänger, Vorlage oder Grenzen")
-        delta=("Geändert · "+", ".join(changes) if changes else "Neue Vorschau · bisherige Freigabe ungültig")+"\n"
+            changes.append(t("Recipients, template or limits"))
+        delta=(t("Changed · ")+", ".join(changes) if changes else t("New preview · previous approval invalid"))+"\n"
     source = bridge.projects[name]
     if "acquire" in pin:
-        delta += f"GitHub {source['github_snapshot']} · ein Commit ohne frühere Historie. "
+        delta += t(
+            "GitHub {github_snapshot} · one commit without earlier history. ",
+            github_snapshot=source['github_snapshot'],
+        )
         if pin["download"]:
-            delta += (f"Erstbezug auf {pin['host']} nach Freigabe bei Start der Frage. Größe unbekannt. "
-                      f"{source['reserve_mib']} MiB Reserve, kein Downloadlimit. Die Kopie bleibt dort.\n")
+            delta += (t(
+                "First download to {host} on approval when the question starts. Size unknown. {reserve_mib} "
+                "MiB reserve, no download limit. The copy stays there.\n",
+                host=pin['host'], reserve_mib=source['reserve_mib'],
+            ))
         else:
-            delta += "Vorhandene Kopie, kein Download.\n"
+            delta += t("Existing copy, no download.\n")
     if ticket["remote"] and "github_pinned" in source:
-        delta += f"Lokale Kopie von {source['github_pinned']} · festgelegter Commit, kein Abruf von GitHub.\n"
-    copy = "Git-Kopie dieses Commits" if "acquire" in pin else "Git-Kopie samt Historie"
-    history = "" if "acquire" in pin else "Bei Fragen zu Änderungen erhalten beide bis zu 40 Commit-Titel mit Datum."
+        delta += t(
+            "Local copy of {github_pinned} · pinned commit, no download from GitHub.\n",
+            github_pinned=source['github_pinned'],
+        )
+    copy = t("Git working copy of this commit") if "acquire" in pin else t("Git working copy with history")
+    history = "" if "acquire" in pin else t("For questions about changes both receive up to 40 commit titles with dates.")
     revision = pin["revision"]
     if "base" in pin:
-        revision = (f"Basis `{pin['base']}`\nStand `{revision}`\n"
-                    "Die Änderung beginnt beim letzten gemeinsamen Commit.")
+        revision = (t(
+            "Base `{base}`\nRevision `{revision}`\nThe change starts at the last common commit.",
+            base=pin['base'], revision=revision,
+        ))
     if "test" in pin:
         policy=pin["test"]
-        mode="ohne Sandbox mit Netzwerk und deinen Rechten" if policy.get("test_unsandboxed") else "in der Sandbox"
-        revision += addressing.safe(f"\nProjekttest · {json.dumps(policy['test'],ensure_ascii=False)} · bis zu {policy['test_minutes']} Minuten · {mode}")
+        mode=t("without a sandbox, with network access and your permissions") if policy.get("test_unsandboxed") else t("in a sandbox")
+        revision += addressing.safe(t(
+            "\nProject test · {test} · up to {duration} · {mode}",
+            test=json.dumps(policy['test'],ensure_ascii=False), mode=mode,
+            duration=t("1 minute") if policy["test_minutes"] == 1 else t("{minutes} minutes", minutes=policy["test_minutes"]),
+        ))
     if template:
         roles = pin["choice"]["template"]
         if value := pin["choice"].get("criteria", roles.get("criteria")):
-            revision += "\nKriterien · " + addressing.safe(value)
-        revision += addressing.safe(f"\nVorlage · {roles['name']} · A {roles['a']} · B {roles['b']}")
+            revision += t("\nCriteria · ") + addressing.safe(value)
+        revision += addressing.safe(t("\nTemplate · {name} · A {a} · B {b}", name=roles['name'], a=roles['a'], b=roles['b']))
     body = delta + (
-        f"**Git-Review · {name}**\n{revision}\n{bridge.describe(pin['choice'])}\n"
-        f"Frage\n{summary}\n"
-        f"Beide erhalten die Frage und je eine {copy}. Kein bisheriger Chatverlauf.\n"
-        "Lokale Änderungen bleiben draußen. Gladsheim hält Entwürfe bis zur Freigabe zurück. Betriebssystemzugriffe sind ungeprüft.\n"
-        "Zum Start innerhalb von 10 Minuten auf diese Vorschau mit ✅ reagieren. "
-        f"Alternativ im Thread `!glad start {code}`. Verwerfen mit !glad cancel."
+        t(
+            "**Git review · {name}**\n{revision}\n{choice}\nQuestion\n{summary}\nBoth receive the question and a "
+            "{copy} each. No previous conversation history.\nLocal changes stay out. Gladsheim holds drafts "
+            "until approval. Operating system access is unchecked.\nReact to this preview with ✅ within 10 "
+            "minutes to start. Or send `!glad start {code}` in the thread. Discard with !glad cancel.",
+            name=name, revision=revision, choice=bridge.describe(pin['choice']), summary=summary, copy=copy,
+            code=code,
+        )
     )
     if ticket.get("attach"):
         body = delta + (f"{summary}\n" if request else "") + (
-            f"**{name} für beide auswählen?** Reagiere mit ✅ und stelle deine Frage {scope_hint(ticket)}.\n"
-            f"Beide erhalten deine Frage und je eine {copy}, ohne bisherigen Chat. "
-            "Sie antworten nacheinander. Mit `!glad d20 Frage` würfelt ihr die Reihenfolge aus. "
-            f"{history}\n"
-            f"{bridge.describe(pin['choice'])}\n"
-            f"`{pin['revision']}` · 10 Minuten gültig · Ohne Emoji `!glad start {code}`")
+            t(
+                "**Select {name} for both?** React with ✅ and ask your question {scope}.\nBoth receive your "
+                "question and a {copy} each, without previous conversation history. They answer in turn. Use"
+                " `!glad d20 Question` to roll for order. {history}\n{choice}\n`{revision}` · valid for 10 "
+                "minutes · Or use `!glad start {code}`",
+                name=name, scope=scope_hint(ticket), copy=copy, history=history,
+                choice=bridge.describe(pin['choice']), revision=pin['revision'], code=code,
+            ))
 
     if ticket.get("renewal"):
-        order = "W20" if ticket["renewal"] == "d20" else "Reihum"
-        body = delta + (f"**Die frühere Auswahl ist abgelaufen. Mit {name} im Kanal fortfahren?**\n"
-                f"{summary}\n{bridge.describe(pin['choice'])}\n"
-                f"`{pin['revision']}` · {order}\n"
-                f"Mit ✅ starten beide im Kanal mit dieser Frage und je einer {copy}, "
-                f"ohne alten Chat. {history} "
-                f"10 Minuten gültig. Alternativ `!glad start {code}`. Abbrechen mit `!glad cancel`.")
+        order = t("D20") if ticket["renewal"] == "d20" else t("Round robin")
+        body = delta + (t(
+            "**Selection expired. Continue with {name} in the channel?**\n{summary}\n{choice}\n`{revision}` · "
+            "{order}\nWith ✅ both start in the channel with this question and a {copy} each, without previous"
+            " conversation history. {history} Valid for 10 minutes. Or use `!glad start {code}`. Cancel with"
+            " `!glad cancel`.",
+            name=name, summary=summary, choice=bridge.describe(pin['choice']), revision=pin['revision'],
+            order=order, copy=copy, history=history, code=code,
+        ))
     body = addressing.secret_notice(pin) + material_summary(pin) + body
     card(bridge, root, ticket, pin, p, say, signature, body, prefix)
 
@@ -734,9 +786,9 @@ def reactions(bridge, signature):
             if now > created + 1000*(current_ticket.get("pin") or {}).get("valid", 600):
                 db.execute("UPDATE previews SET consumed=1 WHERE post=?", (post,))
                 if current_ticket.get("preview")==post and not current_ticket.get("attach"):
-                    hint = ("Frage mit Quellen neu senden." if "args" in current_ticket
-                            else "Mit !glad refresh den Entwurf erneut prüfen.")
-                    bridge.send(root,"expired-"+post,"Vorschau abgelaufen. Kein Start. "+hint)
+                    hint = (t("Resend question with sources.") if "args" in current_ticket
+                            else t("Check the draft again with !glad refresh."))
+                    bridge.send(root,"expired-"+post,t("Preview expired. Nothing started. ")+hint)
                 continue
             at = bridge.channel.approval(post)
             if at is None:
@@ -746,7 +798,7 @@ def reactions(bridge, signature):
             ticket = json.loads(current) if current else {}
             if ticket.get("preview") != post:
                 db.execute("UPDATE previews SET consumed=1 WHERE post=?", (post,))
-                bridge.send(root,"stale-"+post,"Diese Vorschau wurde ersetzt oder verworfen. Kein Start. Mit !glad refresh den aktuellen Entwurf prüfen.")
+                bridge.send(root,"stale-"+post,t("Preview replaced or discarded. Nothing started. Check the current draft with !glad refresh."))
                 continue
             p = bridge.channel.get(ticket["trigger"])
             room = bridge.one("SELECT room FROM active_threads WHERE root=?",root)

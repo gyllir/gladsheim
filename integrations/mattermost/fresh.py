@@ -3,13 +3,18 @@ never the session that is currently using that participant's seat."""
 import re
 
 import addressing
+from texts import t
 from transport import Blocked
 
-HELP = ("Mit `!glad forseti fresh A` fasst ein neuer Moderator den gemeinsamen Verlauf zusammen. "
-        "`!glad step start fresh B` fragt nach der nächsten Entscheidung mit den freigegebenen Raumquellen. "
-        "Mit `!glad step start fresh B --checkout Frage` den Git-Stand samt Historie zum Lesen anbieten. "
-        "A oder B wählt das Profil. Alle Sitzungen behalten ihre Plätze. "
-        "Für eine unabhängige Prüfung zuerst `!glad quote B 1.1`, dann `!glad fresh Frage`.")
+
+def help():
+    return t(
+        "Use `!glad forseti fresh A` for a summary of the shared history by a fresh moderator. `!glad step "
+        "start fresh B` asks for the next decision using shared room sources. Offer read access to the Git "
+        "revision and history with `!glad step start fresh B --checkout Question`. A or B selects the "
+        "profile. All sessions keep their seats. For an independent review use `!glad quote B 1.1`, then "
+        "`!glad fresh Question`."
+    )
 
 
 def send(bridge, post, root, view, choice, profile, task, say, signature):
@@ -19,7 +24,7 @@ def send(bridge, post, root, view, choice, profile, task, say, signature):
     checkout = task[0] != "check" and task[-1].split(None, 1)[:1] == ["--checkout"]
     code = None
     if checkout or task[0] == "check":
-        match = re.search(r" jetzt ([0-9a-f]{10})$", task[-1])
+        match = re.search(r" (?:now|jetzt) ([0-9a-f]{10})$", task[-1])
         if match:
             code = match[1]
             task[-1] = task[-1][:match.start()]
@@ -33,22 +38,28 @@ def send(bridge, post, root, view, choice, profile, task, say, signature):
         bridge.checked(root, post["id"], signature(post))
     except Blocked as error:
         if "not a recipient" in getattr(error, "detail", ""):
-            say("Das Profil fehlt in diesem Thread. Bitte den Schritt am Rechner beantworten. Nichts gesendet.")
+            say(t("Profile missing from this thread. Answer the step in the terminal. Nothing sent."))
             return
-        say("Keine gültige Vorschau. Bitte Verlauf und Profil prüfen. Nichts gesendet.")
+        say(t("No valid preview. Check the history and profile. Nothing sent."))
         return
     if shown.get("repeat_turn") or checkout:
         if code != shown["guard"][:10]:
-            note = (f"Forseti darf den Git-Stand {shown['revision']} und seine Historie nur lesen." if checkout else
-                    f"Seit Antwort {shown['repeat_turn']} hat sich nichts geändert.")
-            say(addressing.secret_notice(shown) + f"{note} Zum Senden dieselbe Nachricht mit ` jetzt {shown['guard'][:10]}` am Ende wiederholen.")
+            note = (t(
+                "Forseti gets read access to Git revision {revision} and its history.",
+                revision=shown['revision'],
+            ) if checkout else
+                    t("Nothing has changed since answer {repeat_turn}.", repeat_turn=shown['repeat_turn']))
+            say(addressing.secret_notice(shown) + t(
+                "{note} To send, repeat the message with ` now {guard}` at the end.",
+                note=note, guard=shown['guard'][:10],
+            ))
             return
         if shown.get("repeat_turn"):
             cmd.append("--again")
     try:
         updated = bridge.call("--send-id", "mm-"+post["id"], *cmd, "--guard", shown["guard"], *task)
     except Blocked:
-        say("Start nicht bestätigt. Bitte vor einem neuen Versuch mit `!glad status` prüfen.")
+        say(t("Start unconfirmed. Check `!glad status` before trying again."))
         return
     bridge.started(post, root, updated, 1, say)
     bridge.call("cite", "drop", "--thread", bridge.thread(root))
@@ -60,11 +71,11 @@ def command(bridge, post, root, view, choice, op, question, say, signature):
     if op == "fresh":
         pin = addressing.request(bridge, root, view, post)
         if not pin:
-            say("Bitte erst mit `!glad quote B 1.1` Profil und Absatz auswählen. Nichts gesendet.")
+            say(t("Select a profile and paragraph with `!glad quote B 1.1` first. Nothing sent."))
             return True
         question = question or pin["question"]
         if not question:
-            say("Bitte die Frage an den neuen Prüfer mit `!glad fresh Frage` senden.")
+            say(t("Send the question to the fresh reviewer with `!glad fresh Question`."))
             return True
         profile = pin["profile"]
         task = ["check", pin["source"], "--paragraph", str(pin["paragraph"]), "--material", pin["material"],
@@ -73,7 +84,7 @@ def command(bridge, post, root, view, choice, op, question, say, signature):
           or (op == "step" and words[:2] == ["start", "fresh"])):
         args = question.split(None, 2)[1:] if op == "forseti" else words[2:]
         if not args or args[0].lower() not in addressing.active_seats(view):
-            say(HELP)
+            say(help())
             return True
         profile = choice["pair"][addressing.SEATS.index(args[0].lower())]
         task = ["moderation" if op == "forseti" else "step", "--", args[1] if len(args) > 1 else ""]
@@ -86,15 +97,15 @@ def command(bridge, post, root, view, choice, op, question, say, signature):
 def withdraw(bridge, post, root, view, busy, say, signature):
     job = next(j for j in reversed(view["jobs"]) if j.get("asked_by") != j["seat"])
     if view["can"]["unrequest"] != "ok" or busy:
-        say("Keine offene Einzelanfrage mit ungeklärtem Start. Bitte mit `!glad status` prüfen.")
+        say(t("No pending one-off request with an uncertain start. Check `!glad status`."))
         return
     bridge.checked(root, post["id"], signature(post))
     result = bridge.call("pass", job["job"])
     if not result.get("new"):
-        say("Die Anfrage ist bereits abgeschlossen. Bitte Verlauf prüfen.")
+        say(t("The request is already complete. Check the history."))
         return
-    cost = "Bereits gebuchte Antwort bleibt gezählt." if result["booked"] else "Keine Antwort berechnet."
+    cost = t("The booked turn still counts.") if result["booked"] else t("No turn charged.")
     point = job.get("point")
-    remains = f" P{point['number']} bleibt offen." if point else ""
-    say("Einzelanfrage zurückgezogen." + remains + " " + cost
-        + " Kein automatischer Neustart. Bei Pause zuerst `!glad resume`, dann neu auswählen.")
+    remains = t(" P{number} stays open.", number=point['number']) if point else ""
+    say(t("One-off request withdrawn.") + remains + " " + cost
+        + t(" No automatic restart. If paused, use `!glad resume` first and select again."))

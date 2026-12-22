@@ -20,6 +20,7 @@ ASSETS = ["README.md", "docs/screenshots/conversation.png", "docs/screenshots/re
           "integrations/mattermost/assignment.py", "integrations/mattermost/sources.py",
           "integrations/mattermost/fresh.py", "integrations/mattermost/steps.py", "integrations/mattermost/successor.py",
           "integrations/mattermost/README.md", "integrations/mattermost/bridge.py",
+          "integrations/mattermost/texts.py", "integrations/mattermost/de.json",
           "integrations/mattermost/addressing.py", "integrations/mattermost/projects.py", "integrations/mattermost/transport.py", "integrations/mattermost/gladsheim-engine.service",
           "integrations/mattermost/gladsheim-mattermost.service", "GLOSSARY.md",
           *sorted(p.relative_to(ROOT).as_posix() for p in (ROOT/"docs/adr").glob("*.md"))]

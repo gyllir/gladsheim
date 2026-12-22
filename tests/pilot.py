@@ -560,7 +560,7 @@ class Pilot(unittest.TestCase):
             step(b"Ask both",b"\x1bOP" if linked else b"?")
             page=step(b"Limits",b"\x1b")
             if linked:
-                self.assertIn("Limits   ·   !glad mehr 20".encode(),page)
+                self.assertIn("Limits   ·   !glad extend 20".encode(),page)
             else:
                 self.assertNotIn(b"!glad",page)
             step(b"Ask both",b"q")
@@ -4167,7 +4167,7 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         install=self.root/"clean install"
         with zipfile.ZipFile(self.root/f"gladsheim-{target}.zip") as z:
             z.extractall(install)
-        sp.run([sys.executable,"-E","-s","-c","import bridge, assignment"],
+        sp.run([sys.executable,"-E","-s","-c","import bridge, assignment, texts; texts.load('de')"],
                cwd=install/"integrations/mattermost",check=True)
         binary=install/"gladsheim"
         binary.chmod(0o700)
@@ -7753,7 +7753,13 @@ b="Entwicklung"
             self.reject("chat-preview",i)
             self.ok("reveal",i)
             preview=self.ok("chat-preview",i)
-            self.assertIn("Kein Prüfumfang angegeben.",preview["messages"][0]["text"])
+            self.assertIn("No coverage reported.",preview["messages"][0]["text"])
+            self.assertIn("Answer 1",preview["messages"][0]["text"])
+            write_catalog(self.home,b,dict(cfg, language="de"))
+            german=self.ok("chat-preview",i)
+            self.assertIn("Kein Prüfumfang angegeben.",german["messages"][0]["text"])
+            self.assertNotEqual(preview["digest"],german["digest"])
+            write_catalog(self.home,b,cfg)
             self.assertNotIn("claude-sonnet-5-6",preview["messages"][0]["text"])
             request=self.home/f"share-{i}.request"
             msg=json.dumps(dict(scope=b.scope,digest=preview["digest"],expires=int(time.time())+58))
@@ -7843,7 +7849,10 @@ b="Entwicklung"
         from unittest.mock import patch
         sys.path.insert(0,str(ROOT/"integrations/mattermost"))
         self.addCleanup(sys.path.pop,0)
-        from check import Wire, Bridge
+        from check import Wire, Bridge, GERMAN
+        from texts import load
+        load("en")
+        self.addCleanup(load, "de")
         from bridge import write_catalog
         self.env.update(GLADSHEIM_BIN=str(BIN),GLADSHEIM_ROOM_EXIT="detach")
         calls=self.launch_fixture_pair()
@@ -7898,10 +7907,13 @@ b="Entwicklung"
             self.assertEqual(len(calls.read_text().splitlines()),2)
             self.assertNotIn("personal thought",str(wire.out))
             self.assertIn("Look at this checkout",str(wire.out))
+            self.assertNotRegex(wire.get(root)["message"]+str(wire.out), GERMAN)
             step(b"Mattermost",b"q")
             self.assertEqual(wait_terminal(ui,master),0)
             receipt=self.ok("progress",room)
             b.db.close()
+            load("de")
+            cfg["language"]="de"
             b=connect()
             request.write_bytes(original)
             b.tick()

@@ -21,138 +21,164 @@ import sources
 import steps
 import fresh
 import successor
+import texts
+from texts import t
 from transport import Blocked, Channel, InvalidPost, identifier
 
 
-TOOL_WARNING = "Ein Werkzeug ist fehlgeschlagen. Die Prüfung kann dadurch unvollständig sein."
-TALLY_HELP = "`!glad tally` zeigt Beiträge und Verbrauch je Profil für alle Räume, `!glad tally 30` für die letzten 30 Tage."
+def tool_warning():
+    return t("A tool failed. The review may be incomplete.")
+
+
+def tally_help():
+    return t(
+        "`!glad tally` shows contributions and usage by profile across all rooms. Use `!glad tally 30` for "
+        "the last 30 days."
+    )
 
 # One command per line. New commands get a line in their group, never another sentence.
-MANUAL = [
-    ("Neu beginnen (im Kanal)", [
-        ("issue URL Frage", "öffentliches GitHub-Issue oder Pull Request als Quelle vor dem Start prüfen"),
-        ("chat Frage", "A und B antworten nacheinander"),
-        ("solo Frage", "nur A bekommt deinen Text"),
-        ("brainstorm Thema", "Ideen sammeln"),
-        ("review Vorschlag", "unabhängig bewerten lassen, verdeckt bis zum Aufdecken"),
-        ("groups", "gespeicherte Gruppen anzeigen und starten"),
-        ("group NAME | Frage", "mit einer gespeicherten Gruppe neu beginnen"),
-    ]),
-    ("Fragen und antworten (im Thread)", [
-        ("next Frage", "alle antworten. In Gesprächskanälen genügt der Text allein"),
-        ("a Frage", "nur A fragen"),
-        ("b Frage", "nur B fragen"),
-        ("c Frage", "nur C fragen, ebenso D bis H"),
-        ("@A Frage", "mit Platz oder Name ansprechen"),
-        ("name B Skeptiker", "Platz B umbenennen, der Verlauf bleibt"),
-        ("wechsel NAME", "Vorschau mit neuer Gruppe und bisherigem Verlauf im selben Thread"),
-        ("d20 Frage", "Reihenfolge auswürfeln"),
-        ("order reihum", "Reihenfolge ab jetzt, auch `gleichzeitig` oder `w20`"),
-        ("reveal", "verdeckte Antworten gemeinsam aufdecken, mit Einzelurteilen bei 2 bis 20 Kriterien in eigenen Zeilen"),
-        ("reveal teil", "fehlende Antworten nach Bestätigung endgültig auslassen"),
-        ("add Text", "laufende Antworten ergänzen, `add B Text` nur B"),
-        ("correct Text", "Korrektur für später vormerken"),
-    ]),
-    ("Steuern und nachsehen", [
-        ("status", "Stand, Reihenfolge und Kontext je Platz"),
-        ("neu", "neue Antworten seit dem letzten Lesen und offene Punkte"),
-        ("highlights", "Fragen, Einwände, Vorschläge und Wiederholungen"),
-        ("vergleich", "Änderungen gegenüber dem vorherigen Stand"),
-        ("mehr 20", "20 Antworten mehr"),
-        ("mehr 24h", "24 Stunden mehr"),
-        ("pause", "Gespräch anhalten"),
-        ("resume", "Gespräch fortsetzen"),
-        ("unrequest", "offene Einzelanfrage zurückziehen"),
-        ("interrupt", "nur diese Runde abbrechen"),
-        ("stop", "Gespräch beenden"),
-        ("board", "Übersicht im Kanal anzeigen oder verschieben"),
-        ("board off", "Übersicht beenden"),
-        ("inbox", "fällige Punkte und Beschlüsse zuerst, dazu offene Punkte, fertige Bewertungen und Aufträge"),
-        ("waiting", "offene Punkte, Schritte, fertige Bewertungen und Aufträge in diesem Thread"),
-        ("tally 30", "Beiträge und Verbrauch je Profil, letzte 30 Tage"),
-        ("context", "freigegebene Quellen"),
-        ("defaults", "Profile und Grenzen für neue Gespräche"),
-        ("readers", "Mitlesende nach einer Änderung bestätigen"),
-        ("help all", "alle Befehle anzeigen"),
-    ]),
-    ("Aussagen prüfen", [
-        ("quote B 2.1", "Absatz auswählen, `quote + 1.1` stellt eine Gegenposition dazu"),
-        ("quote A 1.1", "A zu Antwort 1, Absatz 1 befragen, auch wenn sie von A stammt"),
-        ("punkte", "alle Punkte mit Auszug, Stand, früheren Ablehnungen und fehlenden Stellen anzeigen"),
-        ("ask P1 P3 | Frage", "bis zu fünf offene Punkte an A, auch ohne Frage. Für B mit ask B P1 P3 beginnen"),
-        ("ask Frage", "den gewählten Absatz prüfen lassen"),
-        ("fresh Frage", "den gewählten Absatz von einem neuen Modell prüfen lassen"),
-        ("recheck P2 kriterium Text", "Punkt erneut prüfen, auch mit `frage` oder `material`"),
-        ("defer P1 | Grund", "Punkt vertagen"),
-        ("defer P1 bis 15.01.2027 | Grund", "Punkt mit Wiedervorlage vertagen"),
-        ("decide Beschluss bis 2027-01-15 | Beleg", "mit Wiedervorlage abschließen"),
-        ("revisit 15.01.2027", "Wiedervorlage für den Beschluss ändern"),
-        ("revisit ohne", "Wiedervorlage löschen"),
-    ]),
-    ("Entscheiden", [
-        ("step start B", "Forseti führt dich Frage für Frage zur Entscheidung"),
-        ("step 1", "Nummer oder eigener Text. Im Gespräch genügt die Nummer, ok oder ja für die Empfehlung, nein nur als Option"),
-        ("step stop", "Entscheidungsschritte beenden, im Gespräch genügt stop"),
-        ("forseti A", "Einigkeit, Widerspruch und Lücken zusammenfassen"),
-        ("forseti fresh A", "dasselbe mit einem neuen Moderator"),
-        ("guide Vorlage", "nächster Schritt der Vorlage"),
-        ("decide Beschluss | Beleg", "Thema abschließen"),
-        ("why", "Verlauf und Gründe"),
-        ("adr P1 P2", "Entwurf aus den gewählten Punkten, ohne Datei"),
-        ("export", "ausführliches Protokoll zum Beschluss hier veröffentlichen"),
-        ("export lesbar", "Lesefassung ohne interne Kennungen veröffentlichen"),
-        ("weiter", "verknüpfte Gespräche anzeigen"),
-        ("weiter Frage", "Folgegespräch zum Beschluss, danach `weiter ja` oder `weiter nein`"),
-    ]),
-    ("Plan von Forseti (im Kanal)", [
-        ("advice B Ziel | Frage", "Ablauf, Rollen und Leitfrage vorschlagen lassen"),
-        ("clarify Antwort", "Rückfrage von Forseti beantworten"),
-        ("adopt", "Gespräch nach diesem Plan starten"),
-    ]),
-]
-MANUAL_CODE = [
-    ("Über Code sprechen", [
-        ("repos", "freigegebene Projekte wählen"),
-        ("group-review NAME Gruppe | Frage", "Projekt mit gespeicherter Gruppe prüfen"),
-        ("source NAME --issue URL Frage", "GitHub-Issue oder Pull Request im Review mitgeben"),
-        ("source NAME Frage", "Projekt unabhängig prüfen"),
-        ("source NAME --base main Frage", "Änderung seit `main` prüfen, Warnung vor möglichen Zugangsdaten beachten"),
-        ("source NAME --test Frage", "vorher den freigegebenen Projekttest laufen lassen"),
-        ("source NAME --template Diagnosis Frage", "mögliche Ursachen unabhängig prüfen"),
-        ('source NAME --template "Requirements and rules" Frage', "Anforderungen und Projektregeln getrennt prüfen"),
-    ]),
-    ("Änderungen beauftragen (im Git-Thread)", [
-        ("work Codex implementiert, Claude prüft", "Auftrag entwerfen, ✅ gibt ihn frei"),
-        ("fix rot-grün Auftrag", "Projekttest auch auf der Basis mit den geänderten Tests ausführen"),
-        ("work --template NAME Auftrag", "Kriterien aus einer Vorlage, `--criteria TEXT` hat Vorrang"),
-        ("fix Auftrag", "direkte Korrektur ohne Beschluss"),
-        ("work", "Stand des Auftrags mit aktuellem Schritt und Dauer"),
-        ("work accept | Grund", "Diff ansehen und mit ✅ abnehmen, der Grund ist freiwillig"),
-        ("work answer Text", "Rückfrage im selben Thread beantworten und mit einem weiteren Aufruf fortfahren"),
-        ("work stop", "ablehnen oder beenden"),
-        ("work adopt", "abgenommene Arbeit als Branch übernehmen"),
-    ]),
-]
 
 
-ALIASES = {"w20", "extend", "continue", "mention", "stell", "stelle", *addressing.SEATS}
+def manual_groups():
+    return [
+        (t("Start in the channel"), [
+            (t("issue URL Question"), t("preview a public GitHub issue or pull request as a source")),
+            (t("chat Question"), t("A and B answer in turn")),
+            (t("solo Question"), t("only A receives your text")),
+            (t("brainstorm Topic"), t("gather ideas")),
+            (t("review Proposal"), t("independent opinions hidden until reveal")),
+            ("groups", t("list and start saved groups")),
+            (t("group NAME | Question"), t("start with a saved group")),
+        ]),
+        (t("Ask and answer in the thread"), [
+            (t("next Question"), t("ask everyone. Plain text works in conversation mode")),
+            (t("a Question"), t("ask only A")),
+            (t("b Question"), t("ask only B")),
+            (t("c Question"), t("ask only C. Also works for D through H")),
+            (t("@A Question"), t("address by seat or name")),
+            (t("name B Skeptic"), t("rename seat B and keep its history")),
+            (t("change-group NAME"), t("preview a new group with the existing history in this thread")),
+            (t("d20 Question"), t("roll for order")),
+            (t("order round-robin"), t("set the order from now on. Also `together` or `d20`")),
+            ("reveal", t("reveal answers together. List 2 to 20 criteria on separate lines for individual verdicts")),
+            (t("reveal partial"), t("permanently omit missing answers after confirmation")),
+            ("add Text", t("add to running turns. `add B Text` targets only B")),
+            ("correct Text", t("save a correction for later")),
+        ]),
+        (t("Control and inspect"), [
+            ("status", t("status, order and context per seat")),
+            (t("catch-up"), t("new answers since last read and open points")),
+            ("highlights", t("questions, objections, proposals and repetitions")),
+            (t("compare"), t("changes since the previous revision")),
+            (t("extend 20"), t("add 20 turns")),
+            (t("extend 24h"), t("add 24 hours")),
+            ("pause", t("pause the conversation")),
+            ("resume", t("resume the conversation")),
+            ("unrequest", t("withdraw a pending one-off request")),
+            ("interrupt", t("cancel only this round")),
+            ("stop", t("end the conversation")),
+            ("board", t("show or move the channel overview")),
+            ("board off", t("end the overview")),
+            ("inbox", t("due points and decisions first, then open points, completed reviews and assignments")),
+            ("waiting", t("open points, steps, completed reviews and assignments here")),
+            ("tally 30", t("contributions and usage by profile over the last 30 days")),
+            ("context", t("shared sources")),
+            ("defaults", t("profiles and limits for new conversations")),
+            ("readers", t("confirm readers after a change")),
+            ("help all", t("list all commands")),
+        ]),
+        (t("Check claims"), [
+            ("quote B 2.1", t("select a paragraph. `quote + 1.1` adds an opposing view")),
+            ("quote A 1.1", t("ask A about paragraph 1 of answer 1, even if A wrote it")),
+            (t("points"), t("all points with excerpts, status, earlier rejections and missing locations")),
+            (t("ask P1 P3 | Question"), t("ask A about up to five open points. Question optional. For B start with ask B P1 P3")),
+            (t("ask Question"), t("check the selected paragraph")),
+            (t("fresh Question"), t("ask a fresh client to check the selected paragraph")),
+            (t("recheck P2 criterion Text"), t("check a point again. Also `question` or `material`")),
+            (t("defer P1 | Reason"), t("defer a point")),
+            (t("defer P1 until 2027-01-15 | Reason"), t("defer a point with a revisit date")),
+            (t("decide Decision until 2027-01-15 | Evidence"), t("decide with a revisit date")),
+            (t("revisit 2027-01-15"), t("change the decision revisit date")),
+            (t("revisit none"), t("clear the revisit date")),
+        ]),
+        (t("Make a decision"), [
+            ("step start B", t("Forseti asks one question at a time")),
+            ("step 1", t(
+                "number or short answer. In conversation mode use a number, ok or yes for the "
+                "recommendation, no only as an option"
+            )),
+            ("step stop", t("end decision steps. Just say stop in conversation mode")),
+            ("forseti A", t("summarize agreement, disagreement and gaps")),
+            ("forseti fresh A", t("same with a fresh moderator")),
+            (t("guide NAME"), t("next guide step")),
+            (t("decide Decision | Evidence"), t("close the topic")),
+            ("why", t("history and reasons")),
+            ("adr P1 P2", t("draft from selected points without saving a file")),
+            ("export", t("post the detailed decision record here")),
+            (t("export reader"), t("post a reader copy without internal identifiers")),
+            (t("continue"), t("list linked conversations")),
+            (t("continue Question"), t("follow up on the decision, then `continue yes` or `continue no`")),
+        ]),
+        (t("Plan with Forseti in the channel"), [
+            (t("advice B Goal | Question"), t("suggest a process, roles and a main question")),
+            (t("clarify Answer"), t("answer Forseti's question")),
+            ("adopt", t("start the conversation with this plan")),
+        ]),
+    ]
+
+
+def manual_code():
+    return [
+        (t("Discuss code"), [
+            ("repos", t("select enabled projects")),
+            (t("group-review NAME Group | Question"), t("review a project with a saved group")),
+            (t("source NAME --issue URL Question"), t("include a GitHub issue or pull request")),
+            (t("source NAME Question"), t("review a project independently")),
+            (t("source NAME --base main Question"), t("review changes since `main`. Check for credential warnings")),
+            (t("source NAME --test Question"), t("run the approved project test first")),
+            (t("source NAME --template Diagnosis Question"), t("check possible causes independently")),
+            (t("source NAME --template \"Requirements and rules\" Question"), t("check requirements and project rules separately")),
+        ]),
+        (t("Assign changes in the Git thread"), [
+            (t("work Codex implements, Claude reviews"), t("draft an assignment. Approve with ✅")),
+            (t("fix red-green Assignment"), t("also run the project test on the base with the changed tests")),
+            (t("work --template NAME Assignment"), t("use template criteria. `--criteria TEXT` takes precedence")),
+            (t("fix Assignment"), t("direct correction without a decision")),
+            ("work", t("assignment status, current step and duration")),
+            (t("work accept | Reason"), t("inspect the diff and accept with ✅. Reason optional")),
+            ("work answer Text", t("answer in the same thread and continue with one more call")),
+            ("work stop", t("decline or end")),
+            ("work adopt", t("adopt accepted work as a branch")),
+        ]),
+    ]
+
+
+ALIASES = {"w20": "d20", "mehr": "extend", "weiter": "continue", "vergleich": "compare",
+           "neu": "catch-up", "punkte": "points", "wechsel": "change-group"}
 CARD_REPLIES = {"pick", "start", "refresh", "back", "cancel", "retry", "adjust", "drop",
                 "confirm", "reject", "fixed", "flag", "original", "argument", "discard"}
 HIDDEN = {"link", "repo", "project", "invite", "share", "withdraw", "grant", "release",
           "watch", "read", "unwatch"}
-COMMANDS = {cmd.split()[0].lower() for _, rows in MANUAL + MANUAL_CODE for cmd, _ in rows}
-KNOWN = COMMANDS | ALIASES | CARD_REPLIES | HIDDEN
+# Only command names are needed for routing. Render help in the channel language on demand.
+COMMANDS = {ALIASES.get(word, word) for _, rows in manual_groups() + manual_code()
+            for cmd, _ in rows for word in [cmd.split()[0].lower()]}
+KNOWN = COMMANDS | {"mention", "stell", "stelle", *addressing.SEATS} | CARD_REPLIES | HIDDEN
 
 
-POINT_STATUS = {"open": "offen", "deferred": "vertagt", "confirmed": "bestätigt", "rejected": "verworfen", "fixed": "behoben"}
-HIGHLIGHTS = {"Question": "Frage", "Objection": "Einwand", "Proposal": "Vorschlag", "Repeated": "Wiederholung",
-              "State": "Stand", "Agreement": "Einigkeit", "Disagreement": "Widerspruch", "Gap": "Lücke",
-              "No reply": "Keine Antwort", "Standstill": "Stillstand", "Uncertain": "Unsicher", "Decide": "Entscheidung",
-              "Criterion": "Kriterium", "Recommended": "Empfehlung", "Not usable": "Nicht verwertbar",
-              "Basis": "Grundlage", "Missing fact": "Fehlender Beleg", "Blocks": "Blockiert", "Back to you": "Zurück an dich"}
+def point_status():
+    return {"open": t("open"), "deferred": t("deferred"), "confirmed": t("confirmed"), "rejected": t("rejected"), "fixed": t("fixed")}
 
 
-DATE_HINT = "Bitte heute oder ein späteres Datum wählen, zum Beispiel 15.01.2030 oder 2030-01-15."
+def highlights():
+    return {"Question": t("Question"), "Objection": t("Objection"), "Proposal": t("Proposal"), "Repeated": t("Repeated"),
+              "State": t("State"), "Agreement": t("Agreement"), "Disagreement": t("Disagreement"), "Gap": t("Gap"),
+              "No reply": t("No reply"), "Standstill": t("Standstill"), "Uncertain": t("Uncertain"), "Decide": t("Decide"),
+              "Criterion": t("Criterion"), "Recommended": t("Recommended"), "Not usable": t("Not usable"),
+              "Basis": t("Basis"), "Missing fact": t("Missing fact"), "Blocks": t("Blocks"), "Back to you": t("Back to you")}
+
+
+def date_hint():
+    return t("Choose today or a later date, such as 2030-01-15 or 15.01.2030.")
 
 
 def iso_day(text):
@@ -162,47 +188,49 @@ def iso_day(text):
 
 def place_note(text):
     label, sep, reason = text.partition(": ")
-    label = label.replace("place not found in this commit", "Stelle in diesem Commit nicht gefunden")
-    return label.replace("earlier rejected as P", "früher verworfen als P") + sep + reason
+    label = label.replace("place not found in this commit", t("place not found in this commit"))
+    return label.replace("earlier rejected as P", t("earlier rejected as P")) + sep + reason
 
 
 def revisit_label(item):
     if not item.get("revisit"):
         return ""
-    return (" · fällig am " if item.get("due") else " · Wiedervorlage am ") + item["revisit"]
+    return (t(" · due on ") if item.get("due") else t(" · revisit on ")) + item["revisit"]
 
 
 def german_record(report):
     """Translate record labels. Leave the quoted evidence and answers intact."""
+    if texts.current == "en":
+        return report
     labels = {
-        **POINT_STATUS, "Revisit": "Wiedervorlage", "Owner": "Verantwortlich", "Objection": "Einwand", "Acceptance": "Abnahme",
-        "No answer (missing)": "Antwort fehlt", "No answer (passed)": "Ausgelassen", "Session compacted": "Sitzung gekürzt",
-        "Criterion verdicts": "Urteile je Kriterium", "Assignment criterion verdicts": "Urteile je Auftragskriterium",
-        "Criterion": "Kriterium", "Supplement": "Ergänzung", "No response recorded.": "Keine Antwort erfasst.",
-        "Supplement omitted from reader copy.": "Ergänzung in der Lesefassung ausgelassen.",
-        "Last check used an argument, not the commit": "Die letzte Prüfung bezog sich nur auf das Argument.",
-        "Decision record": "Beschlussprotokoll", "Question": "Frage", "Decision": "Beschluss", "Evidence": "Belege",
-        "Architecture decision record (draft)": "Entscheidungsprotokoll (Entwurf)",
-        "Evidence as recorded by the decision maker": "Festgehaltene Belege", "No project revision": "Kein Projektstand",
-        "Decision owner (declared)": "Entscheidung durch", "Scope": "Umfang", "Remaining objection": "Offener Einwand",
-        "Follow-up": "Nächster Schritt", "Acceptance criteria": "Abnahmekriterien", "Review record": "Prüfverlauf",
-        "Rationale": "Begründung", "Consequences and follow-up": "Folgen und nächste Schritte", "Dissent": "Widerspruch",
-        "Options to evaluate": "Zu prüfende Möglichkeiten", "Open questions": "Offene Fragen",
-        "Evidence and objections": "Belege und Einwände", "Reviewer response": "Antwort der prüfenden Person",
-        "Pending human decision": "Entscheidung steht aus", "Unassigned": "Nicht zugewiesen", "Pending": "Ausstehend",
-        "To evaluate": "Noch zu prüfen", "No unresolved points in this selection.": "Keine offenen Punkte in der Auswahl.",
-        "See individual points. Overall dissent has not been recorded.": "Siehe einzelne Punkte. Kein übergreifender Einwand erfasst.",
-        "Shared question": "Gemeinsame Frage", "Speaking order": "Reihenfolge", "Answer": "Antwort",
-        "Follow-up question": "Rückfrage", "Current assessment": "Aktuelle Bewertung", "Perspective": "Rolle",
-        "Sources for this message only": "Quellen nur für diese Nachricht",
-        "Room sources from this turn": "Quellen ab dieser Antwort", "Coverage": "Prüfumfang",
-        "Unshared exchange omitted.": "Privater Austausch ausgelassen.",
-        "No changes to the recorded fields.": "Keine Änderungen an den erfassten Angaben.",
-        "No overall objection recorded. See individual findings for disagreements.": "Kein übergreifender Einwand erfasst. Siehe einzelne Befunde.",
+        **point_status(), "Revisit": t("Revisit"), "Owner": t("Owner"), "Objection": t("Objection"), "Acceptance": t("Acceptance"),
+        "No answer (missing)": t("No answer (missing)"), "No answer (passed)": t("No answer (passed)"), "Session compacted": t("Session compacted"),
+        "Criterion verdicts": t("Criterion verdicts"), "Assignment criterion verdicts": t("Assignment criterion verdicts"),
+        "Criterion": t("Criterion"), "Supplement": t("Supplement"), "No response recorded.": t("No response recorded."),
+        "Supplement omitted from reader copy.": t("Supplement omitted from reader copy."),
+        "Last check used an argument, not the commit": t("Last check used an argument, not the commit"),
+        "Decision record": t("Decision record"), "Question": t("Question"), "Decision": t("Decision"), "Evidence": t("Recorded evidence"),
+        "Architecture decision record (draft)": t("Architecture decision record (draft)"),
+        "Evidence as recorded by the decision maker": t("Evidence as recorded by the decision maker"), "No project revision": t("No project revision"),
+        "Decision owner (declared)": t("Decision owner (declared)"), "Scope": t("Scope"), "Remaining objection": t("Remaining objection"),
+        "Follow-up": t("Follow-up"), "Acceptance criteria": t("Acceptance criteria"), "Review record": t("Review record"),
+        "Rationale": t("Rationale"), "Consequences and follow-up": t("Consequences and follow-up"), "Dissent": t("Dissent"),
+        "Options to evaluate": t("Options to evaluate"), "Open questions": t("Open questions"),
+        "Evidence and objections": t("Evidence and objections"), "Reviewer response": t("Reviewer response"),
+        "Pending human decision": t("Pending human decision"), "Unassigned": t("Unassigned"), "Pending": t("Pending"),
+        "To evaluate": t("To evaluate"), "No unresolved points in this selection.": t("No unresolved points in this selection."),
+        "See individual points. Overall dissent has not been recorded.": t("See individual points. Overall dissent has not been recorded."),
+        "Shared question": t("Shared question"), "Speaking order": t("Speaking order"), "Answer": t("Answer"),
+        "Follow-up question": t("Clarification"), "Current assessment": t("Current assessment"), "Perspective": t("Perspective"),
+        "Sources for this message only": t("Sources for this message only"),
+        "Room sources from this turn": t("Room sources from this turn"), "Coverage": t("Coverage"),
+        "Unshared exchange omitted.": t("Unshared exchange omitted."),
+        "No changes to the recorded fields.": t("No changes to the recorded fields."),
+        "No overall objection recorded. See individual findings for disagreements.": t("No overall objection recorded. See individual findings for disagreements."),
         "Source files and private notes are not attached. Check cited evidence before relying on it.":
-            "Quelldateien und private Notizen sind nicht enthalten. Bitte die zitierten Belege prüfen.",
+            t("Source files and private notes are not attached. Check cited evidence before relying on it."),
         "Isolation: trusted local account, separate Git clones, no sandbox.":
-            "Trennung: vertrauenswürdiges lokales Konto, getrennte Git-Klone, keine Sandbox.",
+            t("Isolation: trusted local account, separate Git clones, no sandbox."),
     }
     def translate(line):
         prefix = line[:len(line) - len(line.lstrip("# "))]
@@ -212,34 +240,37 @@ def german_record(report):
         if value.startswith(("place not found in this commit", "earlier rejected as P")):
             return prefix + place_note(value)
         if value.startswith("Revisit "):
-            return prefix + "Wiedervorlage am " + value[8:]
+            return prefix + t("Revisit on ") + value[8:]
         if value in labels:
             return prefix + labels[value]
         if value.endswith(" changed"):
             field = value[:-8]
-            return labels.get(field, field.replace(" evidence", " Belege").replace(" objection", " Einwand")) + " geändert"
+            return labels.get(field, field.replace(" evidence", t(" evidence")).replace(" objection", t(" objection"))) + t(" changed")
         if re.fullmatch(r"P[0-9]+ · [a-z]+", value):
             point, status = value.split(" · ")
-            return prefix + point + " · " + POINT_STATUS.get(status, status)
+            return prefix + point + " · " + point_status().get(status, status)
         if value.startswith("Answer · Turn "):
-            return value.replace("Answer · Turn ", "Antwort · Beitrag ").replace(" · paragraph ", " · Absatz ")
+            return value.replace("Answer · Turn ", t("Answer · Turn ")).replace(" · paragraph ", t(" · paragraph "))
         if value.startswith("Owner addition · Turn "):
             _, turn, seat, state = value.split(" · ")
-            return f"Ergänzung · Antwort {turn[5:]} · {seat} · {ADDITION.get(state, state)}"
-        for key, title in (("Room question to", "Frage an"), ("Question about", "Frage zu"),
-                           ("Quoted from", "Zitat von"), ("Source", "Quelle"), ("Opposing source", "Gegenposition"),
-                           ("Evidence basis", "Grundlage"), ("Unresolved when decided", "Beim Beschluss offen"),
-                           ("Assessment", "Bewertung"), ("Current assessment", "Aktuelle Bewertung"),
-                           ("Earlier assessment", "Frühere Bewertung"), ("Coverage", "Prüfumfang"),
-                           ("Decision", "Beschluss"), ("Room", "Raum"), ("Reviewer", "Prüfer"), ("Seat", "Platz"),
-                           ("Previous", "Vorher"), ("Current", "Jetzt"), ("Earlier only", "Nur vorher"),
-                           ("Current only", "Nur jetzt"), ("Evidence revision", "Stand der Belege")):
+            return t(
+                "Owner addition · Turn {turn} · {seat} · {state}",
+                turn=turn[5:], seat=seat, state=addition().get(state, state),
+            )
+        for key, title in (("Room question to", t("Room question to")), ("Question about", t("Question about")),
+                           ("Quoted from", t("Quoted from")), ("Source", t("Source")), ("Opposing source", t("Opposing source")),
+                           ("Evidence basis", t("Evidence basis")), ("Unresolved when decided", t("Unresolved when decided")),
+                           ("Assessment", t("Assessment")), ("Current assessment", t("Current assessment")),
+                           ("Earlier assessment", t("Earlier assessment")), ("Coverage", t("Coverage")),
+                           ("Decision", t("Decision")), ("Room", t("Room")), ("Reviewer", t("Reviewer")), ("Seat", t("Seat")),
+                           ("Previous", t("Previous")), ("Current", t("Current")), ("Earlier only", t("Earlier only")),
+                           ("Current only", t("Current only")), ("Evidence revision", t("Evidence revision"))):
             if value.startswith(key + " "):
                 value = title + value[len(key):]
                 break
-        return prefix + (value.replace(" · Turn ", " · Antwort ").replace(" at ", " bei ").replace(" · revision ", " · Stand ")
-                         .replace(" · paragraph ", " · Absatz ").replace(" · basis ", " · Grundlage ")
-                         .replace("(room revision)", "(Stand des Raums)").replace("Reviewer ", "Prüfer "))
+        return prefix + (value.replace(" · Turn ", t(" · Turn ")).replace(" at ", t(" at ")).replace(" · revision ", t(" · revision "))
+                         .replace(" · paragraph ", t(" · paragraph ")).replace(" · basis ", t(" · basis "))
+                         .replace("(room revision)", t("(room revision)")).replace("Reviewer ", t("Reviewer ")))
     report = re.sub(r"(?m)^(## Criterion verdicts|Assignment criterion verdicts)\n\n((?:    .+\n)+)",
                     lambda m: m[1]+"\n\n"+"\n".join("    "+line for line in addressing.criterion_table(
                         "\n".join(line[4:] for line in m[2].splitlines())).splitlines())+"\n", report)
@@ -252,36 +283,36 @@ def manual(groups):
 
 
 def point_question(item):
-    return {"specification":"nicht prüfbar · Spezifikation fehlt",
-            "written project rules":"nicht prüfbar · schriftliche Projektregeln fehlen"}.get(
-                item.get("missing_source"), {"Is this finding right, and does it still hold?": "Trifft dieser Befund noch zu?"}.get(
+    return {"specification":t("Not checkable · missing specification"),
+            "written project rules":t("Not checkable · missing written project rules")}.get(
+                item.get("missing_source"), {"Is this finding right, and does it still hold?": t("Is this finding right, and does it still hold?")}.get(
                     item.get("question"), addressing.safe(item.get("question") or "")))
 
 
 def tally_posts(data):
     days = data["days"]
-    period = "alle Zeiträume" if days is None else ("letzte 24 Stunden" if days == 1 else f"letzte {days} Tage")
-    title = f"**Beiträge je Profil · {period}**"
+    period = t("all time") if days is None else (t("last 24 hours") if days == 1 else t("last {days} days", days=days))
+    title = t("**Contributions by profile · {period}**", period=period)
     if not data["rows"]:
-        yield title + "\n\nKeine Antworten oder Befunde vorhanden."
+        yield title + t("\n\nNo answers or findings.")
         return
     post = title
     for fields, labels in [
         ("findings confirmed fixed rejected deferred open alone no_location not_checkable",
-         "Befunde|Bestätigt|Behoben|Abgelehnt|Vertagt|Offen|Allein|Ohne Ort|Nicht prüfbar"),
+         t("Findings|Confirmed|Fixed|Rejected|Deferred|Open|Alone|No location|Not checkable")),
         ("turns writer reviewer pass fix question input cached output reported_usd tool_issues unanswered",
-         "Antworten|Schreibschritte|Prüfschritte|Bestanden|Nachbessern|Rückfrage|Eingabe|Davon im Cache|Ausgabe|USD|Werkzeugprobleme|Ohne Antwort"),
+         t("Turns|Writer steps|Review steps|Pass|Fix|Question|Input|Cached input|Output|USD|Tool issues|Unanswered")),
     ]:
         fields = fields.split()
-        header = f"\n\n|Profil|{labels}|\n|" + "---|" * (len(fields) + 1)
+        header = t("\n\n|Profile|{labels}|\n|", labels=labels) + "---|" * (len(fields) + 1)
         first = True
         for row in data["rows"]:
             profile = row["profile"]
             if profile == "running session":
                 if "turns" in fields:
                     continue
-                profile = "Laufende Sitzung"
-            cells = ["–" if row[k] is None else f"{row[k]:.4f}".replace(".", ",") if k == "reported_usd"
+                profile = t("Running session")
+            cells = ["–" if row[k] is None else f"{row[k]:.4f}".replace(".", "," if texts.current == "de" else ".") if k == "reported_usd"
                      else str(row[k]) for k in fields]
             line = f"\n|`{profile}`|" + "|".join(cells) + "|"
             if len((post + (header if first else "") + line).encode()) > 3500:
@@ -289,15 +320,16 @@ def tally_posts(data):
                 post, first = title, True
             post += (header if first else "") + line
             first = False
-    legend = ("Behoben zählt auch als bestätigt. Jeder Befund zählt beim ersten Profil mit dem jüngsten sichtbaren Urteil. "
-           "Allein bedeutet bestätigt in einem Raum mit mindestens zwei Teilnehmern, ohne Befund eines anderen Profils "
-           "in derselben Datei auf gleichen oder benachbarten Zeilen. Ohne Ort zählt alle Befunde ohne Ortsangabe. "
-           "Verdeckte Punkte bleiben verborgen. Gelöschte Räume fehlen in der Auswertung.\n\n"
-           "Antworten zählen im Raum. Die drei Prüfurteile gelten für Aufträge. Werkzeugprobleme zählen je Aufruf. "
-           "Der Verbrauch enthält auch unterbrochene Aufrufe sowie ersetzte und gestoppte Räume. "
-           "Die Eingabe enthält auch zwischengespeicherte Token. Nur gemeldete Werte zählen. Ein Strich steht für fehlende Angaben. "
-           "In fortgesetzten Sitzungen zählt jeder Aufruf einmal. "
-           "Für den Zeitraum gilt der ursprüngliche Aufruf, bei Auftragsschritten der Auftragsbeginn.")
+    legend = (t(
+        "Fixed also counts as confirmed. Each finding counts for the first profile with its latest visible "
+        "verdict. Alone means confirmed in a room with at least two participants where no other profile "
+        "reported a finding on the same or adjacent lines in the same file. No location counts findings "
+        "without a location. Hidden points stay hidden. Deleted rooms are excluded.\n\nTurns count in the "
+        "room. The three review verdicts apply to assignments. Tool issues count per call. Usage includes "
+        "interrupted calls and superseded and stopped rooms. Input includes cached tokens. Only reported "
+        "values count. A dash means missing data. Each call in a resumed session counts once. The original "
+        "call sets the period. Assignment steps use the assignment start."
+    ))
     if len((post + "\n\n" + legend).encode()) > 3500:
         yield post
         post = title
@@ -309,17 +341,19 @@ def now():
 
 
 def since(seconds):
-    for unit, size in (("Tagen", 86400), ("h", 3600)):
+    for unit, size in ((t("days"), 86400), ("h", 3600)):
         if seconds >= 2 * size:
-            return f"vor {seconds // size} {unit}"
-    return f"vor {seconds // 60} min"
+            return t("{value} {unit} ago", value=seconds // size, unit=unit)
+    return t("{value} min ago", value=seconds // 60)
 
 
-ORDER = {"draft": "Entwurf", "held": "angehalten", "paused": "pausiert",
-         "uncertain": "Ausgang unklar", "complete": "fertig, wartet auf Abnahme"}
+def order_labels():
+    return {"draft": t("Draft"), "held": t("held"), "paused": t("paused"),
+         "uncertain": t("outcome uncertain"), "complete": t("complete, awaiting acceptance")}
 
 
-ADDITION = {"waiting": "wartet auf Bestätigung", "taken in": "aufgenommen", "too late": "zu spät"}
+def addition():
+    return {"waiting": t("waiting for confirmation"), "taken in": t("taken in"), "too late": t("too late")}
 
 
 def additions(jobs, selected=None):
@@ -328,11 +362,14 @@ def additions(jobs, selected=None):
         for entry in job.get("additions", []):
             if selected is not None and entry["seq"] not in selected:
                 continue
-            line = f"{addressing.name(job)} · Ergänzung {entry['seq']} · {ADDITION[entry['state']]}"
+            line = t(
+                "{seat} · Addition {seq} · {state}",
+                seat=addressing.name(job), seq=entry['seq'], state=addition()[entry['state']],
+            )
             if entry["state"] == "too late":
                 if entry.get("text"):
                     line += " · " + addressing.safe(entry["text"])[:120]
-                line += " · Nach der Runde als Frage mit `!glad next Text` senden."
+                line += t(" · After the round send it as a question with `!glad next Text`.")
             lines.append(line)
     return "\n".join(lines)
 
@@ -349,21 +386,24 @@ class PreparationFailed(Blocked):
         def local(key):
             return re.sub(r"[^a-zA-Z0-9._:/ +~-]", "_", str(info[key]))[:250]
         hint = {
-            "space": "Speicherplatz oder Kontingent reicht nicht. Platz schaffen oder Quote prüfen.",
-            "access": "Arbeitsordner prüfen. Erstellen, Schreiben, Umbenennen und Löschen müssen möglich sein.",
-            "unknown": "Platzbedarf unbekannt. Datenträger und lokale Git-Objekte prüfen.",
-            "lfs": "Git-LFS-Inhalte fehlen. Eine eigenständige Revision wählen.",
-            "git": "Git auf dem Arbeitsrechner aktualisieren. --no-lazy-fetch fehlt.",
-            "submodules": "Submodule fehlen. Eine eigenständige Revision wählen.",
-        }.get(info["kind"], "Kopie fehlgeschlagen. Quelle, Revision und Berechtigungen prüfen.")
+            "space": t("Insufficient space or quota. Free space or check your quota."),
+            "access": t("Check the working directory. Allow creating, writing, renaming and deleting files."),
+            "unknown": t("Space requirements unknown. Check the disk and local Git objects."),
+            "lfs": t("Git LFS content missing. Choose a self-contained revision."),
+            "git": t("Update Git on the engine host. Missing --no-lazy-fetch."),
+            "submodules": t("Missing submodules. Choose a self-contained revision."),
+        }.get(info["kind"], t("Copy failed. Check source, revision and permissions."))
         label = f"**{local('host')}** · " + hint
         if info.get("copy"):
-            label += f" Kopie {info['copy']} von {info['copies']}."
+            label += t(" Copy {copy} of {copies}.", copy=info['copy'], copies=info['copies'])
         if info.get("estimate") is not None and info.get("available") is not None:
             mib = 1024**2
-            label += (f" Vorab {info['available']//mib} MiB frei, "
-                      f"ca. {(info['estimate']+mib-1)//mib} MiB für {info['copies']} Kopien benötigt.")
-        return label + f"\nArbeitsordner `{local('directory')}` · Kein Modell gestartet."
+            label += (t(
+                " {available} MiB free before copying. Estimated {estimate} MiB needed for {copies} copies.",
+                available=info['available']//mib, estimate=(info['estimate']+mib-1)//mib,
+                copies=info['copies'],
+            ))
+        return label + t("\nWorking directory `{directory}` · No model started.", directory=local('directory'))
 
 
 def build():
@@ -394,7 +434,7 @@ def engine(*args, timeout=40, files=None):
         error = Blocked("Check local engine and turn state")
         error.detail = process.stderr.decode(errors="replace").strip().removeprefix("Error: ")[:500]
         if "Codex needs a ChatGPT login in auth.json" in error.detail:
-            error.detail = assignment.CODEX_LOGIN
+            error.detail = assignment.codex_login()
         raise error
     reply = json.loads(process.stdout)
     if reply.get("v") != 1:
@@ -408,19 +448,22 @@ def signature(p):
 
 
 def standing(view):
-    return {"together":"Gleichzeitig", "d20":"W20 je Runde"}.get(
-        view["next_order"], "Reihum, " + str(view.get("first") or "a").upper() + " beginnt")
+    return {"together":t("Together"), "d20":t("D20 each round")}.get(
+        view["next_order"], t("Round robin, ") + str(view.get("first") or "a").upper() + t(" starts"))
 
 
 # The engine names the reason (`can`), this channel words it.
-REFUSED = {
-    "busy": "Diese Nachricht wurde nicht eingeplant. Die aktuelle Runde läuft noch.",
-    "paused": "Pausiert. Mit `!glad resume` fortsetzen.",
-    "blind": "Bewertungen sind verdeckt. Mit `!glad reveal` gemeinsam aufdecken.",
-    "closed": "Geschlossen. Neues Thema mit `!glad chat Frage`.",
-    "expired": "Die Zeit dieses Gesprächs ist abgelaufen. Mit `!glad mehr 24h` verlängern.",
-    "budget": "Zu wenige Antworten übrig. Mit `!glad mehr 20` aufstocken.",
-}
+
+
+def refused():
+    return {
+        "busy": t("Message not queued. The current round is still running."),
+        "paused": t("Paused. Resume with `!glad resume`."),
+        "blind": t("Opinions hidden. Reveal together with `!glad reveal`."),
+        "closed": t("Closed. Start a new topic with `!glad chat Question`."),
+        "expired": t("Conversation time expired. Extend with `!glad extend 24h`."),
+        "budget": t("Too few turns left. Add turns with `!glad extend 20`."),
+    }
 
 
 class Approvals:
@@ -534,7 +577,7 @@ class Bridge:
         sources.setup(self.db)
         successor.setup(self.db)
         # Intake can change without losing the pinned channel, profiles or rooms.
-        scope = digest({k: v for k, v in config.items() if k not in ("handover","conversation", "projects", "shared_defaults", "desktop")})
+        scope = digest({k: v for k, v in config.items() if k not in ("language","handover","conversation", "projects", "shared_defaults", "desktop")})
         self.db.execute("INSERT INTO cursor SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM cursor)",
                         (scope, now()))
         self.scope = scope
@@ -617,7 +660,7 @@ class Bridge:
                 if status=="uncertain" and root and stamp:
                     try:
                         self.checked(root,root,stamp)
-                        self.channel.reply(root,"Übertragung unbestätigt. Bitte den Verlauf hier und im Terminal prüfen. Kein automatischer Neuversand.","desktop-uncertain-"+room)
+                        self.channel.reply(root,t("Transfer unconfirmed. Check the history here and in the terminal. No automatic resend."),"desktop-uncertain-"+room)
                     except (Blocked,OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
                         pass
                 with tempfile.NamedTemporaryFile(mode="w",dir=path.parent,delete=False) as out:
@@ -647,14 +690,19 @@ class Bridge:
     @staticmethod
     def checkpoint(info):
         # This is the engine's receipt. A chat receipt only confirms publication.
+        left = (t("1 turn left") if info["remaining"] == 1
+                else t("{count} turns left", count=info["remaining"]))
         if info.get("testing"):
-            return f"Stand {info['checkpoint']} · Projekttest läuft · {info['remaining']} Antworten übrig"
-        deadline = time.strftime("%d.%m.%Y %H:%M %Z",time.localtime(info["deadline"]))
-        step = {"Test did not finish": "Projekttest nicht abgeschlossen",
-                "project test finished": "Projekttest beendet"}.get(info["step"], info["step"])
-        return (f"Stand {info['checkpoint']} · {step} · {info['phase']}"
-                + (" · pausiert" if info["paused"] else "")
-                + f"\n{info['remaining']} Antworten übrig · bis {deadline}"
+            return t("Checkpoint {checkpoint} · Project test running · {left}", checkpoint=info["checkpoint"], left=left)
+        deadline = time.strftime(t("%Y-%m-%d %H:%M %Z"),time.localtime(info["deadline"]))
+        step = {"Test did not finish": t("Test did not finish"),
+                "project test finished": t("project test finished")}.get(info["step"], info["step"])
+        return (t(
+            "Checkpoint {checkpoint} · {step} · {phase}",
+            checkpoint=info['checkpoint'], step=step, phase=info['phase'],
+        )
+                + (t(" · paused") if info["paused"] else "")
+                + t("\n{left} · until {deadline}", left=left, deadline=deadline)
                 + f"\nRevision {info['revision']}")
 
     def mobile(self, p, root, op, question, say):
@@ -671,17 +719,17 @@ class Bridge:
         if not row:
             if op != "watch":
                 return False
-            say("Kein gültiger Lesecode. Im Terminal eine neue Vorschau erstellen.")
+            say(t("Invalid read code. Create a new preview in the terminal."))
             return True
         room, issued, snapshot, original, closed = row
         if original != signature(self.channel.get(root)):
             raise Blocked("Changed watch request")
         if closed or not 0 <= now()-issued < 86400000:
-            say("Diese Leseansicht ist geschlossen.")
+            say(t("This read-only view is closed."))
             return True
         if op == "unwatch" and not question:
             self.db.execute("UPDATE mobile SET closed=1 WHERE root=?", (root,))
-            say("Leseansicht geschlossen. Bereits geteilte Kopien bleiben im Thread.")
+            say(t("Read-only view closed. Shared copies remain in the thread."))
             return True
         if op == "read" and snapshot and not question:
             try:
@@ -699,13 +747,13 @@ class Bridge:
         self.checked(root,msg,stamp)
         if original != signature(self.channel.get(root)):
             raise Blocked("Changed watch request")
-        detail = "Nur Lesen. Mit !glad status aktualisieren oder !glad unwatch schließen."
+        detail = t("Read only. Refresh with !glad status or close with !glad unwatch.")
         if snapshot:
-            detail += " !glad read zeigt die freigegebene Antwort."
+            detail += t(" !glad read shows the shared answer.")
         if op == "read":
-            detail = "Keine aktuelle Freigabe. Die Antwort bitte im Terminal erneut prüfen."
+            detail = t("No current approval. Check the answer again in the terminal.")
         elif op not in ("status","watch"):
-            detail = "Keine Aktion ausgeführt. "+detail
+            detail = t("No action taken. ")+detail
         say(summary+"\n"+detail)
         return True
 
@@ -800,13 +848,17 @@ class Bridge:
                     answer = steps.published(self, room, entry) or entry["answer"]
                     report = entry.get("asked_by") == entry["seat"]
                     material = self.turn_material(self.launched(view), entry)
-                    text = (f"**{seat} meldet**{material}\n{answer}" if report else
-                            f"**Am Rechner** · Antwort {index} · {question}\n\n**{seat}**{material}\n{answer}")
+                    text = (t("**{seat} reports**{material}\n{answer}", seat=seat, material=material, answer=answer) if report else
+                            t(
+                                "**From the terminal** · Answer {index} · {question}\n\n**{seat}**{material}\n"
+                                "{answer}",
+                                index=index, question=question, seat=seat, material=material, answer=answer,
+                            ))
                     text += addressing.details(entry)
                     if entry.get("additions"):
                         text += "\n" + additions([entry])
                     if entry.get("tool_issue"):
-                        text = TOOL_WARNING + "\n" + text
+                        text = tool_warning() + "\n" + text
                     if entry.get("limits"):
                         text = addressing.limit_text(entry["limits"]) + "\n" + text
                     text = text.replace("@","@\u200b").replace("![","! [")
@@ -836,9 +888,9 @@ class Bridge:
     def launched(view):
         """What the engine opened this room with."""
         launch = view["launch"]
-        source = launch.get("source") or "Raum"
-        choice = dict(launch, source={"successor":"Weiterberatung"}.get(source,source),
-                      pair=[p or "Sitzung" for p in launch["pair"]])
+        source = launch.get("source") or t("Room")
+        choice = dict(launch, source={"successor":t("Follow-up conversation")}.get(source,source),
+                      pair=[p or t("Session") for p in launch["pair"]])
         project = launch.get("project") or {}
         choice["revision"] = (view.get("material") or {}).get("project_revision", project.get("revision"))
         # A recheck has its own turn. A later recheck moves its input into the point's history.
@@ -856,11 +908,11 @@ class Bridge:
     def turn_material(choice, job):
         kind = (job.get("voice") or {}).get("kind")
         if job.get("point_questions"):
-            return " · nur die ausgewählten Aussagen, keine Git-Kopie"
+            return t(" · selected claims only, no Git working copy")
         if kind == "moderation":
-            return " · gemeinsamer Verlauf, keine Git-Kopie"
+            return t(" · shared history, no Git working copy")
         if kind == "step":
-            return " · gemeinsamer Verlauf und freigegebene Quellen, keine Git-Kopie"
+            return t(" · shared history and sources, no Git working copy")
         revision = choice["revision"]
         point = job.get("point") or {}
         if point.get("material"):
@@ -868,11 +920,11 @@ class Bridge:
         elif job["job"] in choice["inputs"]:
             revision = choice["inputs"][job["job"]]
         elif job.get("reassessment"):
-            return " · Grundlage unbekannt"
+            return t(" · unknown basis")
         elif not revision:
             return ""
         if not revision:
-            return " · nur die Aussage, keine Git-Kopie"
+            return t(" · claim only, no Git working copy")
         name = (choice.get("project") or {}).get("name")
         return " · Git · " + (name + " · " if name else "") + revision[:12]
 
@@ -880,49 +932,59 @@ class Bridge:
     def describe(choice):
         roster=" · ".join(f"{icon} {seat.upper()} {profile}" for icon,seat,profile in
                           zip("👀🧠🔵🟢🟡🟠🟣⚪",addressing.SEATS,choice["pair"]))
-        return (f"{roster} · {choice['source']}"
-                + (f" · {choice['turns']} Antworten · {choice['hours']} Stunden" if choice.get("turns") else ""))
+        label = f"{roster} · {choice['source']}"
+        if choice.get("turns"):
+            turns = t("1 turn") if choice["turns"] == 1 else t("{turns} turns", turns=choice["turns"])
+            hours = t("1 hour") if choice["hours"] == 1 else t("{hours} hours", hours=choice["hours"])
+            label += f" · {turns} · {hours}"
+        return label
 
     def context(self, room, *, detailed):
         """Describe only the material currently supplied to the participants."""
         view = self.call("show", room) if room else {}
         material = view.get("material")
         if room and not material:
-            return "Kontext unbekannt. Bitte die lokale Engine aktualisieren.", True
+            return t("Context unknown. Update the local engine."), True
         revision = (material or {}).get("project_revision")
         name = ((view.get("launch") or {}).get("project") or {}).get("name")
         label = f"{name} · " if name else ""
         if not detailed:
-            return (f"Aktuell ausgecheckt · {label}{revision}" if revision else "Aktuell ist kein Repo eingebunden."), bool(revision)
+            return (t("Checked out · {label}{revision}", label=label, revision=revision) if revision else t("No repository checked out.")), bool(revision)
         choice = self.launched(view) if room else self.defaults()
         purpose = (material or {}).get("purpose", "chat")
-        title = {"topic":"Textprüfung", "chat":"Gespräch", "brainstorm":"Brainstorming",
-                 "review":"Git-Review"}.get(purpose, "Gespräch")
+        title = {"topic":t("Text review"), "chat":t("Conversation"), "brainstorm":t("Brainstorm"),
+                 "review":t("Git review")}.get(purpose, t("Conversation"))
         opening = (material or {}).get("opening")
         if revision and opening == "ordered":
-            title = "Git-Gespräch"
-        lines = ["**"+title+" · "+("aktuell" if room else "Vorschau")+"**"]
+            title = t("Git conversation")
+        lines = ["**"+title+" · "+(t("current") if room else t("Preview"))+"**"]
         for seat, profile in zip(addressing.SEATS,choice["pair"]):
-            role = view.get("setup",{}).get(seat) or ("Reviewer" if purpose in ("review","topic") else "Teilnehmer")
+            role = view.get("setup",{}).get(seat) or ("Reviewer" if purpose in ("review","topic") else t("Participant"))
             role = re.sub(r"[^\w .-]", "_", role)
             lines.append(f"{seat.upper()} · {profile} · {role}")
         if revision:
-            lines.append(f"Je eine Git-Kopie mit Historie · {label}{revision}")
+            lines.append(t("One Git working copy each with history · {label}{revision}", label=label, revision=revision))
         else:
-            lines.append("Nur Gesprächstext und freigegebene Quellen. Kein Projekt ausgecheckt.")
+            lines.append(t("Only conversation text and shared sources. No project checked out."))
         count = (material or {}).get("shared_sources",0)
-        lines.append(f"Zusätzliche gemeinsame Quellen: {count}. Leseauftrag für die Gruppe. "
-                     "Weitere Zugriffe der Clients sind unbekannt.")
+        lines.append(t(
+            "Additional shared sources: {count}. The group is asked to read them. Other client access is "
+            "unknown.",
+            count=count,
+        ))
         if revision and opening == "ordered":
-            lines.append("Offene Runde. Die zweite Antwort berücksichtigt die erste. Kein Aufdecken nötig.")
+            lines.append(t("Open round. The second answer considers the first. No reveal needed."))
         elif revision and opening == "independent" and view.get("phase") == "open":
-            lines.append("Die Ersturteile wurden unabhängig erstellt und danach aufgedeckt.")
+            lines.append(t("First opinions were independent and then revealed."))
         elif purpose in ("review","topic") and view.get("phase") == "blind":
-            lines.append("Alle Beteiligten sehen dieselben Quellen. Gladsheim hält Entwürfe bis zur Freigabe zurück. Betriebssystemzugriffe sind ungeprüft.")
+            lines.append(t(
+                "Everyone sees the same sources. Gladsheim holds drafts until approval. Operating system "
+                "access is unchecked."
+            ))
         return "\n".join(lines), bool(revision)
 
     def guide(self, root, channel, *, current=True):
-        """What fits this conversation now. Everything else is in MANUAL."""
+        """What fits this conversation now. Everything else is in manual_groups()."""
         topic = projects.current_topic(self) if channel and self.conversation else root
         room = self.one("SELECT room FROM active_threads WHERE root=?",topic)
         title, here = "**Gladsheim**", []
@@ -934,40 +996,40 @@ class Bridge:
             revision = (view.get("material") or {}).get("project_revision")
             phase = view.get("phase")
             if view.get("material"):
-                title += " · Aktuell · " + ("Git " + revision[:12] if revision else "Text ohne Checkout")
+                title += t(" · Current · ") + ("Git " + revision[:12] if revision else t("Text without checkout"))
             else:
-                title += " · Stand derzeit unbekannt"
+                title += t(" · status unknown")
             if view.get("paused") and phase in ("blind","open"):
-                title += " · pausiert"
-                here = [("resume","fortsetzen"), ("stop","beenden")]
+                title += t(" · paused")
+                here = [("resume",t("resume")), ("stop",t("end"))]
             elif phase == "blind":
-                title += " · unabhängige Antworten"
-                here = [("reveal","gemeinsam aufdecken"), ("add Text","laufende Antworten ergänzen")]
+                title += t(" · independent answers")
+                here = [("reveal",t("reveal together")), ("add Text",t("add to running turns"))]
                 if view.get("can", {}).get("partial"):
-                    here.append(("reveal teil","fehlende Antworten nach Bestätigung auslassen"))
+                    here.append((t("reveal partial"),t("omit missing answers after confirmation")))
             elif phase == "open":
-                here = [("next Frage","alle fragen" + (". Oder einfach weiterschreiben" if self.conversation else "")),
-                        ("a Frage","nur A fragen"), ("w20 Frage","Reihenfolge auswürfeln"),
-                        ("add Text","laufende Antworten ergänzen"), ("forseti A","Stand zusammenfassen"),
-                        ("decide Beschluss | Beleg","abschließen")]
+                here = [(t("next Question"),t("ask everyone") + (t(". Or just keep writing") if self.conversation else "")),
+                        (t("a Question"),t("ask only A")), (t("d20 Your question"),t("roll for order")),
+                        ("add Text",t("add to running turns")), ("forseti A",t("summarize status")),
+                        (t("decide Decision | Evidence"),t("close"))]
             elif phase == "decided":
-                title += " · beschlossen"
-                here = [("weiter Frage","Folgegespräch zu diesem Beschluss vorschauen"),
-                        ("revisit 15.01.2027","Wiedervorlage ändern oder mit !glad revisit ohne löschen"),
-                        ("export lesbar","Lesefassung veröffentlichen")]
+                title += t(" · decided")
+                here = [(t("continue Question"),t("preview a follow-up to this decision")),
+                        (t("revisit 2027-01-15"),t("change the revisit date or clear with !glad revisit none")),
+                        (t("export reader"),t("post a reader copy"))]
                 if revision:
-                    here = [("work Codex implementiert, Claude prüft","Umsetzung entwerfen"),
-                            ("work accept","fertige Arbeit ansehen und abnehmen"), *here]
+                    here = [(t("work Codex implements, Claude reviews"),t("draft an assignment")),
+                            ("work accept",t("review and accept completed work")), *here]
             if not here:
-                here = [("status","Stand prüfen")]
-        fresh_start = [("chat Frage","neues Gespräch, auch mit bis zu vier Textdateien"),
-                       ("issue URL Frage","öffentliches GitHub-Issue oder Pull Request mitgeben")]
+                here = [("status",t("check status"))]
+        fresh_start = [(t("chat Question"),t("new conversation with up to four text files")),
+                       (t("issue URL Question"),t("include a public GitHub issue or pull request"))]
         if self.projects:
-            fresh_start += [("repos","über Code sprechen"), ("source NAME Frage","Projekt unabhängig prüfen")]
-        body = title + "\n" + manual(([("Hier weiter", here)] if here else []) + [("Neu beginnen", fresh_start)])
+            fresh_start += [("repos",t("discuss code")), (t("source NAME Question"),t("review a project independently"))]
+        body = title + "\n" + manual(([(t("Continue here"), here)] if here else []) + [(t("Start again"), fresh_start)])
         if not self.projects:
-            body += "\nKein Git-Projekt freigegeben."
-        return body + "\n\nAlle Befehle mit `!glad help all`."
+            body += t("\nNo Git project enabled.")
+        return body + t("\n\nAll commands with `!glad help all`.")
 
     def parts(self, prefix, text, *, head="", limit=3500, block=None, first=""):
         """Use source offsets. Only old attempts keep the old cuts for exact receipt recovery."""
@@ -981,12 +1043,18 @@ class Bridge:
             start += limit
         if start >= len(text):
             return
+        # A translation can move a cut or make the whole post fit. Never give
+        # an earlier attempt a new receipt key, even if its receipt is missing.
+        attempted = sorted(int(key.rsplit("-", 1)[1]) for key, in self.db.execute(
+            "SELECT id FROM outbox WHERE id GLOB ?", (f"parts-{prefix}-*",)))
         if not start and len(head + first + opening + text + closing) <= limit:
+            if attempted:
+                raise Blocked("Post boundaries changed")
             yield prefix+"-0", head + first + opening + text + closing
             return
 
         # Track fences in the original text so a hard cut never creates a new delimiter.
-        room = limit - len(head) - len(f"Teil {len(text)} von {len(text)}\n\n")
+        room = limit - len(head) - len(t("Part {number} of {total}\n\n", number=len(text), total=len(text)))
         fences = [(0, opening, closing)]
         fence = ""
         for m in re.finditer(r"(?m)^( {0,3})(`{3,}|~{3,})([^\n]*)", text if block is None else ""):
@@ -1027,8 +1095,13 @@ class Bridge:
                 index += 1
             parts.append((start, before + text[start:end] + fences[index][2]))
             start = end
+        if attempted != [offset for offset, _ in parts[:len(attempted)]]:
+            raise Blocked("Post boundaries changed")
         for n, (offset, body) in enumerate(parts, previous+1):
-            yield f"parts-{prefix}-{offset}", head + f"Teil {n} von {previous+len(parts)}\n\n" + body
+            yield f"parts-{prefix}-{offset}", head + t(
+                "Part {number} of {total}\n\n",
+                number=n, total=previous+len(parts),
+            ) + body
 
     def send(self, root, key, text):
         # Record intent before network I/O. Only recover an exact match.
@@ -1055,13 +1128,13 @@ class Bridge:
         try:
             available=self.channel.published(root)
         except (Blocked,OSError,ValueError):
-            return "\nChatverlauf nicht prüfbar. Keine automatische Wiederholung."
+            return t("\nCannot verify thread history. No automatic retry.")
         missing={positions.get(job,"?") for job,id in rows if id and id not in available}
         lines=[]
         if missing:
-            lines.append("Im Chat fehlt Antwort "+", ".join(sorted(missing))+". Lokal nachsehen. Keine erneute Veröffentlichung.")
+            lines.append(t("Missing answer in the thread: ")+", ".join(sorted(missing))+t(". Check locally. No repost."))
         if any(not receipt for _,receipt in rows):
-            lines.append("Zustellung unklar. Kein erneuter Versand auf Verdacht.")
+            lines.append(t("Delivery uncertain. No resend without confirmation."))
         return "".join("\n"+line for line in lines)
 
     def correction(self,room,root,view):
@@ -1094,8 +1167,8 @@ class Bridge:
     @staticmethod
     def seated(choice, view):
         # A seat held by a running session shows as such; its stand-in profile runs nothing.
-        # "Sitzung getrennt": nobody waits for that seat's turn right now.
-        held = {p["seat"]: "Sitzung" if p.get("listening") else "Sitzung getrennt"
+        # Disconnected session: nobody waits for that seat's turn right now.
+        held = {p["seat"]: t("Session") if p.get("listening") else t("Session disconnected")
                 for p in view.get("participants", []) if p.get("session")}
         return dict(choice, pair=[held.get(s, p) for s, p in zip(addressing.SEATS, choice["pair"])])
 
@@ -1112,52 +1185,54 @@ class Bridge:
             state = j["state"]
             partial = None
             if state == "done" and not j.get("omission"):
-                label = "✓ fertig"
+                label = t("✓ done")
             elif end:
                 label = end
             elif j.get("native", {}).get("state") == "started":
                 active.add(seat)
-                label = "arbeitet …"
+                label = t("working …")
                 step = j.get("progress")
                 if step:
                     if live and stage != "blind" and step.get("last"):
                         partial = step.get("partial")
                     label += " · " + addressing.step_text(step, stage == "blind")
             elif paused:
-                label = "pausiert"
+                label = t("paused")
             elif state == "waiting":
-                label = "wartet auf " + next((x["seat"].upper() for x in jobs if x["state"]!="done"), "Start")
+                label = t("waiting for ") + next((x["seat"].upper() for x in jobs if x["state"]!="done"), "Start")
             else:
-                label = {"Sitzung": "wartet auf die Sitzung",
-                         "Sitzung getrennt": "nicht verbunden, antwortet nach dem Wiederverbinden",
-                         }.get(profile, "startet …")
-            profile = profile.split()[0] if profile.startswith("Sitzung") else profile
+                label = {t("Session"): t("waiting for the session"),
+                         t("Session disconnected"): t("disconnected, will answer after reconnecting"),
+                         }.get(profile, t("starting …"))
+            profile = t("Session") if profile == t("Session disconnected") else profile
             role = " · "+addressing.safe(j["role"]) if j.get("role") else ""
             material = self.turn_material(choice, j)
             lines.append(f"{icon} **{addressing.name(j)}**{role} · `{profile}`{material} · {label}")
             if partial:
                 tail = addressing.safe(partial[-600:]).replace("`", "'")
                 tail = tail.replace("://", ":\u200b//").replace("](", "]\u200b(")
-                lines.append(f"{addressing.name(j)} schreibt gerade, noch nicht fertig")
+                lines.append(t("{seat} is writing. Answer unfinished", seat=addressing.name(j)))
                 lines.extend("> ` " + line + " `" for line in tail.splitlines())
                 lines.append("")
             if j.get("additions"):
                 lines.append(additions([j]))
             if j.get("limits"):
                 lines.append(addressing.limit_text(j["limits"]))
-        title = "Unabhängige Bewertungen" if stage == "blind" else " → ".join(
+        title = t("Independent opinions") if stage == "blind" else " → ".join(
             addressing.name(j) for j in jobs)
         if not end and any(j["state"] != "done" for j in jobs):
-            title += " · pausiert" if paused else " · `!glad stop`"
+            title += t(" · paused") if paused else " · `!glad stop`"
         summary=jobs[0].get("discussion",{}).get("summary") if jobs else None
         if summary:
-            order=summary.split("   ·   ",1)[0].replace("Round robin","Reihum").replace("D20","W20")
+            order=summary.split("   ·   ",1)[0].replace("Round robin",t("Round robin")).replace("D20",t("D20"))
             title=order+" · "+title
         if not end and any(j["state"]!="done" for j in jobs):
-            lines.append("Zusatz mit `!glad add Text` oder nur für B mit `!glad add B Text`. "
-                         "Korrektur als Entwurf mit `!glad correct Text`.")
+            lines.append(t(
+                "Add with `!glad add Text` or only for B with `!glad add B Text`. Draft a correction with "
+                "`!glad correct Text`."
+            ))
             if stage!="blind" and not paused:
-                lines.append("Nur diese Runde abbrechen mit `!glad interrupt`. Verbrauchte Antworten bleiben gezählt.")
+                lines.append(t("Cancel only this round with `!glad interrupt`. Spent turns still count."))
         title += " · " + choice["source"]
         return "**"+title+"**\n"+"\n".join(lines), active
 
@@ -1202,23 +1277,20 @@ class Bridge:
         if self.one("SELECT 1 FROM desktop_posts WHERE root=? AND room LIKE 'work-%'", root):
             # The notice belongs to no room, so nothing here can start or accept anything.
             if self.handled(msg):
-                self.send(root, "notice-"+msg, assignment.LOCAL)
+                self.send(root, "notice-"+msg, assignment.local_notice())
             return
         words = text.split(None, 2)
         op = words[1].lower() if len(words) >= 2 else "help"
         question = words[2].strip() if len(words) > 2 else ""
-        if op == "w20":
-            op = "d20"
-        if op == "extend":
-            op = "mehr"
+        op = ALIASES.get(op, op)
         follow_ups = ("next", "d20", "mention", *addressing.SEATS, "link", "source", "context",
-                      "status", "order", "mehr", "pause", "resume", "stop", "reveal", "waiting", "why",
+                      "status", "order", "extend", "pause", "resume", "stop", "reveal", "waiting", "why",
                       "work", "fix", "correct", "guide", "recheck")
         retry_job = None
         readers = not p.get("file_ids") and text.split() == ["!glad", "readers"]
-        control = not plain and op in ("add", "pause", "resume", "stop", "interrupt", "reveal", "unrequest", "step", "order", "mehr")
+        control = not plain and op in ("add", "pause", "resume", "stop", "interrupt", "reveal", "unrequest", "step", "order", "extend")
         short = (plain and msg != root and not deferred
-                 and (text.isnumeric() or text.lower() in ("ok", "ja", "nein", "stop")))
+                 and (text.isnumeric() or text.lower() in ("ok", "ja", "yes", "nein", "no", "stop")))
         if not deferred:
             if self.one("SELECT 1 FROM inbox WHERE id=?", msg):
                 return
@@ -1249,7 +1321,7 @@ class Bridge:
                     self.db.execute("UPDATE received SET last_job=? WHERE id=?", (retry_job, msg))
             if (control or short) and target and not retry_job:
                 self.handled(msg)
-                self.send(root, "notice-"+msg, "Runde unbekannt. Bitte den Befehl erneut senden.")
+                self.send(root, "notice-"+msg, t("Round unknown. Resend the command."))
                 return
 
         found = None
@@ -1267,7 +1339,7 @@ class Bridge:
             except (Blocked, OSError, ValueError):
                 print("Reader check failed. Send !glad readers again.", file=sys.stderr)
                 # This one-time notice contains no room data. Check the same audience again.
-                self.channel.reply(root, "Prüfung fehlgeschlagen. Bitte `!glad readers` erneut senden.",
+                self.channel.reply(root, t("Check failed. Resend `!glad readers`."),
                                    "notice-"+msg, readers=found)
                 return
         else:
@@ -1286,13 +1358,13 @@ class Bridge:
             if saved and not -30000 <= now()-p["create_at"] <= 120000:
                 return
         if not text:
-            self.send(root, "notice-"+msg, "Bitte eine Frage mit Textdateien senden. Bilder bitte beschreiben.")
+            self.send(root, "notice-"+msg, t("Send a question with text files. Describe images in words."))
             return
         if attached and (self.one("SELECT 1 FROM mobile WHERE root=?",root) or
                          not plain and not op.startswith("@") and op not in
                          ("chat","issue","review","brainstorm","solo","group","group-review","project",
                           "source","next","d20","mention",*addressing.SEATS)):
-            self.send(root, "notice-"+msg, "Dieser Befehl nimmt keine Dateien an. Nichts gestartet.")
+            self.send(root, "notice-"+msg, t("This command takes no files. Nothing started."))
             return
         if found is not None:
             self.db.execute("BEGIN IMMEDIATE")
@@ -1313,37 +1385,41 @@ class Bridge:
                 return self.send(root, "notice-"+msg, body)
 
         if not plain and op not in KNOWN and not op.startswith(("@", "https://github.com/")):
-            closest = difflib.get_close_matches(op, COMMANDS, n=1)
-            say("Unbekannter Befehl. " + (f"Meintest du `!glad {closest[0]}`? " if closest else "")
-                + "Alle Befehle mit `!glad help all`.")
+            names = {cmd.split()[0].lower() for _, rows in manual_groups() + manual_code() for cmd, _ in rows}
+            closest = difflib.get_close_matches(op, names, n=1)
+            say(t("Unknown command. ") + (t("Did you mean `!glad {command}`? ", command=closest[0]) if closest else "")
+                + t("All commands with `!glad help all`."))
             return
         if not plain and op == "board":
             if msg != root or question not in ("", "off"):
-                say("Bitte im Kanal !glad board oder !glad board off senden.")
+                say(t("Send !glad board or !glad board off in the channel."))
                 return
             self.board(msg, off=bool(question))
             return
         if not plain and op == "readers":
             names = ", ".join(addressing.safe("@"+self.channel.api("/users/"+i)["username"])
                               for i in sorted(self.channel.readers)[:20])
-            say(f"Mitlesende im Kanal: {len(self.channel.readers)} ({names}). Sie sehen alles hier, "
-                "auch den bisherigen Verlauf. Befehle und Reaktionen zählen nur von dir. Ändern sich die "
-                "Mitglieder, hält der Dienst an, bis du wieder `!glad readers` sendest."
-                if self.channel.readers else "Außer dir und dem Dienst liest hier niemand mit.")
+            say(t(
+                "Channel readers: {count} ({names}). They see everything here, including earlier history. "
+                "Only your commands and reactions count. If membership changes, the service stops until you "
+                "send `!glad readers` again.",
+                count=len(self.channel.readers), names=names,
+            )
+                if self.channel.readers else t("Only you and the service can read this channel."))
             return
         if (not plain and op=="watch") or self.one("SELECT 1 FROM mobile WHERE root=?",root):
             if not -30000 <= now()-p["create_at"] <= 120000:
-                say("Anfrage veraltet. Im Thread mit !glad status aktualisieren.")
+                say(t("Request expired. Refresh with !glad status in the thread."))
                 return
             self.mobile(p,root,"text" if plain else op,question,say)
             return
-        if msg == root and not plain and (op in ("export", "adr", "neu", "name", "wechsel", "vergleich", "highlights", "punkte")
+        if msg == root and not plain and (op in ("export", "adr", "catch-up", "name", "change-group", "compare", "highlights", "points")
                                            or op == "reveal" and question):
-            say("Bitte im Thread des Gesprächs senden.")
+            say(t("Send this in the conversation thread."))
             return
         if accepting or answering:
             if not -30000 <= now()-p["create_at"] <= 120000:
-                say("Anfrage veraltet. Bitte mit `!glad work` prüfen." if answering else "Anfrage veraltet. Bitte `!glad work accept` erneut senden.")
+                say(t("Request expired. Check `!glad work`.") if answering else t("Request expired. Resend `!glad work accept`."))
                 return
             room = self.one("SELECT room FROM active_threads WHERE root=?",root)
             assignment.request(self,room,root,p,op,question,signature,say,order)
@@ -1353,7 +1429,7 @@ class Bridge:
         if not plain and op == "issue":
             parts = question.split(None, 1)
             if len(parts) != 2 or msg != root:
-                say("Bitte im Kanal senden: `!glad issue URL Frage`.")
+                say(t("Send `!glad issue URL Question` in the channel."))
                 return
             issues = [parts[0]]
             op, question = "chat", parts[1]
@@ -1373,7 +1449,7 @@ class Bridge:
                 if latest.get("forseti") == "step" and latest["state"] == "done" and not latest.get("step_stopped"):
                     step = steps.current(self, target)
                     if not step or step["job"] != retry_job:
-                        say("Schritt nicht mehr verfügbar. Nichts gesendet.")
+                        say(t("Step no longer available. Nothing sent."))
                         return
                     if step["open"] and steps.short_reply(step, text):
                         op = "step"
@@ -1383,7 +1459,7 @@ class Bridge:
                 op, question = "context", ""
             if heard["links"] and not attached:
                 if re.fullmatch(r"https://github.com/[^/\s]+/[^/\s]+/(?:issues|pull)/[0-9]+", text):
-                    say("Mit `!glad issue URL Frage` als Quelle laden. Noch nichts geladen.")
+                    say(t("Load as a source with `!glad issue URL Question`. Nothing loaded yet."))
                     return
                 op,question="link",text
         elif ((op in ("stell", "stelle", "link") and heard["links"]) or op.startswith("https://github.com/")):
@@ -1391,7 +1467,7 @@ class Bridge:
         elif op == "link" and not question and (msg == root or not self.links(self.channel.get(root)["message"])):
             op = "context"
         elif op == "link" and (msg == root or question):
-            say("Nutze !glad link mit GitHub-URL oder antworte auf den ursprünglichen Link mit !glad link.")
+            say(t("Use !glad link with a GitHub URL or reply to the original link with !glad link."))
             return
         if (plain and text.startswith("@")) or (not plain and op.startswith("@")):
             op, question = "mention", text if plain else text.split(None, 1)[1]
@@ -1400,14 +1476,14 @@ class Bridge:
             op, question = "context", ""
         # A waiting question was accepted in time and may outlast a long round.
         if not deferred and now()-p["create_at"] > 120000 or p["create_at"] > now()+30000:
-            say("Auftrag zu alt oder Uhrzeit abweichend. Bitte neu senden.")
+            say(t("Request too old or clocks out of sync. Resend it."))
             return
         if not plain and op == "repo":
             sources.command(self, root, question, say, lambda text: self.send(root, "source-"+msg, text))
             return
         if not plain and op == "tally":
             if question and (not re.fullmatch(r"[0-9]{1,10}", question) or not 1 <= int(question) <= 4294967295):
-                say("Bitte eine positive Anzahl Tage angeben. " + TALLY_HELP)
+                say(t("Enter a positive number of days. ") + tally_help())
                 return
             data = self.call("tally", *(["--days", question] if question else []))
             for index, body in enumerate(tally_posts(data)):
@@ -1451,14 +1527,14 @@ class Bridge:
                 parent = self.one("SELECT room FROM active_threads WHERE root=?",selection)
                 action = "cancel" if op == "cancel" else projects.reply_action(self,selection,question)
                 if action == "choose":
-                    say("Bitte zuerst die Nummer des Projekts wählen oder mit !glad cancel abbrechen.")
+                    say(t("Select the project number first or cancel with !glad cancel."))
                     return
                 if attached and action != "next":
-                    say("Für Dateien bitte ein neues Gespräch oder Review mit der Frage starten.")
+                    say(t("For files start a new conversation or review with the question."))
                     return
                 if action != "next":
                     if op in (*addressing.SEATS,"mention"):
-                        say("Zum Start des Projektgesprächs eine Frage an beide stellen. Danach kannst du Einzelne ansprechen.")
+                        say(t("Ask both participants to start the project conversation. Then you can ask individuals."))
                         return
                     approved = projects.prepare(self,p,selection,parent,action,question,say,signature)
                     if approved:
@@ -1469,7 +1545,7 @@ class Bridge:
             if target and self.one("SELECT 1 FROM work_threads WHERE room=? AND root=?",target,root):
                 order = self.call("work",target,"status")
                 if order["state"] in ("draft","complete","held","uncertain"):
-                    say("Damit ist nichts freigegeben oder abgenommen. "+assignment.next_step(order))
+                    say(t("Nothing approved or accepted. ")+assignment.next_step(order))
                     return
             if not target or not self.call("show", target).get("awaiting_answer"):
                 acknowledge = getattr(self.channel, "acknowledge", None)
@@ -1496,57 +1572,77 @@ class Bridge:
             name, _, now_word = name.partition(" ")
             project = self.projects.get(name)
             if not project:
-                say("Mit `!glad defaults reset NAME` die Projektvorgaben zurücknehmen. Verfügbar: "
-                    + (", ".join(self.projects) or "keine Projekte"))
+                say(t("Reset project defaults with `!glad defaults reset NAME`. Available: ")
+                    + (", ".join(self.projects) or t("no projects")))
                 return
             # The engine binds the code to both states as shown and checks it again.
             word, _, code = now_word.strip().partition(" ")
             result = self.call("defaults", "--reset", "--repo", project["path"],
-                               *(["--approve", code] if word == "jetzt" and code else ["--preview"]))
+                               *(["--approve", code] if word in ("now", "jetzt") and code else ["--preview"]))
             if "approve" in result:
                 show = lambda c: (", ".join(f"{k.upper()} {v}" for k, v in sorted((c.get("profiles") or {}).items()))
-                                  + f" · {(c.get('limits') or {}).get('turns')} Antworten"
-                                  + f"\n  Rollen: {json.dumps(c.get('roles') or {}, ensure_ascii=False)[:300]}"
-                                  + f"\n  Wissenszugriff: {json.dumps(c.get('knowledge') or {}, ensure_ascii=False)[:300]}")
+                                  + " · " + (t("1 turn") if (c.get("limits") or {}).get("turns") == 1
+                                             else t("{turns} turns", turns=(c.get("limits") or {}).get("turns")))
+                                  + t(
+                                      "\n  Roles: {roles}",
+                                      roles=json.dumps(c.get('roles') or {}, ensure_ascii=False)[:300],
+                                  )
+                                  + t(
+                                      "\n  Knowledge access: {knowledge}",
+                                      knowledge=json.dumps(c.get('knowledge') or {}, ensure_ascii=False)[:300],
+                                  ))
                 say(addressing.safe(
-                    f"**Vorgaben von {name} zurücknehmen?**\nJetzt (Projekt): {show(result['project'])}\n"
-                    f"Danach (Home): {show(result['home'])}\n"
-                    + ("Stand hat sich seit der Vorschau geändert.\n" if now_word.strip() else "")
-                    + f"Die Projektdatei wird auf dem Host gesichert. Laufende Aufträge bleiben unverändert.\n"
-                    f"Bestätigen mit `!glad defaults reset {name} jetzt {result['approve']}`."))
+                    t(
+                        "**Reset defaults for {name}?**\nNow (project): {project}\nAfter reset (home): {home}\n",
+                        name=name, project=show(result['project']), home=show(result['home']),
+                    )
+                    + (t("State changed since preview.\n") if now_word.strip() else "")
+                    + t(
+                        "The project file will be backed up on the host. Running assignments stay unchanged."
+                        "\nConfirm with `!glad defaults reset {name} now {approve}`.",
+                        name=name, approve=result['approve'],
+                    )))
             elif result["reset"]:
-                say(f"Projektvorgaben von {name} zurückgenommen, gesichert auf dem Host. "
-                    "Gilt für neue Aufträge, laufende bleiben unverändert.")
+                say(t(
+                    "Project defaults for {name} reset and backed up on the host. Applies to new "
+                    "assignments. Running assignments stay unchanged.",
+                    name=name,
+                ))
             else:
-                say(f"{name} nutzt bereits die Home-Vorgaben. Nichts zu tun.")
+                say(t("{name} already uses home defaults. Nothing to do.", name=name))
             return
         if op in ("defaults","help"):
             project = self.projects.get(question) if op == "defaults" and question else None
             if op == "defaults" and question and not project:
-                say("Unbekanntes Projekt. Siehe !glad help.")
+                say(t("Unknown project. See !glad help."))
                 return
             try:
                 choice = self.defaults(project)
             except Blocked:
-                say("Vorgaben nicht verfügbar. Beide Profile, Projekt und Limit mit gladsheim defaults prüfen.")
+                say(t("Defaults unavailable. Check both profiles, project and limits with gladsheim defaults."))
                 return
             if op == "defaults":
-                say("Neue Aufträge · " + self.describe(choice))
+                say(t("New assignments · ") + self.describe(choice))
                 return
             lines = [f"**Gladsheim** · {self.describe(choice)}"]
             if self.conversation:
-                lines.append("Schreib einfach weiter. Im Kanal gilt das jüngste Thema, im Thread das jeweilige Gespräch. "
-                             "Ein reines Danke startet keine Runde.")
-            lines.append("Bis zu vier UTF-8-Textdateien zur Frage, zusammen 64 KiB. Keine Bilder. Entscheidungen triffst immer du.")
-            groups = list(MANUAL)
+                lines.append(t(
+                    "Just keep writing. Channel messages use the latest topic. Thread replies stay in their "
+                    "conversation. A simple thank you starts no round."
+                ))
+            lines.append(t("Attach up to four UTF-8 text files, 64 KiB total. No images. You always decide."))
+            groups = manual_groups()
             if self.projects:
-                groups[1:1] = MANUAL_CODE
+                groups[1:1] = manual_code()
                 # The engine decides which projects may be changed (gladsheim source allow).
                 writable = sorted(n for n, v in getattr(self, "source_views", {}).items() if v.get("work"))
-                lines.append("Projekte: " + ", ".join(self.projects) + " · Änderungen erlaubt: " + (", ".join(writable) or
-                             "keines, Aufträge bleiben Probeläufe. Freigabe am Rechner mit `gladsheim source allow NAME --profile ...`"))
+                lines.append(t("Projects: ") + ", ".join(self.projects) + t(" · Changes allowed: ") + (", ".join(writable) or
+                             t(
+                                 "none, assignments remain dry runs. Enable on the host with `gladsheim "
+                                 "source allow NAME --profile ...`"
+                             )))
             else:
-                lines.append("Kein Git-Projekt freigegeben. Für Code-Reviews richtet der Betreiber eine Kopie und einen Commit ein.")
+                lines.append(t("No Git project enabled. For code reviews the operator sets up a copy and a commit."))
             say("\n".join(lines) + "\n" + manual(groups))
             return
         # The newest *topic* stays current. Replies in older threads never
@@ -1566,7 +1662,7 @@ class Bridge:
                 seat = ["--seat", parts[0].lower()]
                 question = parts[1] if len(parts) == 2 else ""
             if not room or msg == root or not question or len(question.encode()) > 8192:
-                say("Im Thread `!glad add Text` oder `!glad add B Text` mit bis zu 8192 UTF-8-Bytes senden.")
+                say(t("Send `!glad add Text` or `!glad add B Text` in the thread with up to 8192 UTF-8 bytes."))
                 return
             self.checked(root, msg, signature(p))
             try:
@@ -1574,22 +1670,22 @@ class Bridge:
             except (Blocked, OSError, ValueError, subprocess.SubprocessError) as error:
                 detail = getattr(error, "detail", "")
                 reasons = {
-                    "This room is paused": "Der Raum ist pausiert. Zuerst mit `!glad resume` fortsetzen.",
-                    "This room is closed": "Der Raum ist geschlossen. Mit `!glad chat Frage` ein neues Gespräch beginnen.",
-                    "Time is up": "Die Zeit ist abgelaufen. Mit `!glad mehr 24h` verlängern und die Frage neu stellen.",
-                    "A running session": "Eine laufende Sitzung hält diesen Platz. In der nächsten Runde gezielt fragen.",
-                    "An assignment": "Für diesen Auftrag gilt der freigegebene Text. Danach eine Korrektur vorbereiten.",
-                    "This is a manual turn": "Diese Antwort entsteht manuell. Als nächste Frage mit `!glad next Text` senden.",
-                    "This check": "Für diese Prüfung gilt der freigegebene Text. Eine neue Prüfung vorbereiten.",
-                    "No fresh client": "Kein frisch gestarteter Client arbeitet gerade. Als nächste Frage mit `!glad next Text` senden.",
-                    "Conversation changed": "Die Runde hat gewechselt. Mit `!glad status` prüfen.",
+                    "This room is paused": t("Room paused. Resume with `!glad resume` first."),
+                    "This room is closed": t("Room closed. Start a new conversation with `!glad chat Question`."),
+                    "Time is up": t("Time is up. Extend with `!glad extend 24h` and ask again."),
+                    "A running session": t("A running session holds this seat. Ask it directly next round."),
+                    "An assignment": t("This assignment uses the approved text. Prepare a correction afterwards."),
+                    "This is a manual turn": t("This is a manual turn. Send as the next question with `!glad next Text`."),
+                    "This check": t("This check uses the approved text. Prepare another check."),
+                    "No fresh client": t("No fresh client working now. Send as the next question with `!glad next Text`."),
+                    "Conversation changed": t("Round changed. Check `!glad status`."),
                 }
                 say(next((body for key, body in reasons.items() if key in detail),
-                         "Ergänzung unbestätigt. Mit `!glad status` prüfen. Kein automatischer Neuversand."))
+                         t("Addition unconfirmed. Check `!glad status`. No automatic resend.")))
                 return
             selected = view.get("added", [])
             body = additions(view["jobs"], selected)
-            say(body or "Schon erhalten. Mit `!glad status` prüfen.")
+            say(body or t("Already received. Check `!glad status`."))
             if body:
                 self.last[msg] = digest(body), 0
                 self.addition_posts[msg] = (room, root, signature(p), selected)
@@ -1597,20 +1693,24 @@ class Bridge:
         if op in ("work","fix","adjust","drop"):
             if (not self.projects and op in ("work", "fix") and question
                     and question not in ("pause", "resume", "stop")):
-                say("Für Änderungen brauchst du ein Git-Review. Hier ist kein Projekt freigegeben. "
-                    "Mit !glad context siehst du die verfügbaren Quellen. Kein Auftrag gestartet.")
+                say(t(
+                    "Changes require a Git review. No project enabled here. See !glad context for sources. "
+                    "No assignment started."
+                ))
                 return
             try:
                 assignment.request(self,room,root,p,op,question,signature,say)
             except Blocked as error:
                 if "Red-green needs a configured project test" in getattr(error,"detail",""):
-                    say("Rot-Grün braucht einen eingerichteten Projekttest. Der Auftrag bleibt unverändert.")
+                    say(t("Red-green requires a configured project test. Assignment unchanged."))
                     return
-                say("Auftrag nicht bestätigt. Mit !glad work ansehen. Vorlage und Kriterien prüfen. Beschluss erforderlich oder !glad fix für eine direkte Korrektur.")
+                say(t(
+                    "Assignment unconfirmed. Check !glad work, template and criteria. Record a decision or "
+                    "use !glad fix for a direct correction."
+                ))
             return
         if op in ("invite","share","withdraw","grant","release"):
-            say("Gladsheim arbeitet für eine Person. Andere lesen im Kanal mit; "
-                "Mitglieder verwaltest du in Mattermost.")
+            say(t("Gladsheim works for one owner. Others read along. Manage members in Mattermost."))
             return
         if op == "context":
             if self.conversation and msg == root and not question:
@@ -1618,18 +1718,21 @@ class Bridge:
                 if selected:
                     ticket = json.loads(self.one("SELECT data FROM proposals WHERE root=?",selected))
                     if projects.selection_current(self,ticket):
-                        say(sources.inventory(self) + f"\n**{ticket['name']}** ist ausgewählt. "
-                            "Stelle deine Frage im Kanal oder im Auswahlthread. Noch kein neuer Checkout.")
+                        say(sources.inventory(self) + t(
+                            "\n**{name}** selected. Ask your question in the channel or the selection thread."
+                            " No new checkout yet.",
+                            name=ticket['name'],
+                        ))
                         return
             detailed = not inventory and (plain or words[1].lower() == "context")
             projects.offer(self, p, root, room, question, say, signature, detailed=detailed)
             return
         if op == "cancel" and self.call("cite","drop","--thread",self.thread(root))["dropped"]:
-            say("Zitat verworfen. Kein Modell gestartet.")
+            say(t("Quote discarded. No model started."))
             return
         if op == "inbox":
             if question and not re.fullmatch(r"[1-9][0-9]{0,5}",question):
-                say("Für die erste Seite !glad inbox, danach z. B. !glad inbox 2.")
+                say(t("Use !glad inbox for the first page, then !glad inbox 2."))
                 return
             body = self.pending_threads(int(question or 1))
             for key, part in self.parts(f"inbox-{msg}", body):
@@ -1650,7 +1753,7 @@ class Bridge:
             saved = self.db.execute("SELECT stamp,request FROM preparation WHERE root=?", (root,)).fetchone()
             original = self.channel.get(root)
             if not saved or signature(original) != saved[0]:
-                say("Kein unveränderter Auftrag zum Wiederholen. Bitte neu starten.")
+                say(t("No unchanged request to retry. Start again."))
                 return
             self.checked(root, root, saved[0])
             words = original["message"].strip().split(None, 2)
@@ -1667,7 +1770,10 @@ class Bridge:
             if op == "group-review":
                 fields = question.split(None, 1)
                 if len(fields) != 2 or fields[0] not in self.projects:
-                    say("Freigegebenes Projekt aus !glad repos wählen. Beispiel: !glad group-review sample Installation | Frage")
+                    say(t(
+                        "Choose an enabled project from !glad repos. Try !glad group-review sample "
+                        "Installation | Question"
+                    ))
                     return
                 selected_project, question = fields
             group = self.call("choose-lineup","--",question)
@@ -1675,7 +1781,7 @@ class Bridge:
                 question = group["question"]
             else:
                 example = "group-review "+selected_project if selected_project else "group"
-                say(f"Bitte eine Gruppe aus !glad groups wählen. Beispiel !glad {example} Installation | Frage")
+                say(t("Choose a group from !glad groups. Try !glad {example} Installation | Question", example=example))
                 return
             op = "project" if selected_project else "chat"
         special = []
@@ -1683,42 +1789,44 @@ class Bridge:
             # Forseti runs on seat A or B, or on any profile named here.
             request = re.fullmatch(r"([aAbB]|[a-z]+:[\w.\-]+:[a-z]+)\s+(?:([^|]+)\|)?(.+)", question, re.S)
             if (room or not request or not request[3].strip() or len(question.encode()) > 8192):
-                say("Neue Nachricht mit deinem Gedanken senden. Beispiel !glad advice B Welche Queue? "
-                    "oder mit Ziel !glad advice B Ausfälle vermeiden | Welche Queue? "
-                    "Statt B auch ein Modell, etwa claude:sonnet:high.")
+                say(t(
+                    "Send a new message with your idea. Try !glad advice B Which queue? Or include a goal "
+                    "with !glad advice B Avoid downtime | Which queue? A model such as claude:sonnet:high "
+                    "also works in place of B."
+                ))
                 return
             advisor, goal, question = ((v or "").strip() for v in request.groups())
             special = ["--advice-goal=" + goal]
         if not room and ((msg != root and not retry) or op not in ("advice", "chat", "review", "project", "solo", "brainstorm")):
-            say("Dieser Thread hat kein Gespräch. Starte ein neues Thema mit `!glad chat Frage`.")
+            say(t("No conversation in this thread. Start a topic with `!glad chat Question`."))
             return
         busy = self.one("SELECT id FROM pending JOIN active_threads USING(root) WHERE room=?", room)
         if room:
             view = self.call("show", room)
             if retry_job and (not view["jobs"] or view["jobs"][-1]["job"] != retry_job):
-                say("Die Runde hat inzwischen gewechselt. Nichts gesendet. `!glad status` zeigt den Stand.")
+                say(t("Round changed. Nothing sent. Check `!glad status`."))
                 return
             choice = self.launched(view)
             profiles = choice["pair"]
             can = view["can"]
-            if op in ("export", "adr", "neu", "vergleich", "highlights", "punkte"):
+            if op in ("export", "adr", "catch-up", "compare", "highlights", "points"):
                 self.room_report(root, msg, signature(p), view, op, question, say)
                 return
             if op == "name":
                 parts = question.split(None, 1)
                 if len(parts) != 2 or view["phase"] != "open" or view.get("purpose") not in ("chat", "brainstorm"):
-                    say("In einem offenen Gespräch mit `!glad name B Skeptiker` einen Platz umbenennen.")
+                    say(t("Rename a seat in an open conversation with `!glad name B Skeptic`."))
                     return
                 try:
                     self.call("name", room, "--", parts[0].lower(), parts[1])
                 except Blocked:
-                    say("Platz und Namen prüfen. Eindeutigen Namen mit höchstens 24 Zeichen wählen.")
+                    say(t("Check seat and name. Choose a unique name of up to 24 characters."))
                     return
-                say(addressing.safe(f"Platz {parts[0].upper()} heißt jetzt {parts[1]}. Der Verlauf bleibt erhalten."))
+                say(addressing.safe(t("Seat {seat} is now {name}. History kept.", seat=parts[0].upper(), name=parts[1])))
                 return
-            if op == "wechsel":
+            if op == "change-group":
                 if busy:
-                    say(REFUSED["busy"])
+                    say(refused()["busy"])
                 else:
                     self.change_group(p, root, room, question, say)
                 return
@@ -1731,7 +1839,7 @@ class Bridge:
             if op == "flag":
                 m=re.fullmatch(r"[pP]([1-9][0-9]{0,5})(?:v([1-9][0-9]{0,5}))? +(environment|criterion|scope|defect) *\| *(.+)",question,re.S)
                 if not m or not m[4].strip():
-                    say("Beispiel !glad flag P1 environment | Testsystem fehlt")
+                    say(t("Try !glad flag P1 environment | Missing test environment"))
                     return
                 self.checked(root,msg,signature(p))
                 try:
@@ -1740,7 +1848,10 @@ class Bridge:
                 except Blocked:
                     self.point_card(root,room,msg,signature(p),stale=True)
                     return
-                note = f"P{m[1]} · {record['to']} · {record['next']}\nVermerkt. Keine Nachricht oder Modellanforderung ausgelöst.\n"
+                note = t(
+                    "P{number} · {to} · {next}\nRecorded. No message or model request sent.\n",
+                    number=m[1], to=record['to'], next=record['next'],
+                )
                 self.point_card(root,room,msg,signature(p),prefix=note)
                 return
             if op in ("adopt","clarify"):
@@ -1751,57 +1862,62 @@ class Bridge:
                 return
             if op == "revisit":
                 if view["phase"] != "decided":
-                    say("Bitte zuerst einen Beschluss festhalten.")
+                    say(t("Record a decision first."))
                     return
                 self.checked(root,msg,signature(p))
-                date = "none" if question.lower() == "ohne" else iso_day(question)
+                date = "none" if question.lower() in ("none", "ohne") else iso_day(question)
                 try:
                     self.call("revisit",room,"--",date)
                 except Blocked:
-                    say(DATE_HINT)
+                    say(date_hint())
                     return
-                say("Wiedervorlage gelöscht." if date=="none" else "Wiedervorlage am " + addressing.safe(date))
+                say(t("Revisit date cleared.") if date=="none" else t("Revisit on ") + addressing.safe(date))
                 return
             if op in ("decide","why","confirm","reject","defer","fixed"):
                 self.finding(op,question,view,root,msg,signature(p),busy,say)
                 return
-            if op in ("weiter","continue"):
+            if op == "continue":
                 successor.command(self,p,root,msg,room,view,choice,question,say,signature)
                 return
             if op=="correct":
                 if can["edit"]!="ok" or not question or len(question.encode())>8192:
-                    say("In einem offenen Gespräch mit !glad correct Text eine Korrektur vormerken.")
+                    say(t("Save a correction in an open conversation with !glad correct Text."))
                     return
                 self.checked(root,msg,signature(p))
                 self.call("correction","set",room,"--origin",f"{msg}:{signature(p)}","--",question)
                 self.advance(room)
-                say("Korrektur als Entwurf in diesem Thread gespeichert. Kein Modell gestartet. Die aktuelle Runde bleibt unverändert. "
-                    f"Danach mit !glad next reihum oder !glad w20 gewürfelt senden (Antworten: {len(profiles)}). "
-                    "Mit !glad discard verwerfen.")
+                say(t(
+                    "Correction saved as a draft in this thread. No model started. Current round unchanged. "
+                    "Then send with !glad next in order or roll with !glad d20 (turns: {turns}). Discard "
+                    "with !glad discard.",
+                    turns=len(profiles),
+                ))
                 return
             if op=="discard" and not question:
                 self.call("correction","discard",room)
-                say("Keine Korrektur mehr vorgemerkt. Nichts gesendet.")
+                say(t("No pending correction. Nothing sent."))
                 return
             if op=="interrupt" and not question:
                 if not busy or can["interrupt"]!="ok":
-                    say("Keine aktive offene Runde. Mit !glad status prüfen.")
+                    say(t("No active open round. Check !glad status."))
                     return
                 ids=json.loads(self.one("SELECT jobs FROM pending WHERE id=?",busy))
                 self.checked(root,msg,signature(p))
                 try:
                     self.call("interrupt",room,ids[-1])
                 except Blocked:
-                    say("Unterbrechung unbestätigt oder Runde bereits geändert. Bitte !glad status prüfen.")
+                    say(t("Interruption unconfirmed or round already changed. Check !glad status."))
                     return
                 target,stamp=self.db.execute("SELECT root,stamp FROM pending WHERE id=?",(busy,)).fetchone()
                 if not view.get("project_test") or self.one("SELECT receipt FROM outbox WHERE id=?", "test-"+room):
                     self.db.execute("DELETE FROM pending WHERE id=?",(busy,))
                 self.last.pop(busy,None)
-                self.update(busy,target,stamp,"Runde unterbrochen · Gespräch pausiert.",set())
+                self.update(busy,target,stamp,t("Round interrupted · Conversation paused."),set())
                 self.advance(room)
-                say("Runde unterbrochen. Schon gesendete Anfragen können weiterlaufen. "
-                    "!glad resume hebt nur die Pause auf. Dein Entwurf wird nicht gesendet.")
+                say(t(
+                    "Round interrupted. Requests already sent may continue. !glad resume only lifts the "
+                    "pause. Your draft stays unsent."
+                ))
                 return
             if op == "unrequest":
                 fresh.withdraw(self, p, root, view, busy, say, signature)
@@ -1809,7 +1925,10 @@ class Bridge:
             if op == "status":
                 details = ""
                 if can["unrequest"] == "ok":
-                    details += "\nStart der Einzelanfrage unklar. Erst prüfen, dann mit `!glad unrequest` zurückziehen. Kein automatischer Neustart."
+                    details += t(
+                        "\nOne-off request start uncertain. Check first, then withdraw with `!glad "
+                        "unrequest`. No automatic restart."
+                    )
                 shown = False
                 if busy:
                     ids, stage = self.db.execute("SELECT jobs,stage FROM pending WHERE id=?", (busy,)).fetchone()
@@ -1829,18 +1948,18 @@ class Bridge:
                 try:
                     draft=self.correction(room,root,view)
                     if draft:
-                        details+="\nEntwurf · "+addressing.safe(draft)[:600]+"\n!glad next oder !glad w20 sendet an die Gruppe."
+                        details+=t("\nDraft · ")+addressing.safe(draft)[:600]+t("\n!glad next or !glad d20 sends to the group.")
                 except Blocked:
-                    details+="\nKorrektur fehlt oder gehört zum vorherigen Stand. Mit !glad correct Text aktualisieren."
+                    details+=t("\nCorrection missing or outdated. Update with !glad correct Text.")
                 revision = (view.get("material") or {}).get("project_revision")
                 if revision and not shown:
                     details += "\nGit · " + revision[:12]
                 if can["edit"] == "ok" and view["phase"] == "open" and view.get("first"):
-                    details += "\nReihenfolge · " + standing(view)
+                    details += t("\nOrder · ") + standing(view)
                 for seat, value, compacted in self.contexts(view, profiles):
-                    details += f"\n{seat} · Kontext {value}"
+                    details += t("\n{seat} · Context {context}", seat=seat, context=value)
                     if compacted:
-                        details += " · Sitzung komprimiert"
+                        details += t(" · session compacted")
                 report = checkpoint+"\n"+self.describe(choice)+details+"\n"+build()
                 for key, part in self.parts(f"status-{msg}", report):
                     self.checked(root, msg, signature(p))
@@ -1851,52 +1970,55 @@ class Bridge:
                     try:
                         view = self.call("order", room, question.lower())
                     except Blocked:
-                        say("Nutze `!glad order gleichzeitig`, `!glad order reihum` oder `!glad order w20` in einem offenen Raum. "
-                            "Englisch geht auch: `together`, `round-robin` (kurz `rr`), `d20`.")
+                        say(t(
+                            "Use `!glad order together`, `!glad order round-robin` (short `rr`) or `!glad "
+                            "order d20` in an open room."
+                        ))
                         return
-                say("Reihenfolge · " + standing(view) + ". Gilt für jede Frage an die Gruppe, bis du sie änderst. "
-                    "`!glad w20 Frage` würfelt einmalig.")
+                say(t("Order · ") + standing(view) + t(". Applies to each group question until changed. `!glad d20 Question` rolls once."))
                 return
-            if op == "mehr":
+            if op == "extend":
                 wanted = re.fullmatch(r"(?:(\d{1,3}))?(?:(?:^|\s+)(\d{1,3})\s*h)?", question)
                 if not question or not wanted:
-                    say(f"Noch {view['remaining']} Antworten. `!glad mehr 20` gibt 20 Antworten mehr, "
-                        "`!glad mehr 24h` 24 Stunden, `!glad mehr 20 24h` beides.")
+                    say(t(
+                        "Turns left: {remaining}. `!glad extend 20` adds 20 turns, `!glad extend 24h` adds "
+                        "24 hours, `!glad extend 20 24h` adds both.",
+                        remaining=view['remaining'],
+                    ))
                     return
                 self.checked(root,msg,signature(p))
                 try:
                     self.call("extend",room,"--turns",wanted[1] or "0","--hours",wanted[2] or "0")
                 except Blocked:
-                    say("Nicht verlängert. Das geht in offenen Gesprächen ohne laufende Runde, "
-                        "bis höchstens 100 Antworten und 30 Tage.")
+                    say(t("Could not extend. Use in an open conversation between rounds. Maximum 100 turns and 30 days."))
                     return
-                say("Verlängert. Nichts gesendet.\n" + self.checkpoint(self.call("progress",room)))
+                say(t("Extended. Nothing sent.\n") + self.checkpoint(self.call("progress",room)))
                 return
             if op in ("pause", "resume") and not question:
                 if can["edit"] != "ok":
-                    say("Dieser Raum ist geschlossen.")
+                    say(t("This room is closed."))
                     return
                 if bool(view.get("paused")) != (op == "pause"):
                     try:
                         self.call(op, room)
                     except Blocked:
-                        say("Statuswechsel nicht bestätigt. Bitte lokal prüfen.")
+                        say(t("Status change unconfirmed. Check locally."))
                         return
                 if op == "pause":
                     self.advance(room)
-                say("Pausiert. Laufende Anfragen können enden." if op == "pause" else
-                    "Pause beendet. Es wurde kein neuer Auftrag gestartet.")
+                say(t("Paused. Running requests may finish.") if op == "pause" else
+                    t("Resumed. No new assignment started."))
                 return
             if op == "stop" and not question:
                 self.call("stop", room)
                 if busy:
                     target, stamp = self.db.execute("SELECT root,stamp FROM pending WHERE id=?", (busy,)).fetchone()
-                    self.update(busy, target, stamp, "Runde gestoppt.", set())
+                    self.update(busy, target, stamp, t("Round stopped."), set())
                     self.last.pop(busy, None)
                 if not view.get("project_test") or self.one("SELECT receipt FROM outbox WHERE id=?", "test-"+room):
                     self.db.execute("DELETE FROM pending WHERE id=?", (busy,))
                 self.advance(room)
-                say("Raum gestoppt. Bereits übermittelte Anfragen können weiterlaufen.")
+                say(t("Room stopped. Requests already sent may continue."))
                 return
             if busy:
                 # The engine keeps the place; this post is read again before it is sent.
@@ -1904,16 +2026,16 @@ class Bridge:
                     self.db.execute("INSERT OR IGNORE INTO queued VALUES(?)", (room,))
                     held = self.call("queue","put",room,"--origin",f"{msg}:{signature(p)}")
                     if held["queued"]:
-                        say("⏳ Deine Rückfrage kommt nach dieser Runde dran.")
+                        say(t("⏳ Your follow-up will run after this round."))
                         return
                     if held["reason"] in ("paused","blind"):
-                        say(REFUSED[held["reason"]])
+                        say(refused()[held["reason"]])
                         return
-                say(REFUSED["paused" if can["queue"]=="paused" else "busy"])
+                say(refused()["paused" if can["queue"]=="paused" else "busy"])
                 return
             if op == "reveal" and can["reveal"] != "revealed" and not question:
                 if can["reveal"] != "ok":
-                    say("Die Bewertungen sind noch unvollständig." if can["reveal"]=="busy" else REFUSED[can["reveal"]])
+                    say(t("Opinions still incomplete.") if can["reveal"]=="busy" else refused()[can["reveal"]])
                     return
                 self.checked(root, msg, signature(p))
                 view = self.call("reveal", room)
@@ -1923,7 +2045,7 @@ class Bridge:
                     self.send(root,"missing-"+msg,"\n".join(missing))
                 return
             if can["ask_one"] not in ("ok","budget"):
-                say(REFUSED[can["ask_one"]])
+                say(refused()[can["ask_one"]])
                 return
             if fresh.command(self, p, root, view, choice, op, question, say, signature):
                 return
@@ -1937,20 +2059,20 @@ class Bridge:
                 try:
                     question=self.correction(room,root,view)
                 except Blocked:
-                    say("Entwurf fehlt oder wurde geändert. Mit !glad correct Text neu vormerken.")
+                    say(t("Draft missing or changed. Save again with !glad correct Text."))
                     return
                 if not question:
-                    say("Kein Entwurf für diesen Thread. Sende die Frage direkt mit !glad w20 Frage oder !glad next Frage.")
+                    say(t("No draft for this thread. Ask directly with !glad d20 Question or !glad next Question."))
                     return
             if op == "mention":
                 if self.quoted(root):
-                    say("Zitat aktiv. Mit !glad argument Rolle den Empfänger wählen oder !glad cancel.")
+                    say(t("Quote active. Select a recipient with !glad argument Role or use !glad cancel."))
                     return
                 to = self.call("address",room,"--",question)
                 if to:
                     op, question = to["seat"] or "next", to["question"]
                 else:
-                    say("Empfänger unklar. Wähle einen Namen oder den Buchstaben aus !glad context.")
+                    say(t("Recipient unclear. Choose a name or letter from !glad context."))
                     return
             if op in ("quote","original","argument"):
                 addressing.preview(self,root,view,op,question,say,p,signature)
@@ -1962,10 +2084,10 @@ class Bridge:
             if op == "ask":
                 pin = addressing.request(self, root, view, p)
                 if not pin:
-                    say("Zitat fehlt, ist veraltet oder war noch nicht bestätigt. Bitte erneut mit !glad quote Rolle auswählen.")
+                    say(t("Quote missing, expired or unconfirmed. Select again with !glad quote Role."))
                     return
                 before, separator, suffix = question.rpartition("|")
-                again = not plain and separator == "|" and suffix.strip() == "jetzt"
+                again = not plain and separator == "|" and suffix.strip() in ("now", "jetzt")
                 if again:
                     question = before.strip()
                 question = question or (view["jobs"][-1]["point"]["question"] if pin.get("repeat_question") else pin["question"])
@@ -1985,7 +2107,7 @@ class Bridge:
                 elif op == "forseti":
                     fields = question.split(None, 1)
                     if not fields or fields[0].lower() not in tuple(addressing.SEATS):
-                        say("Wer soll zusammenfassen? Beispiel !glad forseti B oder !glad forseti A offene Risiken")
+                        say(t("Who should summarize? Try !glad forseti B or !glad forseti A open risks"))
                         return
                     seat = fields[0].lower()
                     question = fields[1] if len(fields) == 2 else ""
@@ -1993,16 +2115,16 @@ class Bridge:
                 else:
                     seat = op
                 if seat not in addressing.active_seats(view):
-                    say("Dieser Platz ist frei. Mit !glad context die Beteiligten anzeigen.")
+                    say(t("This seat is free. See !glad context for participants."))
                     return
                 if op in ("forseti", "step") and any(x["seat"] == seat and x.get("session") for x in view["participants"]):
-                    say("Dieser Platz gehört einer Sitzung. " + fresh.HELP)
+                    say(t("A running session holds this seat. ") + fresh.help())
                     return
                 action = ["challenge", room, seat, "--shared-context", "--after", view["jobs"][-1]["job"]]
             elif op in ("next", "d20"):
                 count = len(profiles)
                 if can["ask"] != "ok":
-                    say(REFUSED[can["ask"]])
+                    say(refused()[can["ask"]])
                     return
                 action = ["discuss", room, "--after", view["jobs"][-1]["job"],
                           "--order", "d20" if op == "d20" else view["next_order"]]
@@ -2012,10 +2134,10 @@ class Bridge:
                     action += ["--guard", guard]
                     special = special + ["--guide", guide]
             else:
-                say("Nutze `!glad next Frage` für die Gruppe oder `!glad help` für die Übersicht.")
+                say(t("Use `!glad next Question` for the group or `!glad help` for an overview."))
                 return
             if can["ask_one"] != "ok":
-                say(REFUSED[can["ask_one"]])
+                say(refused()[can["ask_one"]])
                 return
             opts = [*special, "--room-profiles"]
         else:
@@ -2024,15 +2146,19 @@ class Bridge:
                 parts = [selected_project, question] if selected_project else question.split(None, 1)
                 spec = self.projects.get(parts[0]) if parts else None
                 if not spec:
-                    say("Projekt nicht freigegeben. Mit !glad help die verfügbaren Projekte anzeigen.")
+                    say(t("Project not enabled. Use !glad help for available projects."))
                     return
                 if "github_snapshot" in spec:
                     try:
                         if projects.missing(self, spec):
-                            say(f"Gruppen brauchen eine lokale Kopie. Zuerst {parts[0]} im Terminal mit F8 herunterladen. Kein Start.")
+                            say(t(
+                                "Groups need a local copy. Download {group} first with F8 in the terminal. "
+                                "Nothing started.",
+                                group=parts[0],
+                            ))
                             return
                     except Blocked:
-                        say("Öffentliche Quelle prüfen. Kein Start.")
+                        say(t("Check public source. Nothing started."))
                         return
                 question = parts[1] if len(parts) == 2 else ""
                 action = ["new", "--repo", spec["path"], "--revision", spec["revision"]]
@@ -2045,14 +2171,17 @@ class Bridge:
             try:
                 choice = self.defaults(spec, seats="" if group else "a" if op=="solo" else "ab")
             except Blocked:
-                say("Kein Start. Profile, Projekt und Limit mit gladsheim defaults prüfen.")
+                say(t("Nothing started. Check profiles, project and limits with gladsheim defaults."))
                 return
             label = {}
             if group:
-                swapped = "".join(f" · nur dieser Start {seat.upper()} {group['pair'][addressing.SEATS.index(seat)]}"
+                swapped = "".join(t(
+                    " · this start only {seat} {pair}",
+                    seat=seat.upper(), pair=group['pair'][addressing.SEATS.index(seat)],
+                )
                                   for seat in group["swaps"])
                 choice = dict(choice, pair=group["pair"], source=addressing.safe(
-                    group["name"] + (swapped + " · gespeicherte Gruppe unverändert" if swapped else "")))
+                    group["name"] + (swapped + t(" · saved group unchanged") if swapped else "")))
             profiles = choice["pair"]
             if op == "advice":
                 special += ["--advice-seats", str(len(profiles))]
@@ -2066,13 +2195,17 @@ class Bridge:
                 label["project"] = dict(name=parts[0],revision=spec["revision"])
             count = len(profiles)
             if len(profiles)>choice["turns"]:
-                say(f"Kein Start. Die Gruppe braucht {len(profiles)} Antworten, das Limit ist {choice['turns']}. Kleinere Gruppe wählen oder das Limit lokal anpassen.")
+                say(t(
+                    "Nothing started. The group needs {needed} turns. The limit is {turns}. Choose a smaller"
+                    " group or adjust the limit locally.",
+                    needed=len(profiles), turns=choice['turns'],
+                ))
                 return
             action.extend(["--budget", str(choice["turns"]), "--seconds", str(choice["hours"]*3600)])
             opts = [*special, *[arg for profile in profiles for arg in ("--profile", profile)],
                     "--launch", json.dumps(label, sort_keys=True)]
         if (not question and op not in ("forseti", "step")) or len(question.encode()) > 8192 or question == "-":
-            say("Bitte sende eine Textfrage mit höchstens 8192 UTF-8-Bytes.")
+            say(t("Send a text question of at most 8192 UTF-8 bytes."))
             return
         self.checked(root, msg, signature(p))
         source = root if retry else msg
@@ -2087,10 +2220,10 @@ class Bridge:
         if attached or issues:
             files, errors = self.channel.files(p) if attached else ([], [])
             if errors:
-                say("\n".join(errors) + "\nNichts gesendet.")
+                say("\n".join(errors) + t("\nNothing sent."))
                 return
             if room and len(question.encode()) + sum(len(f["text"].encode()) for f in files) > 65536:
-                say("Frage und Dateien dürfen zusammen höchstens 64 KiB haben. Nichts gesendet.")
+                say(t("Question and files must fit in 64 KiB. Nothing sent."))
                 return
             scope = "mm:message:" + msg if room else "mm:" + root
             try:
@@ -2098,25 +2231,28 @@ class Bridge:
                                 *(["--issue", issues[0]] if issues else []),
                                 *(["--files"] if files else []), "--", question, files=files)
             except (Blocked, OSError, subprocess.SubprocessError):
-                say(projects.MATERIAL_ERROR)
+                say(projects.material_error())
                 return
             self.checked(root, msg, source_stamp)
             if not room:
                 # The question is still on the original post. Keep only the options.
                 ticket = dict(origin=msg, stamp=source_stamp, room=None, remote=False,
                               args=args[2:-len(payload)], length=len(question), copies=len(payload), count=count)
-                mode = "Unabhängiges Review" if op in ("review", "project") else "Gespräch"
+                mode = t("Independent review") if op in ("review", "project") else t("Conversation")
                 body = (addressing.secret_notice(pin) + projects.material_summary(pin)
-                        + mode + " · " + self.describe(choice) + "\nFrage · " + addressing.safe(pin.pop("shown_request")[:1500])
-                        + f"\nMit ✅ innerhalb von zehn Minuten oder `!glad start {pin['code']}` starten. "
-                          "Verwerfen mit `!glad cancel`.")
+                        + mode + " · " + self.describe(choice) + t("\nQuestion · ") + addressing.safe(pin.pop("shown_request")[:1500])
+                        + t(
+                            "\nStart with ✅ within ten minutes or `!glad start {code}`. Discard with `!glad "
+                            "cancel`.",
+                            code=pin['code'],
+                        ))
                 projects.card(self, root, ticket, pin, p, say, signature, body)
                 return
             self.approvals.redeem(pin["code"], scope, digest(args)+"-"+pin["digest"])
             self.checked(root, msg, source_stamp)
             args[1] = "mm-files-" + pin["code"]
         if retry and digest(args) != retry[1]:
-            say("Projektstand oder Empfänger geändert. Bitte einen neuen Auftrag erteilen.")
+            say(t("Project revision or recipients changed. Submit a new request."))
             return
         if retry:
             self.checked(root, root, source_stamp)
@@ -2129,25 +2265,29 @@ class Bridge:
             self.checked(root, root, source_stamp)
             self.db.execute("INSERT OR REPLACE INTO preparation VALUES(?,?,?)",
                             (root, source_stamp, digest(args)))
-            say(error.describe() + "\nNach der Korrektur im Thread mit `!glad retry` erneut starten.")
+            say(error.describe() + t("\nAfter correcting, restart in the thread with `!glad retry`."))
             return
         except Blocked as error:
-            if getattr(error, "detail", "") == assignment.CODEX_LOGIN:
-                say(assignment.CODEX_LOGIN)
+            if getattr(error, "detail", "") == assignment.codex_login():
+                say(assignment.codex_login())
                 return
             if attached and "Room sources exceed" in getattr(error, "detail", ""):
-                say("Mit den bisherigen Quellen sind höchstens acht Quellen und 64 KiB erlaubt. Nichts gesendet.")
+                say(t("Including previous sources the limit is eight sources and 64 KiB. Nothing sent."))
                 return
             repeat=re.search(r"Nothing changed since turn (\d+)",getattr(error,"detail",""))
             if op=="ask" and repeat:
-                say(f"Seit Antwort {repeat[1]} hat sich nichts geändert. Für eine erneute Prüfung `!glad ask Frage | jetzt` senden.")
+                say(t(
+                    "Nothing has changed since answer {turn}. To check again send `!glad ask Question | "
+                    "now`.",
+                    turn=repeat[1],
+                ))
                 return
             if room:
                 current = self.checkpoint(self.call("progress",room))
                 self.checked(root,msg,signature(p))
-                say("Keine Startbestätigung. Vor erneutem Senden mit !glad status prüfen.\n"+current)
+                say(t("Start unconfirmed. Check !glad status before resending.\n")+current)
                 return
-            say("Auftrag nicht bestätigt. Bitte vor einem neuen Versuch den lokalen Stand prüfen.")
+            say(t("Assignment unconfirmed. Check locally before trying again."))
             return
         if not room:
             self.bind(root,view["id"],source_stamp,False,aside=op=="advice")
@@ -2203,11 +2343,11 @@ class Bridge:
             ticket.pop("asked",None)
             ticket.pop("criteria",None)
             self.db.execute("INSERT INTO proposals VALUES(?,?)",(selection,json.dumps(ticket)))
-            say(error.describe()+"\nMit !glad refresh erneut prüfen.")
+            say(error.describe()+t("\nCheck again with !glad refresh."))
             return
         except (Blocked,OSError,ValueError,subprocess.SubprocessError) as error:
-            if getattr(error, "detail", "") == assignment.CODEX_LOGIN:
-                say(assignment.CODEX_LOGIN)
+            if getattr(error, "detail", "") == assignment.codex_login():
+                say(assignment.codex_login())
                 return
             # A missing CLI response may hide an accepted review. Never resend.
             view=None
@@ -2217,8 +2357,7 @@ class Bridge:
                 except (Blocked,OSError,ValueError,subprocess.SubprocessError):
                     pass
             if view is None:
-                say("Start nicht bestätigt. Bitte im Terminal die beiden Aufträge und den "
-                    "Freigabestand prüfen. Nicht erneut senden.")
+                say(t("Start unconfirmed. Check both assignments and approval in the terminal. Do not resend."))
                 return
             self.checked(root,p["id"],approval_stamp)
             self.checked(selection,ticket["origin"],ticket["stamp"])
@@ -2274,37 +2413,39 @@ class Bridge:
     @staticmethod
     def test_status(test):
         if test.get("running"):
-            return "Projekttest läuft"
+            return t("Project test running")
         if test.get("interrupted"):
-            return "Projekttest nicht abgeschlossen. Kein automatischer Neustart."
+            return t("Project test incomplete. No automatic restart.")
+        if texts.current == "en" and test.get("summary"):
+            return addressing.safe(test["summary"])
         if test.get("summary", "").startswith("Project test permission"):
-            return "Projekttest nicht ausgeführt. Die Freigabe wurde geändert oder zurückgezogen."
+            return t("Project test skipped. Approval changed or withdrawn.")
         if test.get("summary", "").startswith("Test could not run"):
-            return "Projekttest konnte nicht starten. Bitte am Rechner prüfen."
-        removed = " · Mögliche Zugangsdaten entfernt" if "Possible secrets removed" in test.get("summary", "") else ""
-        return "Projekttest · " + ("bestanden" if test["passed"] else "nicht bestanden") + removed
+            return t("Project test could not start. Check on the host.")
+        removed = t(" · Possible secrets removed") if "Possible secrets removed" in test.get("summary", "") else ""
+        return t("Project test · ") + (t("passed") if test["passed"] else t("failed")) + removed
 
     def started(self,p,root,view,count,say):
         if view.get("notice"):
             if view.get("project_test") and len(view["jobs"]) == count:
                 self.track(p, root, view["jobs"], "test")
             if "Codex sandbox check failed" in view["notice"]:
-                say("Auftrag gespeichert. " + assignment.CODEX_SANDBOX + " Vor einem neuen Versuch den Stand prüfen.")
+                say(t("Assignment saved. ") + assignment.codex_sandbox() + t(" Check status before trying again."))
                 return
             if view["can"]["unrequest"] == "ok":
-                say("Start unklar. Bitte lokal prüfen, mit `!glad unrequest` zurückziehen. Kein automatischer Neustart.")
+                say(t("Start uncertain. Check locally and withdraw with `!glad unrequest`. No automatic restart."))
             else:
-                say("Auftrag gespeichert. Start unklar, bitte lokal prüfen. Kein automatischer Neustart.")
+                say(t("Assignment saved. Start uncertain. Check locally. No automatic restart."))
             return
         jobs = view["jobs"][-count:]
         stage = "blind" if view["phase"] == "blind" else "publish"
         self.track(p, root, jobs, stage)
         if view.get("project_test", {}).get("running"):
-            say("Projekttest läuft. Mit `!glad pause`, `!glad interrupt` oder `!glad stop` abbrechen.")
+            say(t("Project test running. Cancel with `!glad pause`, `!glad interrupt` or `!glad stop`."))
             return
         note = self.activity(self.seated(self.launched(view), view), jobs, stage)[0]
         if stage == "blind":
-            note += "\nBitte hier im Thread bleiben und mit !glad reveal aufdecken."
+            note += t("\nStay in this thread and reveal with !glad reveal.")
         say(note)
 
     def track(self, p, root, jobs, stage):
@@ -2329,7 +2470,7 @@ class Bridge:
                 self.incoming(post, deferred=True)
             else:
                 self.update(msg, post.get("root_id") or msg, stamp,
-                            "Rückfrage verworfen. Die Runde wurde unterbrochen oder blieb unvollständig.", set())
+                            t("Follow-up discarded. Round interrupted or incomplete."), set())
                 self.last.pop(msg, None)
         except (Blocked, OSError, ValueError):
             print("Could not continue with the waiting question.", file=sys.stderr)
@@ -2366,28 +2507,28 @@ class Bridge:
             if context.get("window"):
                 if context.get("percent") is not None:
                     value = f"{context['percent']} %"
-                value += f" von {context['window']}"
+                value += t(" of {window}", window=context['window'])
             yield seat.upper(), value, run.get("compacted")
 
     def summary(self, view, choice, jobs, stage):
         materials = dict.fromkeys(self.turn_material(choice,j) for j in jobs)
         remaining = view["remaining"]
-        lines = [("Noch eine Antwort" if remaining == 1 else f"Noch {remaining} Antworten") + "".join(materials)]
+        lines = [(t("One turn left") if remaining == 1 else t("{remaining} turns left", remaining=remaining)) + "".join(materials)]
         item = view["round"].get("waiting") or {}
         kind = item.get("kind")
         if stage == "blind":
-            lines.append("Bewertungen aufdecken · `!glad reveal`")
+            lines.append(t("Reveal opinions · `!glad reveal`"))
         elif kind == "assignment":
-            lines.append({"complete":"Auftrag abnehmen · `!glad work accept`",
-                          "draft":"Auftrag zur Freigabe prüfen · `!glad work`"}.get(item["status"],"Auftrag prüfen · `!glad work`"))
+            lines.append({"complete":t("Accept assignment · `!glad work accept`"),
+                          "draft":t("Review assignment for approval · `!glad work`")}.get(item["status"],t("Check assignment · `!glad work`")))
         elif kind == "forseti":
-            lines.append("Entscheidung bei Forseti · `!glad step`")
+            lines.append(t("Forseti decision · `!glad step`"))
         elif kind == "point":
-            lines.append("Offener Punkt · `!glad waiting`")
+            lines.append(t("Open point · `!glad waiting`"))
         elif kind == "clarify":
-            lines.append("Rückfrage von Forseti · `!glad clarify Antwort`")
+            lines.append(t("Forseti question · `!glad clarify Answer`"))
         elif kind == "question":
-            lines.append("Offene Frage · `!glad next Antwort`")
+            lines.append(t("Open question · `!glad next Answer`"))
         limits = [dict(n, seat=addressing.name(j)) for j in jobs for n in j.get("limits", [])]
         for extra in (additions(jobs), addressing.limit_text(limits)):
             if extra:
@@ -2396,7 +2537,7 @@ class Bridge:
             return "\n".join(lines)
         context = [f"{seat} {value}" for seat, value, _ in self.contexts(view, choice["pair"]) if value != "–"]
         if context:
-            lines.append("Kontext · " + " · ".join(context))
+            lines.append(t("Context · ") + " · ".join(context))
         return "\n".join(lines)
 
     def deliver(self, msg, root, stamp, ids, stage):
@@ -2415,7 +2556,7 @@ class Bridge:
                 self.send(root, key, self.test_status(test) + " · " + command + "\n" + output)
             if stage == "test" or test.get("interrupted") and (view.get("paused") or view["phase"] == "stopped"):
                 if stage != "test":
-                    self.update(msg, root, stamp, "Projekttest abgebrochen.", set())
+                    self.update(msg, root, stamp, t("Project test cancelled."), set())
                 self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
                 self.last.pop(msg, None)
                 return
@@ -2428,7 +2569,7 @@ class Bridge:
         protected = any(j.get("limits") or j.get("additions") or j.get("failure") or j.get("stop_worker")
                         or j.get("login_required") or j.get("tool_issue") for j in jobs)
         if failed:
-            self.update(status, root, origin, *self.activity(choice, jobs, stage, end="abgebrochen"))
+            self.update(status, root, origin, *self.activity(choice, jobs, stage, end=t("cancelled")))
         elif stage == "blind" and not finished:
             self.update(status, root, origin, *self.activity(choice, jobs, stage, view.get("paused")))
             return
@@ -2445,21 +2586,21 @@ class Bridge:
         limits = [dict(n, seat=addressing.name(job))
                   for job in jobs for n in job.get("limits", [])]
         if failed:
-            note = {"start_unknown": "Zustellung unklar. Bitte lokal prüfen. Mit `!glad unrequest` zurückziehen. Kein automatischer Neustart.",
-                    "withdrawn": "Einzelanfrage zurückgezogen. Kein automatischer Neustart."}.get(
-                view["round"]["reason"], "Runde unvollständig. Bitte lokal prüfen. Kein automatischer Neustart.")
+            note = {"start_unknown": t("Delivery uncertain. Check locally. Withdraw with `!glad unrequest`. No automatic restart."),
+                    "withdrawn": t("One-off request withdrawn. No automatic restart.")}.get(
+                view["round"]["reason"], t("Round incomplete. Check locally. No automatic restart."))
             problems = []
             for job in jobs:
-                reason = {"sandbox": assignment.CODEX_SANDBOX,
-                          "empty": "Der Client hat leer geantwortet.",
-                          "timeout": "Der Client hat nicht mehr reagiert."}.get(job.get("failure"))
+                reason = {"sandbox": assignment.codex_sandbox(),
+                          "empty": t("The client returned an empty answer."),
+                          "timeout": t("The client stopped responding.")}.get(job.get("failure"))
                 if not reason and job.get("login_required"):
-                    reason = "Der Client braucht eine neue Anmeldung."
+                    reason = t("The client needs a new login.")
                 if reason:
                     problems.append(f"{addressing.name(job)} · {reason}")
             if problems:
                 if view["round"]["reason"] == "incomplete":
-                    note = "Bitte lokal prüfen. Kein automatischer Neustart."
+                    note = t("Check locally. No automatic restart.")
                 note = "\n".join(problems + [note])
             if limits:
                 note = addressing.limit_text(limits) + "\n" + note
@@ -2468,8 +2609,8 @@ class Bridge:
             visible = self.update(status, root, origin, self.summary(view, choice, jobs, stage), set())
             fallback = addressing.limit_text(limits) + "\n" if limits and not visible else ""
             key = "ready-"+msg
-            note = self.call_owner(fallback + "Bewertung abgeschlossen. Mit `!glad reveal` gemeinsam aufdecken."
-                      + (" Mit !glad back zurück zur Diskussion." if self.one("SELECT room FROM review_threads WHERE root=?",root) else ""))
+            note = self.call_owner(fallback + t("Review complete. Reveal together with `!glad reveal`.")
+                      + (t(" Return to the conversation with !glad back.") if self.one("SELECT room FROM review_threads WHERE root=?",root) else ""))
         else:
             if view["phase"] != "open" or not all(j.get("answer") for j in ready):
                 raise Blocked("Unpublished reply")
@@ -2477,21 +2618,27 @@ class Bridge:
                 seat = addressing.name(j)
                 label = (j["voice"]["profile"] if j.get("voice") else
                          choice["pair"][addressing.SEATS.index(j["seat"])])
-                label = label.split()[0] if label.startswith("Sitzung") else label
+                label = t("Session") if label == t("Session disconnected") else label
                 body = steps.published(self, room, j) or addressing.safe(j["answer"]) + self.forseti_note(room, j)
                 for point in view.get("points", []):
                     if point.get("source") == j["job"] and point.get("place_note"):
-                        body += f"\n\nP{point['number']} · Absatz {point['paragraph']} · " + addressing.safe(place_note(point["place_note"]))
+                        body += t(
+                            "\n\nP{number} · Paragraph {paragraph} · ",
+                            number=point['number'], paragraph=point['paragraph'],
+                        ) + addressing.safe(place_note(point["place_note"]))
                 for link in j.get("point_questions", []):
-                    part = f"Absatz {link['paragraph']}" if link.get("paragraph") else "gesamte Antwort"
+                    part = t("Paragraph {paragraph}", paragraph=link['paragraph']) if link.get("paragraph") else t("full answer")
                     body += f"\nP{link['number']} · {part}"
                 body += addressing.details(j)
                 if j.get("tool_issue"):
-                    body = TOOL_WARNING + "\n\n" + body
+                    body = tool_warning() + "\n\n" + body
                 index = view["jobs"].index(j)+1
                 role = " · "+addressing.safe(j["role"]) if j.get("role") else ""
                 checkout = self.turn_material(choice, j)
-                head = f"**{seat}**{role} · `{label}`{checkout} · Antwort {index}\n\n"
+                head = t(
+                    "**{seat}**{role} · `{label}`{checkout} · Answer {index}\n\n",
+                    seat=seat, role=role, label=label, checkout=checkout, index=index,
+                )
                 first = addressing.limit_text(j["limits"]) + "\n" if j.get("limits") else ""
                 prefix = f"{msg}-{j['job']}"
                 for key, part in self.parts(prefix, body, head=head, first=first):
@@ -2553,9 +2700,9 @@ class Bridge:
 
         if off:
             if old:
-                patch("Übersicht beendet.")
+                patch(t("Overview ended."))
             else:
-                self.send(msg, "notice-"+msg, "Keine Übersicht aktiv.")
+                self.send(msg, "notice-"+msg, t("No active overview."))
             self.db.execute("DELETE FROM board WHERE scope=?", (self.scope,))
             return
         body = self.board_text()
@@ -2564,7 +2711,7 @@ class Bridge:
                 patch(body)
             return
         if old:
-            patch("Die Übersicht ist umgezogen. Sie steht jetzt weiter unten im Kanal.")
+            patch(t("The overview moved further down the channel."))
         post = self.channel.start_thread(body, "board-"+msg)
         self.db.execute("INSERT OR REPLACE INTO board VALUES(?,?,?)", (self.scope, post, now()))
 
@@ -2575,8 +2722,8 @@ class Bridge:
         args = ["--scope",self.scope] if self.desktop else []
         data = self.call("board", *args, *roots)
         links = {}
-        lines = ["**Übersicht** · Du kannst diesen Beitrag anheften."]
-        for group, title in (("waiting","Wartet auf dich"), ("running","Läuft gerade"), ("finished","Zuletzt fertig")):
+        lines = [t("**Overview** · You can pin this post.")]
+        for group, title in (("waiting",t("Waiting for you")), ("running",t("Running")), ("finished",t("Recently completed"))):
             entries = []
             for item in data[group]:
                 root, stamp = roots[item["id"]]
@@ -2590,27 +2737,27 @@ class Bridge:
                     continue
                 kind = item["kind"]
                 if group == "running":
-                    role = {"writer":"Umsetzung","reviewer":"Prüfung"}.get(item.get("role"), "Auftrag" if kind=="assignment" else "Runde")
-                    start = time.strftime("%d.%m. %H:%M",time.localtime(item["since"]))
-                    step = addressing.step_text(item, False) if item.get("steps") else "0 Schritte"
-                    action = f"{role} seit {start} · {step} · abwarten"
+                    role = {"writer":t("Implementation"),"reviewer":t("Review")}.get(item.get("role"), t("Assignment") if kind=="assignment" else t("Round"))
+                    start = time.strftime(t("%Y-%m-%d %H:%M"),time.localtime(item["since"]))
+                    step = addressing.step_text(item, False) if item.get("steps") else t("0 steps")
+                    action = t("{role} since {start} · {step} · wait", role=role, start=start, step=step)
                 elif group == "finished":
-                    action = {"blind":"aufdecken","complete":"abnehmen","accepted":"Übernahme prüfen",
-                              "decided":"Beschluss lesen"}.get(kind,"Antworten lesen")
+                    action = {"blind":t("reveal"),"complete":t("accept"),"accepted":t("Check adoption"),
+                              "decided":t("Read decision")}.get(kind,t("Read answers"))
                 else:
-                    action = {"point":f"P{item.get('number')} entscheiden", "decision":"Beschluss prüfen",
-                              "reveal":"aufdecken", "forseti":"Schritt beantworten",
-                              "assignment":"Auftrag prüfen · "+ORDER.get(item.get("status"),"")}[kind]
+                    action = {"point":t("Decide P{number}", number=item.get('number')), "decision":t("Check decision"),
+                              "reveal":t("reveal"), "forseti":t("Answer step"),
+                              "assignment":t("Check assignment · ")+order_labels().get(item.get("status"),"")}[kind]
                     if item.get("due"):
-                        action = "fällig · " + action
+                        action = t("due · ") + action
                 question = addressing.safe(item["question"]).replace("[","(").replace("]",")").replace("\\","/")
                 entries.append(f"- [{question}]({links[root]}) · {action}")
             if entries:
                 lines += ["", f"**{title}**", *entries]
         if data["more"]:
-            lines.append(f"und {data['more']} weitere, siehe !glad inbox")
+            lines.append(t("and {more} more, see !glad inbox", more=data['more']))
         if len(lines)==1:
-            lines.append("Gerade ist nichts offen.")
+            lines.append(t("Nothing pending."))
         return "\n".join(lines)
 
     def pending_threads(self,page):
@@ -2642,7 +2789,7 @@ class Bridge:
                 posted = self.channel.get(root)
                 if signature(posted) != stamp:
                     raise Blocked("Changed thread")
-                when = time.strftime("%d.%m.%Y %H:%M %Z",time.localtime(posted["create_at"]/1000))
+                when = time.strftime(t("%Y-%m-%d %H:%M %Z"),time.localtime(posted["create_at"]/1000))
             except (Blocked,OSError,ValueError):
                 skipped += 1
                 continue
@@ -2654,54 +2801,59 @@ class Bridge:
             ordered.sort(key=lambda i: not i.get("due"))
             for item in ordered[:8]:
                 if item.get("kind") == "decision":
-                    points.append("  Beschluss" + revisit_label(item) + " · `!glad weiter Frage` · `!glad revisit Datum` oder `!glad revisit ohne`")
+                    points.append(t("  Decision") + revisit_label(item) + t(" · `!glad continue Question` · `!glad revisit Date` or `!glad revisit none`"))
                     continue
                 age = since(item.get("age",0))
                 if item.get("kind") == "reveal":
-                    points.append(f"  Bewertung abgeschlossen · {age} · `!glad reveal`")
+                    points.append(t("  Review complete · {age} · `!glad reveal`", age=age))
                     continue
                 if item.get("kind") == "assignment":
-                    points.append(f"  Auftrag · {ORDER.get(item['status'],item['status'])} · {age}")
+                    points.append(t(
+                        "  Assignment · {status} · {age}",
+                        status=order_labels().get(item['status'],item['status']), age=age,
+                    ))
                     continue
                 if item.get("kind") == "forseti":
                     points.append(f"  Forseti · {age} · " + addressing.safe(item["question"])[:160])
                     continue
                 ref = f"P{item['number']}"
                 if item.get("with","me") != "me":
-                    ref += " [" + {"operator":"Betrieb","implementer":"Umsetzung"}.get(item["with"],"anderswo") + "]"
+                    ref += " [" + {"operator":t("Operations"),"implementer":t("Implementation")}.get(item["with"],t("elsewhere")) + "]"
                 if item["version"] != 1:
                     ref += f"v{item['version']}"
                 if item["status"] == "deferred":
-                    ref += " vertagt" + revisit_label(item)
+                    ref += t(" deferred") + revisit_label(item)
                 if not item["ready"]:
-                    ref += " (wartet)"
+                    ref += t(" (waiting)")
                 question = point_question(item).replace("\n", " ")[:160]
                 points.append(f"  {ref}" + (f" · {question}" if question else "") + f" · {age}")
             if len(ordered)>8:
-                points.append(f"  +{len(ordered)-8} weitere")
+                points.append(t("  +{count} more", count=len(ordered)-8))
             title = " ".join(every[0].get("room", "").split())
             if len(title) > 60:
                 title = title[:59] + "…"
             title = re.sub(r"([\\`*_{}\[\]()<>#+!|~])", r"\\\1", addressing.safe(title))
             lines.append(f"[{title or 'Thread'} · {when}]({link})"
-                         + (f" · {elsewhere} bei Betrieb oder Umsetzung" if elsewhere else "")
+                         + (t(" · {elsewhere} with operations or implementation", elsewhere=elsewhere) if elsewhere else "")
                          + "".join("\n" + p for p in points))
         if not lines:
-            lines.append("Keine offenen Punkte in den geprüften Threads dieser Seite.")
+            lines.append(t("No open points in the threads checked on this page."))
         if skipped:
-            lines.append(f"{skipped} Threads nicht verifizierbar. Übersicht unvollständig.")
+            lines.append(t("Unverified threads: {skipped}. Overview incomplete.", skipped=skipped))
         if len(roots)>8:
-            lines.append(f"Ältere Threads: !glad inbox {page+1}")
+            lines.append(t("Older threads: !glad inbox {page}", page=page+1))
         elif page>1:
-            lines.append("Zurück mit !glad inbox")
-        return (f"**Wartet auf mich · Seite {page}**\n" + "\n".join(lines)
-                + "\nIm jeweiligen Thread: !glad waiting zeigt Optionen und Folgen, !glad why die Belege, "
-                  "dann !glad confirm, !glad reject, !glad defer oder !glad fixed.")
+            lines.append(t("Back with !glad inbox"))
+        return (t("**Waiting for me · Page {page}**\n", page=page) + "\n".join(lines)
+                + t(
+                    "\nIn each thread use !glad waiting for options and consequences, !glad why for evidence,"
+                    " then !glad confirm, !glad reject, !glad defer or !glad fixed."
+                ))
 
     def ask_points(self, post, root, view, text, say):
-        match = re.fullmatch(r"(?i)(?:([a-h])\s+)?(p[1-9]\d*(?:\s+p[1-9]\d*)*)(?:\s*\|\s*(.*?))?(?:\s+jetzt ([0-9a-f]{10}))?", text, re.S)
+        match = re.fullmatch(r"(?i)(?:([a-h])\s+)?(p[1-9]\d*(?:\s+p[1-9]\d*)*)(?:\s*\|\s*(.*?))?(?:\s+(?:now|jetzt) ([0-9a-f]{10}))?", text, re.S)
         if not match:
-            say("Beispiel: !glad ask P1 P3 | Welche Belege gibt es?")
+            say(t("Try !glad ask P1 P3 | What evidence is there?"))
             return
         seat, numbers, question, code = match.groups()
         seat = (seat or "a").lower()
@@ -2711,7 +2863,7 @@ class Bridge:
             if f"P{point['number']}" in chosen:
                 for source in (point, point.get("against") or {}):
                     if source and not any(j["job"] == source.get("source") and addressing.published(self, j) for j in view["jobs"]):
-                        say("Bitte nur bereits im Thread veröffentlichte Aussagen auswählen.")
+                        say(t("Select only claims already posted in the thread."))
                         return
         args = ["check",view["id"],",".join(numbers.upper().split()),seat,"--after",view["jobs"][-1]["job"]]
         self.checked(root,msg,signature(post))
@@ -2719,7 +2871,7 @@ class Bridge:
             try:
                 sent = self.call("--send-id","mm-"+msg,"--room-profiles",*args,"--approve",code,"--",question or "")
             except Blocked:
-                say("Freigabe oder Start nicht bestätigt. Mit !glad status prüfen und bei Bedarf neu anzeigen.")
+                say(t("Approval or start unconfirmed. Check !glad status and preview again if needed."))
                 return
             self.started(post,root,sent,1,say)
             self.call("cite","drop","--thread",self.thread(root))
@@ -2727,16 +2879,23 @@ class Bridge:
         try:
             preview = self.call(*args,"--",question or "")
         except Blocked:
-            say("Wähle einen belegten Platz und bis zu fünf verschiedene offene Punkte. Mit !glad waiting prüfen.")
+            say(t("Choose an occupied seat and up to five distinct open points. Check !glad waiting."))
             return
         profile = self.seated(self.launched(view),view)["pair"][addressing.SEATS.index(seat)]
-        lines = [f"**Eine Antwort von {seat.upper()} · {profile}** · Nur die Aussagen, keine Git-Kopie.",
+        lines = [t(
+            "**One answer from {seat} · {profile}** · Claims only, no Git working copy.",
+            seat=seat.upper(), profile=profile,
+        ),
                  addressing.secret_notice(preview)]
         for item in preview["points"]:
             lines.append(f"P{item['number']} · {item['question']}\n{item['excerpt']}")
             if item.get("opposing"):
-                lines.append("Gegenposition: "+item["opposing"])
-        lines.append(f"Die Punkte bleiben offen. Zur Freigabe innerhalb von zehn Minuten denselben Befehl mit dem Zusatz jetzt {preview['approve']} senden.")
+                lines.append(t("Opposing view: ")+item["opposing"])
+        lines.append(t(
+            "Points stay open. To approve within ten minutes repeat the command with now {approve} at the "
+            "end.",
+            approve=preview['approve'],
+        ))
         for key, part in self.parts("ask-"+msg, addressing.safe("\n\n".join(lines))):
             self.checked(root,msg,signature(post))
             self.send(root,key,part)
@@ -2752,32 +2911,38 @@ class Bridge:
     def recheck(self, p, root, msg, room, profiles, text, busy, say):
         """Check one claim again after a changed question, criterion or material.
         Preview first; an unchanged claim starts no model."""
-        m = re.fullmatch(r"[pP]([1-9]\d{0,5})\s+(?:((?:frisch )?[a-hA-H])\s+)?(frage|kriterium|material|commit)\s+(.+?)(?:\s+jetzt\s+([0-9a-f]{10}))?",
+        m = re.fullmatch(r"[pP]([1-9]\d{0,5})\s+(?:((?:(?:fresh|frisch) )?[a-hA-H])\s+)?(question|frage|criterion|kriterium|material|commit)\s+(.+?)(?:\s+(?:now|jetzt)\s+([0-9a-f]{10}))?",
                          text.strip(), re.S)
         if not m:
-            say("Beispiel `!glad recheck P2 kriterium Windows`. Ebenso mit `frage`, `material` "
-                "oder `commit SHA` im Projektgespräch. "
-                "`P2 B` fragt Platz B, `P2 frisch B` einen frischen Client mit dem Profil von B.")
+            say(t(
+                "Try `!glad recheck P2 criterion Windows`. Also use `question`, `material` or `commit SHA` "
+                "in a project conversation. `P2 B` asks seat B. `P2 fresh B` asks a fresh client with B's "
+                "profile."
+            ))
             return
         number, target, field, value, code = m.groups()
+        if texts.current != "de":
+            field = {"frage": "question", "kriterium": "criterion"}.get(field, field)
+            if target:
+                target = target.replace("frisch ", "fresh ")
         value = value.strip()
         if field == "commit":
             # Only the released project of this conversation, at a commit it holds.
             project = self.projects.get((self.call("show",room)["launch"].get("project") or {}).get("name"))
             if not project or not re.fullmatch(r"[0-9a-f]{7,64}", value):
-                say("Commit nur im Projekt-Review und als Hex-SHA, etwa `!glad recheck P2 commit 1a2b3c4`.")
+                say(t("Use a hexadecimal SHA in a project review, such as `!glad recheck P2 commit 1a2b3c4`."))
                 return
             cmd = ["recheck", room, number, "--repo", project["path"], "--revision", value]
         else:
-            flag = {"frage": "--question", "kriterium": "--criterion", "material": "--material"}[field]
+            flag = {"question": "--question", "criterion": "--criterion", "frage": "--question", "kriterium": "--criterion", "material": "--material"}[field]
             cmd = ["recheck", room, number, flag, value]
         if target:
             seat = target[-1].lower()
             index = addressing.SEATS.index(seat)
             if index >= len(profiles):
-                say("Diesen Platz gibt es hier nicht.")
+                say(t("No such seat here."))
                 return
-            cmd += ["--independent", "--client", profiles[index]] if target.startswith("frisch ") else ["--seat", seat]
+            cmd += ["--independent", "--client", profiles[index]] if target.startswith(("fresh ", "frisch ")) else ["--seat", seat]
         try:
             preview = self.call(*cmd)
             if "--client" in cmd:
@@ -2788,40 +2953,53 @@ class Bridge:
                 preview = self.call(*cmd)
         except Blocked as error:
             if "Choose who checks" in (getattr(error, "detail", "") or ""):
-                say(f"Wer soll P{number} prüfen? `!glad recheck P{number} B {field} …` fragt Platz B, "
-                    f"`P{number} frisch B` einen frischen Client mit dem Profil von B.")
+                say(t(
+                    "Who should check P{number}? `!glad recheck P{number} B {field} …` asks seat B. "
+                    "`P{number} fresh B` asks a fresh client with B's profile.",
+                    number=number, field=field,
+                ))
                 return
-            say(addressing.safe("Keine erneute Prüfung: " + (getattr(error, "detail", "") or "Punkt und Gesprächsstand prüfen.")[:300]))
+            say(addressing.safe(t("No recheck: ") + (getattr(error, "detail", "") or t("Check the point and conversation status."))[:300]))
             return
         if not preview["turns"]:
-            say(f"P{number} · Frage, Kriterium und Material unverändert. Kein Modellstart.")
+            say(t("P{number} · Question, criterion and material unchanged. No model started.", number=number))
             return
-        reviewer = "einen frischen Client" if preview.get("independent") else preview["reviewer"].upper()
+        reviewer = t("a fresh client") if preview.get("independent") else preview["reviewer"].upper()
         if code != preview["approve"][:10]:
-            labels = {"question": "Frage", "criterion": "Kriterium", "material": "Material", "commit": "Commit"}
-            lines = [addressing.secret_notice(preview) + f"**P{number} erneut prüfen?** Aussage: {(preview.get('excerpt') or '')[:300]}"]
+            labels = {"question": t("Question"), "criterion": t("Criterion"), "material": "Material", "commit": "Commit"}
+            lines = [addressing.secret_notice(preview) + t(
+                "**Recheck P{number}?** Claim: {claim}",
+                number=number, claim=(preview.get('excerpt') or '')[:300],
+            )]
             if preview.get("repeat_turn"):
-                lines.append(f"Seit Antwort {preview['repeat_turn']} hat sich nichts geändert.")
+                lines.append(t("Nothing has changed since answer {repeat_turn}.", repeat_turn=preview['repeat_turn']))
             if preview.get("against"):
-                lines.append("Gegenposition: "+preview["against"]["excerpt"][:300])
+                lines.append(t("Opposing view: ")+preview["against"]["excerpt"][:300])
             if preview["proposed"].get("commit") and "commit" not in preview["changed"]:
                 lines.append("Commit · " + preview["proposed"]["commit"])
-            lines.append(f"Frischer Client · {profile}")
+            lines.append(t("Fresh client · {profile}", profile=profile))
             lines += [f"- {labels[k]}: {preview['previous'].get(k) or '—'} → {preview['proposed'].get(k) or '—'}"
                       for k in preview["changed"]]
-            lines.append(f"Prüft nur {reviewer} · {preview['turns']} neuer Auftrag · übrig {preview['remaining']}. "
-                         f"Das bisherige Urteil v{preview['previous_version']} ({preview['previous_status']}) bleibt im Verlauf.")
+            lines.append(t(
+                "Only {reviewer} checks · {turns} new turn · {remaining} left. Previous verdict "
+                "v{previous_version} ({previous_status}) stays in the history.",
+                reviewer=reviewer, turns=preview['turns'], remaining=preview['remaining'],
+                previous_version=preview['previous_version'], previous_status=preview['previous_status'],
+            ))
             if code:
-                lines.append("Stand hat sich seit der Vorschau geändert.")
+                lines.append(t("State changed since preview."))
             who = target + " " if target else ""
             if preview.get("secrets", {}).get("count"):
-                lines.append(f"Zum Senden denselben Befehl mit dem Zusatz ` jetzt {preview['approve'][:10]}` wiederholen.")
+                lines.append(t("Repeat the command with ` now {approve}` at the end to send.", approve=preview['approve'][:10]))
             else:
-                lines.append(f"Senden mit `!glad recheck P{number} {who}{field} {value} jetzt {preview['approve'][:10]}`.")
+                lines.append(t(
+                    "Send with `!glad recheck P{number} {who}{field} {value} now {approve}`.",
+                    number=number, who=who, field=field, value=value, approve=preview['approve'][:10],
+                ))
             say(addressing.safe("\n".join(lines)))
             return
         if busy:
-            say("Die Runde läuft. Danach erneut senden.")
+            say(t("Round in progress. Resend afterwards."))
             return
         self.checked(root, msg, signature(p))
         try:
@@ -2829,7 +3007,7 @@ class Bridge:
                 cmd.append("--again")
             sent = self.call("--send-id", "mm-" + msg, *cmd, "--approve", preview["approve"])
         except Blocked as error:
-            say(addressing.safe("Nicht gestartet: " + (getattr(error, "detail", "") or "lokalen Stand prüfen.")[:300]))
+            say(addressing.safe(t("Not started: ") + (getattr(error, "detail", "") or t("check locally."))[:300]))
             return
         self.started(p, root, sent, 1, say)
 
@@ -2837,11 +3015,11 @@ class Bridge:
         """`!glad adopt` starts the conversation Forseti planned, `!glad clarify` answers
         its one question. The engine holds thought, plan and recipients."""
         if op == "clarify" and (not text.strip() or len(text.encode()) > 8192):
-            say("Antwort fehlt. Beispiel `!glad clarify Für das Homelab`.")
+            say(t("Missing answer. Try `!glad clarify For the test environment`."))
             return
         if busy:
             # Finished in the engine, but the thread has not shown the plan yet.
-            say(f"Forseti antwortet noch. Danach erneut `!glad {op}`.")
+            say(t("Forseti is still answering. Then retry `!glad {op}`.", op=op))
             return
         names = [n.strip() for n in text.split("|")] if text.strip() else []
         self.checked(root, msg, signature(p))
@@ -2851,21 +3029,27 @@ class Bridge:
         try:
             opened = self.call(*args)
         except Blocked as error:
-            say(addressing.safe("Kein Start: " + (getattr(error, "detail", "") or "lokalen Stand prüfen.")[:300]))
+            say(addressing.safe(t("Cannot start: ") + (getattr(error, "detail", "") or t("check locally."))[:300]))
             return
         why = opened.get("refused")
         if why:
             say(addressing.safe({
-                "no_advice": "Nur im Forseti-Thread mit bekannten Empfängern. Neue Nachricht: `!glad advice A Ziel | Frage`. Nichts gestartet.",
-                "busy": f"Forseti antwortet noch. Danach erneut `!glad {op}`.",
-                "clarify": "Forseti fragt zuerst: " + opened.get("question","") + "\nAntworten mit `!glad clarify Antwort`. "
-                           "Oder Rollen selbst wählen mit `!glad adopt Rolle | Rolle`.",
-                "no_question": "Hier ist keine Rückfrage offen. `!glad adopt` übernimmt einen Plan, "
-                               "`!glad adopt Rolle | Rolle` startet mit eigenen Rollen.",
-                "roles": "Kein übernehmbarer Vorschlag. Rollen selbst wählen mit `!glad adopt Rolle | Rolle`, "
-                         "etwa " + ", ".join(opened.get("known",[])) + ". Ohne Forseti: `!glad chat Frage`.",
-                "followed": f"{' / '.join(opened.get('roles',[]))} wurde hier schon übernommen. Das Gespräch steht im Verlauf "
-                            "(gladsheim list). Andere Rollen mit `!glad adopt Rolle | Rolle`.",
+                "no_advice": t(
+                    "Use the Forseti thread with known recipients. Start a new message with `!glad advice A "
+                    "Goal | Question`. Nothing started."
+                ),
+                "busy": t("Forseti is still answering. Then retry `!glad {op}`.", op=op),
+                "clarify": t("Forseti asks first: ") + opened.get("question","") + t("\nReply with `!glad clarify Answer` or choose roles with `!glad adopt Role | Role`."),
+                "no_question": t(
+                    "No open question here. Use `!glad adopt` for a plan or `!glad adopt Role | Role` for "
+                    "your own roles."
+                ),
+                "roles": t("No usable proposal. Choose roles with `!glad adopt Role | Role`, for example ") + ", ".join(opened.get("known",[])) + t(". Without Forseti use `!glad chat Question`."),
+                "followed": t(
+                    "{roles} already adopted here. Find the conversation in the history (gladsheim list). "
+                    "Change roles with `!glad adopt Role | Role`.",
+                    roles=' / '.join(opened.get('roles',[])),
+                ),
             }[why]))
             return
         self.bind(root, opened["id"], signature(p), True, aside=op == "clarify")
@@ -2876,24 +3060,27 @@ class Bridge:
         if job.get("forseti") == "opening":
             kind = self.call("forseti", room)["kind"]
             return "\n\n" + dict(
-                plan="Plan, nichts gestartet. Übernehmen mit `!glad adopt`, eigene Rollen mit `!glad adopt Rolle | Rolle`.",
-                clarify="Rückfrage. Nur die Antwort senden: `!glad clarify Antwort`.").get(
-                kind, "Kein übernehmbarer Plan. Rollen selbst wählen mit `!glad adopt Rolle | Rolle` oder ohne Forseti `!glad chat Frage`.")
+                plan=t("Plan only. Nothing started. Use `!glad adopt` or choose roles with `!glad adopt Role | Role`."),
+                clarify=t("Question. Send only your answer with `!glad clarify Answer`.")).get(
+                kind, t(
+                    "No usable plan. Choose roles with `!glad adopt Role | Role` or skip Forseti with `!glad"
+                    " chat Question`."
+                ))
         if job.get("forseti") == "moderation":
             read = self.call("forseti", room, "--job", job["job"])
             kind = read.get("next", {}).get("kind")
             return "\n\n" + dict(
-                question="Vorschlag für die nächste Runde, nicht gesendet. Übernehmen mit `!glad next` und der Frage.",
-                proposal="Beschlussentwurf, nichts beschlossen. Du entscheidest mit `!glad decide Beschluss | Beleg`.").get(
-                kind, "Zusammenfassung nicht auswertbar, nichts gesendet oder beschlossen. Selbst weiter mit `!glad next Frage`.")
+                question=t("Suggested next round. Nothing sent. Use `!glad next` with the question to proceed."),
+                proposal=t("Draft decision. Nothing decided. You decide with `!glad decide Decision | Evidence`.")).get(
+                kind, t("Summary unusable. Nothing sent or decided. Continue with `!glad next Question`."))
         return ""
 
     def guide_step(self, room, view, profiles, text, say):
         """A checked guide from the host: show the path with reasons and consequences,
         let the owner settle ties, then send only the next open question."""
-        m = re.fullmatch(r"(.+?)((?:\s+\d{1,2}=\d{1,2})*)(?:\s+jetzt\s+([0-9a-f]{10}))?", text.strip())
+        m = re.fullmatch(r"(.+?)((?:\s+\d{1,2}=\d{1,2})*)(?:\s+(?:now|jetzt)\s+([0-9a-f]{10}))?", text.strip())
         if not m:
-            say("Beispiel `!glad guide Vorlage`. Gleichstand mit `!glad guide Vorlage 2=3` auflösen.")
+            say(t("Try `!glad guide NAME`. Break a tie with `!glad guide NAME 2=3`."))
             return None
         name, picks, code = m[1], m[2].split(), m[3]
         try:
@@ -2901,30 +3088,40 @@ class Bridge:
                              *[a for c in picks for a in ("--choose", c)],
                              *[a for pr in profiles for a in ("--participant", pr)])
         except Blocked as error:
-            say(addressing.safe("Vorlage jetzt nicht anwendbar: " + (getattr(error, "detail", "") or "Vorlage und Rundenstand prüfen.")[:300]
-                                + "\nNichts gesendet."))
+            say(addressing.safe(t("Guide unavailable now: ") + (getattr(error, "detail", "") or t("Check guide and round status."))[:300]
+                                + t("\nNothing sent.")))
             return None
         again = f"!glad guide {name}" + "".join(" " + c for c in picks)
         if "choices" in plan:
             lines = [f"**Q{plan['step']} · {plan['question']}**",
-                     "Mehrere Wege mit gleicher Priorität. Die Wahl liegt bei dir:"]
-            lines += [f"- `{plan['step']}={c['next']}` · Anlass: {c['reason']} · Folge: {c['consequence']}" for c in plan["choices"]]
-            lines.append(f"Wählen mit `{again} {plan['step']}=ZIEL`. Nichts gesendet.")
+                     t("Several paths have equal priority. Choose one:")]
+            lines += [t(
+                "- `{step}={next}` · Reason: {reason} · Consequence: {consequence}",
+                step=plan['step'], next=c['next'], reason=c['reason'], consequence=c['consequence'],
+            ) for c in plan["choices"]]
+            lines.append(t("Choose with `{again} {step}=TARGET`. Nothing sent.", again=again, step=plan['step']))
             say(addressing.safe("\n".join(lines)))
             return None
         if plan.get("status") == "already discussed":
-            say("Alle Fragen dieser Vorlage sind bereits besprochen. Nichts gesendet.")
+            say(t("All guide questions already discussed. Nothing sent."))
             return None
         if code != plan["approve"][:10]:
-            lines = [f"**Vorlage {name}** · bis zu {plan['max_turns']} Antworten"]
+            lines = [t("**Guide {name}** · up to {limit}", name=name,
+                       limit=t("1 turn") if plan["max_turns"] == 1 else t("{turns} turns", turns=plan["max_turns"]))]
             for step in plan["path"]:
                 c = step["choice"]
-                lines.append(f"- Q{step['step']} · Anlass: {c['reason']} · Folge: {c['consequence']}"
-                             + (" · bereits besprochen, wird übersprungen" if step["already_discussed"] else ""))
-            lines.append(f"Als Nächstes gefragt: {plan['questions'][0]}")
+                lines.append(t(
+                    "- Q{step} · Reason: {reason} · Consequence: {consequence}",
+                    step=step['step'], reason=c['reason'], consequence=c['consequence'],
+                )
+                             + (t(" · already discussed, skipping") if step["already_discussed"] else ""))
+            lines.append(t("Next question: {questions}", questions=plan['questions'][0]))
             if code:
-                lines.append("Pfad oder Gesprächsstand hat sich seit der Vorschau geändert.")
-            lines.append(f"Senden mit `{again} jetzt {plan['approve'][:10]}`. Danach erneut `{again}` für die nächste Frage.")
+                lines.append(t("Path or conversation changed since preview."))
+            lines.append(t(
+                "Send with `{again} now {approve}`. Then use `{again}` again for the next question.",
+                again=again, approve=plan['approve'][:10],
+            ))
             say(addressing.safe("\n".join(lines)))
             return None
         return plan["questions"][0], plan["guard"], f"{name}={plan['guide_sha256']}"
@@ -2932,63 +3129,69 @@ class Bridge:
     def point_card(self,root,room,msg,stamp,*,stale=False,prefix=""):
         waiting = self.call("waiting",room)
         items = waiting["items"]
-        coverage = "\n".join(f"Antwort {item['turn']} · " + addressing.safe(addressing.coverage_text(item))
+        coverage = "\n".join(t("Answer {turn} · ", turn=item['turn']) + addressing.safe(addressing.coverage_text(item))
                              for item in waiting.get("coverage", []))
         for key, part in self.parts(f"coverage-{msg}", coverage):
             self.checked(root,msg,stamp)
             self.send(root, key, part)
         self.db.execute("DELETE FROM shown_points WHERE root=? AND room=?", (root,room))
-        note = "Kein Eintrag. Bitte den aktuellen Stand prüfen.\n" if stale else prefix
+        note = t("Nothing recorded. Check current status.\n") if stale else prefix
         if not items:
             self.checked(root,msg,stamp)
-            self.send(root,"points-"+msg,note+"Keine offenen Punkte in diesem Gespräch.")
+            self.send(root,"points-"+msg,note+t("No open points in this conversation."))
             return
         if items[0].get("kind") == "reveal":
             self.checked(root,msg,stamp)
-            self.send(root, "points-"+msg, note + "Bewertung abgeschlossen · "
-                      + since(items[0]["age"]) + " · Mit `!glad reveal` gemeinsam aufdecken.")
+            self.send(root, "points-"+msg, note + t("Review complete · ")
+                      + since(items[0]["age"]) + t(" · Reveal together with `!glad reveal`."))
             return
         if any(item.get("number") for item in items):
-            note += ("Belege mit !glad why prüfen. Optionen: !glad confirm (Aussage gilt, Punkt geschlossen), "
-                     "!glad reject (Aussage verworfen, Punkt geschlossen), !glad defer (bleibt offen mit Grund, später erneut), !glad fixed (an einem neueren Commit behoben).")
-        labels = {"criterion":"Kriterium","material":"Material","question":"Frage","commit":"Git-Stand"}
+            note += (t(
+                "Check evidence with !glad why. Use !glad confirm (claim holds, close point), !glad reject "
+                "(reject claim, close point), !glad defer (keep open with a reason for later) or !glad fixed"
+                " (fixed in a newer commit)."
+            ))
+        labels = {"criterion":t("Criterion"),"material":"Material","question":t("Question"),"commit":t("Git revision")}
         for start in range(0,len(items),16):
             rows = items[start:start+16]
             lines = [note] if note else []
             shown = []
             for item in rows:
                 if item.get("kind") == "decision":
-                    lines.append("Beschluss" + revisit_label(item) + " · `!glad why` · `!glad weiter Frage` · `!glad revisit Datum` oder `!glad revisit ohne`")
+                    lines.append(t("Decision") + revisit_label(item) + t(" · `!glad why` · `!glad continue Question` · `!glad revisit Date` or `!glad revisit none`"))
                     continue
                 age = since(item.get("age",0))
                 if item.get("kind") == "assignment":
                     step = assignment.next_step({"state":"complete"}) if item["status"]=="complete" else "`!glad work`"
-                    lines.append(f"Auftrag · {ORDER.get(item['status'],item['status'])} · {age} · {step}")
+                    lines.append(t(
+                        "Assignment · {status} · {age} · {step}",
+                        status=order_labels().get(item['status'],item['status']), age=age, step=step,
+                    ))
                     continue
                 if item.get("kind") == "forseti":
                     lines.append(f"Forseti · {age} · `!glad step` · " + addressing.safe(item["question"])[:200])
                     continue
                 n,v = item["number"],item["version"]
                 ref = f"P{n}" if v == 1 else f"P{n}v{v}"
-                state = "vertagt" if item["status"]=="deferred" else "offen"
-                changed = ", ".join(labels.get(x,"Grundlage") for x in item.get("changes",[]))
+                state = t("deferred") if item["status"]=="deferred" else t("open")
+                changed = ", ".join(labels.get(x,t("Basis")) for x in item.get("changes",[]))
                 line = f"{ref} · {state} · {age}" + revisit_label(item)
                 if item.get("place_note"):
                     line += " · " + addressing.safe(place_note(item["place_note"]))
                 if item.get("withdrawn"):
-                    line += " · Prüfung zurückgezogen"
+                    line += t(" · review withdrawn")
                 if item.get("question"):
                     line += " · " + point_question(item)[:200]
                 if item.get("with","me") != "me":
-                    line += " · liegt bei " + ("Betrieb" if item["with"]=="operator" else "Umsetzung")
+                    line += t(" · with ") + (t("Operations") if item["with"]=="operator" else t("Implementation"))
                 if changed:
-                    line += " · geändert: "+changed
+                    line += t(" · changed: ")+changed
                 if item["ready"]:
                     shown.append((root,room,n,v,item["guard"]))
                     if len(shown)==1:
-                        lines.append(f"Beispiel: !glad defer {ref} | Grund")
+                        lines.append(t("Try !glad defer {ref} | Reason", ref=ref))
                 else:
-                    line += " · noch nicht entscheidbar"
+                    line += t(" · not ready for a decision")
                 lines.append(line)
             for key, part in self.parts(f"points-{msg}-{start}", "\n".join(lines)):
                 self.checked(root,msg,stamp)
@@ -2996,9 +3199,9 @@ class Bridge:
             self.db.executemany("INSERT INTO shown_points VALUES(?,?,?,?,?)",shown)
 
     def change_group(self, p, root, room, text, say):
-        match = re.fullmatch(r"(.+?)(?: jetzt ([0-9a-f]{10}))?", text)
+        match = re.fullmatch(r"(.+?)(?: (?:now|jetzt) ([0-9a-f]{10}))?", text)
         if not match:
-            say("Mit `!glad wechsel NAME` eine Gruppe aus `!glad groups` wählen.")
+            say(t("Choose a group from `!glad groups` with `!glad change-group NAME`."))
             return
         name, code = match.groups()
         args = ["--send-id", "mm-"+p["id"], *(["--channel-origin", self.scope] if self.desktop else []),
@@ -3009,7 +3212,7 @@ class Bridge:
         try:
             result = self.call(*args, "--", name)
         except Blocked:
-            say("Wechsel nicht bestätigt. Stand mit `!glad status` prüfen und die Gruppe mit `!glad groups` wählen.")
+            say(t("Group change unconfirmed. Check `!glad status` and choose a group with `!glad groups`."))
             return
         if code:
             self.bind(root, result["id"], signature(p), True)
@@ -3019,85 +3222,94 @@ class Bridge:
         people = ", ".join(f"{role} ({group['profiles'][seat]})"
                            for seat, role in zip(addressing.SEATS, addressing.names(group)))
         body, refusal = sources.shown(
-            addressing.secret_notice(result) + "**Gruppe wechseln** · Vorschau",
-            f"Frage\n{result['question']}\n\nVerlauf\n{result['history']}",
-            addressing.safe(f"Empfänger: {people}. Bis zu {result['turns']} Antworten in {result['hours']} Stunden.\n"
-                            "Die neue Gruppe beginnt hier im Thread mit der Frage und dem Verlauf oben. "
-                            "Der bisherige Raum bleibt erhalten. Dateien und Sitzungen bleiben dort.\n"
-                            f"Innerhalb von 10 Minuten starten mit `!glad wechsel {name} jetzt {result['code']}`."),
+            addressing.secret_notice(result) + t("**Change group** · Preview"),
+            t("Question\n{question}\n\nHistory\n{history}", question=result['question'], history=result['history']),
+            addressing.safe(t(
+                "Recipients: {people}. Up to {turns} in {hours}.\nThe new group starts here with "
+                "the question and history above. The previous room stays intact. Files and sessions stay "
+                "there.\nStart within 10 minutes with `!glad change-group {name} now {code}`.",
+                people=people, name=name, code=result["code"],
+                turns=t("1 turn") if result["turns"] == 1 else t("{turns} turns", turns=result["turns"]),
+                hours=t("1 hour") if result["hours"] == 1 else t("{hours} hours", hours=result["hours"]),
+            )),
             "gladsheim room")
         say(refusal or body)
 
     def partial_reveal(self, p, root, view, text, say):
         if not view["can"].get("partial"):
-            say("Dafür muss eine Antwort vorliegen und mindestens eine weitere noch ausstehen. "
-                "Laufende Anfragen müssen zuerst enden.")
+            say(t("At least one answer must be available and one still pending. Wait for running requests to finish."))
             return
         scope = "partial:"+self.thread(root)
         binding = digest([view["id"], [(j["job"], j["state"], j.get("omission")) for j in view["jobs"]]])
-        if text == "teil":
+        if text in ("partial", "teil"):
             code = self.approvals.grant(scope, binding, replace=True)
-            say("Noch nichts aufgedeckt. Fehlende Antworten werden endgültig ausgelassen. "
-                f"Zum Aufdecken innerhalb von 10 Minuten bestätigen mit `!glad reveal teil jetzt {code}`.")
+            say(t(
+                "Nothing revealed yet. Missing opinions will be omitted permanently. Confirm within 10 "
+                "minutes with `!glad reveal partial now {code}`.",
+                code=code,
+            ))
             return
-        confirm = re.fullmatch(r"teil jetzt ([0-9a-f]{10})", text)
+        confirm = re.fullmatch(r"(?:partial|teil) (?:now|jetzt) ([0-9a-f]{10})", text)
         if not confirm:
-            say("Für eine Vorschau `!glad reveal teil` senden. Noch nichts aufgedeckt.")
+            say(t("Send `!glad reveal partial` for a preview. Nothing revealed yet."))
             return
         self.checked(root, p["id"], signature(p))
         try:
             self.approvals.redeem(confirm[1], scope, binding)
             revealed = self.call("reveal-partial", view["id"])
         except Blocked:
-            say("Aufdecken nicht bestätigt. Stand mit `!glad status` prüfen.")
+            say(t("Reveal unconfirmed. Check `!glad status`."))
             return
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             self.db.execute("DELETE FROM pending WHERE root=? AND stage='blind'", (root,))
             self.track(p, root, [j for j in revealed["jobs"] if not j.get("omission")], "publish")
-        say("Vorliegende Antworten aufgedeckt. Fehlende Antworten wurden ausgelassen.")
+        say(t("Available answers revealed. Missing opinions omitted."))
 
     def room_report(self, root, msg, stamp, view, op, text, say):
         room = view["id"]
-        if text and op != "adr" and (op != "export" or text != "lesbar"):
-            say("Ungültige Eingabe. Beispiele mit `!glad help all` anzeigen.")
+        if text and op != "adr" and (op != "export" or text not in ("reader", "lesbar")):
+            say(t("Invalid input. See `!glad help all` for examples."))
             return
         if view["phase"] not in ("open", "superseded", "decided"):
-            say("Kein öffentlicher Verlauf. Verdeckte Antworten bleiben privat.")
+            say(t("No public history. Hidden answers stay private."))
             return
         read = None
         try:
             if op == "export":
                 if not text and any(j.get("shared") is False for j in view["jobs"]):
-                    say("Das Protokoll enthält private Beiträge. Bitte `!glad export lesbar` verwenden.")
+                    say(t("The record contains private contributions. Use `!glad export reader`."))
                     return
                 report = self.call("reading-copy" if text else "export", room)
             elif op == "adr":
                 points = text.upper().split()
                 if not all(re.fullmatch(r"P[1-9][0-9]{0,5}", point) for point in points):
-                    say("Punkte wie in `!glad adr P1 P2` angeben.")
+                    say(t("List points as in `!glad adr P1 P2`."))
                     return
                 report = self.call("adr", room, *[a for point in points for a in ("--point", point[1:])])
-            elif op == "vergleich":
+            elif op == "compare":
                 report = self.call("compare", room)
             elif op == "highlights":
                 lines = []
                 for i, label, body in self.call("highlights", room):
                     kind, sep, seats = label.partition(" · ")
-                    title = HIGHLIGHTS.get(kind, kind) + sep + seats
+                    title = highlights().get(kind, kind) + sep + seats
                     if i < len(view["jobs"]):
-                        lines.append(f"**{title} · Antwort {i+1} · {addressing.name(view['jobs'][i])}**\n{body}")
-                report = "\n\n".join(lines) or "Noch keine hervorgehobenen Beiträge."
+                        lines.append(t(
+                            "**{title} · Answer {number} · {seat}**\n{body}",
+                            title=title, number=i+1, seat=addressing.name(view['jobs'][i]), body=body,
+                        ))
+                report = "\n\n".join(lines) or t("No highlights yet.")
             else:
-                recent = self.call("catch-up", room) if op == "neu" else view
+                recent = self.call("catch-up", room) if op == "catch-up" else view
                 lines = []
                 for point in recent.get("points", []):
                     date = revisit_label((point.get("decisions") or [{}])[-1])
-                    label = f"P{point['number']} · {POINT_STATUS.get(point['status'], 'offen')}{date} · {point_question(point)}"
+                    label = f"P{point['number']} · {point_status().get(point['status'], t('open'))}{date} · {point_question(point)}"
                     note = "\n" + place_note(point["place_note"]) if point.get("place_note") else ""
                     for link in point.get("replies", []):
-                        part = f"Absatz {link['paragraph']}" if link.get("paragraph") else "gesamte Antwort"
-                        note += f"\nAntwort {link['turn']} · {part}"
+                        part = t("Paragraph {paragraph}", paragraph=link['paragraph']) if link.get("paragraph") else t("full answer")
+                        note += t("\nAnswer {turn} · {part}", turn=link['turn'], part=part)
                     lines.append(f"{label}\n{point['excerpt']}{note}")
                 shared = {j["job"] for j in view["jobs"] if j.get("shared")}
                 # Stop before a private answer. It stays unread in the terminal.
@@ -3105,17 +3317,17 @@ class Bridge:
                     read = job["job"]
                 for job in recent.get("new", []):
                     if job["job"] in shared:
-                        author = job["author"].replace("Independent reviewer", "Unabhängige Prüfung")
+                        author = job["author"].replace("Independent reviewer", t("Independent reviewer"))
                         lines.append(f"{author} · {job['question']}\n{job['answer']}")
-                report = "\n\n".join(lines) or ("Keine neuen Antworten oder offenen Punkte." if op == "neu" else "Keine Punkte.")
+                report = "\n\n".join(lines) or (t("No new answers or open points.") if op == "catch-up" else t("No points."))
         except Blocked:
-            say({"export": "Für den Export fehlt ein Beschluss.",
-                 "adr": "Kein Entwurf. Die Auswahl mit `!glad punkte` prüfen.",
-                 "vergleich": "Kein Vergleich mit einem früheren Stand verfügbar."}.get(op, "Verlauf derzeit nicht verfügbar."))
+            say({"export": t("Record a decision before exporting."),
+                 "adr": t("No draft. Check your selection with `!glad points`."),
+                 "compare": t("No earlier revision to compare.")}.get(op, t("History currently unavailable.")))
             return
         if op in ("export", "adr") and isinstance(report, dict):
             report = addressing.secret_notice(report) + german_record(report["text"])
-        elif op in ("export", "adr", "vergleich"):
+        elif op in ("export", "adr", "compare"):
             report = german_record(report)
         self.post_record(root, msg, stamp, addressing.safe(report))
         if read:
@@ -3129,28 +3341,30 @@ class Bridge:
     def finding(self, op, text, view, root, msg, stamp, busy, say):
         room = view["id"]
         if view["phase"] == "blind":
-            say("Noch keine öffentliche Diskussion. Verdeckte Antworten bleiben privat.")
+            say(t("No public conversation yet. Hidden answers stay private."))
             return
         if op != "why":
             if busy or view["can"]["record"] != "ok":
-                say("Kein Eintrag. Bitte den laufenden oder abgeschlossenen Stand mit !glad status prüfen.")
+                say(t("Nothing recorded. Check current or final status with !glad status."))
                 return
             fields = [word.strip() for word in text.split("|")]
             if (len(fields) not in (2,3) and not (op=="decide" and len(fields) in (4,5))) or not all(fields) or len(text.encode())>8192:
-                say("Eintrag fehlt. Nutze `!glad decide Beschluss | Beleg | offener Einwand` "
-                    "oder `!glad defer P1 | Grund | Einwand`. Der dritte Teil ist optional.")
+                say(t(
+                    "Missing entry. Use `!glad decide Decision | Evidence | Remaining objection` or `!glad "
+                    "defer P1 | Reason | Objection`. The third field is optional."
+                ))
                 return
             subject, evidence = fields[:2]
             extra = ["--objection="+fields[2]] if len(fields)>=3 else []
             if op in ("decide", "defer"):
-                # A decision may say "bis Freitag" itself. Only a date makes it a reminder.
+                # A decision may say "until Friday" itself. Only a date makes it a reminder.
                 date = r"\S+" if op == "defer" else r"\d+[.-]\d+[.-]\d+"
-                match = re.fullmatch(rf"(.+?)\s+bis\s+({date})", subject, re.I | re.S)
+                match = re.fullmatch(rf"(.+?)\s+(?:until|bis)\s+({date})", subject, re.I | re.S)
                 if match:
                     subject = match[1].strip()
                     extra.append("--revisit=" + iso_day(match[2]))
-                elif op == "defer" and subject.lower().endswith(" bis"):
-                    say(DATE_HINT)
+                elif op == "defer" and subject.lower().endswith((" until", " bis")):
+                    say(date_hint())
                     return
             if op == "decide":
                 if len(fields)>=4:
@@ -3161,7 +3375,7 @@ class Bridge:
             else:
                 point = re.fullmatch(r"[pP]?([1-9][0-9]{0,5})(?:v([1-9][0-9]{0,5}))?",subject)
                 if not point:
-                    say("Bitte eine Punktnummer angeben, zum Beispiel P1.")
+                    say(t("Give a point number such as P1."))
                     return
                 verdict = {"defer":"deferred","confirm":"confirmed","reject":"rejected","fixed":"fixed"}[op]
                 try:
@@ -3175,33 +3389,39 @@ class Bridge:
                 self.call(*action)
             except Blocked as error:
                 if "Choose today or a later date" in getattr(error,"detail",""):
-                    say(DATE_HINT)
+                    say(date_hint())
                     return
                 if op != "decide":
                     self.point_card(root,room,msg,stamp,stale=True)
                     return
-                say(addressing.safe("Eintrag nicht bestätigt: "
-                    + (getattr(error, "detail", "") or "Stand mit !glad why prüfen.")[:300]
-                    + "\nPunkte als Quelle in eckigen Klammern nennen, etwa [P2]."))
+                say(addressing.safe(t("Entry unconfirmed: ")
+                    + (getattr(error, "detail", "") or t("Check !glad why."))[:300]
+                    + t("\nCite points in square brackets, such as [P2].")))
                 return
         if op == "defer":
             self.point_card(root,room,msg,stamp)
         report = addressing.safe(self.call("why",room))
-        for p in view.get("points",[]):
-            if p.get("missing_source"):
-                report=report.replace("Not checkable · missing "+p["missing_source"],point_question(p))
-        report = report.replace("\nAccepted commit ", "\nAbgenommener Commit ").replace("\nAcceptance reason\n","\nAbnahmegrund\n")
-        for turn, job in enumerate(view["jobs"], 1):
-            if job.get("coverage_text"):
-                original = f"Coverage · Turn {turn}\n    " + job["coverage_text"].replace("\n", "\n    ")
-                translated = f"Prüfumfang · Antwort {turn}\n    " + addressing.coverage_text(job).replace("\n", "\n    ")
-                report = report.replace(addressing.safe(original), addressing.safe(translated))
-        report = re.sub(r"(?m)^Opposing statement · (\S+) · paragraph (\d+)$", r"Gegenposition · \1 · Absatz \2", report)
-        report = re.sub(r"(?m)^Owner addition · Turn (\d+) · ([A-H]) · (waiting|taken in|too late)$",
-                        lambda m: f"Ergänzung · Antwort {m[1]} · {m[2]} · {ADDITION[m[3]]}", report)
-        report = re.sub(r"(?m)^Revisit (\d{4}-\d{2}-\d{2})$", r"Wiedervorlage am \1", report)
+        if texts.current != "en":
+            for p in view.get("points",[]):
+                if p.get("missing_source"):
+                    report=report.replace("Not checkable · missing "+p["missing_source"],point_question(p))
+            report = report.replace("\nAccepted commit ", t("\nAccepted commit ")).replace("\nAcceptance reason\n",t("\nAcceptance reason\n"))
+            for turn, job in enumerate(view["jobs"], 1):
+                if job.get("coverage_text"):
+                    original = f"Coverage · Turn {turn}\n    " + job["coverage_text"].replace("\n", "\n    ")
+                    translated = t("Coverage · Turn {turn}\n    ", turn=turn) + addressing.coverage_text(job).replace("\n", "\n    ")
+                    report = report.replace(addressing.safe(original), addressing.safe(translated))
+            report = re.sub(r"(?m)^Opposing statement · (\S+) · paragraph (\d+)$",
+                            lambda m: t("Opposing statement · {seat} · paragraph {paragraph}", seat=m[1], paragraph=m[2]), report)
+            report = re.sub(r"(?m)^Owner addition · Turn (\d+) · ([A-H]) · (waiting|taken in|too late)$",
+                            lambda m: t(
+                                "Owner addition · Turn {turn} · {seat} · {state}",
+                                turn=m[1], seat=m[2], state=addition()[m[3]],
+                            ), report)
+            report = re.sub(r"(?m)^Revisit (\d{4}-\d{2}-\d{2})$",
+                            lambda m: t("Revisit {date}", date=m[1]), report)
         if op != "why":
-            report = "Gespeichert. Verlauf mit `!glad why` anzeigen.\n\n"+report
+            report = t("Saved. View history with `!glad why`.\n\n")+report
         self.post_record(root, msg, stamp, report)
 
     def write_catalog(self):
@@ -3221,7 +3441,7 @@ class Bridge:
             named = {r: dict(name=n, revision=v) for r, n, v in self.db.execute("SELECT room,name,revision FROM project_chats")}
         for room, settings in self.db.execute("SELECT room,settings FROM choices").fetchall():
             old = json.loads(settings)
-            label = dict(source=str(old.get("source") or "Raum"))
+            label = dict(source=str(old.get("source") or "Room"))
             shown = re.match(r"([\w.-]+) · ([0-9a-f]{8,64})\b", old.get("checkout") or "")
             if room in named or shown:
                 label["project"] = named.get(room) or dict(name=shown[1], revision=shown[2])
@@ -3269,7 +3489,7 @@ class Bridge:
                     root = identifier(p.get("root_id") or msg)
                     self.db.execute("DELETE FROM room_status WHERE root=?", (root,))
                     self.send(root, "notice-"+msg,
-                              "Dieser Raum wurde gelöscht. Deine Nachricht wurde nicht gesendet.")
+                              t("This room was deleted. Your message was not sent."))
                 else:
                     print("Command blocked. Check source, audience and engine.", file=sys.stderr)
             if msg not in waiting and p["create_at"] > before:
@@ -3347,7 +3567,7 @@ def write_catalog(home,bridge,config):
     bridge.catalog_config=config
     bridge.desktop_name=getattr(getattr(bridge,"channel",None),"name",config["channel"])
     bridge.destination=config["url"].rstrip("/")+" / #"+bridge.desktop_name
-    data=dict(projects=pins,scope=bridge.scope,channel=config["channel"],destination=bridge.destination,
+    data=dict(projects=pins,language=config.get("language", "en"),scope=bridge.scope,channel=config["channel"],destination=bridge.destination,
               interactive=getattr(bridge,"desktop",False) and bridge.conversation)
     with tempfile.NamedTemporaryFile(mode="w",dir=home,delete=False) as out:
         json.dump(data,out)
@@ -3356,7 +3576,7 @@ def write_catalog(home,bridge,config):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("config", type=Path)
+    parser.add_argument("config", type=Path, help="Bridge JSON with optional channel language (en by default, de for German)")
     parser.add_argument("state", type=Path)
     parser.add_argument("credential", type=Path)
     parser.add_argument("--follow", metavar="REVIEW", help="Preview a private one-day status feed")
@@ -3366,6 +3586,7 @@ def main():
         parser.error("--with-reply needs --follow")
     os.umask(0o077)
     config = json.loads(args.config.read_text())
+    texts.load(config.get("language", "en"))
     channel = Channel(config, args.credential)
     bridge = Bridge(channel, config, args.state)
     # Poll for reader approval after a membership change. A feed still needs approval.

@@ -8,6 +8,9 @@ import time
 from urllib.parse import urlsplit
 
 
+from texts import t
+
+
 class Blocked(Exception):
     """The configured audience or the identity cannot be verified."""
 
@@ -120,11 +123,11 @@ class Channel:
                 or post.get("props", {}).get("from_webhook")):
             raise InvalidPost("Wrong file owner or channel")
         if not isinstance(ids, list) or len(ids) > 4:
-            return [], ["Höchstens vier Dateien pro Nachricht."]
+            return [], [t("Up to four files per message.")]
         files, errors = [], []
         left = 65536
         for index, key in enumerate(ids, 1):
-            label = f"Datei {index}"
+            label = t("File {index}", index=index)
             try:
                 route = "/files/" + identifier(key)
                 info = self.api(route + "/info")
@@ -143,11 +146,11 @@ class Channel:
                 left -= len(raw)
                 files.append(dict(label=label, text=text))
             except OverflowError:
-                errors.append(f"{label} · Zusammen sind höchstens 64 KiB erlaubt.")
+                errors.append(t("{label} · Maximum total size is 64 KiB.", label=label))
             except ValueError:
-                errors.append(f"{label} · Nur UTF-8-Text ohne Steuerzeichen. Bilder bitte als Text beschreiben.")
+                errors.append(t("{label} · Use UTF-8 text without control characters. Describe images in words.", label=label))
             except (Blocked, OSError):
-                errors.append(f"{label} · Datei oder Zugehörigkeit zum Beitrag nicht bestätigt.")
+                errors.append(t("{label} · Could not verify the file or its link to this post.", label=label))
         return files, errors
 
     def recent(self, since):

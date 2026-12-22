@@ -4,48 +4,67 @@ import re
 import time
 
 from addressing import criterion_table, SEATS, safe, limit_text, model_note, coverage_text, secret_notice, step_text
+import texts
+from texts import t
 from transport import Blocked
 
 
-ANSWER="Antworte hier mit `!glad work answer Text`. Das gleiche Profil erhält einen weiteren Aufruf. Mit `!glad work stop` beenden."
-BASE_FAILED="Der Projekttest schlägt bereits auf der Basis fehl."
-AFTER_QUESTION="Danach `!glad work stop` und den Auftrag neu stellen. Kein automatischer Neustart."
+def answer():
+    return t(
+        "Reply here with `!glad work answer Text`. The same profile gets another turn. End with `!glad work "
+        "stop`."
+    )
+
+
+def base_failed():
+    return t("The project test already fails on the base.")
+
+
+def after_question():
+    return t("Then use `!glad work stop` and submit the assignment again. No automatic restart.")
 
 
 def red_green(record):
     return {
-        "proven": "Rot-Grün nachgewiesen. Der Projekttest schlägt ohne die Änderung fehl. Auch ein fehlgeschlagener Build zählt.",
-        "not proven": "Rot-Grün nicht nachgewiesen. Der Projekttest besteht auch ohne die Änderung.",
-        "no test files changed": "Rot-Grün: Keine Testdateien geändert.",
-        "could not run": "Rot-Grün: Die Gegenprobe konnte nicht ausgeführt werden.",
+        "proven": t("Red-green proven. The project test fails without the change. A build failure also counts."),
+        "not proven": t("Red-green not proven. The project test also passes without the change."),
+        "no test files changed": t("Red-green: No test files changed."),
+        "could not run": t("Red-green: Could not run the test on the base."),
     }.get(record.get("red_green"), "")
 
 
 def next_step(order):
     state=order["state"]
     if state=="held" and (order.get("result") or {}).get("awaiting_answer"):
-        return ANSWER
+        return answer()
     if state=="rehearsed":
-        return "Probelauf abgeschlossen. Keine Modellaufrufe und keine Projektänderungen. Für echte Aufträge muss der Betreiber die Umsetzung freigeben."
+        return t(
+            "Dry run complete. No model calls or project changes. The operator must enable implementation "
+            "for real assignments."
+        )
     if state=="none":
-        return "Mit !glad work Auftrag oder !glad fix Korrektur beginnen."
+        return t("Start with !glad work Assignment or !glad fix Correction.")
     if state=="cancelled":
-        return "Auftrag geschlossen. Vorhandene Arbeitskopien bleiben erhalten. Mit !glad work Auftrag neu beginnen."
+        return t("Assignment closed. Working copies retained. Start again with !glad work Assignment.")
     if state=="draft":
-        return "Mit `!glad work` den Entwurf prüfen oder mit `!glad drop` verwerfen."
+        return t("Check the draft with `!glad work` or discard it with `!glad drop`.")
     if state=="accepted":
-        return ("Lokale Revision abgenommen. Kein Push oder Merge. `!glad work adopt` legt dafür einen neuen "
-                "Branch in deinem Checkout an, `!glad work handover` zeigt danach die Push-Befehle.")
+        return (t(
+            "Local revision accepted. No push or merge. `!glad work adopt` creates a branch in your "
+            "checkout. Then `!glad work handover` shows the push commands."
+        ))
     if state=="complete":
-        return ("Schreib hier im Thread `!glad work accept`. Dann erscheint eine Karte mit dem Diff. "
-                "✅ auf die Karte nimmt ab, `!glad work stop` lehnt ab.")
+        return (t(
+            "Send `!glad work accept` in this thread for a card with the diff. React with ✅ to accept or "
+            "send `!glad work stop` to decline."
+        ))
     if state=="paused":
-        return "!glad work resume oder !glad work stop."
+        return t("!glad work resume or !glad work stop.")
     if state in ("queued","running"):
         if (order.get("result") or {}).get("pause"):
-            return "Pause vor der nächsten Übergabe vorgemerkt. Status mit !glad work."
-        return "Status mit !glad work. Mit !glad work pause vor der nächsten Übergabe pausieren oder mit !glad work stop beenden."
-    return "Ergebnis im Terminal mit 8 prüfen. Kein automatischer Neustart. !glad work stop beendet den Auftrag."
+            return t("Pause requested before the next handover. Check !glad work.")
+        return t("Check !glad work. Pause before the next handover with !glad work pause or stop with !glad work stop.")
+    return t("Press 8 in the terminal to check the result. No automatic restart. !glad work stop ends the assignment.")
 
 
 def seats(b, room, order):
@@ -55,8 +74,11 @@ def seats(b, room, order):
             if current.get(key) == profile}
 
 
-WAY=("Im Thread der abgenommenen Arbeit: `!glad work adopt [QUELLE [BRANCH]]` legt nach ✅ einen Branch an, "
-     "`!glad work handover` zeigt danach die Push-Befehle.")
+def way():
+    return t(
+        "In the accepted assignment thread use `!glad work adopt [SOURCE [BRANCH]]` and ✅ to create a "
+        "branch. Then `!glad work handover` shows the push commands."
+    )
 
 
 def verbatim(text):
@@ -68,27 +90,27 @@ def handoff(b, room, root, post, question, say):
     """Checks that need no Git: wording, place and phase. Every refusal names the way."""
     words=question.split()
     word=b.call("intent","--",question)["git"]
-    none=" Kein Auftrag gestartet, nichts geändert.\n"
+    none=t(" No assignment started. Nothing changed.\n")
     if word=="?":
-        say("Unbekannter Befehl."+none+WAY+" Für einen Auftrag den Text mit einem anderen Wort beginnen.")
+        say(t("Unknown command.")+none+way()+t(" To start an assignment use a different first word."))
         return
     if any(w.startswith("-") for w in words) or len(words)>(3 if word=="adopt" else 1):
         host=(f"`gladsheim adopt branch {room} --onto BRANCH`" if word=="adopt"
               else f"`gladsheim adopt handover {room} --remote NAME`") if room else "`gladsheim adopt --help`"
-        say("Optionen und weitere Wörter werden hier nicht angenommen."+none+WAY
-            +" Für einen Auftrag den Text mit einem anderen Wort beginnen."
-            +"\nAnderer Zielbranch oder Remote auf dem Host: "+host)
+        say(t("Options and extra words are not accepted here.")+none+way()
+            +t(" To start an assignment use a different first word.")
+            +t("\nChoose another branch or remote on the host: ")+host)
         return
     if not room or not post.get("root_id"):
-        say("Das geht nur im Thread der abgenommenen Arbeit."+none+WAY)
+        say(t("Use this in the accepted assignment thread.")+none+way())
         return
     order=b.call("work",room,"status")
     ticket=(order.get("plan") or {}).get("ticket")
     if not ticket or b.one("SELECT ticket FROM work_threads WHERE room=? AND root=?",room,root)!=ticket:
-        say("In diesem Thread gibt es keine abgenommene Arbeit."+none+WAY)
+        say(t("No accepted assignment in this thread.")+none+way())
         return
     if order["state"]!="accepted":
-        say(f"Erst nach der Abnahme möglich. Stand: {order['state']}."+none+next_step(order))
+        say(t("Accept the assignment first. Status: {state}.", state=order['state'])+none+next_step(order))
         return
     adoption(b,room,root,post,[word,*words[1:]],ticket,say)
 
@@ -100,8 +122,8 @@ def adoption(b, room, root, post, words, ticket, say):
     try:
         if words[0]=="handover":
             plan=b.call("adopt","handover",room,"--ticket",ticket)["handover"]
-            body,refusal=sources.shown("**Übergabe · Befehle zum Selbstausführen**",secret_notice(plan)+plan["summary"],
-                "Nichts wurde gesendet.",f"gladsheim adopt handover {room}",approval=False)
+            body,refusal=sources.shown(t("**Handover · Commands to run yourself**"),secret_notice(plan)+plan["summary"],
+                t("Nothing sent."),f"gladsheim adopt handover {room}",approval=False)
             say(body or refusal)
             return
         args=["adopt","branch",room,"--ticket",ticket]
@@ -109,10 +131,10 @@ def adoption(b, room, root, post, words, ticket, say):
             args+=[flag,word]
         p=b.call(*args)["preview"]
     except Blocked as error:
-        say("Nicht ausgeführt:"+verbatim(getattr(error,"detail","") or "Engine nicht erreichbar.")+WAY)
+        say(t("Could not run:")+verbatim(getattr(error,"detail","") or t("Engine unreachable."))+way())
         return
-    body,refusal=sources.shown("**Abgenommenen Commit übernehmen**",p["summary"].replace("\nAcceptance reason · ", "\nAbnahmegrund · "),
-        "✅ auf genau diese Nachricht legt den Branch an. Gültig für 10 Minuten. Kein Push, kein Merge.",
+    body,refusal=sources.shown(t("**Adopt accepted commit**"),p["summary"].replace("\nAcceptance reason · ", t("\nAcceptance reason · ")),
+        t("React to this message with ✅ within 10 minutes to create the branch. No push or merge."),
         f"gladsheim adopt branch {room} --source {p['source']} --branch {p['branch']}")
     if refusal:
         say(refusal)
@@ -128,7 +150,7 @@ def card(b, room, root, post, signature, body, binding):
     b.checked(root,msg,signature(post))
     approval=hashlib.sha256(binding.encode()).hexdigest() if binding.count(":")>=3 else binding
     code=b.approvals.grant("mm:work:"+room,approval,replace=True)
-    body+=" Gültig für 10 Minuten."
+    body+=t(" Valid for 10 minutes.")
     receipt=b.send(root,"work-"+msg,body)
     b.db.execute("INSERT OR REPLACE INTO work_cards VALUES(?,?,?,?,?,?,?,?)",
         (room,root,msg,signature(post),receipt,code+":"+binding,body,int(time.time())))
@@ -136,89 +158,104 @@ def card(b, room, root, post, signature, body, binding):
 
 def judgment(plan, review):
     profile=review.get("profile",plan["reviewer"])
-    reasons=["Auftragsplan"] if profile==plan["reviewer"] else []
+    reasons=[t("Assignment plan")] if profile==plan["reviewer"] else []
     reasons.extend(review.get("paths",[]))
-    verdict={"pass":"bestanden","fix":"Korrektur nötig","question":"Rückfrage",None:"noch kein Urteil"}[review.get("verdict")]
+    verdict={"pass":t("passed"),"fix":t("correction needed"),"question":t("question"),None:t("no verdict yet")}[review.get("verdict")]
     if review.get("verdict")=="question":
         verdict+=" · "+{
-            "requirements":"Anforderungen · Beantworte die Frage zur Anforderung.",
-            "permission":"Berechtigung · Erweitere die Freigabe nur mit einem neuen Auftrag.",
-            "environment":"Umgebung · Repariere die Umgebung, bevor du fortfährst.",
-        }.get(review.get("reason"),"Sonstiges · Beantworte die Rückfrage.")
-    return safe(f"Urteil von {profile} · {verdict} · Grund: {', '.join(reasons)}")
+            "requirements":t("Requirements · Answer the question about the requirement."),
+            "permission":t("Permission · Start a new assignment to extend permissions."),
+            "environment":t("Environment · Fix the environment before continuing."),
+        }.get(review.get("reason"),t("Other · Answer the question."))
+    return safe(t(
+        "Verdict by {profile} · {verdict} · Reason: {reasons}",
+        profile=profile, verdict=verdict, reasons=', '.join(reasons),
+    ))
 
 
-CODEX_LOGIN = ("Codex benötigt eine ChatGPT-Anmeldung in `auth.json`. "
-               'Auf dem Rechner der Engine in der Codex-Konfiguration `cli_auth_credentials_store = "file"` '
-               "setzen und `codex login` erneut ausführen.")
-CODEX_SANDBOX = ("Die Sandbox-Prüfung für Codex ist fehlgeschlagen. "
-                 "Codex auf dem Rechner der Engine aktualisieren und `gladsheim doctor` ausführen.")
+def codex_login():
+    return t(
+        "Codex needs a ChatGPT login in `auth.json`. Set `cli_auth_credentials_store = \"file\"` in the Codex "
+        "configuration on the engine host and run `codex login` again."
+    )
+
+
+def codex_sandbox():
+    return t("Codex sandbox check failed. Update Codex on the engine host and run `gladsheim doctor`.")
 
 
 def reason(message):
+    if texts.current == "en":
+        return safe(message)
     if message.startswith("Codex needs a ChatGPT login in auth.json"):
-        return CODEX_LOGIN
+        return codex_login()
     if message.startswith("Codex sandbox check failed"):
-        return CODEX_SANDBOX
+        return codex_sandbox()
     if message.startswith("Insufficient budget for the writer"):
-        return "Die verbleibenden Aufrufe reichen nicht für die Umsetzung und die Prüfung."
+        return t("Too few turns left for implementation and review.")
     if message.startswith("Insufficient budget"):
-        return "Die verbleibenden Aufrufe reichen nicht für alle vorgeschriebenen Prüfungen."
+        return t("Too few turns left for all required reviews.")
     if message.startswith("Correction or turn limit"):
-        return "Die Grenze für Korrekturen oder Aufrufe ist erreicht."
+        return t("Correction or turn limit reached.")
     if message.startswith("Owner decision required"):
         question=message.removeprefix("Owner decision required").lstrip(".: ").removesuffix(
             ". Owner can inspect retained work or cancel and replan.")
-        return "Rückfrage: "+safe(question)[:500] if question else "Eine Rückfrage ist offen."
+        return t("Question: ")+safe(question)[:500] if question else t("A question is open.")
     if message.startswith(("Project permissions changed","Authority expired")):
-        return "Die Freigabe ist nicht mehr gültig."
+        return t("Approval no longer valid.")
     if message.startswith("Approved time elapsed"):
-        return "Die freigegebene Zeit ist abgelaufen."
+        return t("Approved time elapsed.")
     if message.startswith("room, decision"):
-        return "Der Raum, der Beschluss oder der freigegebene Umfang hat sich geändert."
+        return t("The room, decision or approved scope changed.")
     if message.startswith(("writer checkout changed","Writer checkout changed","The permitted checkout changed")):
-        return "Die Arbeitskopie hat sich geändert."
+        return t("The working copy changed.")
     if message.startswith("Red-green "):
-        return "Für Rot-Grün ist eine Korrektur eingeplant."
+        return t("Correction queued for red-green.")
     if message.startswith("Project test failed. Correction queued"):
-        return "Der Projekttest ist fehlgeschlagen. Eine Korrektur ist eingeplant."
+        return t("Project test failed. Correction queued.")
     if message.startswith(("Project test stopped","stopped after","Owner stopped the work")):
-        return "Der Projekttest wurde gestoppt oder die Zeit ist abgelaufen."
+        return t("Project test stopped or timed out.")
     if message.startswith(("Project test ","The project test needs")):
-        return "Der Projekttest konnte nicht starten. Bitte im Terminal prüfen."
+        return t("Could not start the project test. Check in the terminal.")
     if message.startswith("The project test must pass"):
-        return "Der Projekttest muss bestanden sein."
+        return t("The project test must pass.")
     if message.startswith(("Start or receipt uncertain","Client receipt uncertain")):
-        return "Der Start oder die Antwort wurde nicht bestätigt."
+        return t("Start or answer unconfirmed.")
     if message.startswith(("Missing structured response","Missing independent verdict")):
-        return "Die erwartete Antwort fehlt."
+        return t("Expected answer missing.")
     return ""
 
 
-LOCAL=("Nur ein Hinweis, hier im Kanal geht es nicht weiter. "
-       "Am Rechner in Gladsheim `/` drücken und die Nummer eintippen. Im Raum mit **8** prüfen und abnehmen.")
+def local_notice():
+    return t(
+        "For information only. In the terminal press `/` and type the room number. Press **8** in the room "
+        "to review and accept."
+    )
 
 
 def notice(item):
     state=item["state"]
-    status={"complete":"fertig zur Abnahme","held":"angehalten","uncertain":"Ausgang unklar"}[state]
+    status={"complete":t("ready for acceptance"),"held":t("held"),"uncertain":t("outcome uncertain")}[state]
     if "local" in item:
-        status="fertig" if state=="complete" else status
-        return (f"**Auftrag am Rechner · {status}** · Raum `{item['local']}`\n{LOCAL}")
+        status=t("complete") if state=="complete" else status
+        return (t(
+            "**Assignment in the terminal · {status}** · Room `{local}`\n{notice}",
+            status=status, local=item['local'], notice=local_notice(),
+        ))
     plan=item["assignment"]
-    lines=[f"**Auftrag · {status}**",safe(plan["task"]), "Umsetzung: "+safe(plan["writer"])]
+    lines=[t("**Assignment · {status}**", status=status),safe(plan["task"]), t("Writer: ")+safe(plan["writer"])]
     lines.extend(judgment(plan,review) for review in plan["reviews"])
-    test={True:"bestanden",False:"nicht bestanden",None:"noch kein Ergebnis"}[plan["passed"]]
+    test={True:t("passed"),False:t("failed"),None:t("no result yet")}[plan["passed"]]
     if red_green(plan):
         lines.append(red_green(plan))
     if plan.get("base_failed"):
-        lines.append(BASE_FAILED)
-    lines.append("Projekttest: "+(test if plan["project_test"] else "nicht eingerichtet · nur Diff-Prüfung"))
+        lines.append(base_failed())
+    lines.append(t("Project test: ")+(test if plan["project_test"] else t("not configured · diff check only")))
     if state!="complete":
-        lines.append(reason(plan["reason"]) or "Der Auftrag konnte nicht sicher fortgesetzt werden.")
-    lines.append("Einzelheiten mit `!glad work`.")
+        lines.append(reason(plan["reason"]) or t("Could not safely continue the assignment."))
+    lines.append(t("See `!glad work` for details."))
     asked=any(r.get("verdict") == "question" for r in plan["reviews"])
-    lines.append(ANSWER if plan.get("awaiting_answer") else AFTER_QUESTION if asked else next_step(item))
+    lines.append(answer() if plan.get("awaiting_answer") else after_question() if asked else next_step(item))
     return "\n".join(lines)
 
 
@@ -227,42 +264,56 @@ def assignment_text(order):
     policy=plan.get("policy") or {}
     scope=plan["scope"]
     if scope=="ordinary project text files only":
-        scope="nur gewöhnliche Textdateien im Projekt"
-    lines=[f"Auftrag: {plan['task']}",f"Basis: {plan.get('review_base',plan['base']) or 'noch offen'}",
-           f"Umfang: {scope}",f"Kriterien: {plan['criteria']}",f"Prüfung: {plan['tests']}",
-           f"Umsetzung: {plan['writer']}",f"Prüfung laut Auftragsplan: {plan['reviewer']}",
-           f"Grenzen: {plan['budget']} Aufrufe · {plan['minutes']} Minuten · Korrekturen (fixes) {plan['fixes']}"]
+        scope=t("ordinary project text files only")
+    lines=[t("Assignment: {task}", task=plan['task']),t("Base: {base}", base=plan.get('review_base',plan['base']) or t("pending")),
+           t("Scope: {scope}", scope=scope),t("Criteria: {criteria}", criteria=plan['criteria']),t("Tests: {tests}", tests=plan['tests']),
+           t("Writer: {writer}", writer=plan['writer']),t("Reviewer in the assignment plan: {reviewer}", reviewer=plan['reviewer']),
+           t(
+               "Limits: {budget} calls · {duration} · corrections (fixes) {fixes}",
+               budget=plan["budget"], fixes=plan["fixes"],
+               duration=t("1 minute") if plan["minutes"] == 1 else t("{minutes} minutes", minutes=plan["minutes"]),
+           )]
     if plan.get("red_green"):
-        lines.append("Rot-Grün: Nach bestandenem Projekttest folgt derselbe Test auf der Basis mit nur den geänderten Tests. Besteht er auch dort oder fehlen Teständerungen, kostet das eine Korrektur. Ein fehlgeschlagener Build zählt als Fehlschlag.")
+        lines.append(t(
+            "Red-green: After the project test passes, run it again on the base with only the test changes. "
+            "A pass there or missing test changes costs one correction. A build failure counts as a failure."
+        ))
     choice=plan["choices"].get(plan["reference"])
     if isinstance(choice,dict) and choice.get("revision"):
-        lines.append(f"Raum: {plan['room_revision']} · Punkt: {choice['revision']}")
+        lines.append(t(
+            "Room: {room_revision} · Point: {revision}",
+            room_revision=plan['room_revision'], revision=choice['revision'],
+        ))
     if not plan["reference"]:
         lines.extend(f"{key}: {value if isinstance(value,str) else value['task']}" for key,value in plan["choices"].items())
     if policy:
-        lines.extend([f"Projekt: {policy.get('source','work-policy.json')}",
-                      "Dateien: "+(", ".join(policy.get("files",[])) or "Projektdateien außerhalb versteckter Verzeichnisse"),
-                      "Projekttest: "+(" ".join(policy.get("test",[])) or "nur Diff-Prüfung"),
-                      f"Testdauer: bis zu {policy.get('test_minutes',15)} Minuten",
-                      "Zusätzlicher Lesezugriff: "+(", ".join(policy.get("test_read",[])) or "keiner"),
-                      "Ohne Sandbox: Der Test kann deine Dateien lesen und ändern und das Netzwerk nutzen."
-                      if policy.get("test_unsandboxed") else "In der Sandbox ohne Netzwerk.",
-                      "Getrennte Sitzungen in privaten Arbeitskopien. Kein Push oder Merge."])
+        lines.extend([t("Project: {project}", project=policy.get('source','work-policy.json')),
+                      t("Files: ")+(", ".join(policy.get("files",[])) or t("project files outside hidden directories")),
+                      t("Project test: ")+(" ".join(policy.get("test",[])) or t("diff check only")),
+                      t("Test duration: up to {duration}", duration=t("1 minute") if policy.get("test_minutes") == 1
+                        else t("{minutes} minutes", minutes=policy.get("test_minutes", 15))),
+                      t("Additional read access: ")+(", ".join(policy.get("test_read",[])) or t("none")),
+                      t("No sandbox. The test can read and change your files and use the network.")
+                      if policy.get("test_unsandboxed") else t("In a sandbox without network access."),
+                      t("Separate sessions in private working copies. No push or merge.")])
         if plan.get("follow_up") and policy.get("test"):
-            lines.append("Zuerst läuft der Test auf der Basis. Schlägt er nach der Umsetzung fehl, verbraucht das eine Korrektur.")
+            lines.append(t("The test runs on the base first. Failure after implementation costs one correction."))
         for rule in policy.get("review_files",[]):
             path,profile=rule.split("=",1)
-            lines.append(f"Bei Änderungen an {path} prüft {profile}.")
+            lines.append(t("{profile} reviews changes to {path}.", path=path, profile=profile))
         if "possible_calls" in order:
-            lines.append(f"Mit allen Prüfungen und Korrekturen bis zu {order['possible_calls']} Aufrufe.")
+            lines.append(t(
+                "Up to {possible_calls} calls including all reviews and corrections.",
+                possible_calls=order['possible_calls'],
+            ))
     if order["missing"]:
-        lines.append("Bitte ergänzen: "+", ".join(order["missing"]))
+        lines.append(t("Fill in: ")+", ".join(order["missing"]))
     return secret_notice(order) + safe("\n".join(lines))
 
 
 def acceptance(b, room, root, post, signature, order, say, explanation):
     if order["state"]!="complete":
-        say("Keine Abnahme möglich. "+next_step(order))
+        say(t("Cannot accept. ")+next_step(order))
         return
     plan=order["plan"]
     if plan["transport"]!="native":
@@ -270,7 +321,7 @@ def acceptance(b, room, root, post, signature, order, say, explanation):
         return
     diff=order.get("diff")
     if not diff:
-        say("Diff nicht verfügbar. Bitte die Arbeitskopie im Terminal unter 8 prüfen.")
+        say(t("Diff unavailable. Check the working copy with 8 in the terminal."))
         return
     result=order["result"]
     revision=result["reviewed"]
@@ -283,9 +334,9 @@ def acceptance(b, room, root, post, signature, order, say, explanation):
 
     files=[]
     for f in diff["files"]:
-        counts="binär" if f["added"] is None else f"+{f['added']} −{f['removed']}"
+        counts=t("binary") if f["added"] is None else f"+{f['added']} −{f['removed']}"
         files.append(counts+"  "+f["path"])
-    listing=literal("\n".join(files) or "Keine Änderungen")
+    listing=literal("\n".join(files) or t("No changes"))
     msg=post["id"]
     def blocks(key,text,language=""):
         for receipt, part in b.parts(f"{key}-{msg}", text, block=language):
@@ -296,35 +347,38 @@ def acceptance(b, room, root, post, signature, order, say, explanation):
     note=""
     changed=[]
     for f in diff.get("changed_tests",[]):
-        status={"added":"hinzugefügt","changed":"geändert","deleted":"gelöscht"}[f["status"]]
-        counts="binär" if f["added"] is None else f"+{f['added']} −{f['removed']}"
-        skip=" · neue Markierung zum Überspringen" if f["skip"] else ""
+        status={"added":t("added"),"changed":t("changed"),"deleted":t("deleted")}[f["status"]]
+        counts=t("binary") if f["added"] is None else f"+{f['added']} −{f['removed']}"
+        skip=t(" · new skip marker") if f["skip"] else ""
         changed.append(f"{status} {counts}  {f['path']}{skip}")
     if changed:
-        tests=literal("Geänderte Testdateien\n"+"\n".join(changed))
+        tests=literal(t("Changed test files\n")+"\n".join(changed))
         blocks("tests",tests)
-        note+="```\n"+tests+"\n```\n" if len(tests)<=500 else "Geänderte Testdateien siehe oben.\n"
+        note+="```\n"+tests+"\n```\n" if len(tests)<=500 else t("See changed test files above.\n")
     if red_green(writer):
         note+=red_green(writer)+"\n"
     if len(text)>4*3500:
-        note+=(f"**Diff nicht vollständig gezeigt.** Nur die Dateiliste ist hier zu sehen. "
-              f"Es fehlen {diff['lines']} Zeilen. Den vollständigen Diff zeigt das Terminal unter **8**.\n")
+        note+=(t(
+            "**Incomplete diff.** Only the file list is shown. Lines omitted: {lines}. Press **8** in the "
+            "terminal for the full diff.\n",
+            lines=diff['lines'],
+        ))
     else:
         blocks("diff",text,"diff")
 
     if writer.get("summary"):
-        summary="Zusammenfassung der Umsetzung\n"+literal(writer["summary"])
+        summary=t("Implementation summary\n")+literal(writer["summary"])
         if len(summary)>500:
             blocks("summary",summary)
         else:
             note+="```\n"+summary+"\n```\n"
     if result.get("base_test",{}).get("test_status")=="failed":
-        note+=BASE_FAILED+"\n"
+        note+=base_failed()+"\n"
     test=writer["tests"]
     if test=="diff-check passed, no project test configured":
-        test="Diff-Prüfung bestanden, kein Projekttest eingerichtet"
+        test=t("diff-check passed, no project test configured")
     else:
-        test=test.replace("passed","bestanden",1).replace("(unsandboxed)","(ohne Sandbox)",1).replace("Possible secrets removed","Mögliche Zugangsdaten entfernt",1)
+        test=test.replace("passed",t("passed"),1).replace("(unsandboxed)",t("(unsandboxed)"),1).replace("Possible secrets removed",t("Possible secrets removed"),1)
     reviews=[]
     for review in history[start+1:]:
         if review.get("answer"):
@@ -339,38 +393,42 @@ def acceptance(b, room, root, post, signature, order, say, explanation):
     verdicts="".join(f"{label}\n```\n{finding}\n```\n" for label,finding in reviews)
     if len(verdicts)+len(note)>2200:
         blocks("reviews","\n".join(f"{label}\n{finding}" for label,finding in reviews))
-        verdicts="".join(label+"\n" for label,_ in reviews)+"Begründungen siehe oben.\n"
+        verdicts="".join(label+"\n" for label,_ in reviews)+t("See reasons above.\n")
         if len(verdicts)+len(note)>2200:
-            verdicts="Urteile und Begründungen siehe oben.\n"
+            verdicts=t("See verdicts and reasons above.\n")
     if order.get("criterion_table"):
         table = literal(criterion_table(order["criterion_table"]))
         if len(note+verdicts+table) > 2100:
             blocks("criteria",table)
-            verdicts += "Urteile je Kriterium siehe oben.\n"
+            verdicts += t("See criterion verdicts above.\n")
         else:
             verdicts += "```\n" + table + "\n```\n"
     limits=limit_text(order.get("limits",[]))
     base=plan.get("review_base",plan["base"])
     if "review_base" in plan:
-        note=f"Mit den Änderungen der übergebenden Sitzung aus `{plan['base']}`.\n"+note
-    header=(f"**Lokale Revision abnehmen?**\nGeprüfter Commit `{revision}`\nBasis `{base}`\n"+note)
-    details=(f"Projekttest und Prüfungen\n```\n{literal(test)[:500]}\n```\n"
-             f"{verdicts}"
-             f"Grenzen · {plan['budget']} Aufrufe · {plan['minutes']} Minuten · {plan['fixes']} Korrekturen\n")
+        note=t("Includes changes from the handing session at `{base}`.\n", base=plan['base'])+note
+    header=(t("**Accept local revision?**\nReviewed commit `{revision}`\nBase `{base}`\n", revision=revision, base=base)+note)
+    details=(t(
+        "Project test and reviews\n```\n{test}\n```\n{verdicts}Limits · {budget} calls · {duration} · "
+        "{corrections}\n",
+        test=literal(test)[:500], verdicts=verdicts, budget=plan["budget"],
+        duration=t("1 minute") if plan["minutes"] == 1 else t("{minutes} minutes", minutes=plan["minutes"]),
+        corrections=t("1 correction") if plan["fixes"] == 1 else t("{fixes} corrections", fixes=plan["fixes"]),
+    ))
     if limits and len(header+details+limits)>3300:
         blocks("limits",limits)
-        limits="Nutzungslimits siehe oben."
+        limits=t("See usage limits above.")
     if limits:
         details+=limits+"\n"
     if len(header+details+listing)>3300:
         blocks("files",listing)
-        listing=f"{len(files)} Dateien · Liste oben"
-    body=header+"```\n"+listing+"\n```\n"+details+"✅ auf genau diese Nachricht nimmt nur diesen Commit ab. Kein Push oder Merge."
+        listing=t("Files: {count} · list above", count=len(files))
+    body=header+"```\n"+listing+"\n```\n"+details+t("React to this message with ✅ to accept only this commit. No push or merge.")
     binding="accept:"+revision+":"+order["stamp"]
     if explanation:
-        body+="\nAbnahmegrund: "+safe(explanation)
+        body+=t("\nAcceptance reason: ")+safe(explanation)
         if len(body)>3900:
-            say("Grund zu lang für die Karte. Bitte kürzen.")
+            say(t("Reason too long for the card. Shorten it."))
             return
         binding+=":"+explanation
     card(b,room,root,post,signature,body,binding)
@@ -384,7 +442,7 @@ def live_status(view, ticket, body):
     if not step:
         return body
     if view["phase"] == "blind":
-        return "Auftrag läuft · " + step_text(step, True)
+        return t("Assignment running · ") + step_text(step, True)
     return (step_text(step, False, duration=True) + "\n" + body)[:3500]
 
 
@@ -399,7 +457,7 @@ def refresh(b):
             if text is not None:
                 b.update(msg, root, stamp, text, set(), live=True)
                 continue
-            b.update(msg, root, stamp, "Auftrag läuft nicht mehr. Stand mit `!glad work` prüfen.", set())
+            b.update(msg, root, stamp, t("Assignment no longer running. Check `!glad work`."), set())
         del b.work_posts[room]
         b.last.pop(msg, None)
 
@@ -410,10 +468,10 @@ def request(b, room, root, post, op, question, signature, say, order=None):
     parts=question.split(None,1)
     answering=op=="work" and parts[:1]==["answer"] and str(post.get("message","")).lstrip().startswith("!glad")
     if answering and (not room or not post.get("root_id") or len(parts)!=2):
-        say("Bitte im ursprünglichen Thread mit `!glad work answer Text` antworten.")
+        say(t("Reply in the original thread with `!glad work answer Text`."))
         return
     if accepting and (not room or not post.get("root_id")):
-        say("Bitte im ursprünglichen Thread des Auftrags mit `!glad work accept` antworten.")
+        say(t("Reply in the original assignment thread with `!glad work accept`."))
         return
     # An explicit `!glad work adopt|handover`, also mistyped or in the wrong phase,
     # is answered here and never becomes an assignment.
@@ -424,7 +482,7 @@ def request(b, room, root, post, op, question, signature, say, order=None):
     # A proposal can open a dedicated thread from the current channel topic.
     # Editing, approval and lifecycle controls stay in that exact thread.
     if not room or (not post.get("root_id") and not (b.conversation and proposing)):
-        say("Bitte direkt im Git-Review antworten. Zum Beispiel !glad work Codex implementiert, Claude prüft.")
+        say(t("Reply in the Git review. Try !glad work Codex implements, Claude reviews."))
         return
 
     def work(*args):
@@ -437,7 +495,7 @@ def request(b, room, root, post, op, question, signature, say, order=None):
             word,*rest=question.split(None,1)
             if word.lower() in ("rot-grün","red-green","--red-green"):
                 if not rest or flags:
-                    say("Beispiel: !glad fix rot-grün Fehler beheben.")
+                    say(t("Try !glad fix red-green Fix the bug."))
                     return
                 flags.append("--red-green")
                 question=rest[0]
@@ -446,7 +504,10 @@ def request(b, room, root, post, op, question, signature, say, order=None):
                 break
             match = re.match(r'(--template|--criteria)\s+(?:"([^"]+)"|([^"\s]+))\s+(.+)', question, re.S)
             if not match or match[1] in options or (match[2] or match[3]).startswith("-"):
-                say('Beispiel !glad work --template "Abnahme" --criteria "Tests bestehen" Codex setzt um, Claude prüft.')
+                say(t(
+                    "Try !glad work --template \"Acceptance\" --criteria \"Tests pass\" Codex implements, Claude"
+                    " reviews."
+                ))
                 return
             options[match[1]] = match[2] or match[3]
             question = match[4]
@@ -456,25 +517,25 @@ def request(b, room, root, post, op, question, signature, say, order=None):
     else:
         order=order or work("status")
         if order["state"] == "none":
-            say("Kein Auftrag in diesem Review. Mit `!glad work Auftrag` oder `!glad fix Auftrag` beginnen.")
+            say(t("No assignment in this review. Start with `!glad work Assignment` or `!glad fix Assignment`."))
             return
         if b.one("SELECT ticket FROM work_threads WHERE room=? AND root=?",room,root)!=order["plan"]["ticket"]:
-            say("Der Auftrag gehört zu einem anderen Verlauf. Im ursprünglichen Thread oder im Terminal mit 8 öffnen.")
+            say(t("This assignment belongs to another room. Open the original thread or press 8 in the terminal."))
             return
         if answering:
             result=order.get("result") or {}
             stamp=result.get("answer_stamp")
             if (order["state"]!="held" or not stamp or not result.get("awaiting_answer")
                     or post["create_at"] < result["history"][-1]["asked_at"]*1000):
-                say("Keine passende Rückfrage. Bitte mit `!glad work` prüfen.")
+                say(t("No matching question. Check `!glad work`."))
                 return
             try:
                 work("answer","--expected",stamp,"--",parts[1])
             except Blocked as error:
                 detail=getattr(error,"detail","")
-                say((reason(detail) or "Antwort nicht bestätigt.")+" Bitte mit `!glad work` prüfen.")
+                say((reason(detail) or t("Answer unconfirmed."))+t(" Check `!glad work`."))
                 return
-            say("Antwort gespeichert. Den aktuellen Stand zeigt `!glad work`.")
+            say(t("Answer saved. Check `!glad work` for status."))
             return
         if accepting:
             acceptance(b,room,root,post,signature,order,say,explanation.strip())
@@ -491,8 +552,8 @@ def request(b, room, root, post, op, question, signature, say, order=None):
                 value=choices.get(value.lower(),value)
                 if value not in choices.values():
                     labels=", ".join(choices).upper()
-                    say("Verfügbare Plätze in diesem Thread: "+labels+". Der Entwurf bleibt erhalten."
-                        if labels else "Kein passendes Profil. Bitte den Entwurf im Terminal prüfen.")
+                    say(t("Available seats in this thread: ")+labels+t(". Draft kept.")
+                        if labels else t("No matching profile. Check the draft in the terminal."))
                     return
             order=work("set","--expected",order["stamp"],"--",key.lower(),value)
         elif op=="drop" and order["state"]=="draft":
@@ -500,37 +561,37 @@ def request(b, room, root, post, op, question, signature, say, order=None):
     if order["state"]!="draft":
         notice = limit_text(order.get("limits", []))
         result=order.get("result") or {}
-        state={"queued":"wartet","running":"läuft","paused":"pausiert","held":"angehalten",
-               "uncertain":"Ausführung unklar","complete":"geprüft","accepted":"abgenommen",
-               "cancelled":"beendet"}.get(order["state"],"im Terminal prüfen")
-        title="Übergebener Auftrag" if order["plan"].get("delegated") else "Umsetzung"
+        state={"queued":t("queued"),"running":t("running"),"paused":t("paused"),"held":t("held"),
+               "uncertain":t("execution uncertain"),"complete":t("reviewed"),"accepted":t("accepted"),
+               "cancelled":t("ended")}.get(order["state"],t("check in the terminal"))
+        title=t("Handed over assignment") if order["plan"].get("delegated") else t("Implementation")
         history=result.get("history",[])
         # An ended assignment needs no advice about its last question.
         asked = order["state"]=="held" and history and history[-1].get("verdict") == "question" and not history[-1].get("answer") and not result.get("awaiting_answer")
-        step = AFTER_QUESTION if asked else next_step(order)
+        step = after_question() if asked else next_step(order)
         lines=[title+" · "+state,step,notice]
         if result.get("base_test",{}).get("test_status")=="failed":
-            lines.append(BASE_FAILED)
+            lines.append(base_failed())
         if "started" in result:
-            lines.append(f"Bisherige Aufrufe: {result['started']}")
+            lines.append(t("Calls so far: {started}", started=result['started']))
         lines.append(reason(result.get("message","")))
         if result.get("acceptance_reason"):
-            lines.append("Abnahmegrund: "+safe(result["acceptance_reason"]))
+            lines.append(t("Acceptance reason: ")+safe(result["acceptance_reason"]))
         if order.get("criterion_table"):
             lines.append(criterion_table(order["criterion_table"]))
         for item in history:
             if item.get("answer"):
-                lines.append("Rückfrage: "+safe(item["finding"])+"\nAntwort: "+safe(item["answer"]))
+                lines.append(t("Question: ")+safe(item["finding"])+t("\nAnswer: ")+safe(item["answer"]))
                 continue
             if item["role"]=="writer":
                 # Only the latest account counts.
                 if item.get("summary") and not any(later["role"]=="writer" for later in history[history.index(item)+1:]):
-                    lines.append("Zusammenfassung der Umsetzung: "+safe(item["summary"]))
+                    lines.append(t("Implementation summary: ")+safe(item["summary"]))
                 lines.append("Commit "+item["revision"])
                 if red_green(item):
                     lines.append(red_green(item))
                 if item.get("tests_passed") is False:
-                    lines.append("Projekttest nicht bestanden.")
+                    lines.append(t("Project test failed."))
             else:
                 lines.append(judgment(order["plan"],item))
                 lines.append(safe(coverage_text(item)))
@@ -552,41 +613,45 @@ def request(b, room, root, post, op, question, signature, say, order=None):
         say(body)
         return
     live=order["plan"]["transport"]=="native"
-    heading="Umsetzung · Entwurf für echte Modellaufrufe" if live else "Nur Probelauf · keine Modellaufrufe oder Projektänderungen"
+    heading=t("Implementation · Draft for real model calls") if live else t("Dry run only · no model calls or project changes")
     body="**"+heading+"**\n"+assignment_text(order)
     choices=seats(b,room,order)
     if choices:
         labels=" · ".join(f"{key.upper()} {profile}" for key,profile in choices.items())
         example=next(iter(choices)).upper()
-        body+=f"\nProfile: {labels}\nMit `!glad adjust writer {example}` oder `!glad adjust reviewer {example}` ändern."
-    body+="\nKriterium mit `!glad adjust criteria Test bestanden` ändern. !glad drop verwirft den Entwurf."
+        body+=t(
+            "\nProfiles: {labels}\nChange with `!glad adjust writer {example}` or `!glad adjust reviewer "
+            "{example}`.",
+            labels=labels, example=example,
+        )
+    body+=t("\nChange the criterion with `!glad adjust criteria Test passed`. !glad drop discards the draft.")
     if len(body)>3400:
-        say("Langer Entwurf. Bitte mit 8 im selben Review im Terminal ansehen und bearbeiten.")
+        say(t("Long draft. Press 8 in the same review in the terminal to inspect and edit it."))
         return
     if order["missing"]:
         say(body)
         return
-    action="den gesamten Ablauf" if live else "nur diesen Probelauf"
-    body+=f"\n✅ auf genau diese Nachricht gibt {action} frei."
+    action=t("the entire assignment") if live else t("only this dry run")
+    body+=t("\nReact to this message with ✅ to approve {action}.", action=action)
     card(b,room,root,post,signature,body,order["stamp"])
 
 
 def refusal(error):
     detail=getattr(error,"detail","").lower()
     for key,reason in (
-        ("required isolation","Die geforderte Isolierung ist nicht verfügbar"),
-        ("current reviewed revision","Die Freigabe passt nicht mehr zur geprüften Revision"),
-        ("project test","Der Projekttest ist für diesen Commit nicht bestanden"),
-        ("policy","Die Berechtigung für den Auftrag ist nicht mehr gültig"),
-        ("permission","Die Berechtigung für den Auftrag fehlt"),
-        ("room, decision","Der Raum, der Beschluss oder der Umfang hat sich geändert"),
-        ("profiles","Die gewählten Profile sind nicht mehr zugelassen"),
-        ("specific reviewer","Die vorgeschriebene Prüfung fehlt"),
-        ("checkout changed","Die Arbeitskopie hat sich seit der Prüfung geändert"),
+        ("required isolation",t("Required isolation unavailable")),
+        ("current reviewed revision",t("Approval no longer matches the reviewed revision")),
+        ("project test",t("Project test has not passed for this commit")),
+        ("policy",t("Assignment permission expired")),
+        ("permission",t("Assignment permission missing")),
+        ("room, decision",t("Room, decision or scope changed")),
+        ("profiles",t("Selected profiles no longer allowed")),
+        ("specific reviewer",t("Required review missing")),
+        ("checkout changed",t("Working copy changed since review")),
     ):
         if key in detail:
-            return reason+" – nichts geändert."
-    return "Abnahme nicht bestätigt, bitte mit `!glad work` den Stand prüfen."
+            return reason+t(" – nothing changed.")
+    return t("Acceptance unconfirmed. Check `!glad work`.")
 
 
 def reactions(b, signature):
@@ -596,8 +661,8 @@ def reactions(b, signature):
         try:
             if time.time()>created+600:
                 b.db.execute("DELETE FROM work_cards WHERE room=?",(room,))
-                b.send(root,"expiry-"+card,"Abnahme abgelaufen. Mit `!glad work accept` erneut prüfen."
-                       if accepting else "Entwurf abgelaufen. Mit !glad work erneut prüfen.")
+                b.send(root,"expiry-"+card,t("Acceptance expired. Check again with `!glad work accept`.")
+                       if accepting else t("Draft expired. Check again with !glad work."))
                 continue
             at=b.channel.approval(card)
             if at is None:
@@ -622,7 +687,7 @@ def reactions(b, signature):
                 b.send(root,"approved-"+card,next_step(order))
                 continue
             order=b.call("work",room,"approve",binding)
-            body = "Freigabe bestätigt. " + next_step(order)
+            body = t("Approval confirmed. ") + next_step(order)
             if order["state"] in ("queued", "running"):
                 b.send(root, "notice-"+msg, body)
                 b.work_posts[room] = (msg, root, stamp, order["plan"]["ticket"], body)
@@ -632,6 +697,6 @@ def reactions(b, signature):
             b.db.execute("DELETE FROM work_cards WHERE room=?",(room,))
             try:
                 b.checked(root,msg,stamp)
-                b.send(root,"held-"+card,"Freigabe nicht bestätigt. Bitte mit !glad work den aktuellen Stand prüfen.")
+                b.send(root,"held-"+card,t("Approval unconfirmed. Check !glad work."))
             except Blocked:
                 pass

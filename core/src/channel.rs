@@ -43,17 +43,17 @@ pub fn display_name(view: &Value, seat: &str, provider: &str) -> String {
 }
 
 pub fn published(view: &Value) -> Result<Vec<(usize, String)>> {
-    history(view, false)
+    history(view, false, "en")
 }
 
 pub fn transcript(view: &Value) -> Result<String> {
-    Ok(history(view, true)?
+    Ok(history(view, true, "en")?
         .into_iter()
         .map(|(_, text)| text)
         .collect())
 }
 
-fn history(view: &Value, importing: bool) -> Result<Vec<(usize, String)>> {
+fn history(view: &Value, importing: bool, language: &str) -> Result<Vec<(usize, String)>> {
     ensure!(
         matches!(field(&view["phase"]), "open" | "decided" | "superseded"),
         "Choose a revealed or decided conversation"
@@ -92,7 +92,7 @@ fn history(view: &Value, importing: bool) -> Result<Vec<(usize, String)>> {
         }
         for entry in j["additions"].as_array().into_iter().flatten() {
             if entry["state"] == "taken in" {
-                let label = if importing {
+                let label = if importing || language != "de" {
                     "Owner addition"
                 } else {
                     "Ergänzung"
@@ -117,10 +117,19 @@ fn history(view: &Value, importing: bool) -> Result<Vec<(usize, String)>> {
                     .flatten()
                     .map(field)
                     .collect::<Vec<_>>();
-                text += &format!("Warnung: andere Modellfamilie · {}\n", names.join(", "));
+                let warning = if language == "de" {
+                    "Warnung: andere Modellfamilie"
+                } else {
+                    "Warning: different model family"
+                };
+                text += &format!("{warning} · {}\n", names.join(", "));
             }
             if j["coverage"] == json!({}) {
-                text += "Kein Prüfumfang angegeben.\n";
+                text += if language == "de" {
+                    "Kein Prüfumfang angegeben.\n"
+                } else {
+                    "No coverage reported.\n"
+                };
             }
         }
         turns.push((i, text));
@@ -227,6 +236,8 @@ pub(crate) fn preview(
     channel: &Value,
     bind_digest: Option<&str>,
 ) -> Result<Value> {
+    let language = channel["language"].as_str().unwrap_or("en");
+    let german = language == "de";
     let current = state(db, id)?;
     let view = &current;
     let scope = channel["scope"].as_str().context("Missing channel scope")?;
@@ -330,17 +341,27 @@ pub(crate) fn preview(
     let history = if delegated.is_some() && jobs.iter().all(|j| j["answer"].is_null()) {
         vec![]
     } else {
-        published(view)?
+        history(view, false, language)?
     };
     if let Some(plan) = &delegated {
         // The thread starts with this post. Say what the owner can do in it.
-        let next = if plan["state"] == "complete" {
-            "**Fertig zur Abnahme.** Schreib hier im Thread `!glad work accept`. Dann erscheint eine Karte mit dem Diff. ✅ auf die Karte nimmt ab."
+        let next = match (german, plan["state"] == "complete") {
+            (true, true) => {
+                "**Fertig zur Abnahme.** Schreib hier im Thread `!glad work accept`. Dann erscheint eine Karte mit dem Diff. ✅ auf die Karte nimmt ab."
+            }
+            (false, true) => {
+                "**Ready for acceptance.** Send `!glad work accept` in this thread for a card with the diff. React to the card with ✅ to accept."
+            }
+            (true, false) => "Mit `!glad work` den Stand prüfen.",
+            (false, false) => "Check status with `!glad work`.",
+        };
+        let (title, criteria, scope) = if german {
+            ("Übergebener Auftrag", "Kriterien", "Umfang")
         } else {
-            "Mit `!glad work` den Stand prüfen."
+            ("Handed over assignment", "Criteria", "Scope")
         };
         text = format!(
-            "Übergebener Auftrag\n{}\n\nKriterien\n{}\n\nUmfang\n{}\n\n{next}",
+            "{title}\n{}\n\n{criteria}\n{}\n\n{scope}\n{}\n\n{next}",
             field(&plan["task"]),
             field(&plan["criteria"]),
             field(&plan["scope"])
@@ -351,7 +372,8 @@ pub(crate) fn preview(
     }
     for (index, body) in history {
         let message = format!(
-            "Antwort {}\n{}",
+            "{} {}\n{}",
+            if german { "Antwort" } else { "Answer" },
             index + 1,
             body.replace('@', "@\u{200b}").replace("![", "! [")
         );
@@ -392,26 +414,29 @@ pub(crate) fn preview(
         })
         .collect::<Vec<_>>()
         .join(" · ");
-    let mut header = if delegated.is_some() {
-        format!(
-            "Gladsheim · Übergabe\n{roster}\n{} Antworten übrig",
-            view["remaining"]
-        )
-    } else {
-        format!(
-            "Gladsheim · {topic}\n{roster}\n{} turns left",
-            view["remaining"]
-        )
+    let topic = match (delegated.is_some(), german) {
+        (true, true) => "Übergabe",
+        (true, false) => "Handover",
+        _ => &topic,
     };
+    let remaining = &view["remaining"];
+    let left = match (delegated.is_some() && german, remaining == 1) {
+        (true, true) => "1 Antwort übrig".to_owned(),
+        (true, false) => format!("{remaining} Antworten übrig"),
+        (false, true) => "1 turn left".to_owned(),
+        (false, false) => format!("{remaining} turns left"),
+    };
+    let mut header = format!("Gladsheim · {topic}\n{roster}\n{left}");
     if let Some(p) = &project {
         header += &format!(" · {} {}", field(&p["name"]), field(&p["revision"]));
     }
     let opening = &view["material"]["opening"];
     if project.is_some() {
-        header += if opening == "ordered" {
-            " · Offene Runde"
-        } else {
-            " · Unabhängige Ersturteile, aufgedeckt"
+        header += match (german, opening == "ordered") {
+            (true, true) => " · Offene Runde",
+            (false, true) => " · Open round",
+            (true, false) => " · Unabhängige Ersturteile, aufgedeckt",
+            (false, false) => " · Independent first opinions, revealed",
         };
     }
     let mut data = json!({"opening":opening,"room":view["id"],"scope":channel["scope"],"channel":channel["channel"],
@@ -443,4 +468,29 @@ pub(crate) fn preview(
         launch::shared(db, view, &pair, &json!(project))?;
     }
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_history_keeps_the_answer_and_localizes_its_notes() {
+        let view = json!({"phase":"open","jobs":[{"seat":"a","answer":"{answer}",
+            "additions":[{"state":"taken in","text":"{note}"}],"coverage":{},
+            "native":{"family_mismatch":true,"models":["other"]}}]});
+        let english = &published(&view).unwrap()[0].1;
+        let german = &history(&view, false, "de").unwrap()[0].1;
+        for text in [english, german] {
+            assert!(text.contains("{answer}") && text.contains("{note}"));
+        }
+        assert!(
+            english.contains("Owner addition")
+                && english.contains("Warning: different model family")
+        );
+        assert!(english.contains("No coverage reported."));
+        assert!(german.contains("Ergänzung") && german.contains("Warnung: andere Modellfamilie"));
+        assert!(german.contains("Kein Prüfumfang angegeben."));
+        assert!(!transcript(&view).unwrap().contains("Warning"));
+    }
 }

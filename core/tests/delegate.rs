@@ -231,6 +231,18 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
     };
     assert!(apply(&mut db, share(&head)).is_err());
     let card = apply(&mut db, share(snapshot))?;
+    assert!(
+        card["header"]
+            .as_str()
+            .unwrap()
+            .starts_with("Gladsheim · Handover")
+    );
+    assert!(
+        card["messages"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Check status with")
+    );
     assert_eq!(card["assignment"], plan["ticket"]);
     assert_eq!(card["pair"], json!([plan["writer"], plan["reviewer"]]));
     assert!(
@@ -259,6 +271,30 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
             .unwrap()
             .contains("`!glad work accept`")
     );
+    assert!(
+        card["messages"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Ready for acceptance")
+    );
+    let mut german = share(snapshot);
+    if let Action::SharePreview { catalog, .. } = &mut german {
+        catalog["language"] = json!("de");
+    }
+    let translated = apply(&mut db, german)?;
+    assert!(
+        translated["header"]
+            .as_str()
+            .unwrap()
+            .starts_with("Gladsheim · Übergabe")
+    );
+    assert!(
+        translated["messages"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Fertig zur Abnahme")
+    );
+    assert_ne!(card["digest"], translated["digest"]);
     let status = work::apply(&db, &id, work::Command::Status, None)?;
     assert_eq!(status["diff"]["text"], writer["diff"]);
     let scope = "f".repeat(64);

@@ -19,6 +19,9 @@ sys.path.pop(0)
 from bridge import Blocked, PreparationFailed, engine, now
 import bridge as bridge_module
 from transport import Channel, InvalidPost, identifier
+from texts import load
+
+load("de")
 
 
 def approve(body):
@@ -274,6 +277,325 @@ def setUpModule():
     unittest.addModuleCleanup(module_patch.stop)
 
 
+GERMAN = re.compile(r"[äöüß]|\b(?:bitte|keine?|nicht|antworten?|frage|beschluss|auftrag|freigabe|"
+                    r"vorschau|hier|oder|und|nur|mit|der|die|das|noch|jetzt|weiter|mehr|teil|punkte|"
+                    r"wechsel|lesbar|neu|vergleich|reihum|gleichzeitig|umgezogen|schritt)\b", re.I)
+
+
+class Language(unittest.TestCase):
+    def setUp(self):
+        load("en")
+        self.addCleanup(load, "de")
+
+    def sources(self):
+        import ast
+        for path in Path(__file__).parent.glob("*.py"):
+            if not path.name.startswith("check"):
+                yield path.name, ast.parse(path.read_text(), filename=str(path))
+
+    def test_catalog(self):
+        import ast
+        import string
+        catalog = json.loads(Path(__file__).with_name("de.json").read_text(encoding="utf-8"))
+        used = set()
+        def fields(text):
+            return sorted(name for _, name, _, _ in string.Formatter().parse(text) if name is not None)
+        for file, tree in self.sources():
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name) or node.func.id != "t":
+                    continue
+                where = (file, node.lineno)
+                self.assertIsInstance(node.args[0], ast.Constant, where)
+                key = node.args[0].value
+                self.assertIsInstance(key, str, where)
+                self.assertIn(key, catalog, where)
+                self.assertEqual(fields(key), fields(catalog[key]), key)
+                self.assertEqual(set(fields(key)), {kw.arg for kw in node.keywords}, where)
+                used.add(key)
+        self.assertEqual(used, set(catalog))
+
+    def test_source_language(self):
+        import ast
+        for file, tree in self.sources():
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+                    continue
+                text = node.value
+                if text in {*bridge_module.ALIASES, "rot-grün", "jetzt", "teil", "lesbar", "frage"}:
+                    continue
+                for pair in ("now|jetzt", "partial|teil", "question|frage"):
+                    text = text.replace(pair, "")
+                self.assertNotRegex(text, GERMAN, (file, node.lineno))
+
+    def test_startup(self):
+        import texts
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"room.json"
+            with patch("sys.argv", ["bridge", str(path), "state", "access"]), \
+                    patch("bridge.Channel", side_effect=Blocked) as connect:
+                for value in ("DE", "d", "deu", "../de", "éé", "zz", 1, None):
+                    path.write_text(json.dumps(dict(language=value)))
+                    with self.assertRaisesRegex(SystemExit, "language"):
+                        bridge_module.main()
+                connect.assert_not_called()
+                for config, expected in [({"language":"de"}, "Frage"), ({}, "Question")]:
+                    path.write_text(json.dumps(config))
+                    self.assertRaises(Blocked, bridge_module.main)
+                    self.assertEqual(texts.t("Question"), expected)
+            (Path(tmp)/"xy.json").write_text('{"Question": "Q"}')
+            with patch.object(texts, "__file__", str(Path(tmp)/"texts.py")):
+                load("xy")
+                self.assertEqual(texts.t("Question"), "Q")
+                self.assertEqual(texts.t("Hi {name}", name="{x}"), "Hi {x}")
+        load("de")
+        self.assertEqual(texts.t("Step {steps}", steps="{name}"), "Schritt {name}")
+
+    def test_scope_and_lost_receipt(self):
+        wire = Wire()
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp)/"state"
+            root = wire.post("Question")
+            b = Bridge(wire, dict(desktop=False), db, Mock())
+            scope = b.scope
+            b.bind(root, "room", bridge_module.signature(wire.get(root)), False)
+            b.send(root, "key", bridge_module.tool_warning())
+            b.db.execute("UPDATE outbox SET receipt=NULL WHERE id='key'")
+            b.db.close()
+            for language in ("de", "en"):
+                load(language)
+                b = Bridge(wire, dict(language=language, desktop=False), db, Mock())
+                self.assertEqual(b.scope, scope)
+                self.assertEqual(b.one("SELECT room FROM active_threads WHERE root=?", root), "room")
+                if language == "de":
+                    self.assertRaises(Blocked, b.send, root, "key", bridge_module.tool_warning())
+                else:
+                    self.assertEqual(b.send(root, "key", bridge_module.tool_warning()), "key")
+                b.db.close()
+            self.assertEqual(len(wire.out), 1)
+
+    def test_new_part_boundaries_cannot_bypass_a_lost_receipt(self):
+        wire = Wire()
+        b = Bridge(wire, dict(desktop=False), ":memory:", Mock())
+        self.addCleanup(b.db.close)
+        load("de")
+        def deliver(text):
+            for key, part in b.parts("answer", text, head=bridge_module.tool_warning(), limit=140):
+                b.send("root", key, part)
+        deliver("x"*160)
+        b.db.execute("UPDATE outbox SET receipt=NULL WHERE id=?", (next(reversed(wire.positions)),))
+        load("en")
+        before = list(wire.out)
+        for size in (160, 50):
+            self.assertRaises(Blocked, deliver, "x"*size)
+            self.assertEqual(wire.out, before)
+
+    def test_dates_and_reports(self):
+        stamp = time.mktime((2027,1,15,21,9,0,0,0,-1))
+        info = dict(checkpoint=2, deadline=stamp, step="Test did not finish", phase="open",
+                    paused=True, remaining=5, revision="abc")
+        self.assertIn("2027-01-15 21:09 "+time.strftime("%Z",time.localtime(stamp)), Bridge.checkpoint(info))
+        self.assertIn("1 turn left", Bridge.checkpoint(dict(info, remaining=1)))
+        for day in ("15.01.2027", "2027-01-15"):
+            self.assertEqual(bridge_module.iso_day(day), "2027-01-15")
+        report = "# Decision record\n    {code} at home\nRevisit 2027-01-15\n"
+        self.assertEqual(bridge_module.german_record(report), report)
+        self.assertEqual(bridge_module.assignment.reason("Correction or turn limit reached"), "Correction or turn limit reached")
+        addressing = bridge_module.addressing
+        coverage = "Checked: {input}\nNot checked: nothing"
+        self.assertEqual(addressing.coverage_text(dict(coverage_text=coverage)), coverage)
+        table = "Owner note: {note}\n"
+        self.assertEqual(addressing.criterion_table(table), table)
+        self.assertEqual(bridge_module.place_note("earlier rejected as P1: {why}"), "earlier rejected as P1: {why}")
+        scan = dict(count=1, committed=False, places=[dict(file="task", line=3, kind="private key")])
+        self.assertIn("task:3 private key", addressing.secret_notice(dict(secrets=scan)))
+        summary = "Test could not run: {error}"
+        self.assertEqual(Bridge.test_status(dict(summary=summary)), summary)
+        load("de")
+        self.assertIn("15.01.2027 21:09 ", Bridge.checkpoint(info))
+        self.assertIn("1 Antwort übrig", Bridge.checkpoint(dict(info, remaining=1)))
+        self.assertIn("Beschlussprotokoll", bridge_module.german_record(report))
+        self.assertEqual(bridge_module.german_record("Owner addition · Turn 1 · A · taken in"),
+                         "Ergänzung · Antwort 1 · A · aufgenommen")
+
+    def test_partial_confirmation(self):
+        wire = Wire()
+        root = wire.post("Review")
+        view = dict(id="room", phase="blind", can=dict(partial=True),
+                    jobs=[dict(job="one",state="done"), dict(job="two",state="ready")])
+        def local(*args):
+            if args[0] == "reveal-partial":
+                view["phase"] = "open"
+                view["jobs"][1].update(state="done", omission="missing")
+            return view
+        b = Bridge(wire, dict(desktop=False), ":memory:", local)
+        self.addCleanup(b.db.close)
+        b.bind(root, "room", bridge_module.signature(wire.get(root)), False)
+        def send(command):
+            b.incoming(wire.get(wire.post(command, root)))
+            return wire.out[-1][1]
+        preview = "!glad reveal partial"
+        confirm = re.search(r"!glad reveal partial now \w+", send(preview))[0]
+        send(confirm+"x")
+        self.assertEqual(view["phase"], "blind")
+        send(re.search(r"!glad reveal partial now \w+", send(preview))[0])
+        self.assertEqual(view["phase"], "open")
+        self.assertNotRegex(str(wire.out), GERMAN)
+
+    def test_printed_confirmations(self):
+        for command in ("!glad ask P1 P2 | Why?", "!glad change-group Team", "!glad recheck P1 fresh B criterion Test"):
+            wire = Wire()
+            root = wire.post("Question")
+            starts = []
+            def local(*args):
+                if args[0] == "show":
+                    return dict(id="room", jobs=[dict(job="one",state="done",seat="a",answer="Proof")],
+                                points=[dict(number=n,source="one") for n in (1,2)])
+                if args[0] == "check":
+                    return dict(approve="1234567890", points=[dict(number=n,question="Why?",excerpt="Line") for n in (1,2)])
+                if args[0] == "recheck":
+                    self.assertIn("--independent", args)
+                    self.assertIn("--criterion", args)
+                    return dict(approve="1234567890", independent=True, turns=1, previous={}, proposed={},
+                                changed=[], remaining=3, previous_version=1, previous_status="open")
+                if "change-group" in args and "--approve" not in args:
+                    group = dict(name="Team", size=1, roles={}, profiles={"a":"claude:fixture:low"})
+                    return dict(group=group, turns=4, hours=2, question="Why?", history="History", code="1234567890")
+                starts.append(args)
+                return dict(id="new", jobs=[dict(job="two",seat="a",state="ready")],
+                            launch=dict(pair=["claude:fixture:low"],source="Team"))
+            b = Bridge(wire, dict(desktop=False), ":memory:", local)
+            self.addCleanup(b.db.close)
+            b.bind(root, "room", bridge_module.signature(wire.get(root)), False)
+            b.db.execute("INSERT INTO outbox VALUES('answer-one-0','receipt')")
+            b.incoming(wire.get(wire.post(command, root)))
+            confirm = re.search(r"now \w{10}", wire.out[-1][1])[0]
+            if "ask" not in command:
+                self.assertIn(command+" "+confirm, wire.out[-1][1])
+            self.assertFalse(starts)
+            b.incoming(wire.get(wire.post(command+" "+confirm, root)))
+            self.assertEqual(len(starts), 1)
+            self.assertIn("1234567890", starts[0])
+            self.assertNotRegex(str(wire.out), GERMAN)
+
+    def test_review_and_decision(self):
+        wire = Wire()
+        jobs = [dict(job=s, seat=s, state="done", answer="Result {"+s+"}", shared=True) for s in "ab"]
+        view = dict(id="room", jobs=jobs, phase="blind", points=[], remaining=8)
+        report = "# Decision record\n    Keep {code}"
+        calls = []
+        def local(*args, **kwargs):
+            calls.append(args)
+            if args[0] == "source":
+                return dict(sources=[])
+            if args[0] == "board":
+                return dict(waiting=[dict(id="room",kind="decision",question="Next?",due=True)],
+                            running=[],finished=[],more=0)
+            if args[0] == "offer-commit":
+                return dict(revision=args[-1])
+            if args[0] == "reveal":
+                view["phase"] = "open"
+            if args[0] == "decide":
+                view["phase"] = "decided"
+            if "continue" in args:
+                return dict(code="private", items=[])
+            if args[0] == "why":
+                return report
+            if args[0] in ("export","reading-copy"):
+                return dict(text=report)
+            if args[0] == "compare":
+                return "Question changed"
+            if args[0] == "progress":
+                return dict(checkpoint=1,deadline=now()//1000,step="done",phase="open",
+                            paused=False,remaining=8,revision="abc")
+            return view
+        cfg = dict(desktop=False, projects={"demo":dict(path=str(Path.cwd()), revision="a"*40)})
+        b = Bridge(wire, cfg, ":memory:", local)
+        self.addCleanup(b.db.close)
+        def send(command, thread=""):
+            key = wire.post("!glad "+command,thread)
+            b.tick()
+            return key
+        send("help")
+        self.assertIn("Start again", wire.out[-1][1])
+        send("help all")
+        for command in ("extend 24h","change-group NAME","reveal partial","continue Question","points","catch-up"):
+            self.assertIn("!glad "+command, wire.out[-1][1])
+        send("exprot")
+        self.assertIn("Unknown command", wire.out[-1][1])
+        root = send("source demo Check {code}")
+        body = wire.out[-1][1]
+        self.assertIn("Git review", body)
+        self.assertIn("Check {code}", body)
+        send(approve(body)[6:], root)
+        self.assertNotIn("Result {a}", str(wire.out))
+        send("reveal", root)
+        for seat in "ab":
+            self.assertIn("Result {"+seat+"}", str(wire.out))
+        for command in ("extend 24h","mehr 20","order reihum","points","punkte","catch-up","neu","compare","vergleich"):
+            send(command, root)
+        for action in ("extend","order","catch-up","compare"):
+            self.assertEqual(sum(call[0]==action for call in calls), 1 if action=="order" else 2)
+        send("decide Keep until 2030-01-15 | Tests", root)
+        self.assertIn("--revisit=2030-01-15", next(call for call in calls if call[0]=="decide"))
+        self.assertIn("Saved.", wire.out[-1][1])
+        for command in ("export", "export reader", "export lesbar"):
+            send(command, root)
+            self.assertEqual(wire.out[-1][1], report)
+        view.update(mattermost=b.scope, record=dict(basis=dict(via="mattermost")))
+        for command in ("continue","weiter"):
+            send(command, root)
+            self.assertIn("!glad continue Question", wire.out[-1][1])
+        send("continue Why?", root)
+        self.assertIn("!glad continue yes", wire.out[-1][1])
+        send("continue no", root)
+        self.assertIn("Cancelled", wire.out[-1][1])
+        send("continue yes", root)
+        self.assertIn("No open preview", wire.out[-1][1])
+        send("board")
+        board = b.one("SELECT post FROM board")
+        self.assertIn("due · Check decision", wire.get(board)["message"])
+        send("board")
+        self.assertIn("moved", wire.get(board)["message"])
+        self.assertNotRegex(str(wire.out)+str(wire.updates)+wire.get(board)["message"], GERMAN)
+
+    def test_assignment(self):
+        wire = Wire()
+        root = wire.post("Review")
+        plan = dict(ticket="t", transport="native", task="Fix {code}", tests="test", scope="src",
+                    criteria="passes", writer="codex:fixture:low", reviewer="claude:fixture:low",
+                    choices={}, reference="", base="a"*40, budget=4, minutes=30, fixes=1)
+        order = dict(plan=plan, state="draft", stamp="original", missing=[])
+        calls = []
+        def local(*args):
+            calls.append(args)
+            if args[0] == "show":
+                return dict(id="room",jobs=[])
+            if args[2] == "approve":
+                order["state"] = "queued"
+            if args[2] == "accept":
+                order["state"] = "accepted"
+            return order
+        b = Bridge(wire, dict(desktop=False, projects={"demo":dict(path=str(Path.cwd()), revision="a"*40)}), ":memory:", local)
+        self.addCleanup(b.db.close)
+        b.bind(root, "room", bridge_module.signature(wire.get(root)), False)
+        def approve_card(command, expected):
+            msg = wire.post(command,root)
+            b.incoming(wire.get(msg))
+            card = "work-"+msg
+            self.assertIn(expected, wire.get(card)["message"])
+            wire.votes[card] = now()
+            bridge_module.assignment.reactions(b,bridge_module.signature)
+        approve_card("!glad fix red-green Fix {code}", "Draft for real model calls")
+        self.assertEqual(order["state"], "queued")
+        order.update(state="complete",result=dict(reviewed="b"*40,history=[
+            dict(role="writer",tests="passed: test"),dict(role="reviewer",verdict="pass",finding="OK")]),
+            diff=dict(text="+fix",lines=1,files=[dict(path="example",added=1,removed=0)]))
+        approve_card("!glad work accept", "Accept local revision?")
+        self.assertIn(("work","room","accept","b"*40,"original"), calls)
+        self.assertIn("Local revision accepted",wire.out[-1][1])
+        self.assertNotRegex(str(wire.out),GERMAN)
+
+
 class Test(unittest.TestCase):
     def test_room_commands(self):
         # Check what the dispatcher handles independently of the spelling suggestions.
@@ -290,7 +612,9 @@ class Test(unittest.TestCase):
                                    if isinstance(v, ast.Constant) and isinstance(v.value, str))
         self.assertIn('op.startswith("@")', inspect.getsource(Bridge.incoming))
         handled.add("@a")
-        groups = bridge_module.MANUAL + bridge_module.MANUAL_CODE
+        load("en")
+        self.addCleanup(load, "de")
+        groups = bridge_module.manual_groups() + bridge_module.manual_code()
         manual = {cmd.lower() for _, rows in groups for cmd, _ in rows}
         self.assertEqual(handled, bridge_module.KNOWN)
         for key, label, value in engine("room-keys"):
@@ -792,7 +1116,7 @@ class Test(unittest.TestCase):
             return dict(rows=rows,days=30 if len(args)>1 else None)
         b=Bridge(wire,dict(desktop=False),":memory:",local)
         self.addCleanup(b.db.close)
-        short,full=b.guide("unused",True),bridge_module.manual(bridge_module.MANUAL+bridge_module.MANUAL_CODE)
+        short,full=b.guide("unused",True),bridge_module.manual(bridge_module.manual_groups()+bridge_module.manual_code())
         self.assertIn("!glad help all",short)
         self.assertIn("!glad tally 30",full)
         # One command per line. The short help fits a phone screen, the long one a single post.
@@ -1797,7 +2121,7 @@ class Test(unittest.TestCase):
         reader = "x"*26
         wire.members = lambda: {reader}
         wire.api = lambda path: dict(username="reader")
-        config = dict(shared_defaults=True, desktop=False)
+        config = dict(shared_defaults=True, desktop=False, language="de")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path/"config").write_text(json.dumps(config))
@@ -3120,13 +3444,13 @@ class Test(unittest.TestCase):
             self.assertEqual(len(wire.posts),1)
             root=next(iter(wire.posts))
             self.assertEqual(wire.get(root)["message"],
-                "@owner **Auftrag am Rechner · angehalten** · Raum `1234abcd`\n"+bridge_module.assignment.LOCAL)
+                "@owner **Auftrag am Rechner · angehalten** · Raum `1234abcd`\n"+bridge_module.assignment.local_notice())
             for text in ("Wie geht es weiter?","!glad chat Neues Thema"):
                 msg=wire.post(text,root)
                 wire.posts[msg]["create_at"]=b.since+1
                 b.incoming(wire.get(msg))
                 b.incoming(wire.get(msg))
-                self.assertEqual(wire.out[-1],(root,bridge_module.assignment.LOCAL))
+                self.assertEqual(wire.out[-1],(root,bridge_module.assignment.local_notice()))
             self.assertEqual(len(wire.out),2)
             self.assertFalse(b.one("SELECT room FROM rooms"))
             queue.append(dict(local="abcd1234",state="uncertain",notice="work-2"))

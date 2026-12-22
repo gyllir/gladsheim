@@ -132,7 +132,7 @@ Use the CLI or terminal room locally. The only chat integration is the
 | Talk through code together | **Shift+G** in the project | Use `!glad repos`, approve the project card and ask your question |
 | Get independent opinions on a commit | **n**, then **r** to reveal | `!glad source NAME Question`, approve, then `!glad reveal` in its thread |
 | Follow up with everyone | Use **m** for the room order or **w** for one D20 round | Reply in the thread, or use `!glad d20 Question` there |
-| Set the order for every later shared question | **O** cycles together, round robin and D20; the status column shows it | `!glad order round-robin`, `together` or `d20` in the thread (German `reihum`, `gleichzeitig`, `w20` also work) |
+| Set the order for every later shared question | **O** cycles together, round robin and D20; the status column shows it | `!glad order round-robin`, `together` or `d20` in the thread |
 | Check what is shared | **F6** in the draft | `!glad context` in the thread |
 
 See [how to switch clients and where they differ](docs/surface-parity.md).
@@ -179,25 +179,34 @@ again before sending.
 
 ### Switch between the terminal and Mattermost
 
+The bridge posts in English by default. Set `"language": "de"` in
+[`room.json`](integrations/mattermost/README.md#connect-one-private-channel)
+and restart the bridge for German. The terminal and command line stay English.
+Both languages accept the German aliases. For example, `mehr`, `neu`,
+`wechsel`, `punkte`, `vergleich` and `weiter` correspond to `extend`, `catch-up`,
+`change-group`, `points`, `compare` and `continue`. You can still use
+`teil`, `jetzt`, `lesbar`, `bis`, `ohne`, `ja`, `nein`, `frisch`, `frage`,
+`kriterium`, `rot-grün`, `reihum`, `gleichzeitig` and `w20`.
+
 In a linked room, press **?** or **F1** to see the matching `!glad`
 commands beside the actions. This needs 80 columns. Use `!glad help all`
 in Mattermost. A misspelled command gets a suggestion and starts no turn.
 
 | Key | Owner's reply in the linked thread |
 |---|---|
-| **l** Limits | `!glad mehr 20` or `!glad mehr 24h` |
-| **,** Catch up | `!glad neu` shows what is new and marks it as read |
+| **l** Limits | `!glad extend 20` or `!glad extend 24h` |
+| **,** Catch up | `!glad catch-up` shows what is new and marks it as read |
 | **;** Highlights | `!glad highlights` |
-| **N** Names | `!glad name B Skeptiker` |
-| **2** Change group | `!glad wechsel NAME` previews the published conversation for a saved group. Confirm to continue in the same thread. The old room stays intact. |
+| **N** Names | `!glad name B Skeptic` |
+| **2** Change group | `!glad change-group NAME` previews the published conversation for a saved group. Confirm to continue in the same thread. The old room stays intact. |
 | **f** Ask C | `!glad c Question`. The letters A to H always name seats. |
 | **r** Reply to author or **c** Cross-check | For answer 1 by A, use `!glad quote A 1.1` to ask A or `!glad quote B 1.1` to ask B. Then send `!glad ask Question`. |
 | **h** Next question | `!glad guide NAME` |
-| **j** Points, **1** Evidence history, **=** Compare revisions | `!glad punkte`, `!glad why`, `!glad vergleich` |
-| **y** Reveal incomplete | `!glad reveal teil` asks for confirmation before marking unstarted opinions missing. |
+| **j** Points, **1** Evidence history, **=** Compare revisions | `!glad points`, `!glad why`, `!glad compare` |
+| **y** Reveal incomplete | `!glad reveal partial` asks for confirmation before marking unstarted opinions missing. |
 | **y** Draft ADR | `!glad adr P1 P2` posts a draft. Omit the points for a decision without separate claims. |
-| **e** Export or **4** Reader copy | `!glad export` or `!glad export lesbar`. Use the reader copy if the room contains private exchanges. |
-| **K** Linked rooms | `!glad weiter` |
+| **e** Export or **4** Reader copy | `!glad export` or `!glad export reader`. Use the reader copy if the room contains private exchanges. |
+| **K** Linked rooms | `!glad continue` |
 
 [Continue a thread on the desktop](integrations/mattermost/README.md#continue-on-the-desktop)
 with `/` to search, `.` for private notes and `m` to ask everyone.
@@ -208,9 +217,9 @@ review, reveal the independent answers first. Sharing needs exactly one
 channel pin matching both the original local checkout and the commit. Wait for
 **Mattermost · linked** before continuing. This publishes the visible history
 to the private channel and makes the discussion the current topic.
-In Mattermost conversation mode, a closing phrase such as `Danke dir!` or
+In Mattermost conversation mode, a closing phrase such as `Thanks!` or
 `👍` starts no turn and takes no place in the queue. A follow-up question
-or an answer to a pending question still counts. Use `!glad next Danke`
+or an answer to a pending question still counts. Use `!glad next Thanks`
 to send a closing phrase to the participants.
 
 The mobile watch command stays read-only. Separate engine homes do not sync.
@@ -440,8 +449,8 @@ decision or change the date. A blank date clears it.
 
 Use today or a later date. A date starts no turn and sends no message.
 The export, ADR and `why` show dates with the decisions they belong to.
-In a thread use `!glad defer P1 bis 15.01.2027 | Grund` or
-`!glad decide Beschluss bis 2027-02-01 | Beleg`.
+In a thread use `!glad defer P1 until 2027-01-15 | Reason` or
+`!glad decide Decision until 2027-02-01 | Evidence`.
 
 Each pending point shows its age. Assignments
 include drafts, pauses, holds, uncertain starts and completed reviews awaiting
@@ -482,8 +491,8 @@ messages, after a confirmation where Keep is the default. There is no undo.
 Reviews and rooms with a decision or an assignment stay; archive them
 instead. Deletion waits for active clients, clients with unknown status
 and unresolved deliveries. Cancelled turns do not block deletion. A Mattermost
-thread stays in Mattermost; a later reply there is answered with “Dieser
-Raum wurde gelöscht” and starts nothing. `gladsheim delete ROOM` does the
+thread stays in Mattermost; a later reply there is answered with “This room
+was deleted. Your message was not sent.” and starts nothing. `gladsheim delete ROOM` does the
 same without the confirmation.
 Archiving hides the thread from the default picker and keeps its history.
 It does not stop work. The original question stays intact. Use PgUp/PgDn to page,
@@ -701,7 +710,7 @@ The short answer `ok` takes the recommendation even if an option is named OK.
 
 In a Mattermost conversation thread, a paragraph selected with `!glad quote`
 takes priority. Next comes an open Forseti step. Reply with an option number,
-`ok` or `ja` for the recommendation, or `nein` for an option named Nein.
+`ok` or `yes` for the recommendation, or `no` for an option named Nein.
 An invalid number shows the available numbers and starts nothing.
 `stop` ends the step. Other messages follow the usual conversation rules.
 Without an open step, even `2` is an ordinary message.
@@ -1597,7 +1606,7 @@ For a check, recheck or fresh review, Gladsheim names the earlier turn
 if this room already has an answer for the same commit, material, question
 and criterion. Only case and surrounding whitespace are ignored. Confirm
 with `--again` or press **Enter** a second time in the terminal. In a
-Mattermost thread use `!glad ask Question | jetzt` for a repeated question.
+Mattermost thread use `!glad ask Question | now` for a repeated question.
 This cannot override an unchanged recheck.
 
 If delivery to that seat is uncertain, check `gladsheim trace JOB`. Wait
@@ -1764,13 +1773,13 @@ and you do not copy it, its objection or its source by hand.
 
 | Step | Terminal | Private Mattermost channel |
 |---|---|---|
-| Find it | In a decided thread the bar and **Ctrl+P** show **Continue from decision** (**Shift+C**) | `!glad help` in the decided thread shows `!glad weiter` |
-| Ask | Type what changed | `!glad weiter Question` in the decided thread |
+| Find it | In a decided thread the bar and **Ctrl+P** show **Continue from decision** (**Shift+C**) | `!glad help` in the decided thread shows `!glad continue` |
+| Ask | Type what changed | `!glad continue Question` in the decided thread |
 | Choose | Switch off what should stay behind. Decision, reason, objection, follow-up and the commit reference start switched on if recorded. Points and shared sources are optional | The decision with its recorded evidence, objection and follow-up |
 | Check | The preview shows every carried text in full, the recipients with their models and the answer limit | The same preview as a post |
-| Start | **Enter** opens the room and starts its first round. There is no second confirmation | `!glad weiter ja` opens a new thread and starts the first round |
-| Cancel | **Esc** at any step | `!glad weiter nein` |
-| Navigate | **Shift+K** (Linked rooms) jumps to the decision or to a follow-up | The new thread links to the decided one and back. `!glad weiter` alone lists both directions |
+| Start | **Enter** opens the room and starts its first round. There is no second confirmation | `!glad continue yes` opens a new thread and starts the first round |
+| Cancel | **Esc** at any step | `!glad continue no` |
+| Navigate | **Shift+K** (Linked rooms) jumps to the decision or to a follow-up | The new thread links to the decided one and back. `!glad continue` alone lists both directions |
 
 On the command line `gladsheim continue ROOM "Question" --recorded` prints the
 preview and a code. Repeat the command with `--approve CODE` to open the room,
@@ -2115,13 +2124,13 @@ merged automatically.
 In a revealed Git review press **8**. In the original private Mattermost
 thread use the same sentence after `!glad work`, or send it directly in
 conversation mode. Each name takes the verb of its own clause, in any
-order ("Codex soll das umsetzen, Claude prüft danach"). Without `!glad
+order ("Codex implements, Claude reviews"). Without `!glad
 work` a sentence counts only if it names Claude or Codex and is no
-question or report of finished work ("Claude hat es gestern behoben ...");
+question or report of finished work ("Claude fixed it yesterday ...");
 with seat names (Lead, Second) use `!glad work`. If the roles are unclear
 Gladsheim asks instead of guessing.
 
-> Hey Codex, implementiere das beschlossene Feature und du, Claude, reviewst dann.
+> Codex, implement the agreed feature. Claude, review it afterwards.
 
 The plan uses the existing decision, Git revision, scope, acceptance criteria
 and matching room profiles. The verbs propose the assignment.
@@ -2136,7 +2145,7 @@ criterion adds an owner note. It leaves acceptance available.
 
 For a bug fix, add `--red-green` to `gladsheim work REVIEW plan` or to both
 `delegate` calls. In the terminal enter `on` in the **Red-green** field.
-In Mattermost start with `!glad fix rot-grün` or `!glad work rot-grün`.
+In Mattermost start with `!glad fix red-green` or `!glad work red-green`.
 The option is off by default. It needs a configured project test. Changing
 it with `work REVIEW set red-green on` or `off` changes the approval stamp.
 

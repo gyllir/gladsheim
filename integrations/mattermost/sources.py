@@ -10,18 +10,26 @@ import threading
 import time
 from pathlib import Path
 
+from texts import t
 from transport import Blocked
 
-USAGE = ("**Quellen verwalten**\n"
-         "`!glad repo add NAME URL [BRANCH]` Vorschau, dann ✅ zum Herunterladen\n"
-         "`!glad repo update NAME` neuesten Stand per Fast-Forward holen\n"
-         "`!glad repo pin NAME COMMIT` Commit festhalten · `!glad repo unpin NAME`\n"
-         "`!glad repo switch NAME BRANCH` Vorschau, dann ✅ zum Wechsel auf einen anderen Branch\n"
-         "`!glad repo remove NAME` Vorschau, dann ✅ zum Entfernen\n"
-         "`!glad repos` zeigt alle Quellen")
-STARTED = {"switch": "Branchwechsel läuft.", "adopt": "Übernahme läuft."}
+
+def usage():
+    return t(
+        "**Manage sources**\n`!glad repo add NAME URL [BRANCH]` preview, then ✅ to download\n`!glad repo "
+        "update NAME` fast-forward to the latest revision\n`!glad repo pin NAME COMMIT` pin a commit · `!glad"
+        " repo unpin NAME`\n`!glad repo switch NAME BRANCH` preview, then ✅ to switch branches\n`!glad repo "
+        "remove NAME` preview, then ✅ to remove\n`!glad repos` lists all sources"
+    )
+
+
+def started():
+    return {"switch": t("Switching branches."), "adopt": t("Adopting changes.")}
 REMOTE = re.compile(r"(?:https://|ssh://|[\w.-]+@[\w.-]+:).+")
-REMOTE_ONLY = "Aus dem Kanal nur HTTPS- oder SSH-Adressen. Einen lokalen Pfad im Terminal auf dem Rechner eintragen."
+
+
+def remote_only():
+    return t("Only HTTPS or SSH addresses are allowed here. Enter local paths in the terminal.")
 WINDOW = 600000
 LIMIT = 900  # seconds for one clone or fetch
 
@@ -36,9 +44,11 @@ def shown(head, text, foot, host, approval=True):
     in full is not approvable here."""
     body = f"{head}\n```\n{text}\n```\n{foot}"
     if "```" in text or len(body) > CARD:
-        return None, (f"{head}\nDer Text lässt sich hier nicht vollständig und unverändert zeigen "
-                      f"({len(text)} Zeichen). " + ("Hier ist deshalb nichts freigebbar. " if approval else "")
-                      + "Auf dem Host lesen" + (" und dort freigeben" if approval else "") + f":\n`{host}`")
+        return None, (t(
+            "{head}\nCannot show the full text unchanged here ({length} characters). ",
+            head=head, length=len(text),
+        ) + (t("Approval unavailable here. ") if approval else "")
+                      + t("Read on the host") + (t(" and approve there") if approval else "") + f":\n`{host}`")
     return body, None
 
 
@@ -160,7 +170,7 @@ def result(bridge, key):
         error = err.read_text(errors="replace").strip().removeprefix("Error: ")[:500] if err.exists() else ""
     for suffix in (".json", ".err"):
         out.with_suffix(suffix).unlink(missing_ok=True)
-    return data, error or "Abgebrochen ohne Meldung, etwa durch einen Neustart. Erneut versuchen."
+    return data, error or t("Stopped without a report, possibly after a restart. Try again.")
 
 
 def poll(bridge):
@@ -181,38 +191,41 @@ def poll(bridge):
         data, error = result(bridge, key)
         if active and data is None:
             bridge.send(root, "source-timeout-" + key,
-                        f"Abgebrochen nach {LIMIT // 60} Minuten ohne Ergebnis. Nichts eingetragen. "
-                        "Erneut versuchen oder Verbindung des Hosts prüfen.")
+                        t(
+                            "Stopped after {minutes} minutes without a result. Nothing added. Retry or check"
+                            " the host connection.",
+                            minutes=LIMIT // 60,
+                        ))
             continue
         bridge.send(root, "source-done-" + key, report(bridge, args, data, error, root))
 
 
 def report(bridge, args, data, error, root=None):
     if data is None:
-        return f"Nicht ausgeführt: {error}"
+        return t("Could not run: {error}", error=error)
     if args[0] == "adopt":
         # The core's own sentence and steps, unchanged.
-        body, refusal = shown("**Übernommen**", "\n".join([data["message"], *data["steps"]]),
-                              "Push-Befehle zum Selbstausführen zeigt `!glad work handover`.",
+        body, refusal = shown(t("**Adopted**"), "\n".join([data["message"], *data["steps"]]),
+                              t("Use `!glad work handover` for push commands to run yourself."),
                               "gladsheim work " + args[2] + " status", approval=False)
-        return body or refusal + "\nDer Branch ist angelegt. `!glad work handover` zeigt die Push-Befehle."
+        return body or refusal + t("\nBranch created. Use `!glad work handover` for push commands.")
     refresh(bridge)
     s = data["source"]
     if args[0] == "switch":
-        return (f"Branch gewechselt von `{data['previous']['branch']}`: " + line(s["name"], s, s)
-                + ("" if data["pin_on_branch"] else "\nDer angeheftete Commit liegt nicht auf diesem Branch und gilt weiter."))
+        return (t("Switched branches from `{previous}`: ", previous=data['previous']['branch']) + line(s["name"], s, s)
+                + ("" if data["pin_on_branch"] else t("\nThe pinned commit is outside this branch and still applies.")))
     if args[0] == "add":
         waiting = root and bridge.one("SELECT data FROM proposals WHERE root=?", root)
-        hint = ("\nMit `!glad refresh` in diesem Thread die Review-Vorschau für den Link öffnen."
+        hint = (t("\nUse `!glad refresh` in this thread to preview the review for the link.")
                 if waiting and json.loads(waiting).get("unavailable") else "")
-        return "Heruntergeladen: " + line(s["name"], s, s) + hint
+        return t("Downloaded: ") + line(s["name"], s, s) + hint
     if args[0] == "update":
-        return ("Unverändert: " if data["result"] == "unchanged" else "Aktualisiert: ") + line(s["name"], s, s)
-    return f"Entfernt: **{s['name']}**" + (" · Kopie gelöscht" if data["deleted_copy"] else " · Checkout unverändert")
+        return (t("Unchanged: ") if data["result"] == "unchanged" else t("Updated: ")) + line(s["name"], s, s)
+    return t("Removed: **{name}**", name=s['name']) + (t(" · copy deleted") if data["deleted_copy"] else t(" · checkout unchanged"))
 
 
 def cancel(bridge, root):
-    """Abbrechen in a thread also ends its source offers, pending link checks and running
+    """Cancel in a thread also ends its source offers, pending link checks and running
     downloads. An update or removal already running finishes: stopping it halfway helps nobody."""
     bridge.db.execute("UPDATE source_previews SET consumed=1 WHERE root=?", (root,))
     bridge.source_checks = [c for c in getattr(bridge, "source_checks", []) if c[1] != root]
@@ -229,7 +242,7 @@ def run(bridge, *args, timeout=40):
     try:
         return bridge.call("source", *args, timeout=timeout), None
     except Exception as error:  # the engine names the cause, the channel shows it
-        detail = getattr(error, "detail", "") or "Engine nicht erreichbar oder Befehl abgelehnt."
+        detail = getattr(error, "detail", "") or t("Engine unreachable or command refused.")
         return None, detail
 
 
@@ -259,19 +272,19 @@ def refresh(bridge):
 
 def line(name, spec, view):
     if not view:
-        return f"**{name}** · `{spec['revision'][:8]}` · Lesezugriff"
-    origin = view["remote"] or f"lokaler Checkout {view['path']}"
-    state = f"angeheftet `{view['pinned'][:8]}`" if view["pinned"] else f"folgt `{view['branch'] or 'HEAD'}`"
-    newer = f" · neuer verfügbar `{view['head'][:8]}`" if view["newer"] else ""
+        return t("**{name}** · `{revision}` · read access", name=name, revision=spec['revision'][:8])
+    origin = view["remote"] or t("local checkout {path}", path=view['path'])
+    state = t("pinned `{pinned}`", pinned=view['pinned'][:8]) if view["pinned"] else t("tracking `{branch}`", branch=view['branch'] or 'HEAD')
+    newer = t(" · newer revision available `{head}`", head=view['head'][:8]) if view["newer"] else ""
     return f"**{name}** · `{view['revision'][:8]}` · {state}{newer} · {origin}"
 
 
 def inventory(bridge):
-    hint = "\nNeues Repo: `!glad repo add NAME URL [BRANCH]` · Hilfe: `!glad repo`"
+    hint = t("\nNew repository: `!glad repo add NAME URL [BRANCH]` · Help: `!glad repo`")
     if not bridge.projects:
-        return "**Freigegebene Repositories**\nIn diesem Kanal ist kein Projekt freigegeben." + hint
+        return t("**Enabled repositories**\nNo projects enabled in this channel.") + hint
     views = getattr(bridge, "source_views", {})
-    return "**Freigegebene Repositories**\n" + "\n".join(f"{i}. " + line(n, s, views.get(n))
+    return t("**Enabled repositories**\n") + "\n".join(f"{i}. " + line(n, s, views.get(n))
                                      for i, (n, s) in enumerate(bridge.projects.items(), 1)) + hint
 
 
@@ -283,10 +296,10 @@ def command(bridge, root, text, say, reply):
     shapes = {"add": (2, 3), "update": (1, 1), "pin": (2, 2), "unpin": (1, 1), "remove": (1, 1),
               "switch": (2, 2)}
     if sub not in shapes or not shapes[sub][0] <= len(rest) <= shapes[sub][1] or any(w.startswith("-") for w in rest):
-        say(USAGE)
+        say(usage())
         return
     if sub == "add" and not REMOTE.fullmatch(rest[1]):
-        say(REMOTE_ONLY)
+        say(remote_only())
         return
     args = [sub, *rest[:2]]
     if sub == "add" and len(rest) == 3:
@@ -295,41 +308,47 @@ def command(bridge, root, text, say, reply):
         busy = [r for (r,) in bridge.db.execute("SELECT args FROM source_jobs WHERE NOT done").fetchall()
                 if json.loads(r)[1:2] == [rest[0]]]
         if busy:
-            say(f"Für **{rest[0]}** läuft schon ein Vorgang. Das Ergebnis abwarten.")
+            say(t("An operation is already running for **{name}**. Wait for the result.", name=rest[0]))
             return
-        say(f"Hole den neuesten Stand von **{rest[0]}**. Das Ergebnis folgt hier.")
+        say(t("Fetching the latest revision of **{name}**. Results will appear here.", name=rest[0]))
         start(bridge, "update-" + root + "-" + str(int(time.time() * 1000)), root, args)
         return
     data, error = run(bridge, *args, timeout=60)
     if error:
-        say(f"Nicht ausgeführt: {error}")
+        say(t("Could not run: {error}", error=error))
         return
     refresh(bridge)
     if sub == "add":
         p = data["preview"]
-        post = reply("**Neue Quelle prüfen**\n"
-                     f"Name **{p['name']}** · {p['url']}\nBranch `{p['branch']}` · Commit `{p['revision']}`\n"
-                     f"Ziel `{p['path']}` · braucht vorher {p['reserve_mib']} MiB freien Platz\nMit ✅ auf dieser Nachricht herunterladen, innerhalb von zehn Minuten.")
+        post = reply(t(
+            "**Check new source**\nName **{name}** · {url}\nBranch `{branch}` · Commit `{revision}`\n"
+            "Destination `{path}` · requires {reserve_mib} MiB free before download\nReact to this message "
+            "with ✅ within ten minutes to download.",
+            name=p['name'], url=p['url'], branch=p['branch'], revision=p['revision'], path=p['path'],
+            reserve_mib=p['reserve_mib'],
+        ))
         remember(bridge, post, root, args + ["--approve", p["approval"]])
     elif sub == "switch":
         p = data["preview"]
-        body, refusal = shown("**Branch wechseln**", p["summary"],
-                              "Mit ✅ auf dieser Nachricht wechseln, innerhalb von zehn Minuten.",
+        body, refusal = shown(t("**Switch branches**"), p["summary"],
+                              t("React to this message with ✅ within ten minutes to switch."),
                               "gladsheim source switch " + " ".join(rest))
         if refusal:
             say(refusal)
             return
         remember(bridge, reply(body), root, args + ["--approve", p["approval"]], scope="mm:git:" + root)
     elif sub == "remove":
-        what = ("Die von Gladsheim angelegte Kopie wird gelöscht." if data["delete_copy"]
-                else "Nur der Eintrag wird entfernt. Der Checkout bleibt unverändert.")
-        post = reply(f"**Quelle entfernen**\n{line(data['source']['name'], data['source'], data['source'])}\n{what}\n"
-                     "Mit ✅ auf dieser Nachricht bestätigen, innerhalb von zehn Minuten. "
-                     "Bestehende Gespräche behalten ihre Kopien.")
+        what = (t("The copy created by Gladsheim will be deleted.") if data["delete_copy"]
+                else t("Only the entry will be removed. The checkout stays unchanged."))
+        post = reply(t(
+            "**Remove source**\n{source}\n{what}\nReact to this message with ✅ within ten minutes to confirm. "
+            "Existing conversations keep their copies.",
+            source=line(data['source']['name'], data['source'], data['source']), what=what,
+        ))
         remember(bridge, post, root, args + ["--approve", data["approval"]])
     else:
-        result = {"unchanged": "Unverändert", "update": "Aktualisiert", "pin": "Angeheftet",
-                  "unpin": "Angeheftung gelöst", "add": "Eingetragen"}[data["result"]]
+        result = {"unchanged": t("Unchanged"), "update": t("Updated"), "pin": t("Pinned"),
+                  "unpin": t("Unpinned"), "add": t("Added")}[data["result"]]
         s = data["source"]
         say(f"{result}: " + line(s["name"], s, s))
 
@@ -351,7 +370,7 @@ def reactions(bridge):
             "SELECT post,root,args,created FROM source_previews WHERE NOT consumed").fetchall():
         if now > created + WINDOW:
             bridge.db.execute("UPDATE source_previews SET consumed=1 WHERE post=?", (post,))
-            bridge.send(root, "source-expired-" + post, "Vorschau abgelaufen. Nichts geändert.")
+            bridge.send(root, "source-expired-" + post, t("Preview expired. Nothing changed."))
             continue
         # R20: an unreadable reaction list skips this card for now; others and the
         # rest of the tick go on, the card expires as usual.
@@ -368,22 +387,22 @@ def reactions(bridge):
             card = {}
         if card.get("user_id") != bridge.channel.bot or card.get("edit_at") or card.get("root_id") != root:
             bridge.send(root, "source-edited-" + post,
-                        "Vorschau geändert oder nicht mehr verfügbar. Nichts geändert. Bitte neu anfordern.")
+                        t("Preview changed or unavailable. Nothing changed. Request a new preview."))
             continue
         args = json.loads(args)
         try:
             bridge.approvals.redeem(args["grant"], args["scope"], json.dumps(args["args"]))
         except (Blocked, TypeError):  # a list is a card from before the engine kept them
             bridge.send(root, "source-replaced-" + post,
-                        "Diese Vorschau wurde durch eine neuere ersetzt oder ist abgelaufen. Nichts geändert.")
+                        t("Preview replaced or expired. Nothing changed."))
             continue
         args = args["args"]
         if args[0] == "add" and not REMOTE.fullmatch(args[2]):
-            bridge.send(root, "source-local-" + post, REMOTE_ONLY)
+            bridge.send(root, "source-local-" + post, remote_only())
             continue
         bridge.send(root, "source-started-" + post,
-                    "Herunterladen läuft. Der Kanal bleibt bedienbar, das Ergebnis folgt hier."
-                    if args[0] == "add" else STARTED.get(args[0], "Entfernen läuft."))
+                    t("Downloading. You can keep using the channel. Results will appear here.")
+                    if args[0] == "add" else started().get(args[0], t("Removing source.")))
         start(bridge, post, root, args)
     checks(bridge)
 
@@ -424,12 +443,21 @@ def suggestions(bridge, root, key, data, error):
     for i, s in enumerate(new):
         if "error" in s:
             bridge.send(root, f"source-missing-{key}-{i}",
-                        f"**{s['slug']}**: {s['error']}\nDie Frage bleibt hier. Danach mit `!glad link` in diesem Thread erneut vorschlagen.")
+                        t(
+                            "**{slug}**: {error}\nThe question stays here. Use `!glad link` in this thread to"
+                            " suggest it again.",
+                            slug=s['slug'], error=s['error'],
+                        ))
             continue
         p = s["preview"]
         post = bridge.send(root, f"source-offer-{key}-{i}",
-                           f"**{s['slug']}** ist noch keine Quelle. Als **{p['name']}** anlegen?\n"
-                           f"Branch `{p['branch']}` · Commit `{p['revision']}` · Ziel `{p['path']}` · braucht {p['reserve_mib']} MiB frei\n"
-                           "Mit ✅ auf dieser Nachricht herunterladen, innerhalb von zehn Minuten. "
-                           "Ohne ✅ geht die Diskussion ohne Checkout weiter, `!glad cancel` verwirft das Angebot.")
+                           t(
+                               "**{slug}** is not a source yet. Add as **{name}**?\nBranch `{branch}` · "
+                               "Commit `{revision}` · Destination `{path}` · requires {reserve_mib} MiB free"
+                               "\nReact to this message with ✅ within ten minutes to download. Without ✅ the "
+                               "conversation continues without a checkout. `!glad cancel` discards the "
+                               "offer.",
+                               slug=s['slug'], name=p['name'], branch=p['branch'], revision=p['revision'],
+                               path=p['path'], reserve_mib=p['reserve_mib'],
+                           ))
         remember(bridge, post, root, ["add", p["name"], p["url"], "--branch", p["branch"], "--approve", p["approval"]])

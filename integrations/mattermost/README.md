@@ -35,11 +35,11 @@ commands only.
 - A closing phrase alone (`Danke`, `Danke dir!`, `Super, danke`, `passt`,
   `Thanks` or `👍`) starts no turn and stays out of the queue. The bridge
   reacts to that message when possible. A question such as
-  `Danke, und was ist mit X?` still goes through. Pending moderation steps,
+  `Thanks, what about X?` still goes through. Pending moderation steps,
   choices and questions keep their usual answer handling. While an assignment
   waits for you, the bridge answers that nothing was approved and names the
   next step. Use
-  `!glad next Danke` to send those words explicitly.
+  `!glad next Thanks` to send those words explicitly.
 - Just type a question. Your first message opens a discussion. Further
   channel messages continue the latest topic. Both participants receive
   the shared context. A standard two-seat text chat opens in order.
@@ -101,10 +101,10 @@ Use `!glad help` for the next step in this thread. `!glad help all` lists
 commands by topic, one per line. An unknown word gets a suggestion and
 never reaches a model. In a linked terminal room, **?** or **F1** shows the
 commands next to the keys at 80 columns or more.
-`!glad mehr 20` adds 20 turns to an
-idle conversation, `!glad mehr 24h` adds 24 hours. A project conversation shows the commit in
+`!glad extend 20` adds 20 turns to an
+idle conversation, `!glad extend 24h` adds 24 hours. A project conversation shows the commit in
 `!glad status`. In a conversation-enabled channel a message such as
-“Codex implementiert, Claude prüft” can open an assignment draft for the
+“Codex implements, Claude reviews” can open an assignment draft for the
 current project decision. Reply to that message to edit the draft. Only ✅
 on the current proposal authorizes work. Use the original review thread
 for a decision that belongs to a different project.
@@ -140,7 +140,7 @@ to run the permitted project test once on the pinned commit. Check the
 command and time limit before approval. This needs native clients. The
 owner must first [grant a project test](../../README.md#review-a-change).
 
-The thread shows **Projekttest läuft** while a worker runs the test in
+The thread shows **Project test running** while a worker runs the test in
 the assignment test box. It checks permission again before starting.
 The bridge posts the result once, even after a restart. The thread and
 each reviewer get the command, result and quoted last lines of output.
@@ -177,13 +177,13 @@ specification, issue or plan files. Seat B quotes written project rules
 with their paths. It checks terms against `GLOSSARY.md` when present and
 quotes the line for each conflict. Unwritten design concerns stay ordinary text.
 Use `!glad reveal` to see the findings as numbered points. After reveal
-the thread and `!glad punkte` flag places missing from the reviewed commit.
+the thread and `!glad points` flag places missing from the reviewed commit.
 In a revised review the same path and line show an earlier rejection and
 its reason. Neither note changes the verdict. Start a revision in the
 terminal or with `gladsheim revise`. Its preview lets you omit rejected
 points from the next prompts. A missing
 specification or missing written rules get a point too. The built-in
-roles' fixed paragraphs appear as **nicht prüfbar** with the missing source.
+roles' fixed paragraphs appear as **Not checkable** with the missing source.
 They stay open in `!glad waiting` and count separately in `!glad tally`.
 Close them like other points. The decision lists
 unresolved points. If the roles or guide change, use `!glad refresh`
@@ -258,11 +258,11 @@ With separate criteria the acceptance card shows each reviewer's verdict
 per criterion. It flags a `pass` with a `not met` criterion. The owner
 can still accept the assignment.
 
-For a bug fix, put `rot-grün` before the assignment in `!glad fix` or
+For a bug fix, put `red-green` before the assignment in `!glad fix` or
 `!glad work`. This option is off by default and needs a configured project
 test. Check it on the proposal. Once the writer passes, the same test runs
 on a private copy of the review base with only the changed tests.
-**Rot-Grün nachgewiesen** means it fails without the change. A build failure
+**Red-green proven** means it fails without the change. A build failure
 counts. A pass there or no changed tests uses a correction. With none
 left, the assignment holds. If the test cannot run, review can continue.
 Reviewers and the acceptance card show the result.
@@ -336,7 +336,7 @@ commit in up to four code blocks. If it needs more space, you get the file
 list and the number of omitted lines. Read the full diff under **8** in the
 terminal. The card still allows acceptance.
 
-Use `!glad work accept | Grund` to include an optional reason. Check it on
+Use `!glad work accept | Reason` to include an optional reason. Check it on
 the card. Approval records it with the acceptance. It appears in `!glad why`,
 the export and the adoption preview.
 
@@ -482,7 +482,7 @@ named `gladsheim-fetch-*` before manual cleanup.
 - Send `!glad link https://github.com/example/private Check the installer`
   or post the link and question as plain text in conversation mode.
   If the project is missing, the bridge retains a reference to the original
-  post. A short follow-up such as “Und das heißt?” in the same thread
+  post. A short follow-up such as “What does that mean?” in the same thread
   or directly after the rejected channel post gets a local explanation.
   After the operator adds the mapping and restarts the bridge, reply
   `!glad refresh` in the original thread. To retrieve an older rejected
@@ -548,7 +548,7 @@ A tool error adds a warning to the published answer. It can limit the
 review. The bridge never retries the turn automatically.
 The status post and each answer show the Git revision supplied to that turn.
 A recheck can use a different commit. An excerpt alone is marked
-“nur die Aussage, keine Git-Kopie”.
+“claim only, no Git working copy”.
 
 The progress post and `!glad status` show provider warnings for the current
 round, including a reported reset in UTC. A warning allows an answer to
@@ -561,19 +561,19 @@ Send the following as **thread replies**. With conversation enabled, you
 can also send them in the channel for the current topic. Webhooks and
 edited messages do not start turns. The command prefix is literal.
 Only questions accept [text files](#bring-text-into-a-room). Other commands
-with files get one refusal in the thread. The pilot's messages are in German.
+with files get one refusal in the thread. The bridge replies in English by default.
 
 | Thread reply | Result |
 |---|---|
 | `!glad reveal` | Publish both initial reviews to this thread. |
 | `!glad next Which assumption would change your answer?` | Use the room order. Chats and brainstorms default to simultaneous replies, reviews to round robin. |
 | `!glad d20 What happens exactly at the boundary?` | Roll for speaking order. The second participant sees the first answer. |
-| `!glad order round-robin`, `!glad order together` or `!glad order d20` | Short and German forms also work: `rr`, `rotate`, `dice`, `reihum`, `gleichzeitig`, `w20`. Set the order for every later question to the group, here and in the terminal, until you change it. `!glad order` and `!glad status` show it. `!glad d20 Question` stays a one-off. |
+| `!glad order round-robin`, `!glad order together` or `!glad order d20` | Short forms include `rr`, `rotate` and `dice`. Set the order for every later question to the group, here and in the terminal, until you change it. `!glad order` and `!glad status` show it. `!glad d20 Question` stays a one-off. |
 | `!glad a Check the example` or `!glad b Check the example` | Ask one participant. The reply is shared history. |
 | `!glad add Zero is valid.` | In the thread only. Add to every fresh client currently working in this room. No new turn. |
 | `!glad add B Check Windows too.` | Send the addition only to seat B. A single letter from A to H at the start always names a seat, so don't begin a text for everyone with the word “A”. |
 | `!glad correct Consider Windows too.` | Save a correction in this thread. No model call. Replaces the previous draft and cancels any queued automatic follow-up. |
-| `!glad next` or `!glad w20` | Send that draft to both participants once the room is ready. Use the normal order or roll for order. |
+| `!glad next` or `!glad d20` | Send that draft to both participants once the room is ready. Use the normal order or roll for order. |
 | `!glad discard` | Drop the correction without removing the original chat message. |
 | `!glad interrupt` | End outstanding replies in an open discussion and pause. Spent turns stay spent. Remote requests can still finish. |
 | `!glad status` | Inspect the phase, active participants, pause state, turns, draft and gaps in posted answers. |
@@ -584,17 +584,17 @@ These commands require an owner reply in the thread itself.
 
 | Terminal key | Thread reply | Result |
 |---|---|---|
-| **y** before reveal | `!glad reveal teil` | Confirm with the displayed command within ten minutes. Unstarted opinions are marked missing permanently. |
-| **,** | `!glad neu` | Read new shared replies and unresolved points. Moves the bookmark up to the first private reply. |
+| **y** before reveal | `!glad reveal partial` | Confirm with the displayed command within ten minutes. Unstarted opinions are marked missing permanently. |
+| **,** | `!glad catch-up` | Read new shared replies and unresolved points. Moves the bookmark up to the first private reply. |
 | **;** | `!glad highlights` | Read questions, objections, proposals and repeated lines. |
-| **N** | `!glad name B Skeptiker` | Rename a participant in an open chat or brainstorm. The seat keeps its history. |
-| **j** | `!glad punkte` | Read all points, including closed ones. Use `!glad waiting` for open decisions. |
-| **=** | `!glad vergleich` | Compare the revealed review with its preceding revision. |
+| **N** | `!glad name B Skeptic` | Rename a participant in an open chat or brainstorm. The seat keeps its history. |
+| **j** | `!glad points` | Read all points, including closed ones. Use `!glad waiting` for open decisions. |
+| **=** | `!glad compare` | Compare the revealed review with its preceding revision. |
 | **y** after reveal | `!glad adr P1 P2` | Post a draft without saving a file. Use `!glad adr` for a decision without separate claims. |
 | **e** | `!glad export` | Post the detailed decision record to everyone in the channel. Private exchanges block this export. |
-| **4** | `!glad export lesbar` | Post a reader copy without private exchanges or internal identifiers. Long records span several posts. |
+| **4** | `!glad export reader` | Post a reader copy without private exchanges or internal identifiers. Long records span several posts. |
 
-Use `!glad guide NAME` for **h**, `!glad why` for **1** and `!glad weiter`
+Use `!glad guide NAME` for **h**, `!glad why` for **1** and `!glad continue`
 for **K**. The letters A to H always select seats. Use `!glad c Question`
 for **f** (Ask C). For **r** or **c**, select the author or another participant
 with `!glad quote A 1.1` or `!glad quote B 1.1`, then send `!glad ask Question`.
@@ -612,7 +612,7 @@ confirmed additions with the question in shared history. For a running
 session or a manual turn, ask in the next round. For assignments and checks
 tied to approved material, prepare a new correction or check.
 
-Use `!glad w20 Question` as a short form of `!glad d20 Question`.
+Use `!glad d20 Question` to roll once.
 The progress post shows the rolls and actual speaking order. A draft belongs
 to the current thread and last turn. Changing or deleting its source or
 advancing the room invalidates it. A draft is visible to channel members.
@@ -659,7 +659,7 @@ mkdir -p "$lib" "$cfg" "$GLADSHEIM_HOME" "$GLADSHEIM_WORK" "$units"
 "$binary" compatibility
 install -m 700 "$binary" "$lib/gladsheim"
 cd integrations/mattermost
-install -m 600 bridge.py addressing.py assignment.py projects.py sources.py fresh.py steps.py successor.py transport.py "$lib/"
+install -m 600 bridge.py addressing.py assignment.py projects.py sources.py fresh.py steps.py successor.py transport.py texts.py de.json "$lib/"
 install -m 600 gladsheim-engine.service gladsheim-mattermost.service "$units/"
 python3 "$lib/bridge.py" --help
 "$lib/gladsheim" setup
@@ -686,11 +686,30 @@ the origin and IDs with your own immutable Mattermost IDs.
   "team": "TEAM_ID",
   "channel": "PRIVATE_CHANNEL_ID",
   "owner": "USER_ID",
+  "language": "en",
   "conversation": false,
   "bot": "SERVICE_ACCOUNT_ID",
   "shared_defaults": true
 }
 ```
+
+The optional `language` setting controls channel messages. Omit it or use
+`"en"` for English. Set it to `"de"` for German and restart the bridge.
+Existing rooms stay linked. The terminal and command line stay English.
+The bridge leaves questions, answers and code as written.
+
+Both languages accept the German aliases. For example, `mehr`, `neu`,
+`wechsel`, `punkte`, `vergleich` and `weiter` correspond to `extend`, `catch-up`,
+`change-group`, `points`, `compare` and `continue`. You can still use
+`teil`, `jetzt`, `lesbar`, `bis`, `ohne`, `ja`, `nein`, `frisch`, `frage`,
+`kriterium`, `rot-grün`, `reihum`, `gleichzeitig` and `w20`.
+
+To add a language, put a UTF-8 file named `xx.json` next to `bridge.py`.
+Use two lower-case letters for `xx` and set `language` to that code.
+Copy the English keys from `de.json` and translate the values. Keep all
+placeholders such as `{name}` and use working commands. Missing entries
+use English. The bridge refuses an invalid code or a missing catalog.
+The engine supplies English handover text for languages other than German.
 
 Run the read check first. It verifies the channel and service identity
 and reports additional readers. Resolve any unexpected audience before
@@ -773,7 +792,8 @@ Deleting the card stops updates silently.
 Dates and times in the channel use the time zone of the host. To choose
 another one, run `systemctl --user edit gladsheim-mattermost` and the same
 for `gladsheim-engine`. Add `Environment=TZ=America/New_York` under
-`[Service]` and restart both. Channel messages are in German only.
+`[Service]` and restart both. The same local time appears as
+`2027-01-15 21:09 CET` in English and `15.01.2027 21:09 CET` in German.
 
 Send `!glad inbox` in the private channel to see pending decisions. Follow
 a thread link, read the evidence with `!glad why` and use `!glad waiting`
@@ -799,32 +819,32 @@ original threads. These commands do not call a model.
   P2 by itself always means the first assessment. If the evidence changes
   after the list appears, the bridge shows the current list and records
   no verdict.
-- `!glad recheck P2 B kriterium Windows` asks seat B to check just P2.
-  Use `!glad recheck P2 frisch B kriterium Windows` for an independent fresh
+- `!glad recheck P2 B criterion Windows` asks seat B to check just P2.
+  Use `!glad recheck P2 fresh B criterion Windows` for an independent fresh
   client with B's profile. A finding starts from its original answer and
   commit. Check the preview and repeat the command with the code shown.
   The point keeps its number and earlier assessments.
 - `!glad defer P1 | Missing upgrade test | Does Windows require elevation?`
   keeps P1 open. Use `confirm` or `reject` in place of `defer` to settle it, or `fixed`
   once the room reviews a descendant of the commit where the point was reported.
-- `!glad defer P1 bis 15.01.2027 | Grund` keeps the point visible with its date.
-  `!glad decide Beschluss bis 2027-01-15 | Beleg` brings a decision back
-  only when due. Both date formats work for both commands. Use today or a
+- `!glad defer P1 until 2027-01-15 | Reason` keeps the point visible with its date.
+  `!glad decide Decision until 2027-01-15 | Evidence` brings a decision back
+  only when due. Both commands accept `2027-01-15` and `15.01.2027`. Use today or a
   later date on the engine's local calendar. Check dates in `!glad why`,
   the export or the ADR for the selected points.
-  From that date, look for **fällig** in `!glad inbox` and `!glad waiting`.
-  Follow the link to open the room. Use `!glad weiter Frage` to continue,
-  `!glad revisit 01.03.2027` to move the decision or `!glad revisit ohne`
+  From that date, look for **due** in `!glad inbox` and `!glad waiting`.
+  Follow the link to open the room. Use `!glad continue Question` to continue,
+  `!glad revisit 2027-03-01` to move the decision or `!glad revisit none`
   to clear the date. Nothing starts or posts by itself.
 - `!glad decide Document setup | INSTALL.md line 2 | Windows upgrades still open`
   closes the conversation. The last field is optional. Include the evidence
   in the second field. The checked revision comes from the room.
-- `!glad weiter Question` in a decided thread previews a follow-up
+- `!glad continue Question` in a decided thread previews a follow-up
   conversation: your question, the decision with its recorded evidence,
   objection and follow-up, the recipients and the answer limit. Nothing has
-  started. Send `!glad weiter ja` after the latest preview appears. The
+  started. Send `!glad continue yes` after the latest preview appears. The
   preview must stay unchanged. Approval opens a thread linked both ways and starts
-  its first round. `!glad weiter nein` cancels. `!glad weiter` alone lists the
+  its first round. `!glad continue no` cancels. `!glad continue` alone lists the
   linked threads. The decided thread stays unchanged. Only decisions recorded
   with `!glad decide` in this channel can be continued here; the approval code
   stays on the bridge host and is never posted.
@@ -877,7 +897,7 @@ original threads. These commands do not call a model.
   snapshots. Both turns run without a Git working copy by default.
   In a Git room, use `!glad step start fresh B --checkout Question` or
   `!glad forseti fresh B --checkout Focus`. Check the commit and confirm
-  with `jetzt CODE` as shown. This grants read-only access to the snapshot
+  with `now CODE` as shown. This grants read-only access to the snapshot
   and history for one turn. Use `!glad step --checkout 2` for the next turn.
   With access, Forseti checks facts there first and cites the file and line.
   A session, notebook and vote stay with their owner.
@@ -892,8 +912,8 @@ original threads. These commands do not call a model.
   your own, or `!glad step unknown` for a fact you do not have.
   In conversation mode the bridge checks a plain thread reply in this order.
   A selected paragraph (`!glad quote`) comes first. Then an open decision step
-  takes a number, `ok` or `ja` for the recommendation, or `nein` for an option
-  named Nein. `stop` ends an open step. Other text follows the usual rules.
+  takes a number, `ok` or `yes` for the recommendation, or `no` for an option
+  named No. `stop` ends an open step. Other text follows the usual rules.
   Without an open step, `2` reaches the participants as usual.
   A number outside the offered options shows the valid numbers and spends no turn. `!glad step`
   alone shows the open step again. `!glad step stop` closes the step in
@@ -924,7 +944,7 @@ with `!glad group Installation | Can I update without administrator rights?`.
 This reuses the saved roles, model profiles and speaking order. It starts
 with fresh history and no previous source attachments.
 
-To change the group in this thread (**2**), reply with `!glad wechsel Installation`.
+To change the group in this thread (**2**), reply with `!glad change-group Installation`.
 Check the recipients, question, published history and limits. Repeat the
 displayed command with its code within ten minutes to start the first
 round. The new room takes over this thread. The old room, files and
@@ -939,25 +959,25 @@ A limit below the group size prevents the entire start. Use `!glad reveal`
 to publish the answers together. A preparation retry checks the saved
 group version, checkout, commit and recipients again.
 
-In that thread use `!glad quote Betrieb 2.1` to preview the first paragraph
-of answer 2. `!glad quote Betrieb` picks the first paragraph of the latest
+In that thread use `!glad quote Operations 2.1` to preview the first paragraph
+of answer 2. `!glad quote Operations` picks the first paragraph of the latest
 answer. A seat letter works if two roles have the same name. The preview
 shows the exact text, participant and audience. The selection takes effect
 only for questions posted after the preview. If delivery is uncertain,
 the bridge checks for one exact copy of the preview. Until it finds one,
 a plain reply starts no turn. No turn is spent on previews.
 Use `!glad ask What is your evidence?`, or simply write the question as a
-reply in conversation mode. Only Betrieb answers. Everyone in the group and
+reply in conversation mode. Only Operations answers. Everyone in the group and
 the private channel can see the exchange. Use `!glad cancel` to discard the
 selection. A new turn or ten minutes invalidate the selection.
 
 To ask about several open points, send `!glad ask P1 P3 P4 | Question`.
 Omit `| Question` to keep each point's own question. Seat A answers by
 default. Use `!glad ask B P1 P3` to choose B. Check the preview and repeat
-the command with `jetzt CODE` at the end within ten minutes. One approval
+the command with `now CODE` at the end within ten minutes. One approval
 covers up to five points in one turn. The participant gets the selected
 paragraphs and questions. The reply links each point to its numbered
-paragraph or to the whole answer if unclear. Use `!glad punkte` to find
+paragraph or to the whole answer if unclear. Use `!glad points` to find
 these links again. The points stay open.
 
 With one statement the checker tries to refute it. To compare two, wait
@@ -974,20 +994,20 @@ A request to a participant who holds the seat can draw on their own session.
 A regular native quote check includes the seat's role brief.
 If the same commit, material, question and criterion already have an answer
 in this room, the preview names the earlier turn. Only case and surrounding
-whitespace are ignored. Confirm with `!glad ask Question | jetzt`.
-In `!glad ask Was machen wir jetzt`, the last word stays in the question.
-For a fresh client, repeat the message with `jetzt CODE` as shown.
+whitespace are ignored. Confirm with `!glad ask Question | now`.
+In `!glad ask What do we do now`, the last word stays in the question.
+For a fresh client, repeat the message with `now CODE` as shown.
 A recheck still needs a change to its current basis.
 For `!glad recheck`, the preview names the fresh client. Release the
 seat first if a running session holds it. Changing the profile requires
 a new approval.
-In a code review, use `!glad original Betrieb` to preview a check against
-the pinned checkout. Use `!glad argument Betrieb` to switch back. These
+In a code review, use `!glad original Operations` to preview a check against
+the pinned checkout. Use `!glad argument Operations` to switch back. These
 checks use fresh sessions without unrelated attachments or room history.
 Immediately after a published check you can switch modes or roles and
 use `!glad ask` to repeat the same question. The first assessment remains
 visible. To include room history, use a regular directed reply such as
-`!glad @Betrieb What about upgrades?` or ask both with `!glad next` and
+`!glad @Operations What about upgrades?` or ask both with `!glad next` and
 your question. Avoid channel-wide mentions that may notify people.
 
 ## Choose the same checkout in the terminal
@@ -1023,9 +1043,9 @@ Only open, revealed groups with remaining time and turns are eligible.
 Every seat needs a completed reply, from a model start or from the running
 session that holds the seat. Such a seat shows as `A Name (session)`. A
 message in the thread then gives the session a turn. No fresh client starts for that seat. The
-status card names such a seat `Sitzung`. It reads "wartet auf die Sitzung"
-while the session waits for its turn with `gladsheim turn`, and "nicht
-verbunden, antwortet nach dem Wiederverbinden" while nobody does. The turn
+status card names such a seat `Session`. It reads "waiting for the session"
+while the session waits for its turn with `gladsheim turn`, and "disconnected,
+will answer after reconnecting" while nobody does. The turn
 stays open for the session. Direct questions and quote checks need no
 fresh client for that seat. In an ordered round the engine starts the
 next free seat after the session answers.
@@ -1035,7 +1055,7 @@ a one-shot `turn`, it can appear disconnected. See [what the session flags mean]
 before requesting another answer.
 
 A session can also speak up by itself with `gladsheim report`. The thread
-then shows "**A meldet**" and mentions you, so Mattermost notifies you.
+then shows "**A reports**" and mentions you, so Mattermost notifies you.
 Nobody is started and no turn is used.
 
 Git requires exactly one approved pin for the

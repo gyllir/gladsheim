@@ -1,6 +1,6 @@
 """Continue from a decision in the private channel. The engine builds the
 preview, keeps the one-time approval and opens the room; this module translates
-`!glad weiter ...`, keeps the approval code out of the channel and gives the new
+`!glad continue ...`, keeps the approval code out of the channel and gives the new
 room its own thread, linked with the decided one in both directions.
 
 The channel never chooses the bridge scope and never releases local content:
@@ -10,15 +10,23 @@ import json
 
 import addressing
 import sources
+from texts import t
 from transport import Blocked
 
 YES = ("ja", "start", "yes")
 NO = ("nein", "abbrechen", "cancel", "no")
-LABELS = {"Decision": "Beschluss", "Evidence": "Beleg", "Remaining objection": "Offener Einwand",
-          "Follow-up": "Folgefrage"}
-USAGE = ("`!glad weiter Frage` zeigt eine Vorschau für ein Folgegespräch zu diesem Beschluss. "
-         "`!glad weiter ja` startet es in einem neuen Thread, `!glad weiter nein` bricht ab. "
-         "`!glad weiter` allein zeigt Ausgang und Folgegespräche.")
+
+
+def labels():
+    return {"Decision": t("Decision"), "Evidence": t("Evidence"), "Remaining objection": t("Remaining objection"),
+          "Follow-up": t("Follow-up question")}
+
+
+def usage():
+    return t(
+        "`!glad continue Question` previews a follow-up to this decision. `!glad continue yes` starts it in "
+        "a new thread. `!glad continue no` cancels. `!glad continue` lists linked conversations."
+    )
 
 
 def setup(db):
@@ -44,28 +52,28 @@ def links(bridge, root, room, view, say):
         try:
             bridge.channel.get(target)
         except Blocked:
-            return "(Thread nicht mehr vorhanden)"
+            return t("(thread no longer available)")
         return bridge.channel.permalink(target)
 
     origin = found.get("origin")
     if origin:
         link = thread(origin)
         if link:
-            lines.append("Ausgang (Beschluss): " + link)
+            lines.append(t("Original decision: ") + link)
         else:
             elsewhere += 1
     for item in found.get("successors", []):
         link = thread(item)
         if link:
-            lines.append("Folgegespräch: " + link)
+            lines.append(t("Follow-up: ") + link)
         else:
             elsewhere += 1
     if not lines:
-        lines.append("Keine verknüpften Gespräche in diesem Kanal.")
+        lines.append(t("No linked conversations in this channel."))
     if elsewhere:
-        lines.append(f"{elsewhere} weitere außerhalb dieses Kanals.")
+        lines.append(t("Outside this channel: {elsewhere}.", elsewhere=elsewhere))
     if view.get("phase") == "decided":
-        lines.append(USAGE)
+        lines.append(usage())
     say("\n".join(lines))
 
 
@@ -76,19 +84,21 @@ def cancel(bridge, root, room, view):
 
 def preview(bridge, root, msg, room, view, choice, question, say, stamp):
     if view.get("phase") != "decided":
-        say("Weiterberaten geht nach einem Beschluss. Hier ist noch keiner erfasst (`!glad decide Beschluss | Beleg`).")
+        say(t("Continue after recording a decision. None recorded here yet (`!glad decide Decision | Evidence`)."))
         return
     if ((view.get("record") or {}).get("basis") or {}).get("via") != "mattermost":
-        say("Dieser Beschluss wurde am Rechner erfasst. Dort im Terminal mit „Continue from decision“ "
-            "weiterberaten. Hier wurde nichts geteilt und nichts gestartet.")
+        say(t(
+            "This decision was recorded in the terminal. Use “Continue from decision” there. Nothing shared "
+            "or started here."
+        ))
         return
     if len(question.encode()) > 8192:
-        say("Bitte eine Frage mit höchstens 8192 UTF-8-Bytes senden.")
+        say(t("Send a question of at most 8192 UTF-8 bytes."))
         return
     members = [p["label"] for p in view.get("participants", [])]
     profiles = choice["pair"]
     if len(members) != len(profiles) or len(profiles) > choice.get("turns", 0):
-        say("Kein Start. Profile und Limit mit `!glad defaults` prüfen.")
+        say(t("Nothing started. Check profiles and limits with `!glad defaults`."))
         return
     args = ["--send-id", "mm-"+msg, "--channel-origin", bridge.scope,
             *[a for profile in profiles for a in ("--profile", profile)],
@@ -99,19 +109,21 @@ def preview(bridge, root, msg, room, view, choice, question, say, stamp):
         shown = bridge.call(*args, "--", question)
     except Blocked as error:
         detail = getattr(error, "detail", "")
-        say("Keine Vorschau. " + ("Teile dieses Beschlusses wurden lokal erfasst; am Rechner weiterberaten. "
+        say(t("No preview. ") + (t("Parts of this decision were recorded locally. Continue in the terminal. ")
                                   if "recorded locally" in detail or "local room" in detail else
-                                  "Stand mit `!glad status` prüfen. ") + "Nichts gestartet.")
+                                  t("Check `!glad status`. ")) + t("Nothing started."))
         return
-    text = addressing.secret_notice(shown) + "Frage\n" + shown.get("question",question) + "\n\nÜbernommen\n" + "\n".join(
-        f"{LABELS.get(item['label'], item['label'])}: {item['text']}" for item in shown["items"])
+    text = addressing.secret_notice(shown) + t("Question\n") + shown.get("question",question) + t("\n\nCarried over\n") + "\n".join(
+        f"{labels().get(item['label'], item['label'])}: {item['text']}" for item in shown["items"])
     seats = ", ".join(f"{member} (`{profile}`)" for member, profile in zip(members, profiles))
-    foot = (f"Empfänger: {addressing.safe(seats)}. Sie erhalten deine Frage und den Text oben.\n"
-            f"Limit: bis zu {choice['turns']} Antworten in {choice['hours']} h. Mit dem Start beginnt sofort die erste Runde.\n"
-            "Ein neuer Thread wird eröffnet. Dieser Beschluss bleibt unverändert. "
-            "Rollen, Sitzungen, Notizen und Projektstände werden nicht übernommen.\n"
-            "`!glad weiter ja` startet · `!glad weiter nein` bricht ab · gültig 10 Minuten")
-    body, refusal = sources.shown("**Weiterberaten · Vorschau** · noch nichts gestartet", text, foot,
+    foot = (t(
+        "Recipients: {seats}. They receive your question and the text above.\nLimit: up to {turns} turns in "
+        "{hours} h. The first round starts immediately.\nA new thread opens. This decision stays unchanged. "
+        "Roles, sessions, notes and project revisions stay behind.\n`!glad continue yes` starts · `!glad "
+        "continue no` cancels · valid for 10 minutes",
+        seats=addressing.safe(seats), turns=choice['turns'], hours=choice['hours'],
+    ))
+    body, refusal = sources.shown(t("**Continue from decision · Preview** · nothing started yet"), text, foot,
                                   "gladsheim room", approval=True)
     if refusal:
         cancel(bridge, root, room, view)
@@ -128,7 +140,7 @@ def confirm(bridge, p, root, msg, room, view, choice, say, signature):
     row = bridge.db.execute("SELECT args,code,question,source,stamp,preview FROM continuations WHERE root=? AND room=?",
                             (root, room)).fetchone()
     if not row:
-        say("Keine offene Vorschau. Mit `!glad weiter Frage` beginnen. Nichts gestartet.")
+        say(t("No open preview. Start with `!glad continue Question`. Nothing started."))
         return
     args, code, question = json.loads(row[0]), row[1], row[2]
     try:
@@ -145,7 +157,7 @@ def confirm(bridge, p, root, msg, room, view, choice, say, signature):
             raise Blocked("Invalid preview")
     except Blocked:
         cancel(bridge, root, room, view)
-        say("Vorschau nicht mehr gültig. Bitte die Frage mit `!glad weiter Frage` neu stellen. Nichts gestartet.")
+        say(t("Preview no longer valid. Ask again with `!glad continue Question`. Nothing started."))
         return
     try:
         bridge.checked(root, msg, signature(p))
@@ -163,17 +175,16 @@ def confirm(bridge, p, root, msg, room, view, choice, say, signature):
         opened = bridge.call(*args, "--approve", code, "--", request)
     except Blocked:
         bridge.db.execute("DELETE FROM continuations WHERE root=?", (root,))
-        say("Vorschau nicht mehr gültig: abgelaufen, zurückgezogen oder der Stand hat sich geändert. "
-            "Mit `!glad weiter Frage` neu beginnen. Nichts gestartet.")
+        say(t("Preview expired, withdrawn or changed. Start again with `!glad continue Question`. Nothing started."))
         return
     new = opened["room"]
     target = bridge.one("SELECT root FROM rooms WHERE room=?", new["id"])
     if not target:
         # One attempt per room, also across a crash or a lost create receipt.
         if not bridge.db.execute("INSERT OR IGNORE INTO desktop_posts(room) VALUES(?)", (new["id"],)).rowcount:
-            say("Das Folgegespräch ist eröffnet, sein Thread aber unklar. Bitte am Rechner prüfen. Kein zweiter Start.")
+            say(t("Follow-up opened but the thread is uncertain. Check in the terminal. No second start."))
             return
-        header = ("**Weiterberatung** zu einem Beschluss · [Ausgangsthread](" + bridge.channel.permalink(root) + ")\n\n"
+        header = (t("**Follow-up** to a decision · [Original thread](") + bridge.channel.permalink(root) + ")\n\n"
                   + addressing.safe(question))
         receipt = "continue-root-" + new["id"]
         target = bridge.channel.start_thread(header, receipt)
@@ -187,26 +198,26 @@ def confirm(bridge, p, root, msg, room, view, choice, say, signature):
         choice = bridge.launched(new)
         jobs = new["jobs"][-len(choice["pair"]):]
         if new.get("notice") and opened.get("fresh"):
-            bridge.send(target, "notice-"+target, "Gespeichert. Start unklar, bitte lokal prüfen. Kein automatischer Neustart.")
+            bridge.send(target, "notice-"+target, t("Saved. Start uncertain. Check locally. No automatic restart."))
         else:
             bridge.track(post, target, jobs, "publish")
             bridge.send(target, "notice-"+target, bridge.activity(bridge.seated(choice, new), jobs, "publish")[0])
     bridge.db.execute("DELETE FROM continuations WHERE root=?", (root,))
-    say("Folgegespräch eröffnet: " + bridge.channel.permalink(target)
-        + "\nDieser Beschluss bleibt unverändert."
-        + ("" if opened.get("fresh") else " Es war bereits eröffnet, nichts wurde erneut gestartet."))
+    say(t("Follow-up opened: ") + bridge.channel.permalink(target)
+        + t("\nThis decision stays unchanged.")
+        + ("" if opened.get("fresh") else t(" Already open. Nothing restarted.")))
 
 
 def command(bridge, p, root, msg, room, view, choice, question, say, signature):
     if view.get("mattermost") != bridge.scope:
-        say("Kein eindeutig zugeordneter Kanal. Bitte am Rechner weiterberaten. Nichts geteilt oder gestartet.")
+        say(t("No unique channel link. Continue in the terminal. Nothing shared or started."))
         return
     word = question.strip().lower()
     if not word:
         links(bridge, root, room, view, say)
     elif word in NO:
         cancel(bridge, root, room, view)
-        say("Abgebrochen. Kein Gespräch eröffnet, nichts gestartet.")
+        say(t("Cancelled. No conversation opened. Nothing started."))
     elif word in YES:
         confirm(bridge, p, root, msg, room, view, choice, say, signature)
     else:

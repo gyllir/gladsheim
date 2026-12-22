@@ -1,5 +1,7 @@
 """Look up a saved group or pin a paragraph for one role. No model calls."""
 
+import texts
+from texts import t
 from transport import Blocked
 
 
@@ -9,7 +11,7 @@ SEATS = "abcdefgh"
 def name(job):
     voice = job.get("voice") or {}
     if voice.get("kind") == "check":
-        return "Unabhängige Prüfung"
+        return t("Independent check")
     if voice:
         return "Forseti"
     return job["seat"].upper()
@@ -24,29 +26,31 @@ def safe(text):
 
 
 def criterion_table(text):
+    if texts.current == "en":
+        return safe(text)
     lines = []
     for line in text.splitlines():
         if line.startswith("Criterion | "):
-            line = "Kriterium" + line[len("Criterion"):]
+            line = t("Criterion") + line[len("Criterion"):]
         elif line.startswith("Owner note:"):
-            line = "Hinweis für dich: Trotz Zustimmung ist ein Kriterium nicht erfüllt."
+            line = t("Owner note: A reviewer gave pass with an unmet criterion.")
         else:
             cells, sep, title = line.partition(" · ")
-            labels = {"met":"erfüllt", "not met":"nicht erfüllt", "not checked":"nicht geprüft"}
+            labels = {"met":t("met"), "not met":t("not met"), "not checked":t("not checked")}
             line = " | ".join(labels.get(cell, cell) for cell in cells.split(" | ")) + sep + title
         lines.append(line)
     return safe("\n".join(lines))
 
 
 def step_text(step, blind, *, duration=False):
-    label = f"Schritt {step['steps']}"
+    label = t("Step {steps}", steps=step['steps'])
     if blind or not step.get("last"):
         return label
     last = safe(step["last"]).replace("`", "'")
-    last = {"Writing":"Schreibt", "Thinking":"Denkt nach", "Editing files":"Bearbeitet Dateien"}.get(last, last)
+    last = {"Writing":t("Writing"), "Thinking":t("Thinking"), "Editing files":t("Editing files")}.get(last, last)
     label += f" · `{last}`"
     if duration:
-        label += f" · seit {step['quiet']} s"
+        label += t(" · for {quiet} s", quiet=step['quiet'])
     return label
 
 
@@ -54,25 +58,27 @@ def secret_notice(data):
     scan = data.get("secrets")
     if not scan:
         return ""
-    kinds = {"private key": "privater Schlüssel", "URL password": "Passwort in URL",
-             "literal credential": "fest eingetragene Zugangsdaten"}
-    labels = {"question": "Frage", "quote": "Zitat", "opposing quote": "Gegenposition",
-              "history": "Verlauf", "prompt": "Anfrage", "criterion": "Kriterium",
-              "material": "Material", "export": "Export", "pull request": "Pull Request",
-              "task": "Auftrag", "criteria": "Kriterien", "scope": "Umfang", "command": "Befehl", "role": "Rolle",
-              "Follow-up": "Folgefrage", "Decision": "Beschluss", "Evidence": "Beleg", "Remaining objection": "Offener Einwand"}
+    kinds = {"private key": t("private key"), "URL password": t("URL password"),
+             "literal credential": t("literal credential")}
+    labels = {"question": t("Question"), "quote": t("Quote"), "opposing quote": t("Opposing quote"),
+              "history": t("History"), "prompt": t("Prompt"), "criterion": t("Criterion"),
+              "material": "Material", "export": "Export", "pull request": t("Pull request"),
+              "task": t("Assignment"), "criteria": t("Criteria"), "scope": t("Scope"), "command": t("Command"), "role": t("Role"),
+              "Follow-up": t("Follow-up question"), "Decision": t("Decision"), "Evidence": t("Evidence"), "Remaining objection": t("Remaining objection")}
     if not scan["count"]:
         # One short line, or nobody reads the warning.
-        return "Keine bekannte Form von Zugangsdaten gefunden." + (
-            " Aus der Git-Historie nur den mitgelieferten Diff geprüft." if scan["committed"] else "") + "\n"
-    places = "1 Stelle" if scan["count"] == 1 else f"{scan['count']} Stellen"
-    lines = [f"**Warnung · Mögliche Zugangsdaten an {places}**"]
+        return t("No known credential patterns found.") + (
+            t(" Only the supplied diff was checked in Git history.") if scan["committed"] else "") + "\n"
+    places = t("1 place") if scan["count"] == 1 else t("{count} places", count=scan['count'])
+    lines = [t("**Warning · Possible credentials in {places}**", places=places)]
     for place in scan["places"]:
         path, kind = place["file"], place["kind"]
-        lines.append(safe(f"{labels.get(path,path)}:{place['line']} {kinds.get(kind,kind)}"))
+        if texts.current != "en":
+            path, kind = labels.get(path, path), kinds.get(kind, kind)
+        lines.append(safe(f"{path}:{place['line']} {kind}"))
     if scan["committed"]:
-        lines.append("Aus der Git-Historie wird nur der mitgelieferte Diff geprüft.")
-    lines.append("Nur bekannte Formen werden erkannt, daher ist eine fehlende Warnung kein Beweis.")
+        lines.append(t("Only the supplied diff is checked in Git history."))
+    lines.append(t("Only known patterns are detected. No warning does not guarantee safety."))
     return "\n".join(lines) + "\n"
 
 
@@ -80,34 +86,41 @@ def model_note(job):
     run = job.get("native") or {}
     if not run.get("family_mismatch"):
         return ""
-    return "Warnung: andere Modellfamilie · " + ", ".join(run["models"])
+    return t("Warning: different model family · ") + ", ".join(run["models"])
 
 
 def coverage_text(item):
+    if texts.current == "en" and item.get("coverage_text"):
+        return item["coverage_text"]
     coverage = item.get("coverage") or {}
     if not coverage:
-        return "Kein Prüfumfang angegeben."
-    remaining = coverage.get("not_checked", "nicht angegeben")
+        return t("No coverage reported.")
+    remaining = coverage.get("not_checked", t("unspecified"))
     if remaining == "nothing":
-        remaining = "nichts"
-    return (f"Geprüft: {coverage.get('checked', 'nicht angegeben')}\n"
-            f"Nicht geprüft: {remaining}")
+        remaining = t("nothing")
+    return (t(
+        "Checked: {checked}\nNot checked: {remaining}",
+        checked=coverage.get('checked', t("unspecified")), remaining=remaining,
+    ))
 
 
 def details(job):
     lines = [model_note(job)]
     if job.get("sources"):
-        lines.append("Nur für diese Nachricht · " + ", ".join(s["label"] for s in job["sources"]))
+        lines.append(t("For this message only · ") + ", ".join(s["label"] for s in job["sources"]))
     if (job.get("native") or {}).get("compacted"):
-        lines.append("Sitzung komprimiert.")
+        lines.append(t("Session compacted."))
     # The answer itself ends with its coverage. Only a missing one needs a word.
     if job.get("coverage") == {}:
         lines.append(coverage_text(job))
     point = job.get("point") or {}
     other = point.get("against")
     if other:
-        lines.append(f"P{point['number']} · {point['author'].upper()} Absatz {point['paragraph']} "
-                     f"und {other['author'].upper()} Absatz {other['paragraph']}")
+        lines.append(t(
+            "P{number} · {author} paragraph {paragraph} and {other_author} paragraph {other_paragraph}",
+            number=point['number'], author=point['author'].upper(), paragraph=point['paragraph'],
+            other_author=other['author'].upper(), other_paragraph=other['paragraph'],
+        ))
     return "".join("\n" + safe(line) for line in lines if line)
 
 
@@ -122,17 +135,17 @@ def limit_text(notices):
     for notice in notices:
         who = "Claude" if notice["provider"] == "claude" else "Codex"
         if "step" in notice:
-            who = f"Schritt {notice['step']} · {who}"
+            who = t("Step {step} · {who}", step=notice['step'], who=who)
         elif "seat" in notice:
             who = f"{notice['seat'].upper()} · {who}"
-        window = {"five_hour": "5-Stunden-Limit", "seven_day": "Wochenlimit",
-                  "seven_day_overage_included": "Wochenlimit inkl. Zusatznutzung",
-                  "seven_day_opus": "Opus-Wochenlimit", "seven_day_sonnet": "Sonnet-Wochenlimit",
-                  "other_primary": "Erstes Limit", "other_secondary": "Zweites Limit",
-                  "credits": "Guthaben"}.get(notice["window"], "Nutzungslimit")
-        state = {"warning": "Vorwarnung", "exhausted": "ausgeschöpft",
-                 "rejected": "Anfrage abgelehnt"}[notice["status"]]
-        reset = notice.get("reset_utc") or "unbekannt"
+        window = {"five_hour": t("5-hour limit"), "seven_day": t("Weekly limit"),
+                  "seven_day_overage_included": t("Weekly limit including extra usage"),
+                  "seven_day_opus": t("Opus weekly limit"), "seven_day_sonnet": t("Sonnet weekly limit"),
+                  "other_primary": t("Primary limit"), "other_secondary": t("Secondary limit"),
+                  "credits": t("Credits")}.get(notice["window"], t("Usage limit"))
+        state = {"warning": t("warning"), "exhausted": t("exhausted"),
+                 "rejected": t("request refused")}[notice["status"]]
+        reset = notice.get("reset_utc") or t("unknown")
         lines.append(f"{who} · {window} · {state} · Reset {reset}")
     return "\n".join(lines)
 
@@ -150,14 +163,18 @@ def describe(bridge):
         for g in bridge.call("lineups") if g["complete"]
     ]
     if not rows:
-        return "Im Raum mit z nach den Antworten eine Gruppe speichern."
-    hint = ("Mit `!glad group Name | Frage` ein neues Gespräch starten. Ein Modell nur für diesen Start tauschen: "
-            "`!glad group Name H=anbieter:modell:effort | Frage`. Die gespeicherte Gruppe bleibt unverändert, "
-            "dauerhaft ändern nur im Terminal.")
+        return t("Press z in the room after the answers to save a group.")
+    hint = (t(
+        "Start a conversation with `!glad group Name | Question`. Change one model for this start with "
+        "`!glad group Name H=provider:model:effort | Question`. Edit the saved group in the terminal."
+    ))
     if bridge.projects:
         project = next(iter(bridge.projects))
-        hint += (f" Für unabhängige Git-Reviews: `!glad group-review {project} Name | Frage`. "
-                 "Alle Gruppenmitglieder erhalten eine Git-Kopie mit Historie. Weitere Projekte: !glad repos.")
+        hint += (t(
+            " For independent Git reviews use `!glad group-review {project} Name | Question`. Everyone gets "
+            "a Git working copy with history. See !glad repos for other projects.",
+            project=project,
+        ))
     return safe("\n".join(rows + [hint]))
 
 
@@ -182,7 +199,7 @@ def preview(bridge, root, view, op, text, say, post, signature):
     origin = ("--origin", post["id"] + ":" + signature(post))
     room = view["id"]
     if op == "quote" and text.startswith("+ ") and not request(bridge, root, view, post):
-        say("Bitte zuerst einen Absatz auswählen und die Vorschau abwarten.")
+        say(t("Select a paragraph first and wait for the preview."))
         return
     pin = (bridge.call("cite", "set", *thread, *origin, room, "--", text) if op == "quote" else
            bridge.call("cite", "switch", *thread, *origin, "--material", op, room, *(["--", text] if text else [])))
@@ -191,27 +208,27 @@ def preview(bridge, root, view, op, text, say, post, signature):
         say(safe(why))
     why = pin.get("refused")
     if why == "recipient":
-        refuse("Eindeutige Rolle wählen. " + ", ".join(f"{p['seat'].upper()} · {p['name']}" for p in pin["people"])
-               + ". Beispiel `!glad quote A 2.1`.")
+        refuse(t("Choose one role. ") + ", ".join(f"{p['seat'].upper()} · {p['name']}" for p in pin["people"])
+               + t(". Try `!glad quote A 2.1`."))
     elif why:
-        refuse({"same": "Für die Gegenposition bitte einen anderen Absatz wählen.",
-                "answer": "Nur bereits im Chat veröffentlichte Antworten können zitiert werden.",
-                "paragraph": "Absatz fehlt. Mit `!glad quote A 2.1` den ersten Absatz von Antwort 2 ansehen.",
-                "no_source": "Kein Originalcode in diesem Raum. Starte ein Git-Review mit einem freigegebenen Projekt.",
-                "none": "Zuerst einen veröffentlichten Absatz mit `!glad quote A 2.1` auswählen.",
-                "stale": "Vorschau veraltet. Bitte erneut mit !glad quote auswählen."}.get(
-                    why, "Derzeit keine Einzelfrage möglich. Mit `!glad status` prüfen."))
+        refuse({"same": t("Choose another paragraph for the opposing view."),
+                "answer": t("Only answers posted here can be quoted."),
+                "paragraph": t("Missing paragraph. Use `!glad quote A 2.1` to see the first paragraph of answer 2."),
+                "no_source": t("No original code in this room. Start a Git review with an enabled project."),
+                "none": t("Select a published paragraph with `!glad quote A 2.1` first."),
+                "stale": t("Preview expired. Select again with !glad quote.")}.get(
+                    why, t("Cannot ask one participant now. Check `!glad status`.")))
     if why:
         return
     source = view["jobs"][pin["answer"] - 1]
     # Only this channel knows which answers its readers have seen.
     other = pin.get("against")
     if not published(bridge, source) or (other and not published(bridge, view["jobs"][other["answer"] - 1])):
-        refuse("Nur bereits im Chat veröffentlichte Antworten können zitiert werden.")
+        refuse(t("Only answers posted here can be quoted."))
         return
     body = preview_text(bridge, view, pin)
     if len(body) > 3800:
-        refuse("Absatz zu lang für die Vorschau. Bitte im Terminal auswählen.")
+        refuse(t("Paragraph too long to preview. Select it in the terminal."))
         return
     if not say(safe(body)):
         raise Blocked("Missing quote preview")
@@ -225,31 +242,52 @@ def preview_text(bridge, view, pin):
     other = pin.get("against")
     if other:
         second = view["jobs"][other["answer"] - 1]
-        comparison = (f"\n\n**Gegenposition · Antwort {other['answer']} · {name(second)} · Absatz {other['paragraph']}**\n"
+        comparison = (t(
+            "\n\n**Opposing view · Answer {answer} · {seat} · Paragraph {paragraph}**\n",
+            answer=other['answer'], seat=name(second), paragraph=other['paragraph'],
+        )
                       + "\n".join("> " + s for s in other["excerpt"].splitlines())
-                      + "\nWelche Aussage hält den Belegen stand? Auch beide können scheitern.")
+                      + t("\nWhich claim holds up against the evidence? Both may fail."))
     else:
-        comparison = "\nOhne Gegenposition wird versucht, die Aussage zu widerlegen. Mit `!glad quote + 2.1` einen zweiten Absatz wählen."
+        comparison = t(
+            "\nWithout an opposing view the reviewer will try to refute the claim. Select a second paragraph "
+            "with `!glad quote + 2.1`."
+        )
     body = (
-        f"**Antwort {pin['answer']} · {name(source)} · Absatz {pin['paragraph']} von {pin['of']}**\n"
+        t(
+            "**Answer {answer} · {seat} · Paragraph {paragraph} of {of}**\n",
+            answer=pin['answer'], seat=name(source), paragraph=pin['paragraph'], of=pin['of'],
+        )
         + "\n".join("> " + s for s in pin["excerpt"].splitlines())
         + comparison
-        + f"\n\nNur **{role}** antwortet. {'Beide Rollen und der private Thread lesen mit.' if len(view['participants'])==2 else 'Die Antwort erscheint im privaten Thread.'}\n"
-        + "Mit `!glad ask Frage` im Thread senden oder `!glad cancel`. "
-        "Andere Stelle mit `!glad quote Rolle Antwort.Absatz`."
+        + t(
+            "\n\nOnly **{role}** answers. {participants}\n",
+            role=role,
+            participants=t("Both roles and everyone in the private thread can read along.") if len(view['participants'])==2 else t("The answer appears in the private thread."),
+        )
+        + t(
+            "Send `!glad ask Question` in the thread or `!glad cancel`. Change the selection with `!glad "
+            "quote Role Answer.Paragraph`."
+        )
     )
-    body += ("\nDieser Platz nutzt seine bestehende Sitzung mit eigenem Verlauf." if person.get("session") else "")
-    body += "\n`!glad fresh Frage` prüft unabhängig mit demselben Profil, ohne Sitzungsverlauf oder Rolle."
+    body += (t("\nThis seat uses a running session with its own history.") if person.get("session") else "")
+    body += t(
+        "\n`!glad fresh Question` asks for an independent review with the same profile, without session "
+        "history or role."
+    )
     if bridge.conversation:
-        body += " Eine normale Nachricht in diesem Thread stellt die Frage direkt."
-    scope = "Originalcode am Commit " + pin["revision"] if pin["material"] == "original" else "Nur das Argument im Auszug"
+        body += t(" A plain message in this thread asks the question directly.")
+    scope = t("Original code at commit ") + pin["revision"] if pin["material"] == "original" else t("Only the argument in the excerpt")
     if other and pin["material"] != "original":
-        scope = "Nur die beiden Aussagen"
-    body += f"\n{scope} · {pin['profile'] or 'Sitzung'}. Keine weiteren Anhänge."
+        scope = t("Only the two claims")
+    body += t("\n{scope} · {profile}. No other attachments.", scope=scope, profile=pin['profile'] or t("Session"))
     if view.get("purpose") == "review":
-        body += "\nWechsel mit `!glad original Rolle` oder `!glad argument Rolle`."
+        body += t("\nSwitch with `!glad original Role` or `!glad argument Role`.")
     if question:
-        body += f"\nBisherige Frage mit `!glad ask` erneut stellen oder eine neue angeben.\n> {question.replace(chr(10), chr(10)+'> ')}"
+        body += t(
+            "\nRepeat the last question with `!glad ask` or enter a new one.\n> {question}",
+            question=question.replace(chr(10), chr(10)+'> '),
+        )
     return secret_notice(pin) + body
 
 

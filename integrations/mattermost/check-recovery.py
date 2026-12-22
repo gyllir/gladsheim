@@ -12,6 +12,9 @@ import unittest
 from unittest.mock import patch
 
 from transport import Channel, Blocked
+from texts import load
+
+load("de")
 
 
 class Recovery(unittest.TestCase):

@@ -125,7 +125,7 @@ NEXT=$(mktemp -d "$LIB.next.XXXXXX")
 install -m 755 "$NEW" "$NEXT/gladsheim"
 git ls-tree -z --name-only "$COMMIT:integrations/mattermost" |
     while IFS= read -r -d '' file; do
-        [[ $file == *.py ]] || continue
+        [[ $file == *.py || $file == [a-z][a-z].json ]] || continue
         git cat-file blob "$COMMIT:integrations/mattermost/$file" > "$NEXT/$file"
         chmod 644 "$NEXT/$file"
     done
