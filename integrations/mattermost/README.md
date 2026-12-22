@@ -380,6 +380,8 @@ named `gladsheim-fetch-*` before manual cleanup.
   is copied. Use `!glad reveal` to compare both reviews. After delivery
   `!glad back` returns to the parent conversation in that thread.
 
+### Follow a round
+
 Watch the reactions on your question. 👀 means A is working and 🧠 means B
 is working. A single status reply shows both profiles and who is waiting.
 In a discussion you can read the first answer while the second participant
@@ -387,6 +389,20 @@ works. In a blind review both can work at once and neither answer appears
 before reveal. A working participant's line names its current step, such as
 the file it reads or the command it runs. A blind review shows only the
 number of steps. Status follows the engine on a roughly three-second poll.
+In an open room the status quotes the last 600 characters as the participant
+writes. The quote is unfinished. It can change completely after a tool call.
+The bridge edits it only when it changes and at most once every three
+seconds. It posts the answer separately and clears the quote. Everyone
+in the channel can read it. Mattermost may retain earlier edits.
+
+After delivery the status shows turns left, one command for what needs
+you and reported context per seat when available. The next round replaces
+that status once the bridge records the new post. It only deletes its own
+unchanged status after all answer parts have receipts. Additions, stops,
+limit notices and failures stay in the thread. An assignment keeps its own
+status. If the service cannot delete a post, it leaves it in place and
+continues without retrying the deletion.
+
 Short jobs may finish between polls. The service needs permission to edit
 its own posts and manage its own reactions. If a status update fails,
 answers can still arrive. Use `!glad status` for a fresh snapshot.

@@ -393,6 +393,7 @@ pub enum Action {
     RoomSetup {
         id: String,
     },
+    /// Show the room and unfinished answers. Blind reviews show only step counts and timing.
     Show {
         id: String,
     },
@@ -963,6 +964,11 @@ fn enabled(db: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 fn state(db: &Connection, id: &str) -> Result<Value> {
+    room_state(db, id, false)
+}
+
+// Only the owner's show and round requests read unfinished answers.
+fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
     use rusqlite::OptionalExtension;
     let mut view=db.query_row("SELECT question,revision,phase,paused,remaining,deadline,decision,evidence FROM reviews WHERE id=?",[id],|r|Ok(json!({
         "isolation":"trusted","id":id,"question":r.get::<_,String>(0)?,"revision":r.get::<_,String>(1)?,"phase":r.get::<_,String>(2)?,"paused":r.get::<_,bool>(3)?,
@@ -1056,7 +1062,7 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
             item["additions"] = json!(entries);
         }
         if item["state"] == "reserved" {
-            let seen = progress::view(item["job"].as_str().unwrap_or_default(), public);
+            let seen = progress::view(item["job"].as_str().unwrap_or_default(), public, live);
             if !seen.is_null() {
                 item["progress"] = seen;
             }
@@ -1873,9 +1879,29 @@ fn apply_room(
         KeepLaunch { id, record } => launch::keep(&tx, &state(&tx, &id)?, &record)?,
         Queue { op } => queue::apply(&tx, op, &|id| state(&tx, id))?,
         Round { id, jobs } => {
-            let mut view = state(&tx, &id)?;
+            let mut view = room_state(&tx, &id, true)?;
             let now = tx.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
             view["round"] = rights::round(&view, &jobs, now)?;
+            if view["round"]["state"] == "finished" && view["phase"] == "open" {
+                let waiting = inbox::waiting(&tx, Some(&id), 0)?;
+                if let Some(item) = waiting["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|i| i["with"] == "me")
+                {
+                    view["round"]["waiting"] = json!({"kind":item["kind"],"status":item["status"]});
+                } else if view["jobs"][0]["forseti"] == "opening" {
+                    if matches!(
+                        forseti::opening(&view, &[]),
+                        forseti::Opening::Clarify { .. }
+                    ) {
+                        view["round"]["waiting"] = json!({"kind":"clarify"});
+                    }
+                } else if view["awaiting_answer"] == true {
+                    view["round"]["waiting"] = json!({"kind":"question"});
+                }
+            }
             view
         }
         Waiting { id, after } => inbox::waiting(&tx, id.as_deref(), after)?,
@@ -2187,7 +2213,7 @@ fn apply_room(
         }
         Show { id } => {
             use rusqlite::OptionalExtension;
-            let mut view = state(&tx, &id)?;
+            let mut view = room_state(&tx, &id, true)?;
             if let Some((stage,raw))=tx.query_row("SELECT state,result FROM work_orders WHERE review=? ORDER BY rowid DESC LIMIT 1",[&id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,Option<String>>(1)?))).optional()?{
                 let result:Value=serde_json::from_str(raw.as_deref().unwrap_or("null"))?;
                 view["implementation"]=json!({"state":stage,"next":result["next"],"started":result["started"],"message":result["message"],"pause":result["pause"]});

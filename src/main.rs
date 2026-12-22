@@ -331,6 +331,7 @@ enum Cmd {
     Attach,
     /// Manage local reviews interactively as their owner.
     /// Set notifications = true in config.toml for alerts across listed rooms.
+    /// Read up to six rows of an unfinished answer. Press v to read more.
     /// F4 edits template criteria. F6 previews them. Turns show reported context.
     Room {
         /// Jump directly to a recovered review.

@@ -37,6 +37,7 @@ class Wire:
         self.allowed = True
         self.votes = {}
         self.cards = {}
+        self.deleted = []
 
     def post(self, text, root=""):
         key = str(len(self.posts)+1).zfill(26)
@@ -81,15 +82,24 @@ class Wire:
 
     def reply(self, root, body, key, *, readers=None):
         self.check(readers)
-        self.cards[key]=dict(id=key,root_id=root,user_id=self.bot,channel_id=self.channel,message=body,create_at=now())
+        self.cards[key]=dict(id=key,root_id=root,user_id=self.bot,channel_id=self.channel,message=body,create_at=now(),props=dict(gladsheim_receipt=key))
         self.positions[key] = len(self.out)
         self.out.append((root, body))
         return key
 
 
-    def progress(self, root, msg, receipt, body, active):
+    progress_post = Channel.progress_post
+
+    def api(self, path, *, method):
+        assert method == "DELETE"
+        key = path.removeprefix("/posts/")
+        self.cards[key]["delete_at"] = now()
+        self.deleted.append(key)
+
+    def progress(self, root, msg, receipt, body, active, *, live=False):
         self.check()
         assert receipt == "notice-"+msg
+        self.cards[receipt]["message"] = body
         self.out[self.positions[receipt]] = (root, body)
         self.updates.append((body, active))
 
@@ -180,7 +190,7 @@ def mocked(call, pair):
     def dress(view, room=False):
         if not isinstance(view, dict) or not room and "jobs" not in view:
             return view
-        view = {"phase": "open", "jobs": [], **view}
+        view = {"phase": "open", "jobs": [], "remaining": 10, **view}
         jobs = view["jobs"]
         busy = any(j.get("state") != "done" for j in jobs)
         state = ("closed" if view["phase"] not in ("blind", "open") else "paused" if view.get("paused")
@@ -220,7 +230,7 @@ def mocked(call, pair):
                 raise Blocked("other round")
             failed = view["phase"] not in ("blind", "open") or any(j["state"] == "uncertain" for j in jobs)
             state = "failed" if failed else "finished" if all(j["state"] == "done" for j in jobs) else "running"
-            return dict(view, round=dict(state=state, reason="incomplete"))
+            return dict(view, round=dict(state=state, reason="incomplete",waiting=view.get("waiting")))
         reply = dress(call(*args, **options), args[0] == "show")
         return reply
     answer.mocked = True
@@ -1382,6 +1392,139 @@ class Test(unittest.TestCase):
         self.assertEqual(len(wire.out), 1)
         b.db.close()
 
+    def test_unfinished_answer(self):
+        wire = Wire()
+        step = dict(steps=1,last="Writing",partial="old"+"x"*610+"\n# @all `![x](https://example.invalid)")
+        job = dict(job="1",seat="a",state="reserved",native=dict(state="started"),progress=step)
+        view = dict(id="room",jobs=[job],phase="open",remaining=4)
+        b = Bridge(wire,dict(desktop=False),":memory:",lambda *args:None if args[0]=="correction" else view)
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad chat Question")
+        with patch("bridge.time.monotonic",return_value=10) as clock:
+            b.tick()
+            text = wire.out[0][1]
+            self.assertIn("A schreibt gerade, noch nicht fertig",text)
+            self.assertIn("\n> ` # @\u200ball '! [x]",text)
+            self.assertNotIn("old",text)
+            self.assertNotIn("@all",text)
+            self.assertNotIn("![",text)
+            self.assertNotIn("https://",text)
+            self.assertNotIn("](",text)
+            self.assertNotIn("\n#",text)
+            step["partial"] = "Live marker"
+            clock.return_value = 12.9
+            b.tick()
+            self.assertEqual(len(wire.updates),1)
+            clock.return_value = 13
+            b.tick()
+            self.assertIn("Live marker",wire.out[0][1])
+            clock.return_value = 17
+            b.tick()
+            self.assertEqual(len(wire.updates),2)
+        b.checkpoint = lambda data: ""
+        wire.post("!glad status",root)
+        b.tick()
+        self.assertNotIn("Live marker",wire.out[-1][1])
+        self.assertNotIn("Live marker","".join(b.db.iterdump()))
+        job.update(state="done",answer="Final",native=dict(context=dict(percent=20,window=500)))
+        view["waiting"] = dict(kind="question")
+        def finish(*args, **kwargs):
+            self.assertIn("Final",wire.out[-1][1])
+            Wire.progress(wire,*args,**kwargs)
+        wire.progress = finish
+        b.tick()
+        self.assertEqual(wire.out[0][1].splitlines(),["Noch 4 Antworten","Offene Frage · `!glad next Antwort`",
+                                                     "Kontext · A 20 % von 500"])
+        self.assertNotIn("Live marker",str(wire.out))
+
+    def test_status_replacement(self):
+        for case in ("clean","refused","author","root","receipt","edited","addition","limit","failed","lost"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                wire = Wire()
+                cfg = dict(desktop=False)
+                path = Path(tmp)/"bridge.db"
+                job = dict(job="first",seat="a",state="done",answer="First answer")
+                if case=="addition":
+                    job["additions"]=[dict(seq=1,state="taken in")]
+                if case=="limit":
+                    job["limits"]=[dict(provider="claude",status="warning",window="five_hour")]
+                if case=="failed":
+                    job["state"]="uncertain"
+                view = dict(id="room",jobs=[job],phase="open")
+                def local(*args):
+                    return view
+                b = Bridge(wire,cfg,path,local)
+                root = wire.post("!glad chat First")
+                b.tick()
+                key = "notice-"+root
+                original = wire.cards[key]
+                if case=="addition":
+                    self.assertIn("Ergänzung",original["message"])
+                if case=="limit":
+                    self.assertIn("Vorwarnung",original["message"])
+                if case=="author":
+                    original["user_id"]=wire.owner
+                if case=="root":
+                    original["root_id"]="other"
+                if case=="receipt":
+                    original["props"]["gladsheim_receipt"]="answer"
+                if case=="edited":
+                    original["message"]+=" ergänzt"
+                b.db.close()
+                b = Bridge(wire,cfg,path,local)
+                msg = wire.post("!glad next Second",root)
+                second = dict(job="second",seat="a",state="done",answer="Second answer")
+                view["jobs"]=[second]
+                # Simulate the handoff after start. Only a recorded status replaces the old one.
+                b.handled(msg)
+                b.track(wire.get(msg),root,[second],"publish")
+                if case!="lost":
+                    b.send(root,"notice-"+msg,"Begonnen")
+                with patch.object(wire,"api",wraps=wire.api) as delete:
+                    if case=="refused":
+                        delete.side_effect=Blocked()
+                    b.tick()
+                    b.tick()
+                    self.assertEqual(delete.call_count,int(case in ("clean","refused")))
+                b.db.close()
+                b = Bridge(wire,cfg,path,local)
+                b.tick()
+                b.db.close()
+                self.assertEqual(wire.deleted,[key] if case=="clean" else [])
+                self.assertEqual(sum("Second answer" in body for _,body in wire.out),1)
+
+    def test_all_answer_parts_need_receipts(self):
+        wire = Wire()
+        job = dict(job="first",seat="a",state="done",answer="x"*4000)
+        view = dict(id="room",jobs=[job],phase="open")
+        b = Bridge(wire,dict(desktop=False),":memory:",lambda *args:view)
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad chat First")
+        def lose(target, body, key):
+            receipt = Wire.reply(wire,target,body,key)
+            if key.endswith("-3500"):
+                raise Blocked("Lost receipt")
+            return receipt
+        wire.reply = lose
+        b.tick()
+        self.assertIsNone(b.one("SELECT completed FROM room_status"))
+        self.assertEqual(len(wire.out),3)
+        b.tick()
+        self.assertTrue(b.one("SELECT completed FROM room_status"))
+        self.assertEqual(len(wire.out),3)
+
+    def test_summary_actions(self):
+        b = Bridge(Wire(),dict(desktop=False),":memory:",lambda *args:None)
+        self.addCleanup(b.db.close)
+        view = dict(jobs=[],remaining=2,round={})
+        for kind,state,command in [("point","open","waiting"),("forseti","decision","step"),("clarify","","clarify Antwort"),
+                                   ("assignment","draft","work"),("assignment","complete","work accept")]:
+            view["round"]["waiting"]=dict(kind=kind,status=state)
+            body = b.summary(view,dict(pair=[]),[],"publish")
+            self.assertIn(f"`!glad {command}`",body)
+            self.assertEqual(body.count("!glad"),1)
+            self.assertLessEqual(len(body.splitlines()),3)
+
     def test_live_round(self):
         wire = Wire()
         jobs = [dict(job="1", seat="b", state="reserved", native=dict(state="started")),
@@ -1406,7 +1549,7 @@ class Test(unittest.TestCase):
         b.tick()
         self.assertEqual(wire.updates[-1][1], set())
         self.assertEqual(len(wire.out), 3)
-        self.assertEqual(wire.out[0][1].count("fertig"), 2)
+        self.assertEqual(wire.out[0][1], "Noch 10 Antworten")
         self.assertIn("Second reply", wire.out[-1][1])
         self.assertTrue(all(r == root for r, _ in wire.out))
 
@@ -2154,10 +2297,11 @@ class Test(unittest.TestCase):
         b.tick()
         self.assertEqual(wire.updates[-1][1], {"a", "b"})
         jobs[0]["progress"] = dict(steps=3)
-        jobs[1]["progress"] = dict(steps=2, last="rg `x`")
+        jobs[1]["progress"] = dict(steps=2, last="rg `x`", partial="Hidden")
         b.tick()
         self.assertIn("arbeitet … · Schritt 3\n", wire.updates[-1][0])
-        self.assertIn("Schritt 2 · `rg 'x'`", wire.updates[-1][0])
+        self.assertIn("Schritt 2", wire.updates[-1][0])
+        self.assertNotIn("rg",wire.updates[-1][0])
         # A status answer stays in the thread, so the command of the moment is not in it.
         posts = len(wire.out)
         b.checkpoint = lambda data: ""

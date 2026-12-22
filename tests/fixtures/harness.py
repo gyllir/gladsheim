@@ -249,6 +249,34 @@ def steps(prompt, first, second):
     """Two visible steps, then the client stays busy until the test releases it."""
     if "step-by-step" in prompt:
         send(**first)
+        if "session_id" in first:
+            assert "--include-partial-messages" in sys.argv
+            sid = first["session_id"]
+            def event(kind, session=sid, parent=None, **data):
+                send(type="stream_event",session_id=session,parent_tool_use_id=parent,
+                     event=dict(type=kind,index=0,**data))
+            def delta(text, kind="text_delta", **source):
+                event("content_block_delta",delta=dict(type=kind,text=text),**source)
+            delta("remark")
+            event("message_start")
+            delta("before tool")
+            event("content_block_start",content_block=dict(type="text",text=""))
+            delta("Claude")
+            delta("ignored",parent="helper")
+            delta("ignored",session="other")
+            delta("ignored","thinking_delta")
+            delta("ignored","input_json_delta")
+            delta(" draft")
+        else:
+            sid = first["params"]["threadId"]
+            def delta(text, item="new", thread=sid, turn="turn"):
+                send(method="item/agentMessage/delta",
+                     params=dict(threadId=thread,turnId=turn,itemId=item,delta=text))
+            delta("remark","old")
+            delta("Codex")
+            delta("ignored",thread="other")
+            delta("ignored",turn="other")
+            delta(" draft")
         send(**second)
         for _ in range(250):
             if (Path(os.environ["CALL_LOG"]).parent/"release-steps").exists():

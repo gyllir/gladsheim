@@ -2359,8 +2359,12 @@ os.execv({shutil.which("git")!r}, sys.argv)
 
     def test_second_replay(self):
         calls=self.launch_fixture_pair()
-        ask=["second","One answer","--client","codex:fixture:low"]
+        ask=["second","One answer step-by-step","--client","codex:fixture:low"]
         send=[*ask,"--approve",self.ok(*ask)["code"]]
+        waiting=self.exec(*send,"--seconds","2")
+        self.assertIn("rg budget src",waiting.stderr)
+        self.assertNotIn("Codex draft",waiting.stdout+waiting.stderr)
+        (self.root/"release-steps").touch()
         result=self.ok(*send)
         i=result["room"]
         self.ok("seat",i,"a","--release")
@@ -2732,13 +2736,21 @@ os.execv({shutil.which("git")!r}, sys.argv)
                 time.sleep(.05)
             self.fail(jobs)
         i=self.ok("--send-id","open",*profiles,"chat","step-by-step","--order","together")["id"]
-        self.assertEqual([p["last"] for p in busy(i)],["Read src/a.rs","rg budget src"])
+        seen=busy(i)
+        self.assertEqual([p["last"] for p in seen],["Read src/a.rs","rg budget src"])
+        self.assertEqual([p["partial"] for p in seen],["Claude draft","Codex draft"])
+        jobs=[j["job"] for j in self.ok("show",i)["jobs"]]
+        self.assertEqual([j["progress"]["partial"] for j in self.ok("round",i,*jobs)["jobs"]],
+                         ["Claude draft","Codex draft"])
         blind=self.ok("--send-id","blind",*profiles,"topic","step-by-step","A proposal")["id"]
-        self.assertTrue(all("last" not in p for p in busy(blind)))
+        self.assertTrue(all(set(p)=={"steps","quiet"} for p in busy(blind)))
+        jobs=[j["job"] for j in self.ok("show",blind)["jobs"]]
+        self.assertTrue(all(set(j["progress"])=={"steps","quiet"} for j in self.ok("round",blind,*jobs)["jobs"]))
         (self.root/"release-steps").touch()
         for room in (i,blind):
-            self.ok("wait",room,"--seconds","8")
+            self.assertEqual(set(self.ok("wait",room,"--seconds","8")),{"id","phase","completed"})
             self.assertTrue(all("progress" not in j for j in self.ok("show",room)["jobs"]))
+            self.assertNotIn(" draft",str(self.ok("history",room)))
 
     def test_report_unasked(self):
         # A running session speaks up by itself. Nobody is started, no turn is used.
@@ -5685,7 +5697,7 @@ esac
         self.env.update(TMPDIR=str(scratch),TMP=str(scratch),TEMP=str(scratch))
         calls=self.launch_fixture_pair()
         self.ok("source","local","app",str(self.repo))
-        task="Finish the example. The session wrote the first file."
+        task="Finish the example step-by-step. The session wrote the first file."
         args=["delegate",task,"--repo",".","--criteria","handover","--to","codex"]
         self.assertIn("gladsheim source allow",self.exec(*args).stderr)
         allow=["source","allow","app","--profile","codex:fixture:low","--profile","claude:fixture:low"]
@@ -5732,6 +5744,10 @@ esac
         send=[*args,"--approve",code]
         opened=self.ok(*send,"--seconds","0")
         room=opened["room"]
+        waiting=self.exec(*send,"--seconds","2")
+        self.assertIn("rg budget src",waiting.stderr)
+        self.assertNotIn("Codex draft",waiting.stdout+waiting.stderr)
+        (self.root/"release-steps").touch()
         done=self.ok(*send)
         self.assertEqual((done["state"],done["room"],done["verdict"]),("complete",room,"pass"))
         self.assertIn("passed",done["tests"])
@@ -6948,7 +6964,7 @@ exec """+shlex.quote(shutil.which("git"))+' "$@"\n')
                     native=started["jobs"][-1]["native"]
                     self.assertEqual((native["provider"],native["model"],native["effort"]),("codex","other","high"))
                     self.assertEqual(started.get("setup"),self.ok("show",room).get("setup"))
-                    self.assertIn("nur dieser Start H codex:other:high",str(wire.out))
+                    self.assertIn("nur dieser Start H codex:other:high",send("!glad status",swap_root)[1])
                     self.assertEqual([g for g in self.ok("lineups") if g["name"]=="Team8"][0],saved)
                     self.assertIn("Bitte eine Gruppe",send("!glad group Team8 Z=codex:other:high | bad seat")[1])
                 baseline=len(calls.read_text().splitlines())
@@ -7723,7 +7739,7 @@ b="Entwicklung"
             cfg=self.home/"config.toml"
             cfg.write_text('[profiles]\na="claude:other:high"\nb="codex:fixture:low"\n[limits]\nturns=7\nhours=1\n')
             finish()
-            self.assertIn("claude:fixture:low",wire.out[0][1])
+            self.assertIn("**A** · `claude:fixture:low`",str(wire.out))
             see("home","claude:other:high",7)
             editor=self.root/"editor"
             editor.write_text('#!/usr/bin/env python3\nimport pathlib,sys\np=pathlib.Path(sys.argv[1])\np.write_text(p.read_text().replace("other:high","fixture:medium").replace("turns=7","turns=9"))\n')
@@ -7733,7 +7749,9 @@ b="Entwicklung"
             see("project","claude:fixture:medium",9)
             second=wire.post("!glad project sample verify")
             b.tick()
-            self.assertIn("claude:fixture:medium",wire.out[wire.positions["notice-"+second]][1])
+            # A fast review may already have replaced its running status.
+            started=b.one("SELECT room FROM active_threads WHERE root=?",second)
+            self.assertEqual(b.launched(b.call("show",started))["pair"][0],"claude:fixture:medium")
             # Let that review finish first: its closing post would otherwise land behind
             # a later reply, on a fast host in the same tick.
             for _ in range(160):

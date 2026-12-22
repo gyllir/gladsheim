@@ -178,13 +178,20 @@ class Channel:
                      and r.get("emoji_name")=="white_check_mark" and not r.get("delete_at")
                      and isinstance(r.get("create_at"),int)),None)
 
-    def progress(self, root, msg, receipt, text, active):
+    def progress_post(self, root, msg, receipt):
         self.check()
         post = self.get(receipt)
         if (post.get("user_id") != self.bot or post.get("root_id") != root
                 or post.get("props", {}).get("gladsheim_receipt") != "notice-"+msg):
             raise Blocked("Wrong progress post")
+        return post
+
+    def progress(self, root, msg, receipt, text, active, *, live=False):
+        post = self.progress_post(root, msg, receipt)
         if post["message"] != text:
+            # Also respect the last edit after a bridge restart.
+            if live and time.time()*1000 - post.get("edit_at", 0) < 3000:
+                return False
             self.api(f"/posts/{receipt}/patch", {"message": text}, method="PUT")
         # Only reconcile the two service reactions on the original question.
         route = "/posts/"+identifier(msg)+"/reactions"

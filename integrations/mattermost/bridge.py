@@ -276,6 +276,8 @@ class Bridge:
             CREATE TABLE IF NOT EXISTS rooms(root TEXT PRIMARY KEY,room TEXT UNIQUE,stamp TEXT);
             CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY,root TEXT UNIQUE,
                 stamp TEXT,jobs TEXT,stage TEXT);
+            CREATE TABLE IF NOT EXISTS room_status(
+                root TEXT PRIMARY KEY,msg TEXT,stamp TEXT,jobs TEXT,receipt TEXT,completed TEXT);
             CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,receipt TEXT);
             CREATE TABLE IF NOT EXISTS notices(id TEXT PRIMARY KEY,root TEXT,msg TEXT,stamp TEXT,body TEXT,tries INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS conversation(singleton INTEGER PRIMARY KEY,since INTEGER);
@@ -720,6 +722,7 @@ class Bridge:
             steps.append("Kein Git-Projekt freigegeben.")
         if self.conversation:
             steps.append("Ein reines Danke startet keine Runde. Mit `!glad next Danke` sendest du es trotzdem.")
+        steps.append("Im Status kannst du unfertige Antworten mitlesen. Vor dem Aufdecken siehst du nur die Schrittzahl.")
         steps.append("`!glad status` zeigt den gemeldeten Kontext je Platz und eine Komprimierung.")
         if self.projects:
             steps.append("Kriterien mit `!glad work --template NAME Auftrag` übernehmen. `--criteria TEXT` hat Vorrang.")
@@ -796,7 +799,7 @@ class Bridge:
                 for p in view.get("participants", []) if p.get("session")}
         return dict(choice, pair=[held.get(s, p) for s, p in zip(addressing.SEATS, choice["pair"])])
 
-    def activity(self, choice, jobs, stage, paused=False, end=None):
+    def activity(self, choice, jobs, stage, paused=False, end=None, *, live=False):
         active = set()
         lines = []
         for j in jobs:
@@ -807,6 +810,7 @@ class Bridge:
                 profile = choice["pair"][addressing.SEATS.index(seat)]
                 icon = "👀🧠🔵🟢🟡🟠🟣⚪"[addressing.SEATS.index(seat)]
             state = j["state"]
+            partial = None
             if state == "done" and not j.get("omission"):
                 label = "✓ fertig"
             elif end:
@@ -817,7 +821,10 @@ class Bridge:
                 step = j.get("progress")
                 if step:
                     # Names of files and commands come from the model: plain code, no formatting.
-                    last = step.get("last", "").replace("`", "'")
+                    last = "" if stage == "blind" else step.get("last", "").replace("`", "'")
+                    last = {"Writing":"Schreibt", "Thinking":"Denkt nach", "Editing files":"Bearbeitet Dateien"}.get(last,last)
+                    if live and last:
+                        partial = step.get("partial")
                     label += f" · Schritt {step['steps']}" + (f" · `{last}`" if last else "")
             elif paused:
                 label = "pausiert"
@@ -831,6 +838,12 @@ class Bridge:
             role = " · "+addressing.safe(j["role"]) if j.get("role") else ""
             material = self.turn_material(choice, j)
             lines.append(f"{icon} **{addressing.name(j)}**{role} · `{profile}`{material} · {label}")
+            if partial:
+                tail = addressing.safe(partial[-600:]).replace("`", "'")
+                tail = tail.replace("://", ":\u200b//").replace("](", "]\u200b(")
+                lines.append(f"{addressing.name(j)} schreibt gerade, noch nicht fertig")
+                lines.extend("> ` " + line + " `" for line in tail.splitlines())
+                lines.append("")
             if j.get("additions"):
                 lines.append(additions([j]))
             if j.get("limits"):
@@ -851,16 +864,19 @@ class Bridge:
         title += " · " + choice["source"]
         return "**"+title+"**\n"+"\n".join(lines), active
 
-    def update(self, msg, root, stamp, body, active):
+    def update(self, msg, root, stamp, body, active, *, live=False):
         receipt = self.one("SELECT receipt FROM outbox WHERE id=?", "notice-"+msg)
         if not receipt:
             return False
-        if self.last.get(msg) == body:
+        fingerprint = digest(body)
+        previous, after = self.last.get(msg, (None, 0))
+        if previous == fingerprint or live and time.monotonic() < after:
             return True
         try:
             self.checked(root, msg, stamp)
-            self.channel.progress(root, msg, receipt, body, active)
-            self.last[msg] = body
+            if self.channel.progress(root, msg, receipt, body, active, live=live) is False:
+                return False
+            self.last[msg] = fingerprint, time.monotonic() + 3 if live else 0
             return True
         except (Blocked, OSError, ValueError):
             print("Progress unavailable. Check channel and service permissions.", file=sys.stderr)
@@ -1189,6 +1205,7 @@ class Bridge:
                          "Für ein Code-Review muss der Betreiber eine Kopie und einen Commit einrichten. "
                          "In diesem Kanal kannst du derzeit keine Änderungen beauftragen.\n")
             say(f"**Gladsheim** · {self.describe(choice)}\n"
+                "Der Status zeigt unfertige Antworten und danach den nächsten Schritt. Verdeckte Antworten bleiben verborgen. "
                 "Ein reines Danke startet keine Runde. !glad next Danke sendet es trotzdem. !glad status zeigt den Kontext je Platz. "
                 f"{hint}Als neue Nachricht: `!glad chat Frage` oder `!glad review Vorschlag`. `!glad solo Frage`, `!glad brainstorm Thema`, `!glad groups`. "
                 "Bei solo erhält nur A deinen Text. !glad repos für freigegebene Projekte, !glad context für Quellen und !glad defaults für Profile.\n"
@@ -1249,7 +1266,7 @@ class Bridge:
             body = additions(view["jobs"], selected)
             say(body or "Schon erhalten. Mit `!glad status` prüfen.")
             if body:
-                self.last[msg] = body
+                self.last[msg] = digest(body), 0
                 self.addition_posts[msg] = (room, root, signature(p), selected)
             return
         if op in ("work","fix","adjust","drop"):
@@ -1451,17 +1468,9 @@ class Bridge:
                     details += "\nGit · " + revision[:12]
                 if can["edit"] == "ok" and view["phase"] == "open" and view.get("first"):
                     details += "\nReihenfolge · " + standing(view)
-                for seat in addressing.SEATS[:len(profiles)]:
-                    latest = next((j for j in reversed(view["jobs"]) if j["seat"] == seat), {})
-                    run = latest.get("native") or {}
-                    context = run.get("context") or {}
-                    value = "–"
-                    if context.get("window"):
-                        if context.get("percent") is not None:
-                            value = f"{context['percent']} %"
-                        value += f" von {context['window']}"
-                    details += f"\n{seat.upper()} · Kontext {value}"
-                    if run.get("compacted"):
+                for seat, value, compacted in self.contexts(view, profiles):
+                    details += f"\n{seat} · Kontext {value}"
+                    if compacted:
                         details += " · Sitzung komprimiert"
                 say(checkpoint+"\n"+self.describe(choice)+details+"\n"+build())
                 return
@@ -1852,6 +1861,71 @@ class Bridge:
         except (Blocked, OSError, ValueError):
             print("Could not continue with the waiting question.", file=sys.stderr)
 
+    def room_status(self, root, msg, stamp, ids):
+        receipt = self.one("SELECT receipt FROM outbox WHERE id=?", "notice-"+msg)
+        old = self.db.execute("SELECT msg,stamp,jobs,receipt,completed FROM room_status WHERE root=?", (root,)).fetchone()
+        # Reveal publishes the same turns without creating another status post.
+        if not receipt and old and old[2] == ids:
+            return old[0], old[1]
+        if receipt and (not old or old[0] != msg):
+            # Record the new post first. A lost delete response ends the attempt.
+            self.db.execute("INSERT OR REPLACE INTO room_status VALUES(?,?,?,?,?,NULL)",
+                            (root,msg,stamp,ids,receipt))
+            if old and old[4] and old[3] != receipt:
+                previous, _, _, post, completed = old
+                try:
+                    self.checked(root, msg, stamp)
+                    self.channel.progress_post(root, msg, receipt)
+                    recorded = self.channel.progress_post(root, previous, post)
+                    if digest(recorded["message"]) == completed:
+                        self.channel.api("/posts/"+post, method="DELETE")
+                except (Blocked, OSError, ValueError):
+                    print("Previous status kept. Check delete permission.", file=sys.stderr)
+        return msg, stamp
+
+    @staticmethod
+    def contexts(view, profiles):
+        for seat in addressing.SEATS[:len(profiles)]:
+            latest = next((j for j in reversed(view["jobs"]) if j["seat"] == seat), {})
+            run = latest.get("native") or {}
+            context = run.get("context") or {}
+            value = "–"
+            if context.get("window"):
+                if context.get("percent") is not None:
+                    value = f"{context['percent']} %"
+                value += f" von {context['window']}"
+            yield seat.upper(), value, run.get("compacted")
+
+    def summary(self, view, choice, jobs, stage):
+        materials = dict.fromkeys(self.turn_material(choice,j) for j in jobs)
+        remaining = view["remaining"]
+        lines = [("Noch eine Antwort" if remaining == 1 else f"Noch {remaining} Antworten") + "".join(materials)]
+        item = view["round"].get("waiting") or {}
+        kind = item.get("kind")
+        if stage == "blind":
+            lines.append("Bewertungen aufdecken · `!glad reveal`")
+        elif kind == "assignment":
+            lines.append({"complete":"Auftrag abnehmen · `!glad work accept`",
+                          "draft":"Auftrag zur Freigabe prüfen · `!glad work`"}.get(item["status"],"Auftrag prüfen · `!glad work`"))
+        elif kind == "forseti":
+            lines.append("Entscheidung bei Forseti · `!glad step`")
+        elif kind == "point":
+            lines.append("Offener Punkt · `!glad waiting`")
+        elif kind == "clarify":
+            lines.append("Rückfrage von Forseti · `!glad clarify Antwort`")
+        elif kind == "question":
+            lines.append("Offene Frage · `!glad next Antwort`")
+        limits = [dict(n, seat=addressing.name(j)) for j in jobs for n in j.get("limits", [])]
+        for extra in (additions(jobs), addressing.limit_text(limits)):
+            if extra:
+                lines[0] += " · " + " · ".join(extra.splitlines())
+        if stage == "blind":
+            return "\n".join(lines)
+        context = [f"{seat} {value}" for seat, value, _ in self.contexts(view, choice["pair"]) if value != "–"]
+        if context:
+            lines.append("Kontext · " + " · ".join(context))
+        return "\n".join(lines)
+
     def deliver(self, msg, root, stamp, ids, stage):
         room = self.one("SELECT room FROM active_threads WHERE root=?", root)
         selected = json.loads(ids)
@@ -1860,10 +1934,14 @@ class Bridge:
         jobs = [j for j in view["jobs"] if j["job"] in selected]
         failed = view["round"]["state"] == "failed"
         finished = view["round"]["state"] == "finished"
-        visible = self.update(msg, root, stamp, *self.activity(
-            choice, jobs, stage, view.get("paused"), "abgebrochen" if failed else None))
+        status, origin = self.room_status(root, msg, stamp, ids)
         ready = [j for j in jobs if j["state"] == "done"]
-        if not failed and not finished and (stage == "blind" or not ready):
+        protected = any(j.get("limits") or j.get("additions") or j.get("failure") or j.get("stop_worker")
+                        or j.get("login_required") or j.get("tool_issue") for j in jobs)
+        if failed:
+            self.update(status, root, origin, *self.activity(choice, jobs, stage, end="abgebrochen"))
+        elif stage == "blind" and not finished:
+            self.update(status, root, origin, *self.activity(choice, jobs, stage, view.get("paused")))
             return
 
         def check_source():
@@ -1898,6 +1976,7 @@ class Bridge:
                 note = addressing.limit_text(limits) + "\n" + note
             key = "failed-"+msg
         elif stage == "blind":
+            visible = self.update(status, root, origin, self.summary(view, choice, jobs, stage), set())
             fallback = addressing.limit_text(limits) + "\n" if limits and not visible else ""
             key = "ready-"+msg
             note = (fallback + "Bewertung abgeschlossen. Mit `!glad reveal` gemeinsam aufdecken."
@@ -1923,18 +2002,26 @@ class Bridge:
                     check_source()
                     checkout = self.turn_material(choice, j)
                     fallback = ""
-                    if not visible and not i and j.get("limits"):
+                    if not i and j.get("limits") and status not in self.last:
                         fallback = addressing.limit_text(j["limits"]) + "\n"
                     self.publish_answer(root,room,j["job"],key,
                               f"**{seat}**{role} · `{label}`{checkout} · Antwort {index}\n\n"+fallback+body[i:i+3500])
-        if failed or finished:
-            self.last.pop(msg, None)
-            # A missing notice receipt must never keep a finished round busy.
-            with self.db:
-                self.db.execute("BEGIN IMMEDIATE")
-                if failed or stage == "blind":
-                    self.db.execute("INSERT INTO notices(id,root,msg,stamp,body) VALUES(?,?,?,?,?)", (key, root, msg, stamp, note))
-                self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
+        if not failed and not finished:
+            live = any((j.get("progress") or {}).get("partial") for j in jobs)
+            self.update(status, root, origin, *self.activity(choice, jobs, stage, view.get("paused"), live=True), live=live)
+            return
+        if finished and stage == "publish":
+            body = self.summary(view, choice, jobs, stage)
+            if self.update(status, root, origin, body, set()) and not protected:
+                # All chunks have receipts. Only this exact finished status can be removed.
+                self.db.execute("UPDATE room_status SET completed=? WHERE root=? AND msg=?", (digest(body),root,status))
+        self.last.pop(status, None)
+        # A missing notice receipt must never keep a finished round busy.
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if failed or stage == "blind":
+                self.db.execute("INSERT INTO notices(id,root,msg,stamp,body) VALUES(?,?,?,?,?)", (key, root, msg, stamp, note))
+            self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
 
     def pending_threads(self,page):
         # Only consult rooms with a live channel binding. Ordinary channel
@@ -2367,7 +2454,9 @@ class Bridge:
                 if p and "room was deleted" in getattr(error, "detail", ""):
                     # A late reply neither revives the room nor moves to another one.
                     msg = identifier(p["id"])
-                    self.send(identifier(p.get("root_id") or msg), "notice-"+msg,
+                    root = identifier(p.get("root_id") or msg)
+                    self.db.execute("DELETE FROM room_status WHERE root=?", (root,))
+                    self.send(root, "notice-"+msg,
                               "Dieser Raum wurde gelöscht. Deine Nachricht wurde nicht gesendet.")
                 else:
                     print("Command blocked. Check source, audience and engine.", file=sys.stderr)

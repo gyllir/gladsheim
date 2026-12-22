@@ -3,7 +3,7 @@
 use super::*;
 use gladsheim_core::{
     delivery::{self, Adapter},
-    limits,
+    limits, progress,
 };
 use rusqlite::{Connection, params};
 use std::{
@@ -27,6 +27,7 @@ struct Process {
     lines: Receiver<Value>,
     until: Instant,
     poll: Instant,
+    check_at: Instant,
     sent: i64,
     pending: std::collections::BTreeMap<String, i64>,
 }
@@ -132,6 +133,7 @@ impl Process {
             // The review deadline and stop state are checked separately in next().
             until: Instant::now() + IDLE_TIMEOUT,
             poll: Instant::now() + POLL,
+            check_at: Instant::now(),
             sent: 0,
             pending: Default::default(),
         })
@@ -233,7 +235,11 @@ impl Process {
 
     fn next(&mut self, db: &Connection, job: &str, client: Option<(&str, &str)>) -> Result<Value> {
         loop {
-            self.active(db, job)?;
+            // Poll stop and the room deadline even during a flood of deltas.
+            if Instant::now() >= self.check_at || Instant::now() >= self.until {
+                self.active(db, job)?;
+                self.check_at = Instant::now() + POLL;
+            }
             // Drain a queued result before writing another user message.
             let live = client.filter(|_| !job.starts_with("impl-"));
             let wait = live.map_or(POLL, |_| {
@@ -241,6 +247,9 @@ impl Process {
             });
             match self.lines.recv_timeout(wait) {
                 Ok(msg) => {
+                    if msg["type"] != "stream_event" && msg["method"] != "item/agentMessage/delta" {
+                        self.active(db, job)?;
+                    }
                     self.until = Instant::now() + IDLE_TIMEOUT;
                     if let Some((session, turn)) = client {
                         let claude = turn.is_empty();
@@ -544,7 +553,7 @@ impl Native {
     }
     fn finish(&mut self, job: &str) -> Result<String> {
         let answer = self.follow(job);
-        gladsheim_core::progress::end(job);
+        progress::end(job);
         answer
     }
     fn follow(&mut self, job: &str) -> Result<String> {
@@ -568,10 +577,53 @@ impl Native {
         };
         loop {
             let v = p.next(&self.db, job, Some((&self.session, &self.turn)))?;
-            let ours = v["session_id"] == self.session
-                || v["params"]["threadId"] == self.session && v["params"]["turnId"] == self.turn;
+            let data = &v["params"];
+            let ours = if self.provider == "claude" {
+                v["session_id"] == self.session && v["parent_tool_use_id"].is_null()
+            } else {
+                data["threadId"] == self.session && data["turnId"] == self.turn
+            };
+            if self.provider == "claude" && v["type"] == "stream_event" {
+                if ours {
+                    let event = &v["event"];
+                    match event["type"].as_str() {
+                        Some("message_start") => progress::partial(job, "", "", true),
+                        Some("content_block_start") if event["content_block"]["type"] == "text" => {
+                            progress::partial(
+                                job,
+                                "",
+                                event["content_block"]["text"].as_str().unwrap_or_default(),
+                                true,
+                            );
+                        }
+                        Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
+                            if let Some(text) = event["delta"]["text"].as_str() {
+                                progress::partial(job, "", text, false);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                continue;
+            }
+            if self.provider == "codex" && v["method"] == "item/agentMessage/delta" {
+                if ours
+                    && let Some(item) = data["itemId"].as_str().filter(|s| !s.is_empty())
+                    && let Some(text) = data["delta"].as_str()
+                {
+                    progress::partial(job, item, text, false);
+                }
+                continue;
+            }
+            if ours
+                && v["method"] == "item/started"
+                && data["item"]["type"] == "agentMessage"
+                && let Some(item) = data["item"]["id"].as_str()
+            {
+                progress::partial(job, item, "", true);
+            }
             if ours && let Some(step) = activity(&v, &self.path) {
-                gladsheim_core::progress::step(job, &step);
+                progress::step(job, &step);
             }
             if self.provider == "claude" {
                 if v["session_id"] == self.session
@@ -650,7 +702,6 @@ impl Native {
             if v["method"] == "turn/completed" || v["method"] == "error" {
                 let _ = limits::codex(&self.db, job, &self.session, &self.turn, &v);
             }
-            let data = &v["params"];
             if data["threadId"] != self.session {
                 continue;
             }
@@ -742,6 +793,7 @@ impl Adapter for Native {
                 "-p",
                 "--verbose",
                 "--replay-user-messages",
+                "--include-partial-messages",
                 "--input-format",
                 "stream-json",
                 "--output-format",
@@ -1421,20 +1473,32 @@ mod tests {
             db.execute_batch(
                 "INSERT INTO reviews(id,question,revision,phase,remaining,deadline)
                 VALUES('r','q','x','open',1,unixepoch()+60);
-                INSERT INTO jobs(job,review,seat,state) VALUES('j','r','a','reserved');",
+                INSERT INTO jobs(job,review,seat,state,question) VALUES('j','r','a','reserved','q');",
             )?;
             db.execute(
                 "INSERT INTO native_runs(job,provider,model) VALUES('j',?,'main')",
                 [provider],
             )?;
+            // More than two million bytes across many short events. Only a
+            // single oversized line should exhaust the reader limit.
+            let delta = if provider == "claude" {
+                json!({"type":"stream_event","session_id":"s","parent_tool_use_id":null,
+                       "event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ä"}}})
+            } else {
+                json!({"method":"item/agentMessage/delta","params":{"threadId":"s","turnId":"t","itemId":"i","delta":"ä"}})
+            };
+            let stream = Process::spawn(Command::new("python3").args([
+                "-c",
+                "import sys; print((sys.argv[1]+'\\n')*21000+sys.argv[2])",
+                &delta.to_string(),
+                events,
+            ]))?;
             let mut runner = Native {
                 provider: provider.into(),
                 turn: turn.into(),
                 session: "s".into(),
                 db,
-                proc: Some(Process::spawn(
-                    Command::new("printf").args(["%s\n", events]),
-                )?),
+                proc: Some(stream),
                 model: "main".into(),
                 effort: "low".into(),
                 path: dir.path().into(),
@@ -1445,6 +1509,13 @@ mod tests {
                 write: false,
             };
             assert_eq!(runner.follow("j")?, "Done");
+            let show = Action::Show { id: "r".into() };
+            let room = apply(&mut runner.db, show)?;
+            assert_eq!(room["jobs"][0]["progress"]["partial"], "ä".repeat(4000));
+            // An unexpected EOF still clears the unfinished text.
+            assert!(runner.finish("j").is_err());
+            let room = apply(&mut runner.db, Action::Show { id: "r".into() })?;
+            assert!(room["jobs"][0].get("progress").is_none());
             let report = apply(&mut runner.db, Action::Usage { id: "r".into() })?;
             assert_eq!(
                 report["native_turns"][0]["context_text"],

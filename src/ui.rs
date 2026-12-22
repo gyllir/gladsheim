@@ -294,7 +294,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             }
             details(
                 &view,
-                width,
+                &screen,
                 &mut lines,
                 &mut turns,
                 &mut headers,
@@ -1201,13 +1201,27 @@ fn clip(s: &str, width: usize) -> String {
 
 fn details(
     v: &Value,
-    width: usize,
+    screen: &Screen,
     rows: &mut Vec<String>,
     turns: &mut Vec<usize>,
     headers: &mut Vec<usize>,
     reading: bool,
     raw: bool,
 ) {
+    let width = screen.width;
+    // Leave room for the last answer, seat headers and the input field.
+    let live_rows = if reading && (raw || !screen.owner) {
+        usize::MAX
+    } else {
+        let writers = v["jobs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|j| j["progress"]["partial"].is_string())
+            .count()
+            .max(1);
+        (screen.page.saturating_sub(9).min(6) / writers).max(1)
+    };
     let mut text = String::new();
     if reading && !matches!(field(&v["purpose"]), "chat" | "brainstorm") {
         headers.push(rows.len());
@@ -1240,7 +1254,7 @@ fn details(
         );
         rows.extend(wrap(&msg, width));
         if a["progress"].is_object() {
-            rows.extend(wrap(&step(&a["progress"]), width));
+            rows.extend(wrap(&step(&a["progress"], width, live_rows), width));
         }
     }
     for p in v["points"].as_array().into_iter().flatten() {
@@ -1449,9 +1463,6 @@ fn details(
                 text.push('\n');
             }
         }
-        if job["progress"].is_object() {
-            text.push_str(&format!("{}\n", step(&job["progress"])));
-        }
         if let Some(worker) = job["stop_worker"].as_str() {
             text.push_str(match worker {
                 "finished" => "Local worker ended. Provider cancellation unconfirmed.\n",
@@ -1501,6 +1512,9 @@ fn details(
         }
         if job["native"]["state"] == "manual_recovery" {
             text.push_str("Manually recovered answer\n");
+        }
+        if job["progress"].is_object() {
+            text.push_str(&format!("{}\n", step(&job["progress"], width, live_rows)));
         }
         if let Some(answer) = job["answer"].as_str() {
             if raw {
@@ -1554,7 +1568,7 @@ fn details(
 }
 
 /// The running client's current step. Before the reveal only how many there were.
-fn step(seen: &Value) -> String {
+fn step(seen: &Value, width: usize, live_rows: usize) -> String {
     let quiet = seen["quiet"].as_u64().unwrap_or(0);
     let mut line = format!("Step {}", seen["steps"]);
     if let Some(last) = seen["last"].as_str() {
@@ -1564,12 +1578,33 @@ fn step(seen: &Value) -> String {
     if quiet >= 20 {
         line += &format!("   ·   {}:{:02} ago", quiet / 60, quiet % 60);
     }
+    if seen["last"].is_string()
+        && let Some(partial) = seen["partial"].as_str()
+    {
+        line += "   ·   Unfinished\n";
+        let rows = wrap(partial.trim_end_matches('\n'), width);
+        let start = rows.len().saturating_sub(live_rows);
+        line += &rows[start..].join("\n");
+    }
     line
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unfinished_answers_use_the_last_six_wrapped_rows() {
+        let mut seen =
+            json!({"steps":2,"last":"Writing","partial":"old\n123456789012345678901234567890"});
+        let normal = step(&seen, 5, 6);
+        assert!(normal.contains("Unfinished"));
+        assert!(!normal.contains("old"));
+        assert_eq!(normal.lines().count(), 7);
+        assert!(step(&seen, 5, usize::MAX).contains("old"));
+        seen["last"] = Value::Null;
+        assert_eq!(step(&seen, 5, usize::MAX), "Step 2");
+    }
+
     #[test]
     fn leaving_a_room_marks_the_latest_visible_answer_read() {
         let view = json!({"jobs":[

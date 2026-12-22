@@ -54,15 +54,18 @@ pub enum Command {
 /// What the client of a running assignment is doing right now, null if unknown.
 pub(super) fn running(db: &Connection, id: &str) -> Result<Value> {
     use rusqlite::OptionalExtension;
-    let job: Option<String> = db
+    let job: Option<(String, bool)> = db
         .query_row(
-            "SELECT job FROM work_steps JOIN work_orders USING(ticket)
+            "SELECT job,phase IN ('open','decided','superseded') FROM work_steps JOIN work_orders USING(ticket)
+             JOIN reviews ON reviews.id=work_orders.review
              WHERE review=? AND outcome='running' ORDER BY work_steps.rowid DESC LIMIT 1",
             [id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?,r.get(1)?)),
         )
         .optional()?;
-    Ok(job.map_or(Value::Null, |job| crate::progress::view(&job, true)))
+    Ok(job.map_or(Value::Null, |(job, public)| {
+        crate::progress::view(&job, public, true)
+    }))
 }
 
 pub fn digest(plan: &Value) -> Result<String> {

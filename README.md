@@ -464,6 +464,22 @@ blind review only the number of steps and that time appear. The step is a
 sign of life. Gladsheim does not store it; a linked Mattermost thread shows
 it in its status post.
 
+In an open room you can read an **Unfinished** answer under the seat as
+Claude or Codex writes. The terminal shows up to six wrapped rows. Press
+Esc to leave the input field, then **v** to read more. Scroll up to hold
+your place. **End** follows the latest text.
+
+The engine keeps the last 4,000 characters in memory until the turn ends.
+A new text block replaces an earlier remark. Only the final answer enters
+history, prompts, points and exports. `gladsheim show ROOM` includes the
+unfinished text in `progress.partial` when the step is visible. Blind
+reviews keep both hidden. `wait` keeps its completion report. `second`
+and `delegate` print steps without the unfinished text.
+
+In a linked Mattermost thread the current status shows a short extract.
+After delivery it shows turns left, the next owner action and reported
+context. See [what stays in the thread](integrations/mattermost/README.md#follow-a-round).
+
 In the owner room press ? or F1 for the available actions. In config.toml,
 add a [keys] table with e.g. F7 = "g" to make F7 open a chat. F7 through
 F12 can alias action letters. The original bindings stay available.
