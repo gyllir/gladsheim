@@ -126,9 +126,10 @@ class Scripts(unittest.TestCase):
         with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
             package = runpy.run_path(str(ROOT / "scripts/package.py"))
         files = {path: (ROOT / path).read_bytes() for path in package["ASSETS"]}
-        pages = sp.check_output(["git", "ls-files", "-co", "--exclude-standard", "*.md"],
-                                cwd=ROOT, text=True).splitlines()
-        self.assertFalse([p for p in pages if (ROOT / p).is_file() and p not in files])
+        if (ROOT / ".git").exists():  # A source archive cannot tell its pages from local notes.
+            pages = sp.check_output(["git", "ls-files", "-co", "--exclude-standard", "*.md"],
+                                    cwd=ROOT, text=True).splitlines()
+            self.assertFalse([p for p in pages if (ROOT / p).is_file() and p not in files])
         check = package["check_links"]
         check(files)
         for link in ("#absent", "docs/rooms.md#absent", "docs/absent.md"):
