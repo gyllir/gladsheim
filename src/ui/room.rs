@@ -85,6 +85,172 @@ fn free_seat(view: &Value, job: &Value) -> bool {
     })
 }
 
+// Key, action and either a command or the reason it stays local.
+// The label distinguishes actions that share a key.
+pub(crate) const ROOM_KEYS: &[(&str, &str, &str)] = &[
+    ("e", "Export Markdown", "!glad export"),
+    ("4", "Reader copy", "!glad export lesbar"),
+    ("k", "Withdraw request", "!glad unrequest"),
+    ("k", "Pass turn", "Manual turns are local"),
+    ("x", "Stop thread", "!glad stop"),
+    ("x", "Interrupt", "!glad interrupt"),
+    ("u", "Resume", "!glad resume"),
+    ("y", "Reveal incomplete", "!glad reveal teil"),
+    ("+", "Add detail", "!glad add Text"),
+    ("l", "Extend time", "!glad mehr 24h"),
+    ("l", "Limits", "!glad mehr 20"),
+    ("d", "Decide", "!glad decide Beschluss | Beleg"),
+    ("p", "Pause", "!glad pause"),
+    ("s", "Start round", "Manual starts are local"),
+    ("s", "Start group", "Manual starts are local"),
+    ("s", "Start pair", "Manual starts are local"),
+    ("s", "Start turn", "Manual starts are local"),
+    ("r", "Reveal available", "!glad reveal"),
+    ("r", "Reveal both", "!glad reveal"),
+    ("r", "Reveal answers", "!glad reveal"),
+    ("r", "Reply to author", "!glad quote A 1.1"),
+    ("m", "Reply", "!glad next Frage"),
+    ("m", "Ask one with @", "!glad @A Frage"),
+    ("m", "Ask both", "!glad next Frage"),
+    ("m", "Ask all", "!glad next Frage"),
+    ("c", "Cross-check", "!glad quote B 2.1"),
+    ("@", "Ask...", "!glad @A Frage"),
+    ("@", "Mention", "!glad @A Frage"),
+    ("f", "Ask C", "!glad c Frage"),
+    ("a", "Ask A", "!glad a Frage"),
+    ("b", "Ask B", "!glad b Frage"),
+    ("!", "Forseti", "!glad forseti A"),
+    ("!", "Stop decision step", "!glad step stop"),
+    ("w", "D20 round", "!glad d20 Frage"),
+    ("h", "Moderator", "!glad guide Vorlage"),
+    ("h", "Next question", "!glad guide Vorlage"),
+    ("j", "Points", "!glad punkte"),
+    ("8", "Implementation", "!glad work"),
+    ("1", "Evidence history", "!glad why"),
+    ("C", "Continue from decision", "!glad weiter Frage"),
+    ("K", "Linked rooms", "!glad weiter"),
+    ("y", "Draft ADR", "!glad adr P1 P2"),
+    (",", "Catch up", "!glad neu"),
+    ("2", "Change group", "!glad wechsel NAME"),
+    ("N", "Names", "!glad name B Skeptiker"),
+    ("O", "Order", "!glad order reihum"),
+    (";", "Highlights", "!glad highlights"),
+    ("=", "Compare revisions", "!glad vergleich"),
+    ("7", "Waiting for me", "!glad inbox"),
+    ("5", "Status & evidence", "!glad status"),
+    ("6", "Notebook", "Notebook access is local"),
+    (".", "Private notes", "Private notes stay on this computer"),
+    ("n", "Git review", "!glad source NAME Frage"),
+    ("G", "Git chat", "!glad repos"),
+    ("t", "Topic review", "!glad review Vorschlag"),
+    ("g", "Chat", "!glad chat Frage"),
+    ("i", "Brainstorm", "!glad brainstorm Thema"),
+    ("o", "Ask one", "!glad solo Frage"),
+    ("z", "Groups", "!glad groups"),
+    ("R", "Repositories", "!glad repos"),
+    (
+        "M",
+        "Share to Mattermost",
+        "Preview local history before sharing",
+    ),
+    ("m", "Review draft", "Unsent drafts are local"),
+    ("+", "Edit draft", "Unsent drafts are local"),
+    ("F2", "rename", "Local title"),
+    ("F3", "favorite", "Local preference"),
+    ("F4", "archive", "Local archive"),
+    ("Del", "delete", "Confirm deletion on this computer"),
+    ("F5", "full text", "Local search"),
+    ("Ctrl+U", "Clear search", "Local search"),
+    ("F9", "Last read answer", "Local reading position"),
+    ("F4", "Roles and sources", "Local draft settings"),
+    ("F6", "Inspect context", "!glad context"),
+    ("Enter", "open", "Local navigation"),
+    ("Esc", "back", "Local navigation"),
+    ("/", "Find threads", "Local search"),
+    ("[ ]", "Jump between answers", "Local navigation"),
+    ("L", "Last read answer", "Local reading position"),
+    ("v", "Original text", "Local view"),
+    ("Tab", "Select actions", "Local navigation"),
+    ("Ctrl+P", "All actions", "Local navigation"),
+    ("q", "Leave", "Close the terminal window"),
+    ("?", "Help", "!glad help all"),
+    ("F1", "Help", "!glad help all"),
+    ("Tab", "Edit settings", "Local settings"),
+    ("attach", "Read only", "Local viewer"),
+];
+
+fn equivalent(key: &str, label: &str) -> Option<&'static str> {
+    ROOM_KEYS
+        .iter()
+        .find(|row| row.0 == key && row.1 == label)
+        .map(|row| row.2)
+}
+
+pub(super) fn help_line(key: &str, aliases: &str, label: &str, linked: bool) -> String {
+    let mut line = format!("{key}{aliases}   {label}");
+    if linked && let Some(chat) = equivalent(key, label).filter(|s| s.starts_with("!glad ")) {
+        line += "   ·   ";
+        line += chat;
+    }
+    line + "\n"
+}
+
+#[test]
+fn room_and_thread_keys_have_an_equivalent_or_a_reason() {
+    for row in ROOM_KEYS {
+        assert!(!row.2.trim().is_empty());
+    }
+    for action in browse::THREAD_KEYS.split("   ") {
+        let (key, label) = action.split_once(' ').unwrap();
+        assert!(equivalent(key, label).is_some(), "{action}");
+    }
+    let mut offered = std::collections::BTreeSet::new();
+    for phase in ["blind", "open", "decided", "superseded"] {
+        for count in 1..=3 {
+            for state in ["done", "ready", "uncertain", "waiting"] {
+                for remaining in [0, 1, 20] {
+                    let mut view = json!({"id":"room","phase":phase,"can":{"partial":phase=="blind"},"remaining":remaining,"deadline":u64::MAX,
+                        "paused":false,"points":[],"first":"a","previous":{"id":"old"},
+                        "material":{"project_revision":"rev"},"participants":vec![json!({});count],
+                        "jobs":[{"state":"done","answer":"Why?","shared":true},{"state":state}]});
+                    let mut actions = commands(&view, true);
+                    view["purpose"] = json!("chat");
+                    view["setup"] = json!({"next":"why?"});
+                    view["jobs"][1]["voice"] = json!({});
+                    actions.extend(commands(&view, true));
+                    view["jobs"] = json!([{"state":"ready"},{"state":"ready"},{"state":state}]);
+                    actions.extend(commands(&view, true));
+                    view["jobs"][0]["state"] = json!("waiting");
+                    actions.extend(commands(&view, true));
+                    view["jobs"][0]["omission"] = json!("missing");
+                    view["jobs"][0]["state"] = json!("done");
+                    view["jobs"][1]["state"] = json!("done");
+                    actions.extend(commands(&view, false));
+                    view["jobs"] = json!([{"job":"step","state":"done","shared":true,
+                        "forseti":"step","question":"Step\n{}","answer":"FACT: Why?"}]);
+                    actions.extend(commands(&view, false));
+                    view["deadline"] = json!(0);
+                    actions.extend(commands(&view, false));
+                    view["paused"] = json!(true);
+                    actions.extend(commands(&view, false));
+                    offered.extend(actions);
+                }
+            }
+        }
+    }
+    for (key, label) in offered {
+        assert!(
+            equivalent(&key.to_string(), label).is_some(),
+            "{key} {label}"
+        );
+    }
+    assert_eq!(
+        help_line("l", "", "Limits", true),
+        "l   Limits   ·   !glad mehr 20\n"
+    );
+    assert_eq!(help_line("l", "", "Limits", false), "l   Limits\n");
+}
+
 pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'static str)> {
     let mut keys = vec![];
     let count = view["participants"].as_array().map_or(2, Vec::len);
@@ -116,15 +282,7 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
                 .flatten()
                 .filter(|j| !(j["asked_by"].is_string() && j["state"] == "ready"))
                 .collect();
-            if phase == "blind"
-                && jobs
-                    .iter()
-                    .all(|j| j["state"] == "ready" || j["state"] == "done")
-                && jobs.iter().any(|j| j["state"] == "ready")
-                && jobs
-                    .iter()
-                    .any(|j| j["state"] == "done" && j["omission"].is_null())
-            {
+            if view["can"]["partial"] == true {
                 keys.push(('y', "Reveal incomplete"));
             }
             if phase == "open" && jobs.iter().any(|j| j["state"] == "ready") {

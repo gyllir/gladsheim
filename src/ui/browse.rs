@@ -3,6 +3,9 @@
 use super::*;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+pub(super) const THREAD_KEYS: &str =
+    "Enter open   F2 rename   F3 favorite   F4 archive   Del delete   F5 full text   Esc back";
+
 pub(super) fn short(text: &str, width: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if width == 0 {
@@ -272,7 +275,7 @@ pub(super) fn open(
             height.saturating_sub(2),
             width,
             if owner {
-                "Enter open   F2 rename   F3 favorite   F4 archive   Del delete   F5 full text   Esc back"
+                THREAD_KEYS
             } else {
                 "Read only   Enter open   F5 full text   Esc back"
             },

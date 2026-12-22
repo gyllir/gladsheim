@@ -14,6 +14,7 @@ use crossterm::{
 use gladsheim_core::{first_unread, followup};
 use layout::{ACCENT, ACTIVE, BLUE, GOLD, Screen};
 use reading::{name, prose};
+pub(crate) use room::ROOM_KEYS;
 
 /// Stands for Ctrl+P, from the keyboard or from a click on the bar title.
 const PALETTE: char = '\u{10}';
@@ -863,17 +864,19 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 let mut text = String::from(
                     "Navigation\n/   Find threads, F5 includes published text\n[ ]   Jump between answers\nShift+L   Last read answer\nv   Original text\nTab / Shift-Tab   Select actions\nCtrl+P   All actions by name: type to filter, Up/Down mark, Enter run\n         Taken by your terminal? Click the title of Your actions.\nEsc   Back     q   Leave\n\nAvailable here\n",
                 );
+                let linked = w >= 80 && view["mattermost"].is_string();
                 for (key, label) in &commands {
                     let aliases = shortcuts
                         .iter()
                         .filter(|(_, k)| *k == key)
                         .map(|(f, _)| format!(" / {f}"))
                         .collect::<String>();
-                    text += &format!("{key}{aliases}   {label}\n");
+                    text += &room::help_line(&key.to_string(), &aliases, label, linked);
                 }
                 text += "\nComposing\n";
                 text += &room::message_keys(native_enabled);
-                text += "\nTab   Edit settings\nF4   Roles and sources when available\nF6   Inspect context";
+                text += "\nTab   Edit settings\nF4   Roles and sources when available\n";
+                text += room::help_line("F6", "", "Inspect context", linked).trim_end();
                 previous.clear();
                 room::help(&text)?;
                 continue;

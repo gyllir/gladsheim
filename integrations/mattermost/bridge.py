@@ -1,5 +1,6 @@
 """Private one-owner Mattermost pilot. The local engine owns every turn."""
 import argparse
+import difflib
 import hashlib
 import itertools
 import json
@@ -34,20 +35,33 @@ MANUAL = [
         ("brainstorm Thema", "Ideen sammeln"),
         ("review Vorschlag", "unabhängig bewerten lassen, verdeckt bis zum Aufdecken"),
         ("groups", "gespeicherte Gruppen anzeigen und starten"),
+        ("group NAME | Frage", "mit einer gespeicherten Gruppe neu beginnen"),
     ]),
     ("Fragen und antworten (im Thread)", [
         ("next Frage", "alle antworten. In Gesprächskanälen genügt der Text allein"),
-        ("a Frage", "nur A fragen, ebenso `b`"),
+        ("a Frage", "nur A fragen"),
+        ("b Frage", "nur B fragen"),
+        ("c Frage", "nur C fragen, ebenso D bis H"),
+        ("@A Frage", "mit Platz oder Name ansprechen"),
+        ("name B Skeptiker", "Platz B umbenennen, der Verlauf bleibt"),
+        ("wechsel NAME", "Vorschau mit neuer Gruppe und bisherigem Verlauf im selben Thread"),
         ("d20 Frage", "Reihenfolge auswürfeln"),
         ("order reihum", "Reihenfolge ab jetzt, auch `gleichzeitig` oder `w20`"),
         ("reveal", "verdeckte Antworten gemeinsam aufdecken"),
+        ("reveal teil", "fehlende Antworten nach Bestätigung endgültig auslassen"),
         ("add Text", "laufende Antworten ergänzen, `add B Text` nur B"),
         ("correct Text", "Korrektur für später vormerken"),
     ]),
     ("Steuern und nachsehen", [
         ("status", "Stand, Reihenfolge und Kontext je Platz"),
-        ("mehr 20", "20 Antworten mehr, `mehr 24h` gibt 24 Stunden mehr"),
-        ("pause", "anhalten, `resume` setzt fort"),
+        ("neu", "neue Antworten seit dem letzten Lesen und offene Punkte"),
+        ("highlights", "Fragen, Einwände, Vorschläge und Wiederholungen"),
+        ("vergleich", "Änderungen gegenüber dem vorherigen Stand"),
+        ("mehr 20", "20 Antworten mehr"),
+        ("mehr 24h", "24 Stunden mehr"),
+        ("pause", "Gespräch anhalten"),
+        ("resume", "Gespräch fortsetzen"),
+        ("unrequest", "offene Einzelanfrage zurückziehen"),
         ("interrupt", "nur diese Runde abbrechen"),
         ("stop", "Gespräch beenden"),
         ("inbox", "was in allen Threads auf dich wartet"),
@@ -56,9 +70,12 @@ MANUAL = [
         ("context", "freigegebene Quellen"),
         ("defaults", "Profile und Grenzen für neue Gespräche"),
         ("readers", "Mitlesende nach einer Änderung bestätigen"),
+        ("help all", "alle Befehle anzeigen"),
     ]),
     ("Aussagen prüfen", [
         ("quote B 2.1", "Absatz auswählen, `quote + 1.1` stellt eine Gegenposition dazu"),
+        ("quote A 1.1", "A zu Antwort 1, Absatz 1 befragen, auch wenn sie von A stammt"),
+        ("punkte", "alle Punkte mit Auszug und Stand anzeigen"),
         ("ask Frage", "den gewählten Absatz prüfen lassen"),
         ("fresh Frage", "den gewählten Absatz von einem neuen Modell prüfen lassen"),
         ("recheck P2 kriterium Text", "Punkt erneut prüfen, auch mit `frage` oder `material`"),
@@ -66,12 +83,17 @@ MANUAL = [
     ]),
     ("Entscheiden", [
         ("step start B", "Forseti führt dich Frage für Frage zur Entscheidung"),
-        ("step 1", "Möglichkeit 1 wählen, auch `step ok`, eigener Text oder `step stop`"),
+        ("step 1", "Möglichkeit 1 wählen, auch `step ok` oder eigener Text"),
+        ("step stop", "Entscheidungsschritte beenden"),
         ("forseti A", "Einigkeit, Widerspruch und Lücken zusammenfassen"),
         ("forseti fresh A", "dasselbe mit einem neuen Moderator"),
         ("guide Vorlage", "nächster Schritt der Vorlage"),
         ("decide Beschluss | Beleg", "Thema abschließen"),
         ("why", "Verlauf und Gründe"),
+        ("adr P1 P2", "Entwurf aus den gewählten Punkten, ohne Datei"),
+        ("export", "ausführliches Protokoll zum Beschluss hier veröffentlichen"),
+        ("export lesbar", "Lesefassung ohne interne Kennungen veröffentlichen"),
+        ("weiter", "verknüpfte Gespräche anzeigen"),
         ("weiter Frage", "Folgegespräch zum Beschluss, danach `weiter ja` oder `weiter nein`"),
     ]),
     ("Plan von Forseti (im Kanal)", [
@@ -83,6 +105,7 @@ MANUAL = [
 MANUAL_CODE = [
     ("Über Code sprechen", [
         ("repos", "freigegebene Projekte wählen"),
+        ("group-review NAME Gruppe | Frage", "Projekt mit gespeicherter Gruppe prüfen"),
         ("source NAME Frage", "Projekt unabhängig prüfen"),
         ("source NAME --base main Frage", "nur die Änderung seit `main` prüfen"),
         ("source NAME --test Frage", "vorher den freigegebenen Projekttest laufen lassen"),
@@ -98,6 +121,86 @@ MANUAL_CODE = [
         ("work adopt", "abgenommene Arbeit als Branch übernehmen"),
     ]),
 ]
+
+
+ALIASES = {"w20", "extend", "continue", "mention", "stell", "stelle", *addressing.SEATS}
+CARD_REPLIES = {"pick", "start", "refresh", "back", "cancel", "retry", "adjust", "drop",
+                "confirm", "reject", "fixed", "flag", "original", "argument", "discard"}
+HIDDEN = {"link", "repo", "project", "invite", "share", "withdraw", "grant", "release",
+          "watch", "read", "unwatch"}
+COMMANDS = {cmd.split()[0].lower() for _, rows in MANUAL + MANUAL_CODE for cmd, _ in rows}
+KNOWN = COMMANDS | ALIASES | CARD_REPLIES | HIDDEN
+
+
+POINT_STATUS = {"open": "offen", "deferred": "vertagt", "confirmed": "bestätigt", "rejected": "verworfen", "fixed": "behoben"}
+HIGHLIGHTS = {"Question": "Frage", "Objection": "Einwand", "Proposal": "Vorschlag", "Repeated": "Wiederholung",
+              "State": "Stand", "Agreement": "Einigkeit", "Disagreement": "Widerspruch", "Gap": "Lücke",
+              "No reply": "Keine Antwort", "Standstill": "Stillstand", "Uncertain": "Unsicher", "Decide": "Entscheidung",
+              "Criterion": "Kriterium", "Recommended": "Empfehlung", "Not usable": "Nicht verwertbar",
+              "Basis": "Grundlage", "Missing fact": "Fehlender Beleg", "Blocks": "Blockiert", "Back to you": "Zurück an dich"}
+
+
+def german_record(report):
+    """Translate record labels. Leave the quoted evidence and answers intact."""
+    labels = {
+        **POINT_STATUS, "Owner": "Verantwortlich", "Objection": "Einwand", "Acceptance": "Abnahme",
+        "No answer (missing)": "Antwort fehlt", "No answer (passed)": "Ausgelassen", "Session compacted": "Sitzung gekürzt",
+        "Criterion": "Kriterium", "Supplement": "Ergänzung", "No response recorded.": "Keine Antwort erfasst.",
+        "Supplement omitted from reader copy.": "Ergänzung in der Lesefassung ausgelassen.",
+        "Last check used an argument, not the commit": "Die letzte Prüfung bezog sich nur auf das Argument.",
+        "Decision record": "Beschlussprotokoll", "Question": "Frage", "Decision": "Beschluss", "Evidence": "Belege",
+        "Architecture decision record (draft)": "Entscheidungsprotokoll (Entwurf)",
+        "Evidence as recorded by the decision maker": "Festgehaltene Belege", "No project revision": "Kein Projektstand",
+        "Decision owner (declared)": "Entscheidung durch", "Scope": "Umfang", "Remaining objection": "Offener Einwand",
+        "Follow-up": "Nächster Schritt", "Acceptance criteria": "Abnahmekriterien", "Review record": "Prüfverlauf",
+        "Rationale": "Begründung", "Consequences and follow-up": "Folgen und nächste Schritte", "Dissent": "Widerspruch",
+        "Options to evaluate": "Zu prüfende Möglichkeiten", "Open questions": "Offene Fragen",
+        "Evidence and objections": "Belege und Einwände", "Reviewer response": "Antwort der prüfenden Person",
+        "Pending human decision": "Entscheidung steht aus", "Unassigned": "Nicht zugewiesen", "Pending": "Ausstehend",
+        "To evaluate": "Noch zu prüfen", "No unresolved points in this selection.": "Keine offenen Punkte in der Auswahl.",
+        "See individual points. Overall dissent has not been recorded.": "Siehe einzelne Punkte. Kein übergreifender Einwand erfasst.",
+        "Shared question": "Gemeinsame Frage", "Speaking order": "Reihenfolge", "Answer": "Antwort",
+        "Follow-up question": "Rückfrage", "Current assessment": "Aktuelle Bewertung", "Perspective": "Rolle",
+        "Room sources from this turn": "Quellen ab dieser Antwort", "Coverage": "Prüfumfang",
+        "Unshared exchange omitted.": "Privater Austausch ausgelassen.",
+        "No changes to the recorded fields.": "Keine Änderungen an den erfassten Angaben.",
+        "No overall objection recorded. See individual findings for disagreements.": "Kein übergreifender Einwand erfasst. Siehe einzelne Befunde.",
+        "Source files and private notes are not attached. Check cited evidence before relying on it.":
+            "Quelldateien und private Notizen sind nicht enthalten. Bitte die zitierten Belege prüfen.",
+        "Isolation: trusted local account, separate Git clones, no sandbox.":
+            "Trennung: vertrauenswürdiges lokales Konto, getrennte Git-Klone, keine Sandbox.",
+    }
+    def translate(line):
+        prefix = line[:len(line) - len(line.lstrip("# "))]
+        if line.startswith((" ", "-", "+")):
+            return line
+        value = line[len(prefix):]
+        if value in labels:
+            return prefix + labels[value]
+        if value.endswith(" changed"):
+            field = value[:-8]
+            return labels.get(field, field.replace(" evidence", " Belege").replace(" objection", " Einwand")) + " geändert"
+        if re.fullmatch(r"P[0-9]+ · [a-z]+", value):
+            point, status = value.split(" · ")
+            return prefix + point + " · " + POINT_STATUS.get(status, status)
+        if value.startswith("Owner addition · Turn "):
+            _, turn, seat, state = value.split(" · ")
+            return f"Ergänzung · Antwort {turn[5:]} · {seat} · {ADDITION.get(state, state)}"
+        for key, title in (("Room question to", "Frage an"), ("Question about", "Frage zu"),
+                           ("Quoted from", "Zitat von"), ("Source", "Quelle"), ("Opposing source", "Gegenposition"),
+                           ("Evidence basis", "Grundlage"), ("Unresolved when decided", "Beim Beschluss offen"),
+                           ("Assessment", "Bewertung"), ("Current assessment", "Aktuelle Bewertung"),
+                           ("Earlier assessment", "Frühere Bewertung"), ("Coverage", "Prüfumfang"),
+                           ("Decision", "Beschluss"), ("Room", "Raum"), ("Reviewer", "Prüfer"), ("Seat", "Platz"),
+                           ("Previous", "Vorher"), ("Current", "Jetzt"), ("Earlier only", "Nur vorher"),
+                           ("Current only", "Nur jetzt"), ("Evidence revision", "Stand der Belege")):
+            if value.startswith(key + " "):
+                value = title + value[len(key):]
+                break
+        return prefix + (value.replace(" · Turn ", " · Antwort ").replace(" at ", " bei ").replace(" · revision ", " · Stand ")
+                         .replace(" · paragraph ", " · Absatz ").replace(" · basis ", " · Grundlage ")
+                         .replace("(room revision)", "(Stand des Raums)").replace("Reviewer ", "Prüfer "))
+    return "\n".join(map(translate, report.split("\n")))
 
 
 def manual(groups):
@@ -790,6 +893,8 @@ class Bridge:
             elif phase == "blind":
                 title += " · unabhängige Antworten"
                 here = [("reveal","gemeinsam aufdecken"), ("add Text","laufende Antworten ergänzen")]
+                if view.get("can", {}).get("partial"):
+                    here.append(("reveal teil","fehlende Antworten nach Bestätigung auslassen"))
             elif phase == "open":
                 here = [("next Frage","alle fragen" + (". Oder einfach weiterschreiben" if self.conversation else "")),
                         ("a Frage","nur A fragen"), ("w20 Frage","Reihenfolge auswürfeln"),
@@ -797,7 +902,8 @@ class Bridge:
                         ("decide Beschluss | Beleg","abschließen")]
             elif phase == "decided":
                 title += " · beschlossen"
-                here = [("weiter Frage","Folgegespräch zu diesem Beschluss vorschauen")]
+                here = [("weiter Frage","Folgegespräch zu diesem Beschluss vorschauen"),
+                        ("export lesbar","Lesefassung veröffentlichen")]
                 if revision:
                     here = [("work Codex implementiert, Claude prüft","Umsetzung entwerfen"),
                             ("work accept","fertige Arbeit ansehen und abnehmen"), *here]
@@ -1086,6 +1192,11 @@ class Bridge:
             else:
                 return self.send(root, "notice-"+msg, body)
 
+        if not plain and op not in KNOWN and not op.startswith(("@", "https://github.com/")):
+            closest = difflib.get_close_matches(op, COMMANDS, n=1)
+            say("Unbekannter Befehl. " + (f"Meintest du `!glad {closest[0]}`? " if closest else "")
+                + "Alle Befehle mit `!glad help all`.")
+            return
         if not plain and op == "readers":
             names = ", ".join(addressing.safe("@"+self.channel.api("/users/"+i)["username"])
                               for i in sorted(self.channel.readers)[:20])
@@ -1099,6 +1210,10 @@ class Bridge:
                 say("Anfrage veraltet. Im Thread mit !glad status aktualisieren.")
                 return
             self.mobile(p,root,"text" if plain else op,question,say)
+            return
+        if msg == root and not plain and (op in ("export", "adr", "neu", "name", "wechsel", "vergleich", "highlights", "punkte")
+                                           or op == "reveal" and question):
+            say("Bitte im Thread des Gesprächs senden.")
             return
         if accepting:
             if not -30000 <= now()-p["create_at"] <= 120000:
@@ -1431,6 +1546,30 @@ class Bridge:
             choice = self.launched(view)
             profiles = choice["pair"]
             can = view["can"]
+            if op in ("export", "adr", "neu", "vergleich", "highlights", "punkte"):
+                self.room_report(root, msg, signature(p), view, op, question, say)
+                return
+            if op == "name":
+                parts = question.split(None, 1)
+                if len(parts) != 2 or view["phase"] != "open" or view.get("purpose") not in ("chat", "brainstorm"):
+                    say("In einem offenen Gespräch mit `!glad name B Skeptiker` einen Platz umbenennen.")
+                    return
+                try:
+                    self.call("name", room, "--", parts[0].lower(), parts[1])
+                except Blocked:
+                    say("Platz und Namen prüfen. Eindeutigen Namen mit höchstens 24 Zeichen wählen.")
+                    return
+                say(addressing.safe(f"Platz {parts[0].upper()} heißt jetzt {parts[1]}. Der Verlauf bleibt erhalten."))
+                return
+            if op == "wechsel":
+                if busy:
+                    say(REFUSED["busy"])
+                else:
+                    self.change_group(p, root, room, question, say)
+                return
+            if op == "reveal" and question:
+                self.partial_reveal(p, root, view, question.lower(), say)
+                return
             if op == "waiting":
                 self.point_card(root,room,msg,signature(p))
                 return
@@ -2461,6 +2600,128 @@ class Bridge:
             self.send(root,f"points-{msg}-{start}","\n".join(lines))
             self.db.executemany("INSERT INTO shown_points VALUES(?,?,?,?,?)",shown)
 
+    def change_group(self, p, root, room, text, say):
+        match = re.fullmatch(r"(.+?)(?: jetzt ([0-9a-f]{10}))?", text)
+        if not match:
+            say("Mit `!glad wechsel NAME` eine Gruppe aus `!glad groups` wählen.")
+            return
+        name, code = match.groups()
+        args = ["--send-id", "mm-"+p["id"], *(["--channel-origin", self.scope] if self.desktop else []),
+                "change-group", room, "--thread", self.thread(root)]
+        if code:
+            args += ["--approve", code]
+        self.checked(root, p["id"], signature(p))
+        try:
+            result = self.call(*args, "--", name)
+        except Blocked:
+            say("Wechsel nicht bestätigt. Stand mit `!glad status` prüfen und die Gruppe mit `!glad groups` wählen.")
+            return
+        if code:
+            self.bind(root, result["id"], signature(p), True)
+            self.started(p, root, result, len(result["launch"]["pair"]), say)
+            return
+        group = result["group"]
+        people = ", ".join(f"{role} ({group['profiles'][seat]})"
+                           for seat, role in zip(addressing.SEATS, addressing.names(group)))
+        body, refusal = sources.shown(
+            "**Gruppe wechseln** · Vorschau",
+            f"Frage\n{result['question']}\n\nVerlauf\n{result['history']}",
+            addressing.safe(f"Empfänger: {people}. Bis zu {result['turns']} Antworten in {result['hours']} Stunden.\n"
+                            "Die neue Gruppe beginnt hier im Thread mit der Frage und dem Verlauf oben. "
+                            "Der bisherige Raum bleibt erhalten. Dateien und Sitzungen bleiben dort.\n"
+                            f"Innerhalb von 10 Minuten starten mit `!glad wechsel {name} jetzt {result['code']}`."),
+            "gladsheim room")
+        say(refusal or body)
+
+    def partial_reveal(self, p, root, view, text, say):
+        if not view["can"].get("partial"):
+            say("Dafür muss eine Antwort vorliegen und mindestens eine weitere noch ausstehen. "
+                "Laufende Anfragen müssen zuerst enden.")
+            return
+        scope = "partial:"+self.thread(root)
+        binding = digest([view["id"], [(j["job"], j["state"], j.get("omission")) for j in view["jobs"]]])
+        if text == "teil":
+            code = self.approvals.grant(scope, binding, replace=True)
+            say("Noch nichts aufgedeckt. Fehlende Antworten werden endgültig ausgelassen. "
+                f"Zum Aufdecken innerhalb von 10 Minuten bestätigen mit `!glad reveal teil jetzt {code}`.")
+            return
+        confirm = re.fullmatch(r"teil jetzt ([0-9a-f]{10})", text)
+        if not confirm:
+            say("Für eine Vorschau `!glad reveal teil` senden. Noch nichts aufgedeckt.")
+            return
+        self.checked(root, p["id"], signature(p))
+        try:
+            self.approvals.redeem(confirm[1], scope, binding)
+            revealed = self.call("reveal-partial", view["id"])
+        except Blocked:
+            say("Aufdecken nicht bestätigt. Stand mit `!glad status` prüfen.")
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("DELETE FROM pending WHERE root=? AND stage='blind'", (root,))
+            self.track(p, root, [j for j in revealed["jobs"] if not j.get("omission")], "publish")
+        say("Vorliegende Antworten aufgedeckt. Fehlende Antworten wurden ausgelassen.")
+
+    def room_report(self, root, msg, stamp, view, op, text, say):
+        room = view["id"]
+        if text and op != "adr" and (op != "export" or text != "lesbar"):
+            say("Ungültige Eingabe. Beispiele mit `!glad help all` anzeigen.")
+            return
+        if view["phase"] not in ("open", "superseded", "decided"):
+            say("Kein öffentlicher Verlauf. Verdeckte Antworten bleiben privat.")
+            return
+        read = None
+        try:
+            if op == "export":
+                if not text and any(j.get("shared") is False for j in view["jobs"]):
+                    say("Das Protokoll enthält private Beiträge. Bitte `!glad export lesbar` verwenden.")
+                    return
+                report = self.call("reading-copy" if text else "export", room)
+            elif op == "adr":
+                points = text.upper().split()
+                if not all(re.fullmatch(r"P[1-9][0-9]{0,5}", point) for point in points):
+                    say("Punkte wie in `!glad adr P1 P2` angeben.")
+                    return
+                report = self.call("adr", room, *[a for point in points for a in ("--point", point[1:])])
+            elif op == "vergleich":
+                report = self.call("compare", room)
+            elif op == "highlights":
+                lines = []
+                for i, label, body in self.call("highlights", room):
+                    kind, sep, seats = label.partition(" · ")
+                    title = HIGHLIGHTS.get(kind, kind) + sep + seats
+                    if i < len(view["jobs"]):
+                        lines.append(f"**{title} · Antwort {i+1} · {addressing.name(view['jobs'][i])}**\n{body}")
+                report = "\n\n".join(lines) or "Noch keine hervorgehobenen Beiträge."
+            else:
+                recent = self.call("catch-up", room) if op == "neu" else view
+                lines = [f"P{point['number']} · {POINT_STATUS.get(point['status'], 'offen')} · {point['question']}\n{point['excerpt']}"
+                         for point in recent.get("points", [])]
+                shared = {j["job"] for j in view["jobs"] if j.get("shared")}
+                # Stop before a private answer. It stays unread in the terminal.
+                for job in itertools.takewhile(lambda j: j["job"] in shared, recent.get("new", [])):
+                    read = job["job"]
+                for job in recent.get("new", []):
+                    if job["job"] in shared:
+                        author = job["author"].replace("Independent reviewer", "Unabhängige Prüfung")
+                        lines.append(f"{author} · {job['question']}\n{job['answer']}")
+                report = "\n\n".join(lines) or ("Keine neuen Antworten oder offenen Punkte." if op == "neu" else "Keine Punkte.")
+        except Blocked:
+            say({"export": "Für den Export fehlt ein Beschluss.",
+                 "adr": "Kein Entwurf. Die Auswahl mit `!glad punkte` prüfen.",
+                 "vergleich": "Kein Vergleich mit einem früheren Stand verfügbar."}.get(op, "Verlauf derzeit nicht verfügbar."))
+            return
+        if op in ("export", "adr", "vergleich"):
+            report = german_record(report)
+        self.post_record(root, msg, stamp, addressing.safe(report))
+        if read:
+            self.call("catch-up", room, "--through", read)
+
+    def post_record(self, root, msg, stamp, report):
+        for i in range(0,len(report),3500):
+            self.checked(root,msg,stamp)
+            self.send(root,f"evidence-{msg}-{i}",report[i:i+3500])
+
     def finding(self, op, text, view, root, msg, stamp, busy, say):
         room = view["id"]
         if view["phase"] == "blind":
@@ -2523,9 +2784,7 @@ class Bridge:
                         lambda m: f"Ergänzung · Antwort {m[1]} · {m[2]} · {ADDITION[m[3]]}", report)
         if op != "why":
             report = "Gespeichert. Verlauf mit `!glad why` anzeigen.\n\n"+report
-        for i in range(0,len(report),3500):
-            self.checked(root,msg,stamp)
-            self.send(root,f"evidence-{msg}-{i}",report[i:i+3500])
+        self.post_record(root, msg, stamp, report)
 
     def write_catalog(self):
         if getattr(self, "desktop_home", None) and getattr(self, "catalog_config", None):

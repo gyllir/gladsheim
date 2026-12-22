@@ -98,7 +98,10 @@ An old reaction cannot authorize a broader audience or replay an old question.
 The bridge does not impose OS-level read restrictions.
 
 Use `!glad help` for the next step in this thread. `!glad help all` lists
-every command by topic, one per line. `!glad mehr 20` adds 20 turns to an
+commands by topic, one per line. An unknown word gets a suggestion and
+never reaches a model. In a linked terminal room, **?** or **F1** shows the
+commands next to the keys at 80 columns or more.
+`!glad mehr 20` adds 20 turns to an
 idle conversation, `!glad mehr 24h` adds 24 hours. A project conversation shows the commit in
 `!glad status`. In a conversation-enabled channel a message such as
 “Codex implementiert, Claude prüft” can open an assignment draft for the
@@ -474,6 +477,25 @@ files get no reply. The pilot's messages are in German.
 | `!glad pause` or `!glad resume` | Control new starts. A running request may finish. Resuming alone sends no question. |
 | `!glad stop` | Close this thread. Calls already sent might keep running. |
 
+These commands require an owner reply in the thread itself.
+
+| Terminal key | Thread reply | Result |
+|---|---|---|
+| **y** before reveal | `!glad reveal teil` | Confirm with the displayed command within ten minutes. Unstarted opinions are marked missing permanently. |
+| **,** | `!glad neu` | Read new shared replies and unresolved points. Moves the bookmark up to the first private reply. |
+| **;** | `!glad highlights` | Read questions, objections, proposals and repeated lines. |
+| **N** | `!glad name B Skeptiker` | Rename a participant in an open chat or brainstorm. The seat keeps its history. |
+| **j** | `!glad punkte` | Read all points, including closed ones. Use `!glad waiting` for open decisions. |
+| **=** | `!glad vergleich` | Compare the revealed review with its preceding revision. |
+| **y** after reveal | `!glad adr P1 P2` | Post a draft without saving a file. Use `!glad adr` for a decision without separate claims. |
+| **e** | `!glad export` | Post the detailed decision record to everyone in the channel. Private exchanges block this export. |
+| **4** | `!glad export lesbar` | Post a reader copy without private exchanges or internal identifiers. Long records span several posts. |
+
+Use `!glad guide NAME` for **h**, `!glad why` for **1** and `!glad weiter`
+for **K**. The letters A to H always select seats. Use `!glad c Question`
+for **f** (Ask C). For **r** or **c**, select the author or another participant
+with `!glad quote A 1.1` or `!glad quote B 1.1`, then send `!glad ask Question`.
+
 An addition waits for each client's confirmation. The progress post shows
 which clients took it in and which were too late. Nothing is retried.
 After the round you can send missed text with `!glad next Text`.
@@ -760,6 +782,12 @@ Save a group with `z` after everyone has answered in the terminal. In Mattermost
 with `!glad group Installation | Can I update without administrator rights?`.
 This reuses the saved roles, model profiles and speaking order. It starts
 with fresh history and no previous source attachments.
+
+To change the group in this thread (**2**), reply with `!glad wechsel Installation`.
+Check the recipients, question, published history and limits. Repeat the
+displayed command with its code within ten minutes to start the first
+round. The new room takes over this thread. The old room, files and
+sessions stay intact. A changed preview needs a new approval.
 
 For independent reviews, send `!glad group-review sample Installation | Does the installer need root?`
 as a new message. Pick a pinned project from `!glad repos` and a saved

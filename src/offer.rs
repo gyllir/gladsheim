@@ -320,6 +320,64 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
     }
 }
 
+/// Like Change group in the terminal, keep the old room and take only the
+/// published conversation into a fresh room. Bind the exact send to the preview.
+pub fn change_group(
+    home: &Path,
+    id: String,
+    thread: String,
+    name: String,
+    approve: Option<String>,
+    token: String,
+    mattermost: Option<String>,
+) -> Result<Value> {
+    let view = call(home, Action::Show { id: id.clone() })?;
+    let limits = presets::Config::load_for(home, None)?.choices().limits;
+    let (send, mut preview) = gladsheim_core::send::Submission::change_group(
+        &view,
+        &call(home, Action::Lineups)?,
+        name,
+        limits,
+        token,
+        mattermost,
+    )?;
+    let scope = format!("group:{thread}");
+    let binding = rounds::digest(&json!([
+        id,
+        preview["group"]["version"],
+        send.fingerprint()?,
+        gladsheim_core::guide::guard(&view)?
+    ]))?;
+    if let Some(code) = approve {
+        call(
+            home,
+            Action::Approval {
+                op: approvals::Op::Redeem {
+                    scope,
+                    binding,
+                    code,
+                    check: false,
+                    again: false,
+                },
+            },
+        )?;
+        return call(home, Action::Send(Box::new(send)));
+    }
+    let grant = call(
+        home,
+        Action::Approval {
+            op: approvals::Op::Grant {
+                scope,
+                binding,
+                ttl: VALID,
+                replace: true,
+            },
+        },
+    )?;
+    preview["code"] = grant["code"].clone();
+    Ok(preview)
+}
+
 #[test]
 fn approval_covers_role_instructions_without_showing_them() -> Result<()> {
     let dir = tempfile::tempdir()?;

@@ -267,6 +267,185 @@ def setUpModule():
 
 
 class Test(unittest.TestCase):
+    def test_room_commands(self):
+        # Check what the dispatcher handles independently of the spelling suggestions.
+        import ast
+        import inspect
+        import textwrap
+        handled = set(bridge_module.addressing.SEATS)
+        for handler in (Bridge.incoming, Bridge.mobile, Bridge.room_report, bridge_module.fresh.command):
+            tree = ast.parse(textwrap.dedent(inspect.getsource(handler)))
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Compare) and isinstance(node.left, ast.Name)
+                        and node.left.id == "op" and isinstance(node.ops[0], (ast.Eq, ast.In))):
+                    handled.update(v.value for v in ast.walk(node.comparators[0])
+                                   if isinstance(v, ast.Constant) and isinstance(v.value, str))
+        self.assertIn('op.startswith("@")', inspect.getsource(Bridge.incoming))
+        handled.add("@a")
+        groups = bridge_module.MANUAL + bridge_module.MANUAL_CODE
+        manual = {cmd.lower() for _, rows in groups for cmd, _ in rows}
+        self.assertEqual(handled, bridge_module.KNOWN)
+        for key, label, value in engine("room-keys"):
+            if value.startswith("!glad "):
+                command = value[6:].lower()
+                self.assertIn(command, manual, (key, label))
+                self.assertIn(command.split()[0], handled, (key, label))
+
+    def test_misspelled_command(self):
+        wire = Wire()
+        b = Bridge(wire, dict(conversation=True), ":memory:", lambda *args: self.fail(args))
+        self.addCleanup(b.db.close)
+        root = wire.post("Question")
+        b.bind(root, "room", bridge_module.signature(wire.get(root)), False)
+        for thread in ("", root):
+            post = wire.get(wire.post("!glad exprot answer this", thread))
+            b.incoming(post)
+            b.incoming(post)
+            self.assertIn("!glad export", wire.out[-1][1])
+            self.assertIn("!glad help all", wire.out[-1][1])
+        self.assertEqual(len(wire.out), 2)
+        b.incoming(wire.get(wire.post("!glad grnat", root)))
+        self.assertNotIn("grant", wire.out[-1][1])
+        self.assertFalse(b.one("SELECT 1 FROM pending"))
+
+    def test_key_reports(self):
+        wire, calls = Wire(), []
+        view = dict(id="room", purpose="chat", phase="decided",
+                    jobs=[dict(job="one", seat="a", state="done", shared=True)],
+                    points=[dict(number=1, question="Wieso?", status="confirmed", excerpt="Auszug")])
+
+        def local(*args):
+            calls.append(args)
+            if args[0] == "show":
+                return view
+            if args[0] == "catch-up":
+                return dict(points=[], new=[dict(job="one", author="A", question="Was?", answer="Neu!")])
+            if args[0] == "highlights":
+                return [[0, "Question", "Wieso?"]]
+            if args[0] == "compare":
+                if view.get("previous"):
+                    return "Question changed\n- old\n+ new"
+                raise Blocked()
+            if args[0] == "name":
+                if args[-2] != "b":
+                    raise Blocked()
+                return view
+            return "# Decision record\n\n    @all " + "ü"*7100
+
+        b = Bridge(wire, dict(desktop=False), ":memory:", local)
+        self.addCleanup(b.db.close)
+        root = wire.post("Question")
+        b.bind(root, "room", bridge_module.signature(wire.get(root)), False)
+
+        def send(command):
+            wire.out.clear()
+            b.incoming(wire.get(wire.post("!glad "+command, root)))
+            self.assertTrue(all(r == root and len(t) <= 3500 for r,t in wire.out))
+            return "".join(t for _,t in wire.out)
+
+        for command, args in [("export", ("export","room")), ("export lesbar", ("reading-copy","room")),
+                              ("adr P1 P2", ("adr","room","--point","1","--point","2")), ("adr", ("adr","room"))]:
+            body = send(command)
+            self.assertIn("Beschlussprotokoll", body)
+            self.assertNotIn("@all", body)
+            self.assertTrue(body.endswith("ü"*7100))
+            self.assertEqual(calls[-1], args)
+        self.assertIn("Kein Vergleich", send("vergleich"))
+        view["previous"] = {"id":"older"}
+        self.assertIn("Frage geändert\n- old\n+ new", send("vergleich"))
+        self.assertIn("bestätigt", send("punkte"))
+        self.assertIn("Frage · Antwort 1", send("highlights"))
+        self.assertIn("Neu!", send("neu"))
+        self.assertEqual(calls[-2:], [("catch-up", "room"), ("catch-up", "room", "--through", "one")])
+        view["jobs"][0]["shared"] = False
+        self.assertNotIn("Neu!", send("neu"))
+        self.assertEqual(calls[-1], ("catch-up", "room"))
+        self.assertIn("private", send("export"))
+        view["phase"] = "open"
+        self.assertIn("heißt jetzt", send("name B Skeptiker"))
+        self.assertEqual(calls[-1], ("name", "room", "--", "b", "Skeptiker"))
+        self.assertIn("prüfen", send("name Z Name"))
+        for bad in ("export privat", "adr P0", "adr 1", "neu alles"):
+            send(bad)
+            self.assertEqual(calls[-1], ("show", "room"))
+        view["phase"] = "blind"
+        for command in ("export", "adr P1", "neu", "punkte", "vergleich", "highlights"):
+            self.assertIn("verdeckt", send(command).lower())
+            self.assertEqual(calls[-1], ("show", "room"))
+
+    def test_change_group_in_thread(self):
+        wire, starts = Wire(), []
+        group = dict(name="Team", size=1, roles={}, profiles={"a": "claude:fixture:low"})
+        def local(*args):
+            if args[0] == "show":
+                return dict(id="old", jobs=[])
+            self.assertIn("change-group", args)
+            self.assertEqual(args[-2:], ("--", "Team"))
+            if "--approve" not in args:
+                return dict(group=group, turns=4, hours=2, question="Frage?", history="Verlauf", code="1234567890")
+            if args[args.index("--approve")+1] != "1234567890":
+                raise Blocked()
+            starts.append(args)
+            return dict(id="new", jobs=[dict(job="one", seat="a", state="ready")],
+                        launch=dict(pair=[group["profiles"]["a"]], source="Team"))
+        b = Bridge(wire, dict(conversation=True), ":memory:", local)
+        self.addCleanup(b.db.close)
+        root = wire.post("Question")
+        b.bind(root, "old", bridge_module.signature(wire.get(root)), False)
+        command = "!glad wechsel Team"
+        b.incoming(wire.get(wire.post(command)))
+        self.assertIn("im Thread", wire.out[-1][1])
+        b.incoming(wire.get(wire.post(command, root)))
+        preview = wire.out[-1][1]
+        for part in ("Frage?", "Verlauf", "claude:fixture:low", "4 Antworten", "2 Stunden"):
+            self.assertIn(part, preview)
+        confirm = re.search(r"!glad wechsel Team jetzt \w+", preview)[0]
+        b.incoming(wire.get(wire.post(confirm[:-1]+"1", root)))
+        foreign = wire.get(wire.post(confirm, root))
+        foreign["user_id"] = "r"*26
+        b.incoming(foreign)
+        self.assertFalse(starts)
+        self.assertEqual(b.one("SELECT room FROM active_threads WHERE root=?",root), "old")
+        post = wire.get(wire.post(confirm, root))
+        b.incoming(post)
+        b.incoming(post)
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(b.one("SELECT room FROM active_threads WHERE root=?",root), "new")
+        self.assertEqual(b.one("SELECT room FROM rooms WHERE root=?",root), "old")
+
+    def test_partial_reveal(self):
+        wire = Wire()
+        view = dict(id="room", phase="blind", can=dict(partial=True),
+                    jobs=[dict(job="one", state="done"), dict(job="two", state="ready")])
+        reveals = []
+        def local(*args):
+            if args == ("reveal-partial", "room"):
+                reveals.append(args)
+                view["jobs"][1].update(state="done", omission="missing")
+                view["phase"] = "open"
+                view["can"]["partial"] = False
+            else:
+                self.assertEqual(args, ("show", "room"))
+            return view
+        b = Bridge(wire, dict(desktop=False), ":memory:", local)
+        self.addCleanup(b.db.close)
+        root = wire.post("Question")
+        b.bind(root, "room", bridge_module.signature(wire.get(root)), False)
+        def send(command):
+            b.incoming(wire.get(wire.post(command, root)))
+            return wire.out[-1][1]
+        preview = "!glad reveal teil"
+        confirm = re.search(r"!glad reveal teil jetzt \w+", send(preview))[0]
+        send(preview)
+        send(confirm)
+        send(preview+" ja")
+        self.assertFalse(reveals)
+        confirm = re.search(r"!glad reveal teil jetzt \w+", send(preview))[0]
+        send(confirm)
+        send(confirm)
+        self.assertEqual(len(reveals), 1)
+        self.assertEqual(json.loads(b.one("SELECT jobs FROM pending")), ["one"])
+
     def test_tally(self):
         wire=Wire()
         calls=[]
@@ -285,7 +464,7 @@ class Test(unittest.TestCase):
         self.assertIn("!glad tally 30",full)
         # One command per line. The short help fits a phone screen, the long one a single post.
         self.assertLess(len(short.splitlines()),14)
-        self.assertLess(len(full),4000)
+        self.assertLess(len(full),6000)
         self.assertTrue(all(len(line)<140 and line.count("`!glad ")<2 for line in full.splitlines()))
         other=wire.get(wire.post("!glad tally"))
         other["user_id"]="r"*26
@@ -2996,6 +3175,28 @@ exec """ + shlex.quote(git) + ' "$@"\n')
         b.tick()
         self.assertIn("Gladsheim",wire.out[-1][1])
         self.assertEqual(len(engine("list")),2)
+        # A change keeps this thread. Only the approved group sees the published history.
+        wire.posts[review]["message"] = "!glad review first"
+        source = b.one("SELECT room FROM rooms WHERE root=?", review)
+        engine("save-lineup", source, "Team")
+        wire.post("!glad wechsel Team", review)
+        finish()
+        preview = wire.out[-1][1]
+        self.assertIn("Claude fixture", preview)
+        confirm = re.search(r"!glad wechsel Team jetzt [a-f0-9]{10}", preview)[0]
+        self.assertEqual(len(engine("list")),2)
+        wire.post(confirm[:-1]+"xx", review)
+        finish()
+        self.assertEqual(len(engine("list")),2)
+        wire.post(confirm, review)
+        finish()
+        changed = b.one("SELECT room FROM active_threads WHERE root=?", review)
+        self.assertNotEqual(source, changed)
+        self.assertEqual(engine("show",changed)["launch"]["source"], "Team")
+        self.assertIn("Published conversation", str(engine("show",changed)["setup"]))
+        wire.post(confirm, review)
+        finish()
+        self.assertEqual(len(engine("list")),3)
         b.db.close()
 
 

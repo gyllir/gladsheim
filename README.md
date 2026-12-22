@@ -179,6 +179,26 @@ again before sending.
 
 ### Switch between the terminal and Mattermost
 
+In a linked room, press **?** or **F1** to see the matching `!glad`
+commands beside the actions. This needs 80 columns. Use `!glad help all`
+in Mattermost. A misspelled command gets a suggestion and starts no turn.
+
+| Key | Owner's reply in the linked thread |
+|---|---|
+| **l** Limits | `!glad mehr 20` or `!glad mehr 24h` |
+| **,** Catch up | `!glad neu` shows what is new and marks it as read |
+| **;** Highlights | `!glad highlights` |
+| **N** Names | `!glad name B Skeptiker` |
+| **2** Change group | `!glad wechsel NAME` previews the published conversation for a saved group. Confirm to continue in the same thread. The old room stays intact. |
+| **f** Ask C | `!glad c Question`. The letters A to H always name seats. |
+| **r** Reply to author or **c** Cross-check | For answer 1 by A, use `!glad quote A 1.1` to ask A or `!glad quote B 1.1` to ask B. Then send `!glad ask Question`. |
+| **h** Next question | `!glad guide NAME` |
+| **j** Points, **1** Evidence history, **=** Compare revisions | `!glad punkte`, `!glad why`, `!glad vergleich` |
+| **y** Reveal incomplete | `!glad reveal teil` asks for confirmation before marking unstarted opinions missing. |
+| **y** Draft ADR | `!glad adr P1 P2` posts a draft. Omit the points for a decision without separate claims. |
+| **e** Export or **4** Reader copy | `!glad export` or `!glad export lesbar`. Use the reader copy if the room contains private exchanges. |
+| **K** Linked rooms | `!glad weiter` |
+
 [Continue a thread on the desktop](integrations/mattermost/README.md#continue-on-the-desktop)
 with `/` to search, `.` for private notes and `m` to ask everyone.
 A shared reply returns to its original Mattermost thread. On the bridge's

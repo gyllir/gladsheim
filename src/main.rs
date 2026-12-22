@@ -95,6 +95,19 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Cmd {
+    #[command(hide = true)]
+    RoomKeys,
+    /// List questions, objections, proposals and repeated statements.
+    Highlights { id: String },
+    #[command(hide = true)]
+    ChangeGroup {
+        id: String,
+        #[arg(long)]
+        thread: String,
+        #[arg(long)]
+        approve: Option<String>,
+        name: String,
+    },
     /// Compare a named peer's protocol and schema before changing either home.
     Compatibility {
         /// An SSH host to ask directly, or NAME=PROTOCOL/SCHEMA / NAME=legacy
@@ -330,6 +343,7 @@ enum Cmd {
     /// Watch local reviews until q or Esc.
     Attach,
     /// Manage local reviews interactively as their owner.
+    /// Press ? or F1 in a linked room to see matching Mattermost commands.
     /// Set notifications = true in config.toml for alerts across listed rooms.
     /// Read up to six rows of an unfinished answer. Press v to read more.
     /// F4 edits template criteria. F6 previews them. Turns show reported context.
@@ -1399,6 +1413,9 @@ fn run() -> Result<()> {
         }
         None => {}
     }
+    if matches!(args.command, Cmd::RoomKeys) {
+        return print_value(json!(ui::ROOM_KEYS), args.json);
+    }
     if let Cmd::Compatibility { peer } = &args.command {
         let mut blocked = vec![];
         let mut devices = vec![];
@@ -1506,7 +1523,29 @@ fn run() -> Result<()> {
     }
     let home = home()?;
     match args.command {
-        Cmd::Compatibility { .. }
+        Cmd::Highlights { id } => {
+            let view = call(&home, Action::Show { id })?;
+            print_value(json!(gladsheim_core::channel::highlights(&view)), args.json)
+        }
+        Cmd::ChangeGroup {
+            id,
+            thread,
+            approve,
+            name,
+        } => {
+            let data = offer::change_group(
+                &home,
+                id,
+                thread,
+                name,
+                approve,
+                args.send_id.context("missing send ID")?,
+                args.channel_origin,
+            )?;
+            print_value(data, args.json)
+        }
+        Cmd::RoomKeys
+        | Cmd::Compatibility { .. }
         | Cmd::Doctor { .. }
         | Cmd::FollowPlan { .. }
         | Cmd::AnswerForseti { .. } => unreachable!(),

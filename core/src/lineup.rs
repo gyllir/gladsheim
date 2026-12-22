@@ -186,9 +186,135 @@ impl Action {
     }
 }
 
+impl send::Submission {
+    /// Prepare a fresh conversation from the published history, without files or sessions.
+    pub fn change_group(
+        view: &Value,
+        catalog: &Value,
+        name: String,
+        limits: defaults::Limits,
+        token: String,
+        mattermost: Option<String>,
+    ) -> Result<(Self, Value)> {
+        ensure!(view["mattermost"] == json!(mattermost), "Channel changed");
+        ensure!(
+            view["jobs"]
+                .as_array()
+                .is_some_and(|jobs| jobs.iter().all(|j| j["state"] == "done")),
+            "Wait for the round to finish"
+        );
+        let history = channel::transcript(view)?;
+        let group = catalog
+            .as_array()
+            .context("missing groups")?
+            .iter()
+            .find(|g| g["name"] == name && g["complete"] == true)
+            .context("Choose a complete saved group")?;
+        let profiles = participants::SEATS
+            .iter()
+            .take(group["size"].as_u64().unwrap_or(0) as usize)
+            .map(|s| {
+                group["profiles"][s]
+                    .as_str()
+                    .context("missing profile")
+                    .map(str::to_owned)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(
+            profiles.len() <= limits.turns as usize,
+            "Each participant needs a turn"
+        );
+        let question = view["question"].as_str().context("missing question")?;
+        let mut message = Action::Chat {
+            question: question.into(),
+            members: vec![],
+            setup: None,
+            advice: false,
+            brainstorm: false,
+            order: Order::RoundRobin,
+            root: None,
+            budget: limits.turns,
+            seconds: limits.hours * 3600,
+        }
+        .with_lineup(
+            catalog,
+            group["version"].as_str().context("missing group version")?,
+            &profiles,
+            &[],
+        )?;
+        let Action::Chat {
+            setup: Some(setup), ..
+        } = &mut message
+        else {
+            anyhow::bail!("missing group")
+        };
+        setup.sources.push(meeting::Source {
+            label: "Published conversation".into(),
+            text: history.clone(),
+        });
+        setup.validate()?;
+        let send = Self {
+            mattermost,
+            token,
+            message,
+            profiles,
+            resume: None,
+            label: launch::Label {
+                source: Some(name),
+                ..Default::default()
+            },
+        };
+        Ok((
+            send,
+            json!({"history":history,"question":question,"group":group,
+        "turns":limits.turns,"hours":limits.hours}),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn change_group_previews_only_the_history_it_sends() -> Result<()> {
+        let catalog = json!([{"name":"Team","version":"v","complete":true,"size":1,
+            "roles":{},"profiles":{"a":"claude:x:low"}}]);
+        let mut view = json!({"phase":"open","mattermost":"channel","question":"First?",
+            "jobs":[{"state":"done","seat":"a","question":"First?","answer":"Public"},
+                {"state":"done","seat":"b","answer":"Second"},
+                {"state":"done","seat":"a","answer":"Private","room_reply":false}]});
+        let prepare = |v: &Value, name: &str| {
+            send::Submission::change_group(
+                v,
+                &catalog,
+                name.into(),
+                defaults::Limits::default(),
+                "send".into(),
+                Some("channel".into()),
+            )
+        };
+        let (send, preview) = prepare(&view, "Team")?;
+        assert_eq!(send.profiles, ["claude:x:low"]);
+        let Action::Chat {
+            setup: Some(setup), ..
+        } = send.message
+        else {
+            panic!()
+        };
+        assert_eq!(preview["history"], setup.sources[0].text);
+        assert!(setup.sources[0].text.contains("Public"));
+        assert!(!setup.sources[0].text.contains("Private"));
+        assert!(prepare(&view, "Unknown").is_err());
+        for key in ["mattermost", "phase"] {
+            let mut other = view.clone();
+            other[key] = json!("blind");
+            assert!(prepare(&other, "Team").is_err());
+        }
+        view["jobs"][1]["state"] = json!("ready");
+        assert!(prepare(&view, "Team").is_err());
+        Ok(())
+    }
+
     #[test]
     fn a_swap_is_for_one_start() {
         let groups = json!([

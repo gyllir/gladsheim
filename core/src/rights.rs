@@ -75,6 +75,10 @@ fn read(view: &Value, now: i64) -> Value {
         // One question may wait for the running round.
         "queue": turns(seats, open),
         "reveal": if phase == "open" { "revealed" } else { idle(running) },
+        "partial": phase == "blind" && running == OK
+            && jobs.iter().all(|j| matches!(j["state"].as_str(), Some("ready" | "done")))
+            && jobs.iter().any(|j| j["state"] == "ready")
+            && jobs.iter().any(|j| j["state"] == "done" && j["omission"].is_null()),
         "record": record,
         "interrupt": if phase == "blind" && view["project_test"]["running"] != true { "blind" } else if running != OK { running }
             else if busy { OK } else { "idle" },

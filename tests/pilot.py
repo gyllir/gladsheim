@@ -518,6 +518,25 @@ class Pilot(unittest.TestCase):
         self.assertEqual(self.ok("list"),[])
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_room_chat_keys(self):
+        self.env["GLADSHEIM_ROOM_EXIT"]="detach"
+        for linked in (False, True):
+            flags=["--send-id","linked","--channel-origin","a"*64] if linked else []
+            room=self.ok(*flags,"chat","Shared question?" if linked else "Local question?", "--order","together")
+            for job in room["jobs"]:
+                self.ok("reply",job["job"],"QUESTION: Ready?")
+            self.assertEqual(len(self.ok("highlights",room["id"])),2)
+            ui,step,master=self.open_room()
+            step(b"Ask both",b"\x1bOP" if linked else b"?")
+            page=step(b"Limits",b"\x1b")
+            if linked:
+                self.assertIn("Limits   ·   !glad mehr 20".encode(),page)
+            else:
+                self.assertNotIn(b"!glad",page)
+            step(b"Ask both",b"q")
+            self.assertEqual(wait_terminal(ui,master),0)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_room_message_help(self):
         for native in (False,True):
             if native:
@@ -989,7 +1008,12 @@ class Pilot(unittest.TestCase):
         step(b"Leave active thread?",b"k")
         self.assertEqual(wait_terminal(ui,master),0)
         i=self.ok("list")[0]["id"]
-        v=self.ok("show",i)
+        # The menu can still show the previous turn. Wait for both answers.
+        for _ in range(200):
+            v=self.ok("show",i)
+            if all(j["state"]=="done" for j in v["jobs"]):
+                break
+            time.sleep(.05)
         self.assertEqual(v["remaining"],14)
         self.assertEqual(len(calls.read_text().splitlines()),6)
         self.assertTrue(all(j["answer"].endswith("got both mentions.") for j in v["jobs"][-2:]))

@@ -2275,6 +2275,44 @@ fn delivery_pause_drops_the_waiting_question() -> Result<()> {
 }
 
 #[test]
+fn partial_reveal_shows_only_the_available_opinion() -> Result<()> {
+    let (_dir, mut db, id, [a, _]) = fixture()?;
+    let show = || Show { id: id.clone() };
+    let reveal = || RevealPartial { id: id.clone() };
+    assert!(!apply(&mut db, show())?["can"]["partial"].as_bool().unwrap());
+    assert!(apply(&mut db, reveal()).is_err());
+    apply(
+        &mut db,
+        Respond {
+            job: a,
+            text: "OBJECTION: Missing evidence".into(),
+        },
+    )?;
+    let blind = apply(&mut db, show())?;
+    assert_eq!(blind["can"]["partial"], true);
+    assert!(gladsheim_core::channel::highlights(&blind).is_empty());
+    assert!(
+        apply(
+            &mut db,
+            CatchUp {
+                id: id.clone(),
+                through: None
+            }
+        )
+        .is_err()
+    );
+    let open = apply(&mut db, reveal())?;
+    assert_eq!(open["jobs"][1]["omission"], "missing");
+    assert_eq!(open["can"]["partial"], false);
+    assert_eq!(
+        gladsheim_core::channel::highlights(&open),
+        [(0, "Objection".into(), "Missing evidence".into())]
+    );
+    assert!(apply(&mut db, reveal()).is_err());
+    Ok(())
+}
+
+#[test]
 fn late_answers_stay_unread_and_invalid_replies_cost_nothing() -> Result<()> {
     let (_dir, mut db, id, [a, b]) = fixture()?;
     db.execute("UPDATE reviews SET phase='open'", [])?;

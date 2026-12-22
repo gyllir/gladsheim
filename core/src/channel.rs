@@ -127,6 +127,80 @@ fn history(view: &Value, importing: bool) -> Result<Vec<(usize, String)>> {
     ensure!(!turns.is_empty(), "No published answers yet");
     Ok(turns)
 }
+/// Turn index, label and text of each highlight in the published conversation.
+pub fn highlights(view: &Value) -> Vec<(usize, String, String)> {
+    let mut items = vec![];
+    let mut seen = std::collections::BTreeMap::new();
+    for (i, j) in view["jobs"].as_array().into_iter().flatten().enumerate() {
+        if j["room_reply"] != true
+            && j["discussion"].is_null()
+            && (i >= view["participants"].as_array().map_or(2, Vec::len)
+                || view["jobs"][0]["discussion"].is_object())
+        {
+            continue;
+        }
+        // A moderation turn is read through the shared contract, never line by line.
+        if j["forseti"] == "moderation" || j["forseti"] == "step" {
+            let outline = if j["forseti"] == "step" {
+                forseti::choices::step(view, field(&j["job"])).outline()
+            } else {
+                forseti::review(view, field(&j["job"])).outline()
+            };
+            for (label, text) in outline {
+                items.push((i, label, text));
+            }
+            continue;
+        }
+        let mut fence = None;
+        for l in field(&j["answer"]).lines() {
+            let l = l.trim();
+            if let Some(mark) = ["\x60\x60\x60", "~~~"].iter().find(|m| l.starts_with(**m)) {
+                if fence.is_none() {
+                    fence = Some(mark)
+                } else if fence == Some(mark) {
+                    fence = None
+                }
+                continue;
+            }
+            if fence.is_some() || l.is_empty() {
+                continue;
+            }
+            let (kind, body) = [
+                "QUESTION",
+                "FRAGE",
+                "OBJECTION",
+                "EINWAND",
+                "PROPOSAL",
+                "VORSCHLAG",
+            ]
+            .iter()
+            .find_map(|tag| {
+                let rest = l.strip_prefix(tag)?.strip_prefix(':')?.trim();
+                Some((
+                    match *tag {
+                        "QUESTION" | "FRAGE" => "Question",
+                        "OBJECTION" | "EINWAND" => "Objection",
+                        _ => "Proposal",
+                    },
+                    rest,
+                ))
+            })
+            .unwrap_or((if l.ends_with('?') { "Question" } else { "" }, l));
+            if body.is_empty() || body.len() > 2048 || body.chars().any(char::is_control) {
+                continue;
+            }
+            let repeated = body.chars().count() >= 24
+                && seen
+                    .insert(body.to_lowercase(), i)
+                    .is_some_and(|earlier| earlier != i);
+            let kind = if repeated { "Repeated" } else { kind };
+            if !kind.is_empty() {
+                items.push((i, kind.to_owned(), body.to_owned()));
+            }
+        }
+    }
+    items
+}
 pub fn previous_native<'a>(jobs: &'a [Value], seat: &str) -> Option<&'a Value> {
     jobs.iter()
         .rev()
