@@ -26,6 +26,83 @@ from transport import Blocked, Channel, InvalidPost, identifier
 TOOL_WARNING = "Ein Werkzeug ist fehlgeschlagen. Die Prüfung kann dadurch unvollständig sein."
 TALLY_HELP = "`!glad tally` zeigt Beiträge und Verbrauch je Profil für alle Räume, `!glad tally 30` für die letzten 30 Tage."
 
+# One command per line. New commands get a line in their group, never another sentence.
+MANUAL = [
+    ("Neu beginnen (im Kanal)", [
+        ("chat Frage", "A und B antworten nacheinander"),
+        ("solo Frage", "nur A bekommt deinen Text"),
+        ("brainstorm Thema", "Ideen sammeln"),
+        ("review Vorschlag", "unabhängig bewerten lassen, verdeckt bis zum Aufdecken"),
+        ("groups", "gespeicherte Gruppen anzeigen und starten"),
+    ]),
+    ("Fragen und antworten (im Thread)", [
+        ("next Frage", "alle antworten. In Gesprächskanälen genügt der Text allein"),
+        ("a Frage", "nur A fragen, ebenso `b`"),
+        ("d20 Frage", "Reihenfolge auswürfeln"),
+        ("order reihum", "Reihenfolge ab jetzt, auch `gleichzeitig` oder `w20`"),
+        ("reveal", "verdeckte Antworten gemeinsam aufdecken"),
+        ("add Text", "laufende Antworten ergänzen, `add B Text` nur B"),
+        ("correct Text", "Korrektur für später vormerken"),
+    ]),
+    ("Steuern und nachsehen", [
+        ("status", "Stand, Reihenfolge und Kontext je Platz"),
+        ("mehr 20", "20 Antworten mehr, `mehr 24h` gibt 24 Stunden mehr"),
+        ("pause", "anhalten, `resume` setzt fort"),
+        ("interrupt", "nur diese Runde abbrechen"),
+        ("stop", "Gespräch beenden"),
+        ("inbox", "was in allen Threads auf dich wartet"),
+        ("waiting", "was in diesem Thread offen ist"),
+        ("tally 30", "Beiträge und Verbrauch je Profil, letzte 30 Tage"),
+        ("context", "freigegebene Quellen"),
+        ("defaults", "Profile und Grenzen für neue Gespräche"),
+        ("readers", "Mitlesende nach einer Änderung bestätigen"),
+    ]),
+    ("Aussagen prüfen", [
+        ("quote B 2.1", "Absatz auswählen, `quote + 1.1` stellt eine Gegenposition dazu"),
+        ("ask Frage", "den gewählten Absatz prüfen lassen"),
+        ("fresh Frage", "den gewählten Absatz von einem neuen Modell prüfen lassen"),
+        ("recheck P2 kriterium Text", "Punkt erneut prüfen, auch mit `frage` oder `material`"),
+        ("defer P1 | Grund", "Punkt vertagen"),
+    ]),
+    ("Entscheiden", [
+        ("step start B", "Forseti führt dich Frage für Frage zur Entscheidung"),
+        ("step 1", "Möglichkeit 1 wählen, auch `step ok`, eigener Text oder `step stop`"),
+        ("forseti A", "Einigkeit, Widerspruch und Lücken zusammenfassen"),
+        ("forseti fresh A", "dasselbe mit einem neuen Moderator"),
+        ("guide Vorlage", "nächster Schritt der Vorlage"),
+        ("decide Beschluss | Beleg", "Thema abschließen"),
+        ("why", "Verlauf und Gründe"),
+        ("weiter Frage", "Folgegespräch zum Beschluss, danach `weiter ja` oder `weiter nein`"),
+    ]),
+    ("Plan von Forseti (im Kanal)", [
+        ("advice B Ziel | Frage", "Ablauf, Rollen und Leitfrage vorschlagen lassen"),
+        ("clarify Antwort", "Rückfrage von Forseti beantworten"),
+        ("adopt", "Gespräch nach diesem Plan starten"),
+    ]),
+]
+MANUAL_CODE = [
+    ("Über Code sprechen", [
+        ("repos", "freigegebene Projekte wählen"),
+        ("source NAME Frage", "Projekt unabhängig prüfen"),
+        ("source NAME --base main Frage", "nur die Änderung seit `main` prüfen"),
+        ('source NAME --template "Requirements and rules" Frage', "Anforderungen und Projektregeln getrennt prüfen"),
+    ]),
+    ("Änderungen beauftragen (im Git-Thread)", [
+        ("work Codex implementiert, Claude prüft", "Auftrag entwerfen, ✅ gibt ihn frei"),
+        ("work --template NAME Auftrag", "Kriterien aus einer Vorlage, `--criteria TEXT` hat Vorrang"),
+        ("fix Auftrag", "direkte Korrektur ohne Beschluss"),
+        ("work", "Stand des Auftrags"),
+        ("work accept", "Diff ansehen und mit ✅ abnehmen"),
+        ("work stop", "ablehnen oder beenden"),
+        ("work adopt", "abgenommene Arbeit als Branch übernehmen"),
+    ]),
+]
+
+
+def manual(groups):
+    return "\n".join("##### " + title + "\n" + "\n".join(f"- `!glad {command}` · {effect}" for command, effect in rows)
+                     for title, rows in groups)
+
 
 def tally_posts(data):
     days = data["days"]
@@ -183,8 +260,8 @@ REFUSED = {
     "paused": "Pausiert. Mit `!glad resume` fortsetzen.",
     "blind": "Bewertungen sind verdeckt. Mit `!glad reveal` gemeinsam aufdecken.",
     "closed": "Geschlossen. Neues Thema mit `!glad chat Frage`.",
-    "expired": "Die Zeit dieses Gesprächs ist abgelaufen. Neues Thema mit `!glad chat Frage`.",
-    "budget": "Zu wenige Antworten übrig. Neues Thema mit `!glad chat Frage`.",
+    "expired": "Die Zeit dieses Gesprächs ist abgelaufen. Mit `!glad mehr 24h` verlängern.",
+    "budget": "Zu wenige Antworten übrig. Mit `!glad mehr 20` aufstocken.",
 }
 
 
@@ -681,54 +758,47 @@ class Bridge:
         return "\n".join(lines), bool(revision)
 
     def guide(self, root, channel, *, current=True):
-        """Show actions for this conversation, without changing its context."""
+        """What fits this conversation now. Everything else is in MANUAL."""
         topic = projects.current_topic(self) if channel and self.conversation else root
         room = self.one("SELECT room FROM active_threads WHERE root=?",topic)
-        steps = ["**Gladsheim**"]
+        title, here = "**Gladsheim**", []
         if current and room:
             try:
                 view = self.call("show",room)
             except (Blocked, OSError, subprocess.SubprocessError):
                 view = {}
             revision = (view.get("material") or {}).get("project_revision")
-            if view.get("material"):
-                steps.append("Aktuell · " + ("Git " + revision[:12] if revision else "Text ohne Checkout"))
-            else:
-                steps.append("Stand derzeit unbekannt. Mit !glad status erneut prüfen.")
             phase = view.get("phase")
+            if view.get("material"):
+                title += " · Aktuell · " + ("Git " + revision[:12] if revision else "Text ohne Checkout")
+            else:
+                title += " · Stand derzeit unbekannt"
             if view.get("paused") and phase in ("blind","open"):
-                steps.append("Pausiert. Mit `!glad resume` fortsetzen.")
+                title += " · pausiert"
+                here = [("resume","fortsetzen"), ("stop","beenden")]
             elif phase == "blind":
-                steps.append("Unabhängige Antworten. Mit `!glad reveal` gemeinsam aufdecken.")
+                title += " · unabhängige Antworten"
+                here = [("reveal","gemeinsam aufdecken"), ("add Text","laufende Antworten ergänzen")]
             elif phase == "open":
-                steps.append(("Einfach weiterschreiben." if self.conversation else "Im Thread mit `!glad next Frage` nachhaken.")
-                             + " `!glad w20 Frage` würfelt die Reihenfolge aus. `!glad a Frage` fragt nur A.")
-                steps.append(fresh.HELP)
-            elif phase == "decided" and revision:
-                steps.append("Beschlossen. Im Thread mit `!glad work Codex implementiert, Claude prüft` einen Entwurf öffnen. "
-                             "Nach der Prüfung mit `!glad work accept` abnehmen oder mit `!glad work stop` ablehnen.")
-            elif phase:
-                steps.append("Mit `!glad status` den Stand prüfen.")
-            if phase in ("blind", "open") and not view.get("paused"):
-                steps.append("Laufende Antworten im Thread ergänzen mit `!glad add Text` oder `!glad add B Text`.")
-            if phase == "decided":
-                steps.append("Nach dem Beschluss: " + successor.USAGE)
-        steps.append("Neues Textgespräch im Kanal mit `!glad chat Frage`. Auch `!glad solo Frage`, `!glad brainstorm Thema` und `!glad groups`.")
+                here = [("next Frage","alle fragen" + (". Oder einfach weiterschreiben" if self.conversation else "")),
+                        ("a Frage","nur A fragen"), ("w20 Frage","Reihenfolge auswürfeln"),
+                        ("add Text","laufende Antworten ergänzen"), ("forseti A","Stand zusammenfassen"),
+                        ("decide Beschluss | Beleg","abschließen")]
+            elif phase == "decided":
+                title += " · beschlossen"
+                here = [("weiter Frage","Folgegespräch zu diesem Beschluss vorschauen")]
+                if revision:
+                    here = [("work Codex implementiert, Claude prüft","Umsetzung entwerfen"),
+                            ("work accept","fertige Arbeit ansehen und abnehmen"), *here]
+            if not here:
+                here = [("status","Stand prüfen")]
+        fresh_start = [("chat Frage","neues Textgespräch im Kanal")]
         if self.projects:
-            steps.append("Über Code sprechen mit `!glad repos`, ✅ und deiner Frage. "
-                         "Unabhängig prüfen mit `!glad source NAME Frage`, nur eine Änderung mit `!glad source NAME --base main Frage`. "
-                         'Anforderungen und Projektregeln getrennt prüfen mit `!glad source NAME --template "Requirements and rules" Frage`.')
-        else:
-            steps.append("Kein Git-Projekt freigegeben.")
-        if self.conversation:
-            steps.append("Ein reines Danke startet keine Runde. Mit `!glad next Danke` sendest du es trotzdem.")
-        steps.append("Im Status kannst du unfertige Antworten mitlesen. Vor dem Aufdecken siehst du nur die Schrittzahl.")
-        steps.append("`!glad status` zeigt den gemeldeten Kontext je Platz und eine Komprimierung.")
-        if self.projects:
-            steps.append("Kriterien mit `!glad work --template NAME Auftrag` übernehmen. `--criteria TEXT` hat Vorrang.")
-        steps.append(TALLY_HELP)
-        steps.append("`!glad context` zeigt die Quellen. `!glad help all` zeigt weitere Befehle.")
-        return "\n".join(steps)
+            fresh_start += [("repos","über Code sprechen"), ("source NAME Frage","Projekt unabhängig prüfen")]
+        body = title + "\n" + manual(([("Hier weiter", here)] if here else []) + [("Neu beginnen", fresh_start)])
+        if not self.projects:
+            body += "\nKein Git-Projekt freigegeben."
+        return body + "\n\nAlle Befehle mit `!glad help all`."
 
     def send(self, root, key, text):
         # Record intent before network I/O. Only recover an exact match.
@@ -911,12 +981,14 @@ class Bridge:
         question = words[2].strip() if len(words) > 2 else ""
         if op == "w20":
             op = "d20"
+        if op == "extend":
+            op = "mehr"
         follow_ups = ("next", "d20", "mention", *addressing.SEATS, "link", "source", "context",
-                      "status", "order", "pause", "resume", "stop", "reveal", "waiting", "why",
+                      "status", "order", "mehr", "pause", "resume", "stop", "reveal", "waiting", "why",
                       "work", "fix", "correct", "guide", "recheck")
         retry_job = None
         readers = not p.get("file_ids") and text.split() == ["!glad", "readers"]
-        control = not plain and op in ("add", "pause", "resume", "stop", "interrupt", "reveal", "unrequest", "step", "order")
+        control = not plain and op in ("add", "pause", "resume", "stop", "interrupt", "reveal", "unrequest", "step", "order", "mehr")
         if not deferred:
             if self.one("SELECT 1 FROM inbox WHERE id=?", msg):
                 return
@@ -1184,45 +1256,21 @@ class Bridge:
             if op == "defaults":
                 say("Neue Aufträge · " + self.describe(choice))
                 return
-            hint = ("Schreib einfach weiter. Im Kanal gilt das jüngste Thema, im Thread das jeweilige Gespräch. "
-                    if self.conversation else "")
-            work_help = ""
+            lines = [f"**Gladsheim** · {self.describe(choice)}"]
+            if self.conversation:
+                lines.append("Schreib einfach weiter. Im Kanal gilt das jüngste Thema, im Thread das jeweilige Gespräch. "
+                             "Ein reines Danke startet keine Runde.")
+            lines.append("Nur Text, keine Dateien. Entscheidungen triffst immer du.")
+            groups = list(MANUAL)
             if self.projects:
+                groups[1:1] = MANUAL_CODE
                 # The engine decides which projects may be changed (gladsheim source allow).
                 writable = sorted(n for n, v in getattr(self, "source_views", {}).items() if v.get("work"))
-                work_help = ("Im Git-Review zeigt !glad work einen Auftrag. "
-                             "Wenn er fertig oder angehalten ist oder der Ausgang unklar ist, wirst du im Thread erwähnt. "
-                             "Nach der Prüfung im selben Thread mit `!glad work accept` den Diff ansehen und "
-                             "mit ✅ auf der Karte abnehmen oder mit `!glad work stop` ablehnen. "
-                             + ("Änderungen beauftragen: " + ", ".join(writable) + ". " if writable else
-                                "Kein Projekt für Änderungen freigegeben, Aufträge bleiben Probeläufe. "
-                                "Betreiber: `gladsheim source allow NAME --profile ...`. "))
-                hint += "Projekt vorschauen mit `!glad source NAME Frage`, eine Änderung mit `--base main` vor der Frage. Verfügbar: " + ", ".join(self.projects) + ". "
-                hint += "Bei !glad work und !glad source übernimmt --template NAME die Kriterien. --criteria TEXT hat Vorrang. "
-                hint += 'Anforderungen und Projektregeln getrennt prüfen mit `--template "Requirements and rules"` vor der Frage. '
+                lines.append("Projekte: " + ", ".join(self.projects) + " · Änderungen erlaubt: " + (", ".join(writable) or
+                             "keines, Aufträge bleiben Probeläufe. Freigabe am Rechner mit `gladsheim source allow NAME --profile ...`"))
             else:
-                hint += ("Hier sind Textgespräche und Textreviews verfügbar. Kein Git-Projekt freigegeben. "
-                         "Für ein Code-Review muss der Betreiber eine Kopie und einen Commit einrichten. "
-                         "In diesem Kanal kannst du derzeit keine Änderungen beauftragen.\n")
-            say(f"**Gladsheim** · {self.describe(choice)}\n"
-                "Der Status zeigt unfertige Antworten und danach den nächsten Schritt. Verdeckte Antworten bleiben verborgen. "
-                "Ein reines Danke startet keine Runde. !glad next Danke sendet es trotzdem. !glad status zeigt den Kontext je Platz. "
-                f"{hint}Als neue Nachricht: `!glad chat Frage` oder `!glad review Vorschlag`. `!glad solo Frage`, `!glad brainstorm Thema`, `!glad groups`. "
-                "Bei solo erhält nur A deinen Text. !glad repos für freigegebene Projekte, !glad context für Quellen und !glad defaults für Profile.\n"
-                "Im Thread: `!glad reveal`, `!glad next Frage`, `!glad d20 Frage`, `!glad order reihum` (oder gleichzeitig, w20; englisch together, round-robin, d20) für die Reihenfolge aller weiteren Fragen, "
-                "`!glad a Frage`, `!glad b Frage`, `!glad status`, `!glad pause`, `!glad resume`, `!glad stop`. "
-                "Laufende Antworten ergänzen mit `!glad add Text` oder `!glad add B Text`. Für später mit `!glad correct Text` vormerken. "
-                "Gespeicherte Gruppen mit `!glad groups`. Absatz prüfen mit `!glad quote Rolle 2.1`. Gegenposition mit `!glad quote + 1.1` hinzufügen. "
-                "Mitlesende nach einer Mitgliederänderung mit !glad readers bestätigen. Alle Threads mit !glad inbox, hier !glad waiting. Mit !glad defer P1 | Grund vertagen. !glad decide Beschluss | Beleg schließt das Thema. !glad why zeigt den Verlauf. Nach einem Beschluss: " + successor.USAGE + " !glad guide Vorlage zeigt den nächsten Vorlagenschritt mit Anlass und Folgen. "
-                "!glad recheck P2 kriterium Windows prüft nur diese Aussage erneut, ebenso mit frage oder material. "
-                f"{TALLY_HELP} "
-                f"{work_help}"
-                "Forseti als neue Nachricht mit !glad advice B Gedanke oder !glad advice B Ziel | Frage um einen Plan bitten (Ablauf, Rollen, Leitfrage), statt B auch ein Modell wie claude:sonnet:high. Nur Forseti sieht den Auftrag. "
-                "Stellt Forseti eine Rückfrage, antwortet !glad clarify Antwort, ohne die Frage zu wiederholen. "
-                "Im Forseti-Thread startet !glad adopt das Gespräch mit Ablauf, Rollen und Leitfrage des Plans, !glad adopt Rolle | Rolle mit eigenen Rollen. "
-                "Im Thread fasst !glad forseti A Einigkeit, Widerspruch und Lücken zusammen und schlägt eine Frage oder einen Beschluss vor. Nichts wird gesendet oder beschlossen. Du entscheidest. "
-                + steps.HELP + " " + fresh.HELP + " "
-                "Einzelantworten gehören zum gemeinsamen Verlauf. Nur Text, keine Dateien.")
+                lines.append("Kein Git-Projekt freigegeben. Für Code-Reviews richtet der Betreiber eine Kopie und einen Commit ein.")
+            say("\n".join(lines) + "\n" + manual(groups))
             return
         # The newest *topic* stays current. Replies in older threads never
         # change that choice. Each channel follow-up gets its own reply thread.
@@ -1251,7 +1299,7 @@ class Bridge:
                 reasons = {
                     "This room is paused": "Der Raum ist pausiert. Zuerst mit `!glad resume` fortsetzen.",
                     "This room is closed": "Der Raum ist geschlossen. Mit `!glad chat Frage` ein neues Gespräch beginnen.",
-                    "Time is up": "Die Zeit ist abgelaufen. Im Terminal verlängern und die Frage neu stellen.",
+                    "Time is up": "Die Zeit ist abgelaufen. Mit `!glad mehr 24h` verlängern und die Frage neu stellen.",
                     "A running session": "Eine laufende Sitzung hält diesen Platz. In der nächsten Runde gezielt fragen.",
                     "An assignment": "Für diesen Auftrag gilt der freigegebene Text. Danach eine Korrektur vorbereiten.",
                     "This is a manual turn": "Diese Antwort entsteht manuell. Als nächste Frage mit `!glad next Text` senden.",
@@ -1484,6 +1532,21 @@ class Bridge:
                         return
                 say("Reihenfolge · " + standing(view) + ". Gilt für jede Frage an die Gruppe, bis du sie änderst. "
                     "`!glad w20 Frage` würfelt einmalig.")
+                return
+            if op == "mehr":
+                wanted = re.fullmatch(r"(?:(\d{1,3}))?(?:(?:^|\s+)(\d{1,3})\s*h)?", question)
+                if not question or not wanted:
+                    say(f"Noch {view['remaining']} Antworten. `!glad mehr 20` gibt 20 Antworten mehr, "
+                        "`!glad mehr 24h` 24 Stunden, `!glad mehr 20 24h` beides.")
+                    return
+                self.checked(root,msg,signature(p))
+                try:
+                    self.call("extend",room,"--turns",wanted[1] or "0","--hours",wanted[2] or "0")
+                except Blocked:
+                    say("Nicht verlängert. Das geht in offenen Gesprächen ohne laufende Runde, "
+                        "bis höchstens 100 Antworten und 30 Tage.")
+                    return
+                say("Verlängert. Nichts gesendet.\n" + self.checkpoint(self.call("progress",room)))
                 return
             if op in ("pause", "resume") and not question:
                 if can["edit"] != "ok":

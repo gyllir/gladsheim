@@ -98,7 +98,8 @@ An old reaction cannot authorize a broader audience or replay an old question.
 The bridge does not impose OS-level read restrictions.
 
 Use `!glad help` for the next step in this thread. `!glad help all` lists
-the longer command reference. A project conversation shows the commit in
+every command by topic, one per line. `!glad mehr 20` adds 20 turns to an
+idle conversation, `!glad mehr 24h` adds 24 hours. A project conversation shows the commit in
 `!glad status`. In a conversation-enabled channel a message such as
 “Codex implementiert, Claude prüft” can open an assignment draft for the
 current project decision. Reply to that message to edit the draft. Only ✅

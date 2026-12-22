@@ -278,7 +278,13 @@ class Test(unittest.TestCase):
             return dict(rows=rows,days=30 if len(args)>1 else None)
         b=Bridge(wire,dict(desktop=False),":memory:",local)
         self.addCleanup(b.db.close)
-        self.assertIn("!glad tally 30",b.guide("unused",True))
+        short,full=b.guide("unused",True),bridge_module.manual(bridge_module.MANUAL+bridge_module.MANUAL_CODE)
+        self.assertIn("!glad help all",short)
+        self.assertIn("!glad tally 30",full)
+        # One command per line. The short help fits a phone screen, the long one a single post.
+        self.assertLess(len(short.splitlines()),14)
+        self.assertLess(len(full),4000)
+        self.assertTrue(all(len(line)<140 and line.count("`!glad ")<2 for line in full.splitlines()))
         other=wire.get(wire.post("!glad tally"))
         other["user_id"]="r"*26
         b.incoming(other)
