@@ -4,6 +4,7 @@ import re
 from contextlib import closing
 import os
 import shutil
+import sqlite3
 import subprocess as sp
 import sys
 import tempfile
@@ -5117,6 +5118,42 @@ esac
             self.reject("adr",other)
             self.assertIn("Decision original",self.ok("adr",self.decided_note()))
 
+    def test_project_offer(self):
+        """One approval covers source, commit, recipients, limits and question."""
+        self.launch_fixture_pair()
+        config=self.home/"config.toml"
+        text='[profiles]\na="claude:fixture:low"\nb="codex:fixture:low"\n[limits]\nturns=6\nhours=2\n'
+        config.write_text(text)
+        spec=dict(path=str(self.repo),revision=self.sha)
+        def offer(op,request,*args,source=spec):
+            return self.ok("offer",op,"--scope","s","--source",json.dumps(source),*args,"--",request)
+        def take(pin,request,*args,**kw):
+            return offer("take",request,"--pin",json.dumps(pin),*args,**kw).get("refused")
+        pin=offer("preview","Why?")
+        self.assertEqual(pin["revision"],self.sha)
+        self.assertEqual(pin["choice"],dict(pair=["claude:fixture:low","codex:fixture:low"],source="home",turns=6,hours=2))
+        self.assertEqual(take(pin,"Other question"),"changed")
+        self.assertEqual(take(dict(pin,choice=dict(pin["choice"],turns=99)),"Why?"),"changed")
+        self.assertEqual(take(dict(pin,revision="f"*40),"Why?"),"source")
+        self.assertEqual(take(pin,"Why?",source=dict(spec,github_pinned="o/r")),"changed")
+        config.write_text(text.replace("turns=6","turns=7"))
+        self.assertEqual(take(pin,"Why?"),"changed")
+        config.write_text(text)
+        self.assertEqual(take(pin,"Why?","--selected"),"approval")
+        self.assertIsNone(take(pin,"Why?","--hold"))
+        self.assertEqual(take(pin,"Why?"),"approval")
+        self.assertIsNone(take(pin,"Why?","--selected"))
+        # A newer preview withdraws the older one and names the difference.
+        old=offer("preview","One")
+        new=offer("preview","Two","--before",json.dumps(old))
+        self.assertEqual(new["changed"],["request"])
+        self.assertEqual(take(old,"One"),"approval")
+        self.assertIsNone(take(new,"Two"))
+        config.write_text('[profiles]\na="claude:fixture:low"\n')
+        self.reject("offer","preview","--scope","s","--source",json.dumps(spec),"--","Why?")
+        self.reject("defaults","--seats","ab")
+        self.assertEqual(self.ok("defaults","--seats","a")["pair"],["claude:fixture:low"])
+
     @unittest.skipUnless(os.name=="posix", "uses executable stand-ins")
     def test_share_seated_room(self):
         # A room whose seats running sessions hold can be shared; the thread reaches them.
@@ -5150,7 +5187,7 @@ esac
             b.tick()
             root=b.one("SELECT root FROM rooms WHERE room=?",i)
             self.assertTrue(root)
-            self.assertEqual(b.selection(i)["pair"],profiles)
+            self.assertEqual(b.launched(self.ok("show",i))["pair"],profiles)
             self.assertIn("from b",str(wire.out))
             # A message in the thread gives both sessions a turn and starts no client.
             wire.post("and now?",root)
@@ -5222,9 +5259,9 @@ esac
             for invalid in ("i","claude:other:high"):
                 self.assertIn("Verfügbare Plätze",say("adjust writer "+invalid))
                 self.assertEqual(status()["stamp"],stamp)
-            stale=dict(b.selection(i))
+            stale=dict(b.launched(self.ok("show",i)))
             stale["pair"]=profiles[:7]+["codex:changed:low"]
-            with patch.object(b,"selection",return_value=stale):
+            with patch.object(b,"launched",return_value=stale):
                 self.assertIn("Verfügbare Plätze",say("adjust writer H"))
                 self.assertIn("Verfügbare Plätze",say("adjust writer "+profiles[7]))
                 self.assertEqual(status()["stamp"],stamp)
@@ -5313,7 +5350,7 @@ esac
             free_root,free=topic("advice codex:other:high minimize data loss | Compare two queues",1)
             native=self.ok("show",free)["jobs"][0]["native"]
             self.assertEqual((native["model"],native["effort"]),("other","high"))
-            self.assertIn("Kein Start",send("!glad adopt Architect | Nobody",free_root)[1])
+            self.assertIn("Kein übernehmbarer Vorschlag",send("!glad adopt Architect | Nobody",free_root)[1])
             self.assertIsNone(b.one("SELECT room FROM review_threads WHERE root=?",free_root))
             send("!glad adopt",free_root)
             adopted=b.one("SELECT room FROM review_threads WHERE root=?",free_root)
@@ -5327,19 +5364,19 @@ esac
             self.assertIsNone(b.one("SELECT room FROM review_threads WHERE root=?",free_root))
             own_root,own=topic("advice A minimize data loss | Compare two queues",1)
             # M12: defaults changed after the advice do not swap the recipients.
-            saved,b.legacy=b.legacy,["claude:other:high","codex:other:high"]
+            config=self.home/"config.toml"
+            saved=config.read_text()
+            config.write_text(saved.replace("fixture:low","other:high"))
             send("!glad adopt Architect | Skeptic",own_root)
-            b.legacy=saved
+            config.write_text(saved)
             view=self.ok("show",b.one("SELECT room FROM review_threads WHERE root=?",own_root))
             self.assertEqual([view["setup"][s] for s in "ab"],["Architect","Skeptic"])
             self.assertEqual({j["native"]["model"] for j in view["jobs"]},{"fixture"})
             # N24: an advice thread from before the update (no recorded recipients) starts nothing.
             old_root,old=topic("advice A minimize data loss | Compare two queues",1)
-            settings=json.loads(b.one("SELECT settings FROM choices WHERE room=?",old))
-            settings.pop("advice_base")
-            b.db.execute("UPDATE choices SET settings=? WHERE room=?",(json.dumps(settings),old))
-            b.db.commit()
-            self.assertIn("kennt ihre Empfänger nicht",send("!glad adopt Architect | Skeptic",old_root)[1])
+            with sqlite3.connect(self.home/"state.sqlite3") as db:
+                self.assertEqual(db.execute("DELETE FROM launches WHERE room=?",(old,)).rowcount,1)
+            self.assertIn("mit bekannten Empfängern",send("!glad adopt Architect | Skeptic",old_root)[1])
             self.assertIsNone(b.one("SELECT room FROM review_threads WHERE root=?",old_root))
             # The advice itself is kept and no further model call went to Forseti.
             self.assertEqual(len(self.ok("show",own)["jobs"]),1)
@@ -5423,14 +5460,13 @@ esac
                     key=hashlib.sha256(os.fsencode(self.repo.resolve())).hexdigest()
                     project=self.home/f"project-{key}.toml"
                     project.write_text('[limits]\nturns=7\nhours=2\n')
-                    with patch.object(b,"shared",True):
-                        self.assertIn("Limit ist 7",send("!glad group-review demo Team8 | Check")[1])
+                    self.assertIn("Limit ist 7",send("!glad group-review demo Team8 | Check")[1])
                     project.unlink()
                     # AP18: swap only the last model for one start; roles and the saved group stay.
                     saved=[g for g in self.ok("lineups") if g["name"]=="Team8"][0]
                     swap_root,swap_room=topic("group Team8 H=codex:other:high | Swap the last model",8)
                     started=self.ok("show",swap_room)
-                    self.assertEqual(b.selection(swap_room)["pair"],profiles[:7]+["codex:other:high"])
+                    self.assertEqual(b.launched(self.ok("show",swap_room))["pair"],profiles[:7]+["codex:other:high"])
                     native=started["jobs"][-1]["native"]
                     self.assertEqual((native["provider"],native["model"],native["effort"]),("codex","other","high"))
                     self.assertEqual(started.get("setup"),self.ok("show",room).get("setup"))
@@ -5794,6 +5830,7 @@ b="Entwicklung"
                 if len(attempts)==4:
                     wire.posts[root]["message"]="changed question"
             return result
+        interrupted.real=True
         with patch.dict(os.environ,self.env):
             b=Bridge(wire,cfg,self.root/"lost.db",interrupted)
             self.addCleanup(b.db.close)
@@ -6185,8 +6222,6 @@ b="Entwicklung"
             b=Bridge(wire,old,db)
             first=wire.post("!glad chat first")
             b.tick()
-            # Simulate the absence of a per-room snapshot in the previous schema.
-            b.db.execute("DROP TABLE choices")
             b.db.close()
             cfg=self.home/"config.toml"
             cfg.write_text('[profiles]\na="claude:another:high"\n')

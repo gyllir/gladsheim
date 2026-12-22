@@ -31,6 +31,10 @@ pub enum Op {
         #[arg(long)]
         #[serde(default)]
         check: bool,
+        /// The code was used for a selection that is still open: confirm its deadline.
+        #[arg(long, conflicts_with = "check")]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        again: bool,
     },
     /// Withdraw all open codes of a scope, e.g. after cancel.
     Withdraw {
@@ -84,6 +88,7 @@ pub fn apply(db: &Connection, op: Op) -> Result<Value> {
             scope,
             binding,
             check,
+            again,
         } => {
             let row: Option<(String, String, String, bool)> = db
                 .query_row(
@@ -97,6 +102,8 @@ pub fn apply(db: &Connection, op: Op) -> Result<Value> {
             };
             ensure!(s == scope, "This approval belongs to another conversation");
             match state.as_str() {
+                "used" if again => {}
+                _ if again => bail!("Approval was never used. Show the preview again"),
                 "used" => bail!("Approval already used. Nothing started twice"),
                 "withdrawn" => bail!("Approval was withdrawn. Show the preview again"),
                 _ => {}
@@ -106,8 +113,8 @@ pub fn apply(db: &Connection, op: Op) -> Result<Value> {
                 b == binding,
                 "Content changed since the preview. Check it again"
             );
-            if check {
-                return Ok(json!({"code":code,"state":"open"}));
+            if check || again {
+                return Ok(json!({"code":code,"state":state}));
             }
             ensure!(
                 db.execute(
@@ -173,6 +180,7 @@ mod tests {
                     scope: scope.into(),
                     binding: binding.into(),
                     check: false,
+                    again: false,
                 },
             )
             .map_err(|e| e.to_string())
@@ -194,6 +202,28 @@ mod tests {
                 .unwrap_err()
                 .contains("already used")
         );
+        let again = |code: &str| {
+            let (scope, binding) = ("mm:root".into(), "a".into());
+            let (code, check, again) = (code.into(), false, true);
+            apply(
+                &db,
+                Op::Redeem {
+                    code,
+                    scope,
+                    binding,
+                    check,
+                    again,
+                },
+            )
+        };
+        again(&code).unwrap();
+        assert!(again(&grant("a", 600)).is_err(), "again never uses a code");
+        db.execute(
+            "UPDATE approvals SET expires=unixepoch()-1 WHERE code=?",
+            [&code],
+        )?;
+        assert!(again(&code).unwrap_err().to_string().contains("expired"));
+        db.execute("DELETE FROM approvals", [])?;
         let late = grant("a", 10);
         db.execute(
             "UPDATE approvals SET expires=unixepoch()-1 WHERE code=?",

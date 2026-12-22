@@ -2188,7 +2188,7 @@ fn apply_room(
                     meeting::save(&tx, id, setup.as_deref())?;
                     let order = match order {
                         Some(order) => *order,
-                        None => discussion::usual(&tx, id)?,
+                        None => discussion::standing(&tx, id)?.unwrap_or(Order::RoundRobin),
                     };
                     discussion::queue(&tx, id, question, order, None)?;
                     "discuss"

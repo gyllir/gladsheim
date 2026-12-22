@@ -167,6 +167,9 @@ pub(super) fn apply(
         } => {
             let shown = show(db, &thread, view)?;
             let view = view(&room)?;
+            if matches!(material, MaterialChoice::Original) && view["purpose"] != "review" {
+                return Ok(refused("no_source"));
+            }
             let last = jobs(&view)?.last().cloned().unwrap_or_default();
             let point = &last["point"];
             let (source, number, seat, question) = if shown["refused"] == "none" {

@@ -1904,7 +1904,7 @@ and external paths, then start the engine. Unfinished rooms and queued assignmen
 awaiting publication are held. Verify authority and grant note access again.
 No previous home is overwritten. Verify with show ID before resuming.
 
-This build uses protocol 17 and database schema 14. Check the installed
+This build uses protocol 18 and database schema 15. Check the installed
 binary with `gladsheim compatibility`. Follow the
 [upgrade and rollback guide](docs/update.md) before starting a new
 engine. It migrates older

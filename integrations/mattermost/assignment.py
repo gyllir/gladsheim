@@ -1,25 +1,8 @@
 """One approval on the exact assignment in its original private thread."""
-import re
 import time
 
 from addressing import SEATS, safe, limit_text
 from transport import Blocked
-
-
-def intent(text):
-    """The core decides whether a sentence is an assignment. Local, no engine call."""
-    return bool(recognized(text).get("intent"))
-
-
-def recognized(text):
-    """The core's reading of a plain sentence: work assignment, visibility question."""
-    import subprocess
-    from bridge import engine
-    try:
-        reply = engine("intent", "--", text, timeout=10)
-        return reply if isinstance(reply, dict) else {}
-    except (Blocked, ValueError, AttributeError, subprocess.SubprocessError):
-        return {}
 
 
 def next_step(order):
@@ -47,27 +30,12 @@ def next_step(order):
 def seats(b, room, order):
     # A local follow-up can have a different model from the shared thread.
     current = order.get("seat_profiles", {})
-    return {key: profile for key, profile in zip(SEATS, b.selection(room)["pair"])
+    return {key: profile for key, profile in zip(SEATS, b.launched(b.call("show",room))["pair"])
             if current.get(key) == profile}
 
 
-GIT=("adopt","handover")
 WAY=("Im Thread der abgenommenen Arbeit: `!glad work adopt [QUELLE [BRANCH]]` legt nach ✅ einen Branch an, "
      "`!glad work handover` zeigt danach die Push-Befehle.")
-
-
-def git_word(question):
-    """`adopt`, `handover` or a near miss of them as the command word. Such a message
-    is never an assignment text: a typo must not start models."""
-    import difflib
-    words=question.split()
-    first=words[0].lower() if words else ""
-    if first in GIT:
-        return first
-    # ponytail: one wrong letter or two swapped ones, and only in a short command-like message.
-    near=[g for g in GIT if sorted(first)==sorted(g) or (abs(len(first)-len(g))<=1
-          and difflib.SequenceMatcher(None,first,g).ratio()>=.8)]
-    return "?" if near and len(words)<=3 else ""
 
 
 def verbatim(text):
@@ -78,7 +46,7 @@ def verbatim(text):
 def handoff(b, room, root, post, question, say):
     """Checks that need no Git: wording, place and phase. Every refusal names the way."""
     words=question.split()
-    word=git_word(question)
+    word=b.call("intent","--",question)["git"]
     none=" Kein Auftrag gestartet, nichts geändert.\n"
     if word=="?":
         say("Unbekannter Befehl."+none+WAY+" Für einen Auftrag den Text mit einem anderen Wort beginnen.")
@@ -137,7 +105,7 @@ def adoption(b, room, root, post, words, ticket, say):
 def request(b, room, root, post, op, question, signature, say):
     # An explicit `!glad work adopt|handover`, also mistyped or in the wrong phase,
     # is answered here and never becomes an assignment.
-    if op=="work" and str(post.get("message","")).lstrip().startswith("!glad") and git_word(question):
+    if op=="work" and str(post.get("message","")).lstrip().startswith("!glad") and b.call("intent","--",question)["git"]:
         handoff(b,room,root,post,question,say)
         return
     proposing = op in ("work","fix") and bool(question) and question not in ("pause","resume","stop")
@@ -200,9 +168,11 @@ def request(b, room, root, post, op, question, signature, say):
     b.checked(root,msg,signature(post))
     action="den gesamten Ablauf" if live else "nur diesen Probelauf"
     body+=f"\n✅ auf genau diese Nachricht gibt {action} frei. Gültig für 10 Minuten."
+    # The engine keeps deadline and single use. The order's own stamp is the content.
+    code=b.approvals.grant("mm:work:"+room,order["stamp"],replace=True)
     receipt=b.send(root,"work-"+msg,body)
     b.db.execute("INSERT OR REPLACE INTO work_cards VALUES(?,?,?,?,?,?,?,?)",
-        (room,root,msg,signature(post),receipt,order["stamp"],body,int(time.time())))
+        (room,root,msg,signature(post),receipt,code+":"+order["stamp"],body,int(time.time())))
 
 
 def reactions(b, signature):
@@ -222,6 +192,8 @@ def reactions(b, signature):
                     or b.one("SELECT room FROM active_threads WHERE root=?",root)!=room):
                 raise Blocked("Assignment changed")
             b.db.execute("DELETE FROM work_cards WHERE room=?",(room,))
+            code,_,token=token.partition(":")
+            b.approvals.redeem(code,"mm:work:"+room,token)
             order=b.call("work",room,"approve",token)
             b.send(root,"approved-"+card,"Umsetzung · "+order["state"]+". "+next_step(order))
         except Blocked:

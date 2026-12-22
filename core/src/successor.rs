@@ -400,6 +400,7 @@ pub fn apply(db: &mut Connection, op: Op) -> Result<Value> {
                             scope: surface.clone(),
                             binding: plan.binding.clone(),
                             check: false,
+                            again: false,
                         },
                     )?;
                     tx.execute(

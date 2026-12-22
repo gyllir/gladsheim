@@ -85,33 +85,26 @@ def engine(*args, timeout=40):
     return reply["data"]
 
 
-def usage_question(text):
-    """Recognize operator help locally. Explicit model commands bypass this."""
-    if len(text) > 180:
-        return False
-    if re.fullmatch(r"(?:was kann|wie funktioniert) (?:gladsheim|die nightly)(?: hier| jetzt)?[ ?!.]*", text, re.I):
-        return True
-    return (re.search(r"\b(?:gladsheim|nightly)\b", text, re.I) is not None
-            and re.search(r"\bwie (?:ich (?:jetzt )?damit umgehe|(?:benutze|bediene|nutze) ich (?:das|es|gladsheim))"
-                          r"(?: jetzt| hier)?[ ?!.]*$", text, re.I) is not None)
-
-
 def signature(p):
     return digest([p.get(k) for k in ("id", "channel_id", "root_id", "user_id", "message",
                                      "edit_at", "create_at", "file_ids", "type")])
 
 
-ORDERS = {"gleichzeitig":"together","zusammen":"together","together":"together",
-          "reihum":"round-robin","rr":"round-robin","round-robin":"round-robin","rotate":"round-robin",
-          "w20":"d20","d20":"d20","dice":"d20"}
-
-def standing(view, label=True):
-    """The order a group question gets when it names none: the room's switch, else the old default."""
-    order = view.get("order") or ("together" if view.get("purpose") in ("chat", "brainstorm") else "round-robin")
-    if not label:
-        return order
+def standing(view):
     return {"together":"Gleichzeitig", "d20":"W20 je Runde"}.get(
-        order, "Reihum, " + str(view.get("first") or "a").upper() + " beginnt")
+        view["next_order"], "Reihum, " + str(view.get("first") or "a").upper() + " beginnt")
+
+
+# The engine names the reason (`can`), this channel words it.
+REFUSED = {
+    "busy": "Diese Nachricht wurde nicht eingeplant. Die aktuelle Runde läuft noch.",
+    "paused": "Pausiert. Mit `!glad resume` fortsetzen.",
+    "blind": "Bewertungen sind verdeckt. Mit `!glad reveal` gemeinsam aufdecken.",
+    "closed": "Geschlossen. Neues Thema mit `!glad chat Frage`.",
+    "expired": "Die Zeit dieses Gesprächs ist abgelaufen. Neues Thema mit `!glad chat Frage`.",
+    "budget": "Zu wenige Antworten übrig. Neues Thema mit `!glad chat Frage`.",
+}
+
 
 class Approvals:
     """One-time approvals live in the engine: it decides deadline, single use and content."""
@@ -142,13 +135,10 @@ class Bridge:
         self.desktop = config.get("desktop", True)
         if not isinstance(self.desktop, bool):
             raise Blocked("Expected a boolean for desktop")
-        self.shared = config.get("shared_defaults", False)
-        self.legacy = config.get("profiles")
-        if not isinstance(self.shared, bool) or (self.legacy is None and not self.shared):
-            raise Blocked("Choose shared_defaults or supply two legacy profiles")
-        if self.legacy is not None and (not isinstance(self.legacy, list) or len(self.legacy) != 2
-                                        or not all(isinstance(s, str) for s in self.legacy)):
-            raise Blocked("Expected two local profiles")
+        # `profiles` stays readable: it is part of the scope of rooms opened with it.
+        if config.get("shared_defaults") is not True:
+            raise SystemExit("The bridge has no recipients of its own. Set shared_defaults to true; "
+                             "`gladsheim configure --import-room FILE` takes over a room's existing pair first.")
         self.projects = config.get("projects", {})
         self.room_projects = dict(self.projects)
         self.source_views = {}
@@ -194,8 +184,7 @@ class Bridge:
             CREATE TABLE IF NOT EXISTS shown_points(
                 root TEXT, room TEXT, num INTEGER, version INTEGER, guard TEXT NOT NULL,
                 PRIMARY KEY(root,room,num));
-            CREATE TABLE IF NOT EXISTS citations(root TEXT PRIMARY KEY,pin TEXT);
-            CREATE TABLE IF NOT EXISTS choices(room TEXT PRIMARY KEY,settings TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS asides(room TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS preparation(root TEXT PRIMARY KEY,stamp TEXT,request TEXT);
             CREATE TABLE IF NOT EXISTS cursor(scope TEXT PRIMARY KEY,ts INTEGER);
             CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY);
@@ -209,13 +198,14 @@ class Bridge:
                 SELECT root,room,stamp,root AS topic FROM rooms
                 UNION ALL SELECT l.root,r.room,l.stamp,l.topic FROM links l JOIN rooms r ON r.root=l.topic;
             CREATE TABLE IF NOT EXISTS proposals(root TEXT PRIMARY KEY,data TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS project_chats(room TEXT PRIMARY KEY,name TEXT,revision TEXT);
             CREATE TABLE IF NOT EXISTS review_threads(root TEXT PRIMARY KEY,room TEXT UNIQUE);
             CREATE VIEW IF NOT EXISTS active_threads AS
                 SELECT t.root,coalesce(r.room,t.room) AS room,t.stamp,t.topic
                 FROM threads t LEFT JOIN review_threads r USING(root);
-            CREATE TABLE IF NOT EXISTS followup(room TEXT PRIMARY KEY,id TEXT UNIQUE,stamp TEXT,after_job TEXT);
         """)
+        if self.one("SELECT 1 FROM sqlite_master WHERE name='choices'"):
+            # Recipients moved to the engine. Only which rooms are asides stays here.
+            self.db.execute("INSERT OR IGNORE INTO asides SELECT room FROM choices WHERE json_extract(settings,'$.advice')")
         sources.setup(self.db)
         successor.setup(self.db)
         # Intake can change without losing the pinned channel, profiles or rooms.
@@ -230,7 +220,6 @@ class Bridge:
             self.db.execute("INSERT OR IGNORE INTO conversation VALUES(1,?)", (now(),))
         else:
             self.db.execute("DELETE FROM conversation")
-            self.db.execute("DELETE FROM followup")
         self.since = self.one("SELECT since FROM conversation")
         # Single user: one owner works here, others only read the channel.
         if "handover" in config:
@@ -292,16 +281,7 @@ class Bridge:
                 self.checked(root,root,stamp)
                 if not self.current_catalog() or self.call("chat-preview",room,"--bind-digest",data["digest"])["digest"]!=data["digest"]:
                     continue
-                # A seat held by a running session has no profile of its own; the
-                # default stands in and is only used once the seat is released.
-                pair=data["pair"]
-                if not all(pair):
-                    defaults=self.selection(None,project and self.projects[project["name"]],
-                                            seats=addressing.SEATS[:len(pair)])["pair"]
-                    pair=[p or d for p,d in zip(pair,defaults)]
-                choice=dict(pair=pair,source="TUI",turns=data["remaining"],
-                            hours=max(1,(data["deadline"]-int(time.time())+3599)//3600))
-                self.bind(root,room,choice,stamp,False,project=project)
+                self.bind(root,room,stamp,False)
                 self.link_desktop()
                 status="linked"
             except (Blocked,OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
@@ -461,40 +441,28 @@ class Bridge:
         row = self.db.execute(sql, args).fetchone()
         return row[0] if row else None
 
-    def project_defaults(self, project):
-        if project and "github_snapshot" in project:
-            return projects.snapshot(self,project)["defaults"]
-        return self.call("defaults", *(("--repo",project["path"]) if project else ("--global",)))
+    def defaults(self, project=None, *, seats="ab"):
+        """Recipients and limits a new conversation starts with. The engine refuses incomplete ones."""
+        return self.call("defaults", "--seats", seats,
+                         *(["--source", json.dumps(project, sort_keys=True)] if project else ["--global"]))
 
-    def selection(self, room=None, project=None, *, seats="ab", group=None):
-        if room:
-            saved = self.one("SELECT settings FROM choices WHERE room=?", room)
-            if saved:
-                return json.loads(saved)
-        if group:
-            limits = (self.project_defaults(project)["limits"] if self.shared else
-                      dict(turns=12, hours=24))
-            return dict(pair=[group["profiles"][s] for s in addressing.SEATS[:group["size"]]],
-                        source=addressing.safe(group["name"] + "".join(
-                            f" · nur dieser Start {seat.upper()} {group['profiles'][seat]}"
-                            for seat in group.get("swaps", []))
-                            + (" · gespeicherte Gruppe unverändert" if group.get("swaps") else "")), **limits)
-        if room or not self.shared:
-            if not self.legacy:
-                raise Blocked("No profile snapshot for this room")
-            return dict(pair=self.legacy[:len(seats)], source="room.json", turns=12, hours=24)
-        data = self.project_defaults(project)
-        pair = [data["profiles"].get(seat) for seat in seats]
-        if not all(pair) or data["limits"]["turns"] < len(pair):
-            raise Blocked("Incomplete defaults")
-        return dict(pair=pair, source=data["source"], **data["limits"])
+    @staticmethod
+    def launched(view):
+        """What the engine opened this room with."""
+        launch = view["launch"]
+        source = launch.get("source") or "Raum"
+        choice = dict(launch, source={"successor":"Weiterberatung"}.get(source,source),
+                      pair=[p or "Sitzung" for p in launch["pair"]])
+        if launch.get("project"):
+            choice["checkout"] = f"{launch['project']['name']} · {launch['project']['revision'][:12]} · {choice['source']}"
+        return choice
 
     @staticmethod
     def describe(choice):
         roster=" · ".join(f"{icon} {seat.upper()} {profile}" for icon,seat,profile in
                           zip("👀🧠🔵🟢🟡🟠🟣⚪",addressing.SEATS,choice["pair"]))
-        return (f"{roster} · {choice['source']} · "
-                f"{choice['turns']} Antworten · {choice['hours']} Stunden")
+        return (f"{roster} · {choice['source']}"
+                + (f" · {choice['turns']} Antworten · {choice['hours']} Stunden" if choice.get("turns") else ""))
 
     def context(self, room, *, detailed):
         """Describe only the material currently supplied to the participants."""
@@ -503,11 +471,11 @@ class Bridge:
         if room and not material:
             return "Kontext unbekannt. Bitte die lokale Engine aktualisieren.", True
         revision = (material or {}).get("project_revision")
-        name = self.one("SELECT name FROM project_chats WHERE room=?",room)
+        name = ((view.get("launch") or {}).get("project") or {}).get("name")
         label = f"{name} · " if name else ""
         if not detailed:
             return (f"Aktuell ausgecheckt · {label}{revision}" if revision else "Aktuell ist kein Repo eingebunden."), bool(revision)
-        choice = self.selection(room)
+        choice = self.launched(view) if room else self.defaults()
         purpose = (material or {}).get("purpose", "chat")
         title = {"topic":"Textprüfung", "chat":"Gespräch", "brainstorm":"Brainstorming",
                  "review":"Git-Review"}.get(purpose, "Gespräch")
@@ -753,33 +721,33 @@ class Bridge:
                 return
             self.mobile(p,root,"text" if plain else op,question,say)
             return
-        if plain and re.fullmatch(r"(?:und )?(?:das hei(?:ß|ss)t|was (?:bedeutet|hei(?:ß|ss)t) das|warum)[ ?!.]*", text, re.I):
+        heard = self.call("intent", "--", text if plain else question) if text != "!glad" else {}
+        if plain and heard["why"]:
             reason = projects.explain(self, root, msg)
             if reason:
                 say(reason)
                 return
         if plain:
             op, question = "next", text
-            if msg != root and self.one("SELECT 1 FROM citations WHERE root=?",root):
+            if msg != root and self.quoted(root):
                 op = "ask"
             # Reserve only simple visibility questions. Explicit model commands
             # always win, even for the same wording.
-            if assignment.recognized(text).get("visibility"):
+            if heard["visibility"]:
                 op, question = "context", ""
-            if projects.links(text):
+            if heard["links"]:
                 op,question="link",text
-        elif (op in ("stell", "stelle", "link") or op.startswith("https://github.com/")) and projects.links(text):
+        elif ((op in ("stell", "stelle", "link") and heard["links"]) or op.startswith("https://github.com/")):
             op, question = "link", text
-        elif op == "link" and not question and (msg == root or not projects.links(self.channel.get(root)["message"])):
+        elif op == "link" and not question and (msg == root or not self.links(self.channel.get(root)["message"])):
             op = "context"
         elif op == "link" and (msg == root or question):
             say("Nutze !glad link mit GitHub-URL oder antworte auf den ursprünglichen Link mit !glad link.")
             return
         if (plain and text.startswith("@")) or (not plain and op.startswith("@")):
             op, question = "mention", text if plain else text.split(None, 1)[1]
-        if (plain and op == "next" and projects.inventory_question(text)
-                or not plain and op == "chat" and projects.inventory_question(question)
-                or not plain and op == "repos"):
+        inventory = heard.get("inventory") and (plain and op == "next" or not plain and op == "chat")
+        if inventory or not plain and op == "repos":
             op, question = "context", ""
         if now()-p["create_at"] > 120000 or p["create_at"] > now()+30000:
             say("Auftrag zu alt oder Uhrzeit abweichend. Bitte neu senden.")
@@ -787,7 +755,7 @@ class Bridge:
         if not plain and op == "repo":
             sources.command(self, root, question, say, lambda text: self.send(root, "source-"+msg, text))
             return
-        if plain and op=="next" and assignment.intent(text):
+        if plain and op=="next" and heard["intent"]:
             op="work"
         # A renewal carries a specific question. Until approved, a follow-up
         # must not silently go to the previous (possibly text-only) topic.
@@ -797,7 +765,7 @@ class Bridge:
             if pending:
                 origin, ticket = pending
                 if op == "cancel":
-                    projects.prepare(self,p,origin,None,op,question,say,signature,digest)
+                    projects.prepare(self,p,origin,None,op,question,say,signature)
                 else:
                     say(projects.pending_notice(self,ticket))
                 return
@@ -814,7 +782,7 @@ class Bridge:
                 expired = projects.expired_choice(self,selection)
                 if expired:
                     previous, name = expired
-                    projects.prepare(self,p,root,None,"renew-"+op,name,say,signature,digest)
+                    projects.prepare(self,p,root,None,"renew-"+op,name,say,signature)
                     if self.one("SELECT 1 FROM proposals WHERE root=?",root):
                         self.db.execute("DELETE FROM proposals WHERE root=?",(previous,))
                     return
@@ -830,14 +798,14 @@ class Bridge:
                     if op in (*addressing.SEATS,"mention"):
                         say("Zum Start des Projektgesprächs eine Frage an beide stellen. Danach kannst du Einzelne ansprechen.")
                         return
-                    approved = projects.prepare(self,p,selection,parent,action,question,say,signature,digest)
+                    approved = projects.prepare(self,p,selection,parent,action,question,say,signature)
                     if approved:
                         self.start_review(approved,parent,root,p,say,order="d20" if op=="d20" else "round-robin")
                     return
-        if plain and op == "next" and usage_question(text):
+        if plain and op == "next" and heard["usage"]:
             topic = projects.current_topic(self) if msg == root else root
             active = self.one("SELECT room FROM active_threads WHERE root=?",topic)
-            if not active or not self.one("SELECT 1 FROM project_chats WHERE room=?",active):
+            if not active or not self.call("show",active)["launch"].get("project"):
                 op, question = "help", ""
         if op == "groups":
             say(addressing.describe(self))
@@ -853,34 +821,26 @@ class Bridge:
                 say("Mit `!glad defaults reset NAME` die Projektvorgaben zurücknehmen. Verfügbar: "
                     + (", ".join(self.projects) or "keine Projekte"))
                 return
-            # The confirmation is bound to the shown state: a changed project or
-            # home default gives a new code and nothing is reset.
-            mine = self.call("defaults", "--repo", project["path"])
-            home = self.call("defaults", "--global")
-            if mine.get("source") != "project":
-                say(f"{name} nutzt bereits die Home-Vorgaben. Nichts zu tun.")
-                return
-            # M10: name, path and the whole project file belong to the code.
-            code = hashlib.sha256(json.dumps([name, project["path"], mine, home],
-                                             sort_keys=True).encode()).hexdigest()[:10]
-            if now_word.strip() != f"jetzt {code}":
+            # The engine binds the code to both states as shown and checks it again.
+            word, _, code = now_word.strip().partition(" ")
+            result = self.call("defaults", "--reset", "--repo", project["path"],
+                               *(["--approve", code] if word == "jetzt" and code else ["--preview"]))
+            if "approve" in result:
                 show = lambda c: (", ".join(f"{k.upper()} {v}" for k, v in sorted((c.get("profiles") or {}).items()))
                                   + f" · {(c.get('limits') or {}).get('turns')} Antworten"
                                   + f"\n  Rollen: {json.dumps(c.get('roles') or {}, ensure_ascii=False)[:300]}"
                                   + f"\n  Wissenszugriff: {json.dumps(c.get('knowledge') or {}, ensure_ascii=False)[:300]}")
                 say(addressing.safe(
-                    f"**Vorgaben von {name} zurücknehmen?**\nJetzt (Projekt): {show(mine)}\n"
-                    f"Danach (Home): {show(home)}\n"
+                    f"**Vorgaben von {name} zurücknehmen?**\nJetzt (Projekt): {show(result['project'])}\n"
+                    f"Danach (Home): {show(result['home'])}\n"
                     + ("Stand hat sich seit der Vorschau geändert.\n" if now_word.strip() else "")
                     + f"Die Projektdatei wird auf dem Host gesichert. Laufende Aufträge bleiben unverändert.\n"
-                    f"Bestätigen mit `!glad defaults reset {name} jetzt {code}`."))
-                return
-            result = self.call("defaults", "--reset", "--repo", project["path"],
-                               "--expect", mine.get("file") or "",
-                               "--expect-home", home.get("file") or "")
-            say(("Projektvorgaben von " + name + " zurückgenommen, gesichert auf dem Host. "
-                 if result.get("reset") else name + " nutzt bereits die Home-Vorgaben. ")
-                + "Gilt für neue Aufträge, laufende bleiben unverändert.")
+                    f"Bestätigen mit `!glad defaults reset {name} jetzt {result['approve']}`."))
+            elif result["reset"]:
+                say(f"Projektvorgaben von {name} zurückgenommen, gesichert auf dem Host. "
+                    "Gilt für neue Aufträge, laufende bleiben unverändert.")
+            else:
+                say(f"{name} nutzt bereits die Home-Vorgaben. Nichts zu tun.")
             return
         if op in ("defaults","help"):
             project = self.projects.get(question) if op == "defaults" and question else None
@@ -888,7 +848,7 @@ class Bridge:
                 say("Unbekanntes Projekt. Siehe !glad help.")
                 return
             try:
-                choice = self.selection(project=project)
+                choice = self.defaults(project)
             except Blocked:
                 say("Vorgaben nicht verfügbar. Beide Profile, Projekt und Limit mit gladsheim defaults prüfen.")
                 return
@@ -962,11 +922,10 @@ class Bridge:
                         say(sources.inventory(self) + f"\n**{ticket['name']}** ist ausgewählt. "
                             "Stelle deine Frage im Kanal oder im Auswahlthread. Noch kein neuer Checkout.")
                         return
-            detailed = (plain and not projects.inventory_question(text)
-                        or not plain and words[1].lower() == "context")
-            projects.offer(self, p, root, room, question, say, signature, digest, detailed=detailed)
+            detailed = not inventory and (plain or words[1].lower() == "context")
+            projects.offer(self, p, root, room, question, say, signature, detailed=detailed)
             return
-        if op == "cancel" and self.db.execute("DELETE FROM citations WHERE root=?", (root,)).rowcount:
+        if op == "cancel" and self.call("cite","drop","--thread",self.thread(root))["dropped"]:
             say("Zitat verworfen. Kein Modell gestartet.")
             return
         if op == "inbox":
@@ -982,7 +941,7 @@ class Bridge:
             if "github_snapshot" in project:
                 op = "source"
         if op in ("link","source","pick","start","refresh","cancel","back"):
-            approved=projects.prepare(self,p,root,room,op,question,say,signature,digest)
+            approved=projects.prepare(self,p,root,room,op,question,say,signature)
             if approved:
                 self.start_review(approved,room,root,p,say)
             return
@@ -1010,9 +969,10 @@ class Bridge:
                     say("Freigegebenes Projekt aus !glad repos wählen. Beispiel: !glad group-review sample Installation | Frage")
                     return
                 selected_project, question = fields
-            try:
-                group, question = addressing.choose(self,question)
-            except Blocked:
+            group = self.call("choose-lineup","--",question)
+            if group:
+                question = group["question"]
+            else:
                 example = "group-review "+selected_project if selected_project else "group"
                 say(f"Bitte eine Gruppe aus !glad groups wählen. Beispiel !glad {example} Installation | Frage")
                 return
@@ -1033,9 +993,10 @@ class Bridge:
             return
         busy = self.one("SELECT id FROM pending JOIN active_threads USING(root) WHERE room=?", room)
         if room:
-            choice = self.selection(room)
-            profiles = choice["pair"]
             view = self.call("show", room)
+            choice = self.launched(view)
+            profiles = choice["pair"]
+            can = view["can"]
             if op == "waiting":
                 self.point_card(root,room,msg,signature(p))
                 return
@@ -1054,11 +1015,8 @@ class Bridge:
                 note = f"P{m[1]} · {record['to']} · {record['next']}\nVermerkt. Keine Nachricht oder Modellanforderung ausgelöst.\n"
                 self.point_card(root,room,msg,signature(p),prefix=note)
                 return
-            if op == "adopt":
-                self.adopt(p, root, msg, choice, view, question, busy, say)
-                return
-            if op == "clarify":
-                self.clarify(p, root, msg, choice, view, question, busy, say)
+            if op in ("adopt","clarify"):
+                self.follow(p, root, msg, view, op, question, say)
                 return
             if op == "recheck":
                 self.recheck(p, root, msg, room, profiles, question, busy, say)
@@ -1070,12 +1028,12 @@ class Bridge:
                 successor.command(self,p,root,msg,room,view,choice,question,say,signature)
                 return
             if op=="correct":
-                if view["phase"] not in ("open","blind") or not question or len(question.encode())>8192:
+                if can["edit"]!="ok" or not question or len(question.encode())>8192:
                     say("In einem offenen Gespräch mit !glad correct Text eine Korrektur vormerken.")
                     return
                 self.checked(root,msg,signature(p))
                 self.call("correction","set",room,"--origin",f"{msg}:{signature(p)}","--",question)
-                self.cancel_followup(room)
+                self.advance(room)
                 say("Korrektur als Entwurf in diesem Thread gespeichert. Kein Modell gestartet. Die aktuelle Runde bleibt unverändert. "
                     f"Danach mit !glad next reihum oder !glad w20 gewürfelt senden (Antworten: {len(profiles)}). "
                     "Mit !glad discard verwerfen.")
@@ -1085,24 +1043,21 @@ class Bridge:
                 say("Keine Korrektur mehr vorgemerkt. Nichts gesendet.")
                 return
             if op=="interrupt" and not question:
-                if not busy or view["phase"]!="open" or view.get("paused"):
+                if not busy or can["interrupt"]!="ok":
                     say("Keine aktive offene Runde. Mit !glad status prüfen.")
                     return
                 ids=json.loads(self.one("SELECT jobs FROM pending WHERE id=?",busy))
-                if view["jobs"][-1]["job"]!=ids[-1] or all(j["state"]=="done" for j in view["jobs"] if j["job"] in ids):
-                    say("Runde bereits geändert. Kein Abbruch.")
-                    return
                 self.checked(root,msg,signature(p))
                 try:
                     self.call("interrupt",room,ids[-1])
                 except Blocked:
-                    say("Unterbrechung unbestätigt. Bitte !glad status prüfen.")
+                    say("Unterbrechung unbestätigt oder Runde bereits geändert. Bitte !glad status prüfen.")
                     return
                 target,stamp=self.db.execute("SELECT root,stamp FROM pending WHERE id=?",(busy,)).fetchone()
                 self.db.execute("DELETE FROM pending WHERE id=?",(busy,))
                 self.last.pop(busy,None)
                 self.update(busy,target,stamp,"Runde unterbrochen · Gespräch pausiert.",set())
-                self.cancel_followup(room)
+                self.advance(room)
                 say("Runde unterbrochen. Schon gesendete Anfragen können weiterlaufen. "
                     "!glad resume hebt nur die Pause auf. Dein Entwurf wird nicht gesendet.")
                 return
@@ -1111,7 +1066,7 @@ class Bridge:
                 return
             if op == "status":
                 details = ""
-                if fresh.pending(view):
+                if can["unrequest"] == "ok":
                     details += "\nStart der Einzelanfrage unklar. Erst prüfen, dann mit `!glad unrequest` zurückziehen. Kein automatischer Neustart."
                 shown = False
                 if busy:
@@ -1133,27 +1088,23 @@ class Bridge:
                 revision = (view.get("material") or {}).get("project_revision")
                 if revision:
                     details += "\n" + (choice.get("checkout") or "Git · " + revision[:12])
-                if view["phase"] == "open" and view.get("first"):
+                if can["edit"] == "ok" and view["phase"] == "open" and view.get("first"):
                     details += "\nReihenfolge · " + standing(view)
                 say(checkpoint+"\n"+self.describe(choice)+details+"\n"+build())
                 return
             if op == "order":
-                wanted = ORDERS.get(question.lower())
-                if question and (not wanted or view["phase"] not in ("open", "blind")):
-                    say("Nutze `!glad order gleichzeitig`, `!glad order reihum` oder `!glad order w20` in einem offenen Raum. "
-                        "Englisch geht auch: `together`, `round-robin` (kurz `rr`), `d20`.")
-                    return
-                if wanted:
+                if question:
                     try:
-                        view = self.call("order", room, wanted)
+                        view = self.call("order", room, question.lower())
                     except Blocked:
-                        say("Reihenfolge nicht geändert. Bitte lokal prüfen.")
+                        say("Nutze `!glad order gleichzeitig`, `!glad order reihum` oder `!glad order w20` in einem offenen Raum. "
+                            "Englisch geht auch: `together`, `round-robin` (kurz `rr`), `d20`.")
                         return
                 say("Reihenfolge · " + standing(view) + ". Gilt für jede Frage an die Gruppe, bis du sie änderst. "
                     "`!glad w20 Frage` würfelt einmalig.")
                 return
             if op in ("pause", "resume") and not question:
-                if view["phase"] not in ("open", "blind"):
+                if can["edit"] != "ok":
                     say("Dieser Raum ist geschlossen.")
                     return
                 if bool(view.get("paused")) != (op == "pause"):
@@ -1162,8 +1113,7 @@ class Bridge:
                     except Blocked:
                         say("Statuswechsel nicht bestätigt. Bitte lokal prüfen.")
                         return
-                if op == "pause":
-                    self.cancel_followup(room)
+                self.advance(room)
                 say("Pausiert. Laufende Anfragen können enden." if op == "pause" else
                     "Pause beendet. Es wurde kein neuer Auftrag gestartet.")
                 return
@@ -1174,33 +1124,31 @@ class Bridge:
                     self.update(busy, target, stamp, "Runde gestoppt.", set())
                     self.last.pop(busy, None)
                 self.db.execute("DELETE FROM pending WHERE id=?", (busy,))
-                self.cancel_followup(room)
+                self.advance(room)
                 say("Raum gestoppt. Bereits übermittelte Anfragen können weiterlaufen.")
                 return
-            if view.get("paused") and view["phase"] in ("open", "blind"):
-                say("Pausiert. Mit `!glad resume` fortsetzen.")
-                return
             if busy:
-                if (plain and op == "next" and not deferred and view["phase"] == "open" and view["remaining"] >= len(profiles)
-                        and len(text.encode()) <= 8192 and text != "-"):
-                    last = view["jobs"][-1]["job"]
-                    if self.db.execute("INSERT OR IGNORE INTO followup VALUES(?,?,?,?)",
-                                       (room, msg, signature(p), last)).rowcount:
+                # The engine keeps the place; this post is read again before it is sent.
+                if plain and op == "next" and not deferred and len(text.encode()) <= 8192 and text != "-":
+                    held = self.call("queue","put",room,"--origin",f"{msg}:{signature(p)}")
+                    if held["queued"]:
                         say("⏳ Deine Rückfrage kommt nach dieser Runde dran.")
                         return
-                say("Diese Nachricht wurde nicht eingeplant. Die aktuelle Runde läuft noch.")
+                    if held["reason"] in ("paused","blind"):
+                        say(REFUSED[held["reason"]])
+                        return
+                say(REFUSED["paused" if can["queue"]=="paused" else "busy"])
                 return
-            if op == "reveal" and view["phase"] == "blind" and not question:
-                if not all(j["state"] == "done" for j in view["jobs"]):
-                    say("Die Bewertungen sind noch unvollständig.")
+            if op == "reveal" and can["reveal"] != "revealed" and not question:
+                if can["reveal"] != "ok":
+                    say("Die Bewertungen sind noch unvollständig." if can["reveal"]=="busy" else REFUSED[can["reveal"]])
                     return
                 self.checked(root, msg, signature(p))
                 view = self.call("reveal", room)
                 self.track(p, root, view["jobs"], "publish")
                 return
-            if view["phase"] != "open" or view.get("paused"):
-                say("Bewertungen sind verdeckt. Mit `!glad reveal` gemeinsam aufdecken."
-                    if view["phase"] == "blind" else "Geschlossen. Neues Thema mit `!glad chat Frage`.")
+            if can["ask_one"] not in ("ok","budget"):
+                say(REFUSED[can["ask_one"]])
                 return
             if fresh.command(self, p, root, view, choice, op, question, say, signature):
                 return
@@ -1220,33 +1168,27 @@ class Bridge:
                     say("Kein Entwurf für diesen Thread. Sende die Frage direkt mit !glad w20 Frage oder !glad next Frage.")
                     return
             if op == "mention":
-                if self.one("SELECT 1 FROM citations WHERE root=?",root):
+                if self.quoted(root):
                     say("Zitat aktiv. Mit !glad argument Rolle den Empfänger wählen oder !glad cancel.")
                     return
-                try:
-                    op, question = addressing.mention(view,question)
-                except Blocked:
+                to = self.call("address",room,"--",question)
+                if to:
+                    op, question = to["seat"] or "next", to["question"]
+                else:
                     say("Empfänger unklar. Wähle einen Namen oder den Buchstaben aus !glad context.")
                     return
-            if op in ("original","argument"):
-                try:
-                    addressing.switch(self,root,view,question,say,p,signature,op)
-                except Blocked:
-                    say("Vorschau veraltet. Bitte erneut mit !glad quote auswählen.")
+            if op in ("quote","original","argument"):
+                addressing.preview(self,root,view,op,question,say,p,signature)
                 return
-            if op == "quote":
-                addressing.preview(self,root,view,question,say,p,signature)
-                return
+            count = 1
             if op == "ask":
-                try:
-                    pin = addressing.request(self,root,view)
-                except Blocked:
+                pin = addressing.request(self,root)
+                if not pin:
                     say("Zitat fehlt oder ist veraltet. Bitte erneut mit !glad quote Rolle auswählen.")
                     return
                 question = question or pin["question"]
-                profiles = [profiles[addressing.SEATS.index(pin["seat"])]]
-                action = ["check",room,pin["source"],pin["seat"],"--paragraph",str(pin["number"]),
-                          "--after",pin["after"],"--material",pin["kind"]]
+                action = ["check",room,pin["source"],pin["seat"],"--paragraph",str(pin["paragraph"]),
+                          "--after",pin["after"],"--material",pin["material"]]
             elif op in ("forseti", "step") or op in tuple(addressing.SEATS):
                 if op == "step":
                     planned = steps.plan(self, room, view, question, say)
@@ -1272,12 +1214,14 @@ class Bridge:
                 if op in ("forseti", "step") and any(x["seat"] == seat and x.get("session") for x in view["participants"]):
                     say("Dieser Platz gehört einer Sitzung. " + fresh.HELP)
                     return
-                profiles = [profiles[addressing.SEATS.index(seat)]]
                 action = ["challenge", room, seat, "--shared-context", "--after", view["jobs"][-1]["job"]]
             elif op in ("next", "d20"):
-                # A conversation: both answer at once. Reviews keep their order.
-                order = "d20" if op == "d20" else standing(view, label=False)
-                action = ["discuss", room, "--after", view["jobs"][-1]["job"], "--order", order]
+                count = len(profiles)
+                if can["ask"] != "ok":
+                    say(REFUSED[can["ask"]])
+                    return
+                action = ["discuss", room, "--after", view["jobs"][-1]["job"],
+                          "--order", "d20" if op == "d20" else view["next_order"]]
                 if guard:
                     # The engine checks room, points and budget against the guide preview,
                     # the client the guide's rules right before sending (N23).
@@ -1286,9 +1230,10 @@ class Bridge:
             else:
                 say("Nutze `!glad next Frage` für die Gruppe oder `!glad help` für die Übersicht.")
                 return
-            if view["remaining"] < len(profiles):
-                say("Zu wenige Antworten übrig. Neues Thema mit `!glad chat Frage`.")
+            if can["ask_one"] != "ok":
+                say(REFUSED[can["ask_one"]])
                 return
+            opts = [*special, "--room-profiles"]
         else:
             spec = None
             if op == "project":
@@ -1299,7 +1244,7 @@ class Bridge:
                     return
                 if "github_snapshot" in spec:
                     try:
-                        if projects.snapshot(self, spec)["download"]:
+                        if projects.missing(self, spec):
                             say(f"Gruppen brauchen eine lokale Kopie. Zuerst {parts[0]} im Terminal mit F8 herunterladen. Kein Start.")
                             return
                     except Blocked:
@@ -1314,34 +1259,44 @@ class Bridge:
                 elif op == "solo":
                     action.extend(["--member","A"])
             try:
-                choice = self.selection(project=spec, seats="a" if op=="solo" else "ab", group=group)
+                choice = self.defaults(spec, seats="" if group else "a" if op=="solo" else "ab")
             except Blocked:
                 say("Kein Start. Profile, Projekt und Limit mit gladsheim defaults prüfen.")
                 return
+            label = {}
+            if group:
+                swapped = "".join(f" · nur dieser Start {seat.upper()} {group['pair'][addressing.SEATS.index(seat)]}"
+                                  for seat in group["swaps"])
+                choice = dict(choice, pair=group["pair"], source=addressing.safe(
+                    group["name"] + (swapped + " · gespeicherte Gruppe unverändert" if swapped else "")))
             profiles = choice["pair"]
             if op == "advice":
                 special += ["--advice-seats", str(len(profiles))]
+                # M12: following the plan later starts with these recipients, whatever the defaults are then.
+                label["advice"] = dict(choice)
                 profiles = [advisor if ":" in advisor else profiles[addressing.SEATS.index(advisor.lower())]]
-                # M12: adopt later starts with these recipients, whatever the defaults are then.
-                choice = dict(choice, pair=profiles, turns=1, hours=1, advice=True, advice_question=question,
-                              advice_base=dict(pair=choice["pair"], turns=choice["turns"], hours=choice["hours"],
-                                               source=choice["source"]),
+                choice = dict(pair=profiles, turns=1, hours=1,
                               source=f"Forseti ({advisor if ':' in advisor else advisor.upper()}) · {choice['source']}")
+            label["source"] = choice["source"]
+            if spec:
+                label["project"] = dict(name=parts[0],revision=spec["revision"])
+            count = len(profiles)
             if len(profiles)>choice["turns"]:
                 say(f"Kein Start. Die Gruppe braucht {len(profiles)} Antworten, das Limit ist {choice['turns']}. Kleinere Gruppe wählen oder das Limit lokal anpassen.")
                 return
             action.extend(["--budget", str(choice["turns"]), "--seconds", str(choice["hours"]*3600)])
+            opts = [*special, *[arg for profile in profiles for arg in ("--profile", profile)],
+                    "--launch", json.dumps(label, sort_keys=True)]
         if (not question and op not in ("forseti", "step")) or len(question.encode()) > 8192 or question == "-":
             say("Bitte sende eine Textfrage mit höchstens 8192 UTF-8-Bytes.")
             return
-        opts = special + [arg for profile in profiles for arg in ("--profile", profile)]
         self.checked(root, msg, signature(p))
         source = root if retry else msg
         source_stamp = retry[0] if retry else signature(p)
         payload = [question, question] if op == "review" else [question]
         if group:
             opts.extend(["--group-version",group["version"]])
-            opts.extend(arg for seat in group.get("swaps", []) for arg in ("--group-swap", seat))
+            opts.extend(arg for seat in group["swaps"] for arg in ("--group-swap", seat))
         if not room and self.desktop:
             opts.extend(["--channel-origin",self.scope])
         args = ["--send-id", "mm-"+source, *opts, *action, "--", *payload]
@@ -1369,15 +1324,13 @@ class Bridge:
                 return
             say("Auftrag nicht bestätigt. Bitte vor einem neuen Versuch den lokalen Stand prüfen.")
             return
-        self.db.execute("DELETE FROM citations WHERE root=?", (root,))
+        if op == "ask":
+            self.call("cite","drop","--thread",self.thread(root))
         if not room:
-            pin = dict(name=parts[0],revision=spec["revision"]) if spec else None
-            if pin:
-                choice["checkout"] = f"{pin['name']} · {pin['revision'][:12]} · {choice['source']}"
-            self.bind(root,view["id"],choice,source_stamp,False,project=pin)
+            self.bind(root,view["id"],source_stamp,False,aside=op=="advice")
         if room and op in ("next","d20") and not plain and len(words)==2:
             self.call("correction","discard",room)
-        self.started(p,root,view,choice,len(profiles),say)
+        self.started(p,root,view,count,say)
 
     def start_review(self,approved,parent,root,p,say,*,order="round-robin"):
         path,pin,question,ticket=approved
@@ -1390,6 +1343,8 @@ class Bridge:
         order = ticket.get("renewal",order)
         opening = ["project-chat","--order",order] if ticket.get("discussion") else ["new"]
         approval_stamp=signature(p)
+        label = dict(source=choice["source"],project=dict(name=pin["name"],revision=pin["revision"]))
+        opts.extend(["--launch",json.dumps(label,sort_keys=True)])
         if self.desktop:
             opts.extend(["--channel-origin",self.scope])
         args=["--send-id","mm-"+ticket["preview"],*opts,*opening,"--repo",path,
@@ -1399,6 +1354,7 @@ class Bridge:
             view=self.call(*args)
         except PreparationFailed as error:
             ticket.pop("pin",None)
+            ticket.pop("asked",None)
             self.db.execute("INSERT INTO proposals VALUES(?,?)",(selection,json.dumps(ticket)))
             say(error.describe()+"\nMit !glad refresh erneut prüfen.")
             return
@@ -1423,21 +1379,28 @@ class Bridge:
             spec=self.projects.get(pin["name"])
             if (signature(self.channel.get(root))!=stamp or signature(card)!=expected
                     or card.get("root_id")!=selection or card.get("user_id")!=self.channel.bot
-                    or not spec or digest(spec)!=ticket["config"]
-                    or self.selection(project=spec)!=choice):
+                    or not spec or projects.take(self,selection,pin,ticket["asked"],"--selected","--hold")):
                 raise Blocked("Approval changed while checking the receipt")
-        choice = dict(choice,checkout=f"{pin['name']} · {pin['revision'][:8]}")
         promote = selection if ticket.get("channel") else None
-        self.bind(root,view["id"],choice,stamp,bool(parent),promote=promote,
-                  project=pin if ticket.get("discussion") else None)
-        self.started(p,root,view,choice,2,say)
+        self.bind(root,view["id"],stamp,bool(parent),promote=promote)
+        self.started(p,root,self.call("show",view["id"]) if "launch" not in view else view,2,say)
 
-    def bind(self,root,room,choice,stamp,child,*,promote=None,project=None):
+    def thread(self, root):
+        """This channel's name for a thread in the engine."""
+        return f"mm:{self.scope}:{root}"
+
+    def quoted(self, root):
+        return self.call("cite","show","--thread",self.thread(root)).get("refused") != "none"
+
+    def links(self, text):
+        return self.call("intent","--",text)["links"]
+
+    def bind(self,root,room,stamp,child,*,promote=None,aside=False):
         origin = signature(self.channel.get(promote)) if promote else None
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            if project:
-                self.db.execute("INSERT INTO project_chats VALUES(?,?,?)",(room,project["name"],project["revision"]))
+            if aside:
+                self.db.execute("INSERT INTO asides VALUES(?)",(room,))
             if promote:
                 # The selection card becomes the new channel topic. Its first
                 # question may also have its own top-level post and thread.
@@ -1449,15 +1412,14 @@ class Bridge:
                 self.db.execute("INSERT OR REPLACE INTO review_threads VALUES(?,?)",(root,room))
             else:
                 self.db.execute("INSERT INTO rooms VALUES(?,?,?)",(root,room,stamp))
-            self.db.execute("INSERT INTO choices VALUES(?,?)",(room,json.dumps(choice)))
             self.db.commit()
         except Exception:
             self.db.rollback()
             raise
 
-    def started(self,p,root,view,choice,count,say):
+    def started(self,p,root,view,count,say):
         if view.get("notice"):
-            if fresh.pending(view):
+            if view["can"]["unrequest"] == "ok":
                 say("Start unklar. Bitte lokal prüfen, mit `!glad unrequest` zurückziehen. Kein automatischer Neustart.")
             else:
                 say("Auftrag gespeichert. Start unklar, bitte lokal prüfen. Kein automatischer Neustart.")
@@ -1465,7 +1427,7 @@ class Bridge:
         jobs = view["jobs"][-count:]
         stage = "blind" if view["phase"] == "blind" else "publish"
         self.track(p, root, jobs, stage)
-        note = self.activity(self.seated(choice, view), jobs, stage)[0]
+        note = self.activity(self.seated(self.launched(view), view), jobs, stage)[0]
         if stage == "blind":
             note += "\nBitte hier im Thread bleiben und mit !glad reveal aufdecken."
         say(note)
@@ -1474,44 +1436,34 @@ class Bridge:
         self.db.execute("INSERT INTO pending VALUES(?,?,?,?,?)",
                         (p["id"], root, signature(p), json.dumps([j["job"] for j in jobs]), stage))
 
-    def cancel_followup(self, room):
-        queued = self.db.execute("SELECT id,stamp FROM followup WHERE room=?", (room,)).fetchone()
-        if queued:
-            self.db.execute("DELETE FROM followup WHERE room=?", (room,))
-            msg, stamp = queued
-            try:
-                root = self.channel.get(msg).get("root_id") or msg
-                self.update(msg, root, stamp, "Rückfrage verworfen. Die Runde wurde unterbrochen.", set())
+    def advance(self, room):
+        """The engine says whether the waiting question may go now or was dropped.
+        One attempt only. The pinned post is read again before spending turns."""
+        turn = self.call("queue","take",room)
+        if not turn:
+            return
+        msg, _, stamp = turn["origin"].partition(":")
+        try:
+            post = self.channel.get(msg)
+            if signature(post) != stamp:
+                print("Discarded changed follow-up.", file=sys.stderr)
+            elif turn["ready"]:
+                self.incoming(post, deferred=True)
+            else:
+                self.update(msg, post.get("root_id") or msg, stamp,
+                            "Rückfrage verworfen. Die Runde wurde unterbrochen.", set())
                 self.last.pop(msg, None)
-            except (Blocked, OSError, ValueError):
-                print("Could not clear follow-up status.", file=sys.stderr)
-
-    def advance(self, room, last):
-        row = self.db.execute("SELECT id,stamp,after_job FROM followup WHERE room=?", (room,)).fetchone()
-        if not row:
-            return
-        msg, stamp, expected = row
-        # One attempt only. Re-read the pinned source before spending turns.
-        self.db.execute("DELETE FROM followup WHERE room=?", (room,))
-        post = self.channel.get(msg)
-        if expected != last or signature(post) != stamp:
-            print("Discarded changed follow-up.", file=sys.stderr)
-            return
-        self.incoming(post, deferred=True)
+        except (Blocked, OSError, ValueError):
+            print("Could not continue with the waiting question.", file=sys.stderr)
 
     def deliver(self, msg, root, stamp, ids, stage):
         room = self.one("SELECT room FROM active_threads WHERE root=?", root)
-        view = self.call("show", room)
-        choice = self.seated(self.selection(room), view)
         selected = json.loads(ids)
+        view = self.call("round", room, *selected)
+        choice = self.seated(self.launched(view), view)
         jobs = [j for j in view["jobs"] if j["job"] in selected]
-        if [j["job"] for j in jobs] != selected:
-            raise Blocked("Local room advanced independently")
-        failed = (view["phase"] not in ("blind", "open")
-                  or any(j["state"] == "uncertain" or j.get("omission") for j in jobs))
-        failed |= view.get("deadline", 0) <= int(time.time()) and any(
-            j["state"] != "done" for j in jobs)
-        finished = all(j["state"] == "done" for j in jobs)
+        failed = view["round"]["state"] == "failed"
+        finished = view["round"]["state"] == "finished"
         visible = self.update(msg, root, stamp, *self.activity(
             choice, jobs, stage, view.get("paused"), "abgebrochen" if failed else None))
         ready = [j for j in jobs if j["state"] == "done"]
@@ -1522,12 +1474,9 @@ class Bridge:
         limits = [dict(n, seat=addressing.name(job))
                   for job in jobs for n in job.get("limits", [])]
         if failed:
-            if fresh.pending(view):
-                note = "Zustellung unklar. Bitte lokal prüfen. Mit `!glad unrequest` zurückziehen. Kein automatischer Neustart."
-            elif any(j.get("voice") and j.get("omission") for j in jobs):
-                note = "Einzelanfrage zurückgezogen. Kein automatischer Neustart."
-            else:
-                note = "Runde unvollständig. Bitte lokal prüfen. Kein automatischer Neustart."
+            note = {"start_unknown": "Zustellung unklar. Bitte lokal prüfen. Mit `!glad unrequest` zurückziehen. Kein automatischer Neustart.",
+                    "withdrawn": "Einzelanfrage zurückgezogen. Kein automatischer Neustart."}.get(
+                view["round"]["reason"], "Runde unvollständig. Bitte lokal prüfen. Kein automatischer Neustart.")
             if limits:
                 note = addressing.limit_text(limits) + "\n" + note
             self.send(root, "failed-"+msg, note)
@@ -1560,10 +1509,7 @@ class Bridge:
         if failed or finished:
             self.last.pop(msg, None)
             self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
-            if failed or view.get("paused"):
-                self.cancel_followup(room)
-            else:
-                self.advance(room, selected[-1])
+            self.advance(room)
 
     def pending_threads(self,page):
         # Only consult rooms with a live channel binding. Ordinary channel
@@ -1650,7 +1596,7 @@ class Bridge:
         number, field, value, code = m[1], m[2], m[3].strip(), m[4]
         if field == "commit":
             # Only the released project of this conversation, at a commit it holds.
-            project = self.projects.get(self.one("SELECT name FROM project_chats WHERE room=?", room) or "")
+            project = self.projects.get((self.call("show",room)["launch"].get("project") or {}).get("name"))
             if not project or not re.fullmatch(r"[0-9a-f]{7,64}", value):
                 say("Commit nur im Projekt-Review und als Hex-SHA, etwa `!glad recheck P2 commit 1a2b3c4`.")
                 return
@@ -1688,99 +1634,41 @@ class Bridge:
         except Blocked as error:
             say(addressing.safe("Nicht gestartet: " + (getattr(error, "detail", "") or "lokalen Stand prüfen.")[:300]))
             return
-        self.started(p, root, self.call("show", room), self.selection(room), 1, say)
+        self.started(p, root, self.call("show", room), 1, say)
 
-    def adopt(self, p, root, msg, choice, view, text, busy, say):
-        """Start the conversation Forseti proposed, with the same question. The owner may
-        name other built-in roles. The advice stays reachable with !glad back."""
-        if not choice.get("advice"):
-            say("Nur im Forseti-Thread. Neue Nachricht: `!glad advice A Ziel | Frage`.")
-            return
-        if not choice.get("advice_question"):
-            say("Dieser Forseti-Thread stammt von vor dem Update und kennt seine Frage nicht. "
-                "Neu beraten lassen mit `!glad advice A Ziel | Frage`.")
-            return
-        if busy:
-            say("Forseti antwortet noch. Danach erneut `!glad adopt`.")
-            return
-        # The engine reads the reply. Order, roles and first message come from its plan.
-        plan = self.call("forseti", view["id"])
-        planned = plan["kind"] == "plan"
-        if plan["kind"] == "clarify" and not text:
-            say(addressing.safe("Forseti fragt zuerst: " + plan["question"]) + "\nAntworten mit `!glad clarify Antwort`. "
-                "Oder Rollen selbst wählen mit `!glad adopt Rolle | Rolle`.")
-            return
-        if text:
-            names = [n.strip() for n in text.split("|")]
-        else:
-            names = [seat["role"] for seat in plan["seats"]] if planned else []
-        size = len((choice.get("advice_base") or {}).get("pair") or "ab")
-        if len(names) != size or not all(names):
-            say("Kein übernehmbarer Vorschlag. Rollen selbst wählen mit `!glad adopt Rolle | Rolle`, "
-                "etwa Architect, Operations, Explorer, Practitioner oder Skeptic. Ohne Forseti: `!glad chat Frage`.")
-            return
-        if names in choice.get("adopted", []):
-            say(f"{' / '.join(names)} wurde hier schon übernommen. Das Gespräch steht im Verlauf "
-                "(gladsheim list). Andere Rollen mit `!glad adopt Rolle | Rolle`.")
-            return
-        base = choice.get("advice_base")
-        if not base:
-            # N24: without the recorded recipients the question could reach other models.
-            say("Diese Beratung stammt von vor dem Update und kennt ihre Empfänger nicht. "
-                "Neu beraten lassen mit `!glad advice A Ziel | Frage`. Nichts gestartet.")
-            return
-        self.checked(root, msg, signature(p))
-        args = ["--send-id", "mm-" + msg, *[a for pr in base["pair"] for a in ("--profile", pr)],
-                *[a for n in names for a in ("--role", n)]]
-        if self.desktop:
-            args += ["--channel-origin", self.scope]
-        args += ["chat", *(["--order", plan["order"]] if planned else []),
-                 "--budget", str(base["turns"]), "--seconds", str(base["hours"] * 3600),
-                 "--", plan["message"] if planned else choice["advice_question"]]
-        choice_room = view["id"]
-        try:
-            view = self.call(*args)
-        except Blocked as error:
-            say(addressing.safe("Kein Start: " + (getattr(error, "detail", "") or "lokalen Stand prüfen.")[:300]))
-            return
-        chosen = dict(base, source=f"Forseti-Vorschlag {' / '.join(names)} · {base['source']}")
-        self.bind(root, view["id"], chosen, signature(p), True)
-        self.db.execute("UPDATE choices SET settings=? WHERE room=?",
-                        (json.dumps(dict(choice, adopted=[*choice.get("adopted", []), names])), choice_room))
-        self.db.commit()
-        self.started(p, root, view, chosen, len(base["pair"]), say)
-
-    def clarify(self, p, root, msg, choice, view, text, busy, say):
-        """Answer Forseti's one clarifying question. The engine holds the original thought,
-        so the owner sends only the answer. The next reply is the plan."""
-        base = choice.get("advice_base")
-        if not choice.get("advice") or not base:
-            say("Nur im Forseti-Thread. Neue Nachricht: `!glad advice A Gedanke`.")
-            return
-        if busy:
-            say("Forseti antwortet noch. Danach erneut `!glad clarify Antwort`.")
-            return
-        asked = self.call("forseti", view["id"])
-        if asked["kind"] != "clarify":
-            say("Hier ist keine Rückfrage offen. `!glad adopt` übernimmt einen Plan, "
-                "`!glad adopt Rolle | Rolle` startet mit eigenen Rollen.")
-            return
-        if not text.strip() or len(text.encode()) > 8192:
+    def follow(self, p, root, msg, view, op, text, say):
+        """`!glad adopt` starts the conversation Forseti planned, `!glad clarify` answers
+        its one question. The engine holds thought, plan and recipients."""
+        if op == "clarify" and (not text.strip() or len(text.encode()) > 8192):
             say("Antwort fehlt. Beispiel `!glad clarify Für das Homelab`.")
             return
+        names = [n.strip() for n in text.split("|")] if text.strip() else []
         self.checked(root, msg, signature(p))
-        args = ["--send-id", "mm-" + msg, "--profile", choice["pair"][0], "--advice-goal=",
-                "--advice-seats", str(len(base["pair"])), "--clarified", asked["question"], text.strip()]
-        if self.desktop:
-            args += ["--channel-origin", self.scope]
-        args += ["chat", "--budget", "1", "--seconds", "3600", "--", asked["thought"]]
+        args = ["--send-id", "mm-" + msg, *(["--channel-origin", self.scope] if self.desktop else [])]
+        args += (["follow-plan", view["id"], "--", *names] if op == "adopt" else
+                 ["answer-forseti", view["id"], "--", text.strip()])
         try:
-            view = self.call(*args)
+            opened = self.call(*args)
         except Blocked as error:
             say(addressing.safe("Kein Start: " + (getattr(error, "detail", "") or "lokalen Stand prüfen.")[:300]))
             return
-        self.bind(root, view["id"], choice, signature(p), True)
-        self.started(p, root, view, choice, 1, say)
+        why = opened.get("refused")
+        if why:
+            say(addressing.safe({
+                "no_advice": "Nur im Forseti-Thread mit bekannten Empfängern. Neue Nachricht: `!glad advice A Ziel | Frage`. Nichts gestartet.",
+                "busy": f"Forseti antwortet noch. Danach erneut `!glad {op}`.",
+                "clarify": "Forseti fragt zuerst: " + opened.get("question","") + "\nAntworten mit `!glad clarify Antwort`. "
+                           "Oder Rollen selbst wählen mit `!glad adopt Rolle | Rolle`.",
+                "no_question": "Hier ist keine Rückfrage offen. `!glad adopt` übernimmt einen Plan, "
+                               "`!glad adopt Rolle | Rolle` startet mit eigenen Rollen.",
+                "roles": "Kein übernehmbarer Vorschlag. Rollen selbst wählen mit `!glad adopt Rolle | Rolle`, "
+                         "etwa " + ", ".join(opened.get("known",[])) + ". Ohne Forseti: `!glad chat Frage`.",
+                "followed": f"{' / '.join(opened.get('roles',[]))} wurde hier schon übernommen. Das Gespräch steht im Verlauf "
+                            "(gladsheim list). Andere Rollen mit `!glad adopt Rolle | Rolle`.",
+            }[why]))
+            return
+        self.bind(root, opened["id"], signature(p), True, aside=op == "clarify")
+        self.started(p, root, opened, len(opened["launch"]["pair"]), say)
 
     def forseti_note(self, room, job):
         """What the owner can do with Forseti's reply. The engine reads it; nothing here sends or decides."""
@@ -1882,12 +1770,11 @@ class Bridge:
 
     def finding(self, op, text, view, root, msg, stamp, busy, say):
         room = view["id"]
-        if view["phase"] not in ("open", "decided", "superseded"):
+        if view["phase"] == "blind":
             say("Noch keine öffentliche Diskussion. Verdeckte Antworten bleiben privat.")
             return
         if op != "why":
-            if (view["phase"] != "open" or view.get("paused") or busy
-                    or any(j["state"]!="done" for j in view["jobs"])):
+            if busy or view["can"]["record"] != "ok":
                 say("Kein Eintrag. Bitte den laufenden oder abgeschlossenen Stand mit !glad status prüfen.")
                 return
             fields = [word.strip() for word in text.split("|")]
@@ -1962,7 +1849,7 @@ class Bridge:
         if posts:
             self.db.execute("UPDATE cursor SET ts=max(ts,?)", (posts[-1]["create_at"],))
         self.export_desktop()
-        projects.reactions(self,signature,digest)
+        projects.reactions(self,signature)
         sources.reactions(self)
         assignment.reactions(self,signature)
         if self.desktop:

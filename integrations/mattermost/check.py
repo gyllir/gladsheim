@@ -3,13 +3,14 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+import json
 import os
 import re
 import shutil
 import subprocess as sp
 import time
 
-from bridge import Blocked, Bridge, PreparationFailed, engine, now
+from bridge import Blocked, PreparationFailed, engine, now
 import bridge as bridge_module
 from transport import Channel, identifier
 
@@ -116,10 +117,125 @@ class Ledger:
                 entry[3] = "withdrawn"
 
 
+def public_head(slug):
+    raise AssertionError("no public lookup expected")
+
+
+def proposal(call, pair, args):
+    """Stand-in for `gladsheim offer` over a test's own sources."""
+    end = args.index("--")
+    opts, request = args[2:end], args[end+1]
+    value = lambda key: opts[opts.index(key)+1] if key in opts else None
+    spec, scope = json.loads(value("--source")), value("--scope")
+    facts = dict(config=bridge_module.digest(spec), request=bridge_module.digest(request),
+                 choice=dict(pair=pair, source="home", turns=12, hours=24))
+    snapshot = "github_snapshot" in spec
+    if args[1] == "preview":
+        pin = dict(facts, valid=600, renewable=86400, revision=public_head(spec["github"])
+                   if "--live" in opts and "github" in spec else spec["revision"])
+        if snapshot:
+            plan = call("github-snapshot", spec["github_snapshot"])
+            pin.update(acquire=plan["approval"], download=plan["download"], host=plan["host"])
+        else:
+            call("inspect-source", pin["revision"])
+        old = json.loads(value("--before") or "null")
+        if old:
+            pin["changed"] = [k for k in ("revision", "request", "choice") if old[k] != pin[k]]
+        return dict(pin, code=Ledger().grant(scope, json.dumps(facts, sort_keys=True), replace=True))
+    pin = json.loads(value("--pin"))
+    if any(pin[k] != v for k, v in facts.items()):
+        return dict(refused="changed")
+    if not snapshot:
+        call("inspect-source", pin["revision"])
+    if "--selected" not in opts:
+        try:
+            Ledger().redeem(pin["code"], scope, json.dumps(facts, sort_keys=True))
+        except Blocked:
+            return dict(refused="approval")
+    if snapshot and "--hold" not in opts:
+        call("github-snapshot", spec["github_snapshot"], "--approve", pin["acquire"])
+    return dict(revision=pin["revision"])
+
+
+HELD = {}  # waiting questions per mocked engine; they survive a bridge restart
+
+
+def mocked(call, pair):
+    """What the engine adds around a test's own rooms and turns. Deliberately simple:
+    the rules are tested in core/src and by the subprocess tests."""
+    def dress(view, room=False):
+        if not isinstance(view, dict) or not room and "jobs" not in view:
+            return view
+        view = {"phase": "open", "jobs": [], **view}
+        jobs = view["jobs"]
+        busy = any(j.get("state") != "done" for j in jobs)
+        state = ("closed" if view["phase"] not in ("blind", "open") else "paused" if view.get("paused")
+                 else view["phase"] if view["phase"] == "blind" else "ok")
+        ask = "busy" if state == "ok" and busy else state
+        return {"participants": [dict(seat=s, label=s.upper()) for s in "ab"], "next_order": "together",
+                "launch": dict(pair=pair, source="home", turns=12, hours=24),
+                "can": dict(ask=ask, ask_one=ask, queue=state, record=ask, continue_=state,
+                            reveal="revealed" if state == "ok" else "busy" if busy else "ok" if state == "blind" else state,
+                            interrupt="ok" if busy else "idle", edit="closed" if state == "closed" else "ok",
+                            unrequest="none"), **view}
+
+    def answer(*args, **options):
+        waiting = HELD.setdefault(call, {})
+        if args[0] == "intent":
+            return engine(*args)
+        if args[0] == "defaults":
+            return dict(pair=pair[:len(args[2])], source="home", turns=12, hours=24)
+        if args[0] == "offer":
+            return proposal(call, pair, args)
+        if args[0] == "cite":
+            return dict(refused="none", dropped=0)
+        if args[0] == "queue":
+            room = args[2]
+            if args[1] == "put":
+                new = room not in waiting
+                waiting.setdefault(room, args[args.index("--origin")+1])
+                return dict(queued=new, reason="taken")
+            if room not in waiting:
+                return None
+            can = dress(call("show", room))["can"]["ask"]
+            return None if can == "busy" else dict(origin=waiting.pop(room), ready=can == "ok")
+        if args[0] == "round":
+            view = dress(call("show", args[1]))
+            jobs = [j for j in view["jobs"] if j["job"] in args[2:]]
+            if len(jobs) != len(args[2:]):
+                raise Blocked("other round")
+            failed = view["phase"] not in ("blind", "open") or any(j["state"] == "uncertain" for j in jobs)
+            state = "failed" if failed else "finished" if all(j["state"] == "done" for j in jobs) else "running"
+            return dict(view, round=dict(state=state, reason="incomplete"))
+        reply = dress(call(*args, **options), args[0] == "show")
+        return reply
+    answer.mocked = True
+    return answer
+
+
+def configured(pair, reach):
+    """The real engine, with this pair as the home's defaults."""
+    def call(*args, **options):
+        home = Path(os.environ.get("GLADSHEIM_HOME", ""))
+        if os.environ.get("GLADSHEIM_HOME") and home.is_dir() and not (home/"config.toml").exists():
+            (home/"config.toml").write_text(
+                f'[limits]\nturns = 12\nhours = 24\n[profiles]\na = "{pair[0]}"\nb = "{pair[1]}"\n')
+        return reach(*args, **options)
+    return call
+
+
+class Bridge(bridge_module.Bridge):
+    def __init__(self, channel, config, state, call=engine):
+        pair = config.get("profiles") or ["claude:fixture:low", "codex:fixture:low"]
+        super().__init__(channel, dict(config, shared_defaults=True), state,
+                         configured(pair, call) if call is engine or getattr(call, "real", False)
+                         else mocked(call, pair))
+
+
 def setUpModule():
     real = bridge_module.Approvals
     module_patch = patch.object(bridge_module, "Approvals",
-                                lambda call: real(call) if call is engine else Ledger())
+                                lambda call: Ledger() if getattr(call,"mocked",False) else real(call))
     module_patch.start()
     unittest.addModuleCleanup(module_patch.stop)
 
@@ -185,6 +301,8 @@ class Test(unittest.TestCase):
              "projects":{"sample":{"path":str(Path.cwd()),"revision":commit}}}
         calls=[]
         def local(*args):
+            if args[0]=="inspect-source":
+                return dict(revision=args[-1])
             calls.append(args)
             self.assertEqual(args, ("show","test-room"))
             return dict(material=dict(purpose="chat",project_revision=None,shared_sources=1),
@@ -218,7 +336,7 @@ class Test(unittest.TestCase):
         # A local visibility question inside an ongoing discussion is passive.
         thread=wire.post("Original chat")
         b.db.execute("INSERT INTO rooms VALUES(?,?,?)",(thread,"other-room",signature(wire.get(thread))))
-        b.call=lambda *args: local("show","test-room")
+        b.call=mocked(lambda *args: local("show","test-room"),cfg["profiles"])
         inquiry=wire.post("!glad context",thread)
         b.incoming(wire.get(inquiry))
         self.assertIn("✅",wire.out[-1][1])
@@ -226,7 +344,7 @@ class Test(unittest.TestCase):
 
     def test_repository_selection(self):
         from bridge import signature
-        from projects import inventory_question
+        inventory_question = lambda text: engine("intent","--",text)["inventory"]
         wire = Wire()
         sha = "a"*40
         spec = dict(path=str(Path.cwd()), revision=sha, github_pinned="org/private")
@@ -252,8 +370,7 @@ class Test(unittest.TestCase):
         def approve_repo(key):
             wire.votes["notice-"+key] = now()
             import projects
-            from bridge import digest
-            projects.reactions(b,signature,digest)
+            projects.reactions(b,signature)
 
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp)/"bridge"
@@ -330,9 +447,8 @@ class Test(unittest.TestCase):
             self.assertFalse(launches)
         wire.votes["notice-"+message]=now()
         import projects
-        from bridge import digest
-        projects.reactions(b,signature,digest)
-        projects.reactions(b,signature,digest)
+        projects.reactions(b,signature)
+        projects.reactions(b,signature)
         self.assertEqual(len(launches),1)
         self.assertEqual(launches[0][-1],"What changed overnight?")
         self.assertIn("project-chat",launches[0])
@@ -550,7 +666,7 @@ class Test(unittest.TestCase):
 
     def test_channel_source_recovery(self):
         from bridge import signature
-        from assignment import intent
+        intent = lambda text: engine("intent","--",text)["intent"]
         wire = Wire()
         cfg = {"desktop": False, "conversation": True,
                "profiles": ["claude:fixture:low", "codex:fixture:low"]}
@@ -559,6 +675,8 @@ class Test(unittest.TestCase):
         url = "https://github.com/" + slug
         calls = []
         def inspect(*args):
+            if args == ("show", "exhausted"):
+                return {}
             calls.append(args[0])
             self.assertEqual(args[0], "inspect-source")
             return {"revision": args[-1]}
@@ -568,7 +686,7 @@ class Test(unittest.TestCase):
             b.incoming(wire.get(post))
             return post, wire.out[-1][1]
 
-        with tempfile.TemporaryDirectory() as tmp, patch("projects.public_head") as remote:
+        with tempfile.TemporaryDirectory() as tmp, patch(__name__+".public_head") as remote:
             db = Path(tmp)/"bridge"
             b = Bridge(wire, cfg, db, inspect)
             self.addCleanup(b.db.close)
@@ -657,10 +775,10 @@ class Test(unittest.TestCase):
                 if fault=="before":
                     wire.posts[root]["edit_at"]=now()
                 wire.votes[card]=now()
-                from bridge import signature,digest
+                from bridge import signature
                 import projects
-                projects.reactions(b,signature,digest)
-                projects.reactions(b,signature,digest)
+                projects.reactions(b,signature)
+                projects.reactions(b,signature)
                 self.assertEqual(len(downloads),int(fault not in ("cancel","before")))
                 self.assertEqual(len(starts),int(fault=="success"))
                 if starts:
@@ -697,7 +815,7 @@ class Test(unittest.TestCase):
                 wire.post(text,root)
                 b.tick()
                 return wire.out[-1][1]
-            with patch("projects.public_head",return_value=a) as remote:
+            with patch(__name__+".public_head",return_value=a) as remote:
                 self.assertIn("nicht freigegeben",reply("https://github.com/other/team"))
                 urls="https://github.com/org/one https://github.com/org/two"
                 self.assertIn("2 two",reply(urls))
@@ -1031,7 +1149,7 @@ class Test(unittest.TestCase):
             b.tick()
             finish(room)
             self.assertEqual(len(calls), 6)
-            self.assertFalse(b.one("SELECT count(*) FROM followup"))
+            self.assertFalse(HELD[call])
             self.assertFalse(b.one("SELECT count(*) FROM pending"))
             b.db.close()
 
@@ -1235,8 +1353,7 @@ exec """ + shlex.quote(git) + ' "$@"\n')
                         b=Bridge(wire,config,db)
                         before=(root/"calls").read_bytes()
                         wire.post("!glad refresh",preview)
-                        with patch("projects.public_head",side_effect=AssertionError("private lookup")):
-                            b.tick()
+                        b.tick()
                         self.assertEqual(before,(root/"calls").read_bytes())
                         self.assertEqual(len(list(work.iterdir())),3)
                         self.assertIn(revision,wire.out[-1][1])

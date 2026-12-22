@@ -841,9 +841,21 @@ pub(crate) fn github_links(text: &str) -> Vec<String> {
 
 /// Anonymous reachability without the host's credentials, config or SSH key.
 fn public(url: &str) -> bool {
-    let Ok(empty) = tempfile::tempdir() else {
-        return false;
-    };
+    head(url).is_some()
+}
+
+/// Commit at a public repository's HEAD, asked without the host's credentials.
+pub fn public_head(slug: &str) -> Result<String> {
+    let known = github_slug(&format!("https://github.com/{slug}"));
+    ensure!(
+        known.is_some_and(|s| s.eq_ignore_ascii_case(slug)),
+        "Invalid public GitHub name"
+    );
+    head(&github_url(slug)).context("Cannot resolve public HEAD")
+}
+
+fn head(url: &str) -> Option<String> {
+    let empty = tempfile::tempdir().ok()?;
     let mut cmd = Command::new("git");
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
@@ -882,9 +894,12 @@ fn public(url: &str) -> bool {
             "HEAD",
         ])
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    cmd.status().is_ok_and(|s| s.success())
+    let out = cmd.output().ok().filter(|o| o.status.success())?;
+    let sha = std::str::from_utf8(&out.stdout)
+        .ok()?
+        .strip_suffix("\tHEAD\n")?;
+    (sha.len() == 40 && sha.bytes().all(|c| c.is_ascii_hexdigit())).then(|| sha.to_owned())
 }
 
 /// https URL of a GitHub repository. Tests redirect to local bare repositories.

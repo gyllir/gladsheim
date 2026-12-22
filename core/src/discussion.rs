@@ -117,9 +117,10 @@ pub(super) fn standing(db: &Connection, id: &str) -> Result<Option<Order>> {
     Ok(kind.and_then(|k| Order::from_str(&k[6..], true).ok()))
 }
 
-/// The order a shared question gets when it names none. A conversation answers
-/// at once; a review keeps its sequence.
-pub(super) fn usual(db: &Connection, id: &str) -> Result<Order> {
+/// The order a surface should offer next: the owner's switch, else a
+/// conversation answers at once and a review keeps its sequence. A client that
+/// names no order at all still gets a sequence.
+fn usual(db: &Connection, id: &str) -> Result<Order> {
     if let Some(order) = standing(db, id)? {
         return Ok(order);
     }

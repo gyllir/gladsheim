@@ -242,6 +242,14 @@ pub(crate) fn preview(
             "Preview changed. Check the thread before retrying."
         );
         dispatch::bind(db, id, scope)?;
+        let own = |i: usize, spec: &String| match spec.is_empty() {
+            true => channel["stand_in"][i]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            false => spec.clone(),
+        };
+        let pair: Vec<String> = pair.iter().enumerate().map(|(i, p)| own(i, p)).collect();
         launch::shared(db, view, &pair, &json!(project))?;
     }
     Ok(data)

@@ -166,7 +166,8 @@ def confirm(bridge, p, root, msg, room, view, choice, say, signature):
             raise Blocked("Changed thread")
         stamp = signature(post)
         bridge.db.execute("UPDATE desktop_posts SET root=?,stamp=? WHERE room=?", (target, stamp, new["id"]))
-        bridge.bind(target, new["id"], dict(choice, source="Weiterberatung · " + choice["source"]), stamp, False)
+        bridge.bind(target, new["id"], stamp, False)
+        choice = bridge.launched(new)
         jobs = new["jobs"][-len(choice["pair"]):]
         if new.get("notice") and opened.get("fresh"):
             bridge.send(target, "notice-"+target, "Gespeichert. Start unklar, bitte lokal prüfen. Kein automatischer Neustart.")

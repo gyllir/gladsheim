@@ -1,6 +1,7 @@
 """One-off reviewers on full rooms. Real terminal, engine and simulated channel."""
 import json
 import os
+import sqlite3
 import sys
 import time
 import unittest
@@ -207,9 +208,8 @@ class Fresh(pilot.Pilot):
             if change == "cancel":
                 self.post("!glad cancel", root)
             elif change == "expire":
-                pin = json.loads(self.bridge.one("SELECT pin FROM citations WHERE root=?", root))
-                pin["expires"] = 1
-                self.bridge.db.execute("UPDATE citations SET pin=? WHERE root=?", (json.dumps(pin), root))
+                with sqlite3.connect(self.home/"state.sqlite3") as db:
+                    self.assertEqual(db.execute("UPDATE citations SET expires=1").rowcount, 1)
             elif change == "edit":
                 self.wire.posts[key]["message"] = "!glad quote A 1.2"
             else:

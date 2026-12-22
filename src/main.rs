@@ -17,6 +17,7 @@ mod implementation;
 mod import;
 mod knowledge;
 mod native;
+mod offer;
 mod presets;
 mod provider_limits;
 mod rounds;
@@ -191,6 +192,11 @@ enum Cmd {
         #[arg(long)]
         approve: Option<String>,
     },
+    /// Propose a project for a conversation and check its approval. No model starts.
+    Offer {
+        #[command(subcommand)]
+        op: offer::Op,
+    },
     /// Inspect a local commit without creating a checkout or starting a provider.
     InspectSource {
         #[arg(long, default_value = ".")]
@@ -204,6 +210,13 @@ enum Cmd {
         global: bool,
         #[arg(long)]
         repo: Option<PathBuf>,
+        /// Recipients and limits for these seats only, refused if incomplete.
+        /// Empty for the limits alone.
+        #[arg(long, conflicts_with = "reset")]
+        seats: Option<String>,
+        /// With --seats: a source as a channel configures it, also before its download.
+        #[arg(long, requires = "seats", conflicts_with_all = ["repo", "global"])]
+        source: Option<String>,
         /// Drop this project's own profiles and limits for new conversations (kept as a backup).
         #[arg(long, requires = "repo")]
         reset: bool,
@@ -480,6 +493,9 @@ fn request_version(cmd: &Action) -> u8 {
             | Action::Cite { .. }
             | Action::Address { .. }
             | Action::ChooseLineup { .. }
+            | Action::Approval {
+                op: gladsheim_core::approvals::Op::Redeem { again: true, .. }
+            }
     ) || matches!(cmd, Action::Send(s) if s.label != Default::default())
     {
         return 18;
@@ -698,22 +714,10 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
         let result = (|| -> Result<Value> {
             let mut req = read(&mut conn, 1_000_000)?;
             ensure!(
-                req["v"] == 1
-                    || req["v"] == 2
-                    || req["v"] == 3
-                    || req["v"] == 4
-                    || req["v"] == 5
-                    || req["v"] == 6
-                    || req["v"] == 7
-                    || req["v"] == 8
-                    || req["v"] == 10
-                    || req["v"] == 11
-                    || req["v"] == 12
-                    || req["v"] == 13
-                    || req["v"] == 14
-                    || req["v"] == 15
-                    || req["v"] == 16
-                    || req["v"] == 17,
+                // 9 was never released.
+                req["v"]
+                    .as_u64()
+                    .is_some_and(|v| v != 9 && (1..=CURRENT_PROTOCOL as u64).contains(&v)),
                 "unsupported protocol on {}. Basic reading remains available. Update both clients before implementation work",
                 gladsheim_core::capacity::hostname()
             );
@@ -1094,7 +1098,7 @@ fn run() -> Result<()> {
     if args.advice_goal.is_some() || args.forseti || args.step.is_some() {
         ensure!(
             matches!(args.command, Cmd::Action(_))
-                && args.profile.len() == 1
+                && (args.profile.len() == 1 || args.room_profiles)
                 && !args.confirm_review,
             "Forseti requires one profile and a chat or shared challenge"
         );
@@ -1336,19 +1340,21 @@ fn run() -> Result<()> {
                 Some(code) => spec.acquire(&code),
                 None => spec.preview(),
             }
-            .inspect_err(|err| {
-                if args.json
-                    && let Some(problem) = err.downcast_ref::<gladsheim_core::capacity::Problem>()
-                {
-                    println!("{}", json!({"v":1,"workspace_problem":problem}));
-                }
-            })?;
+            .inspect_err(|err| report_problem(err, args.json))?;
             let config = presets::Config::load_for(
                 &home,
                 Some(home.join(format!("project-{}.toml", plan.project_key))),
             )?;
             let mut data = json!(plan);
             data["defaults"] = json!(config.choices());
+            print_value(data, args.json)
+        }
+        Cmd::Offer { op } => {
+            ensure!(
+                env::var_os("GLADSHEIM_JOB").is_none(),
+                "requires owner context"
+            );
+            let data = offer::run(&home, op).inspect_err(|err| report_problem(err, args.json))?;
             print_value(data, args.json)
         }
         Cmd::InspectSource { repo, revision } => {
@@ -1363,6 +1369,8 @@ fn run() -> Result<()> {
         Cmd::Defaults {
             global,
             repo,
+            seats,
+            source,
             reset,
             mut expect,
             mut expect_home,
@@ -1424,11 +1432,18 @@ fn run() -> Result<()> {
                     args.json,
                 );
             }
+            if let (Some(source), Some(seats)) = (&source, &seats) {
+                return print_value(offer::defaults(&home, source, seats)?, args.json);
+            }
             let path = match repo {
                 Some(dir) => Some(settings::project_for(&home, &dir)?),
                 None if global => None,
                 None => settings::project_path(&home).ok(),
             };
+            if let Some(seats) = seats {
+                let config = presets::Config::load_for(&home, path)?;
+                return print_value(offer::recipients(&config, &seats)?, args.json);
+            }
             print_value(shown_defaults(&home, path)?, args.json)
         }
         Cmd::Configure {
@@ -2081,6 +2096,13 @@ fn shown_defaults(home: &Path, path: Option<PathBuf>) -> Result<Value> {
     out["roles"] = json!(config.roles.iter().map(|r| &r.name).collect::<Vec<_>>());
     out["knowledge"] = json!(config.knowledge);
     Ok(out)
+}
+
+/// Space or access problems reach a surface as data, not only as text.
+fn report_problem(err: &anyhow::Error, json: bool) {
+    if json && let Some(problem) = err.downcast_ref::<gladsheim_core::capacity::Problem>() {
+        println!("{}", json!({"v":1,"workspace_problem":problem}));
+    }
 }
 
 fn print_value(data: Value, json: bool) -> Result<()> {

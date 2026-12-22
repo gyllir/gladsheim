@@ -654,7 +654,7 @@ It never automatically retries an ambiguous post. Check the thread before
 taking any manual action. This also applies to individual parts of long replies.
 
 [Upgrade the engine, clients and bridge together](../../docs/update.md).
-Check for protocol 17 and engine schema 14 with `gladsheim compatibility`.
+Check for protocol 18 and engine schema 15 with `gladsheim compatibility`.
 Stop the bridge, let outstanding work finish and stop the engine. Preserve
 the engine home and the separate `bridge.db` before restarting. For rollback
 use the previous programs with their matching backups. Upgrading alone
@@ -684,10 +684,11 @@ Restart the bridge. The import keeps the previous pair and limits
 differ, the command refuses to overwrite either file. Compare the values
 and explicitly opt into the desired defaults by setting `shared_defaults`
 to `true` in room.json. Keep the legacy profiles there unchanged. They
-bind older threads to the original recipients. Verify project overrides
-before creating project reviews. New threads store their own settings,
-including when they are still awaiting a reply. Existing conversations keep
-their choices across restarts. Unmigrated legacy rooms retain the old behavior.
+keep existing threads assigned to this channel. The bridge no longer starts
+without `shared_defaults`. Verify project overrides
+before creating project reviews. The engine stores the recipients, limits and
+project of every conversation when it opens, so existing conversations keep
+their choices across restarts.
 
 ## Recovery and limits
 

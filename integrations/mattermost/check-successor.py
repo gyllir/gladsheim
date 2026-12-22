@@ -13,7 +13,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 check = importlib.import_module("check")
-from bridge import Blocked, Bridge, engine
+from bridge import Blocked, engine
+
+Bridge = check.Bridge
 
 PAIR = ["claude:fixture:low", "codex:fixture:low"]
 ROOT = Path(__file__).resolve().parents[2]

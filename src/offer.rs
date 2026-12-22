@@ -1,0 +1,231 @@
+//! A project proposal: which commit, for whom, within which limits, for which
+//! question. One approval covers all of it. A surface shows the pin and keeps it
+//! with its card; everything is compared again here before a conversation starts.
+use crate::{call, presets, rounds, settings};
+use anyhow::{Context, Result, ensure};
+use clap::Subcommand;
+use gladsheim_core::{Action, approvals, github};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+/// Seconds an approval stays valid, and an expired choice may be offered again.
+const VALID: u32 = 600;
+const RENEWABLE: u32 = 86400;
+
+/// A project as a channel configures it. `github` follows the public HEAD,
+/// `github_snapshot` names one public commit that may still need its download.
+#[derive(Deserialize)]
+struct Source {
+    path: PathBuf,
+    revision: String,
+    github: Option<String>,
+    github_snapshot: Option<String>,
+    reserve_mib: Option<u64>,
+}
+
+#[derive(Subcommand)]
+pub enum Op {
+    /// Resolve commit, recipients and limits, and issue one approval for exactly this.
+    Preview {
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        source: String,
+        /// Follow the public HEAD if the source allows it.
+        #[arg(long)]
+        live: bool,
+        /// The pin shown before, to name what changed since.
+        #[arg(long)]
+        before: Option<String>,
+        #[arg(last = true)]
+        request: String,
+    },
+    /// Compare everything with the preview again, use the approval once and
+    /// download a first copy if the preview announced it.
+    Take {
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        pin: String,
+        /// The approval was already used for this selection.
+        #[arg(long)]
+        selected: bool,
+        /// Only select or compare. Nothing is downloaded yet.
+        #[arg(long)]
+        hold: bool,
+        #[arg(last = true)]
+        request: String,
+    },
+}
+
+/// Recipients and limits a new conversation starts with, complete or refused.
+/// Without seats only the limits, for a saved group that brings its own recipients.
+pub fn recipients(config: &presets::Config, seats: &str) -> Result<Value> {
+    let choice = config.choices();
+    let pair = seats
+        .chars()
+        .map(|s| choice.profiles.get(&s.to_string()).cloned())
+        .collect::<Option<Vec<_>>>()
+        .context("Set a profile for each participant in gladsheim defaults")?;
+    ensure!(
+        choice.limits.turns as usize >= pair.len(),
+        "Each participant needs a turn. Raise the limit in gladsheim defaults"
+    );
+    Ok(json!({"pair":pair,"source":choice.source,
+        "turns":choice.limits.turns,"hours":choice.limits.hours}))
+}
+
+impl Source {
+    fn parse(text: &str) -> Result<Self> {
+        serde_json::from_str(text).context("invalid source")
+    }
+    fn snapshot(&self) -> Result<Option<github::Source>> {
+        let Some(slug) = &self.github_snapshot else {
+            return Ok(None);
+        };
+        Ok(Some(github::Source {
+            github_snapshot: slug.clone(),
+            revision: self.revision.clone(),
+            path: self.path.clone(),
+            reserve_mib: self.reserve_mib.context("missing reserve_mib")?,
+        }))
+    }
+    fn config(&self, home: &Path) -> Result<presets::Config> {
+        let project = match self.snapshot()? {
+            Some(s) => home.join(format!("project-{}.toml", s.preview()?.project_key)),
+            None => settings::project_for(home, &self.path)?,
+        };
+        presets::Config::load_for(home, Some(project))
+    }
+}
+
+/// Recipients for a source as configured, also before its first download.
+pub fn defaults(home: &Path, source: &str, seats: &str) -> Result<Value> {
+    recipients(&Source::parse(source)?.config(home)?, seats)
+}
+
+/// What an approval covers: source settings, commit, recipients, limits and question.
+fn binding(pin: &Value) -> Result<String> {
+    rounds::digest(&json!([
+        pin["config"],
+        pin["revision"],
+        pin["choice"],
+        pin["request"]
+    ]))
+}
+
+fn facts(source: &str, request: &str) -> Result<(Value, Value)> {
+    let source: Value = serde_json::from_str(source).context("invalid source")?;
+    Ok((
+        json!(rounds::digest(&source)?),
+        json!(rounds::digest(&json!(request))?),
+    ))
+}
+
+pub fn run(home: &Path, op: Op) -> Result<Value> {
+    match op {
+        Op::Preview {
+            scope,
+            source,
+            live,
+            before,
+            request,
+        } => {
+            let spec = Source::parse(&source)?;
+            let (config, request) = facts(&source, &request)?;
+            let mut pin = json!({"config":config,"request":request,
+                "choice":recipients(&spec.config(home)?, "ab")?,
+                "valid":VALID,"renewable":RENEWABLE});
+            if let Some(snapshot) = spec.snapshot()? {
+                let plan = snapshot.preview()?;
+                pin["revision"] = json!(plan.revision);
+                pin["acquire"] = json!(plan.approval);
+                pin["download"] = json!(plan.download);
+                pin["host"] = json!(plan.host);
+            } else {
+                let wanted = match &spec.github {
+                    Some(slug) if live => gladsheim_core::sources::public_head(slug)?,
+                    _ => spec.revision.clone(),
+                };
+                let repo = gladsheim_core::repository_root(&spec.path)?;
+                let found = gladsheim_core::resolve_commit(&repo, &wanted)?;
+                ensure!(found == wanted, "Name the full commit of this source");
+                pin["revision"] = json!(found);
+            }
+            if let Some(old) = before {
+                let old: Value = serde_json::from_str(&old).context("invalid pin")?;
+                pin["changed"] = json!(
+                    ["revision", "request", "choice"]
+                        .into_iter()
+                        .filter(|k| old[*k] != pin[*k])
+                        .collect::<Vec<_>>()
+                );
+            }
+            pin["code"] = call(
+                home,
+                Action::Approval {
+                    op: approvals::Op::Grant {
+                        scope,
+                        binding: binding(&pin)?,
+                        ttl: VALID,
+                        replace: true,
+                    },
+                },
+            )?["code"]
+                .take();
+            Ok(pin)
+        }
+        Op::Take {
+            scope,
+            source,
+            pin,
+            selected,
+            hold,
+            request,
+        } => {
+            let spec = Source::parse(&source)?;
+            let pin: Value = serde_json::from_str(&pin).context("invalid pin")?;
+            let (config, request) = facts(&source, &request)?;
+            let same = || -> Result<bool> {
+                Ok(pin["config"] == config
+                    && pin["request"] == request
+                    && pin["choice"] == recipients(&spec.config(home)?, "ab")?)
+            };
+            if !same().unwrap_or(false) {
+                return Ok(json!({"refused":"changed"}));
+            }
+            let revision = pin["revision"].as_str().unwrap_or_default();
+            let snapshot = spec.snapshot()?;
+            if snapshot.is_none()
+                && !gladsheim_core::repository_root(&spec.path)
+                    .and_then(|repo| gladsheim_core::resolve_commit(&repo, revision))
+                    .is_ok_and(|found| found == revision)
+            {
+                return Ok(json!({"refused":"source"}));
+            }
+            let redeem = Action::Approval {
+                op: approvals::Op::Redeem {
+                    code: pin["code"].as_str().unwrap_or_default().into(),
+                    scope,
+                    binding: binding(&pin)?,
+                    check: false,
+                    again: selected,
+                },
+            };
+            if call(home, redeem).is_err() {
+                return Ok(json!({"refused":"approval"}));
+            }
+            if let (Some(snapshot), false) = (snapshot, hold) {
+                let plan = snapshot.acquire(pin["acquire"].as_str().unwrap_or_default())?;
+                // Settings may have changed while the copy was on its way.
+                if plan.download || plan.revision != revision || !same().unwrap_or(false) {
+                    return Ok(json!({"refused":"changed"}));
+                }
+            }
+            Ok(json!({"path":spec.path,"revision":revision}))
+        }
+    }
+}

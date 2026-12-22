@@ -279,11 +279,11 @@ def command(bridge, root, text, say, reply):
 
 
 def remember(bridge, post, root, args, scope=None):
-    if post and scope:
-        # docs/git-handover.md: the engine keeps deadline and single use for the core's code,
-        # and a newer preview in the same thread withdraws this one.
-        args = {"args": args, "scope": scope, "grant": bridge.approvals.grant(scope, json.dumps(args), replace=True)}
     if post:
+        # The engine keeps deadline and single use of every card. With a scope, a newer
+        # preview in the same thread withdraws this one (docs/git-handover.md).
+        scope = scope or "mm:source:" + post
+        args = {"args": args, "scope": scope, "grant": bridge.approvals.grant(scope, json.dumps(args), replace=True)}
         # A card is bound to its own preview. A used or expired card never comes back.
         bridge.db.execute("INSERT OR IGNORE INTO source_previews VALUES(?,?,?,?,0)",
                           (post, root, json.dumps(args), int(time.time() * 1000)))
@@ -315,14 +315,13 @@ def reactions(bridge):
                         "Vorschau geändert oder nicht mehr verfügbar. Nichts geändert. Bitte neu anfordern.")
             continue
         args = json.loads(args)
-        if isinstance(args, dict):
-            try:
-                bridge.approvals.redeem(args["grant"], args["scope"], json.dumps(args["args"]))
-            except Blocked:
-                bridge.send(root, "source-replaced-" + post,
-                            "Diese Vorschau wurde durch eine neuere ersetzt oder ist abgelaufen. Nichts geändert.")
-                continue
-            args = args["args"]
+        try:
+            bridge.approvals.redeem(args["grant"], args["scope"], json.dumps(args["args"]))
+        except (Blocked, TypeError):  # a list is a card from before the engine kept them
+            bridge.send(root, "source-replaced-" + post,
+                        "Diese Vorschau wurde durch eine neuere ersetzt oder ist abgelaufen. Nichts geändert.")
+            continue
+        args = args["args"]
         bridge.send(root, "source-started-" + post,
                     "Herunterladen läuft. Der Kanal bleibt bedienbar, das Ergebnis folgt hier."
                     if args[0] == "add" else STARTED.get(args[0], "Entfernen läuft."))

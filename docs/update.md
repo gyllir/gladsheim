@@ -14,7 +14,7 @@ PATH and `legacy` for a client without this command. All three block.
 
 ## Check the versions before switching
 
-Expect **protocol 17 and schema 14** (`17/14`) from this build. The report
+Expect **protocol 18 and schema 15** (`18/15`) from this build. The report
 describes the binary. Use `gladsheim --json doctor` to inspect the selected
 home's database header. A new home may have no database yet.
 
@@ -30,6 +30,15 @@ reviews, decision steps and linked follow-up rooms. Schema 14 adds
 [provider notices](../README.md#provider-limits) to turns and work steps.
 Old turns have no retrospective usage information. A protocol match alone
 cannot distinguish 17/13 from 17/14.
+
+Protocol 18 and schema 15 move the rules of a conversation from the bridge
+into the engine: who a room was opened with, which action is possible now,
+the one waiting question, quotes and project approvals. The bridge keeps
+threads, cards and wording. Let the running round finish before updating:
+a waiting question, an open quote and an open preview from the old bridge
+are not taken over. Older rooms show the recipients of their last turns.
+The bridge now requires `shared_defaults` in `room.json`; see
+[one settings file](../integrations/mattermost/README.md#one-settings-file-for-the-terminal-and-chat).
 
 Protocol 12 and schema 9 introduced local checkout identity for reviews.
 An existing Git room without
