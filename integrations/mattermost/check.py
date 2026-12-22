@@ -2470,7 +2470,7 @@ exec """ + shlex.quote(git) + ' "$@"\n')
         finish()
         report=wire.out[-1][1]
         self.assertIn("Beiträge je Profil",report)
-        self.assertIn("|40|16|8|0.25|",report)
+        self.assertIn("|40|16|8|0,2500|",report)
         self.assertIn("|160|60|40|–|",report)
         self.assertNotIn("Claude fixture",report)
         b.db.close()
