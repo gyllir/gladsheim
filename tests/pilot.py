@@ -1771,7 +1771,7 @@ class Pilot(unittest.TestCase):
         coded=("second","About the code?","--repo",".")
         code=self.ok(*coded)["code"]
         self.ok(*coded,"--approve",code)
-        sp.run(["git","commit","-q","--allow-empty","-m","next"],cwd=self.repo,check=True)
+        sp.run(["git","-c","user.name=Sample","-c","user.email=t@example.invalid","-c","commit.gpgSign=false","commit","-q","--allow-empty","-m","next"],cwd=self.repo,check=True)
         self.assertIn("Do not ask again",self.exec(*coded,"--approve",code).stderr)
         self.sha=sp.check_output(["git","rev-parse","HEAD"],cwd=self.repo,text=True).strip()
         # On request the other agent reads the answer it should challenge, and a commit.
