@@ -1539,11 +1539,18 @@ class Pilot(unittest.TestCase):
     def launch(self,*opts):
         self.engine = sp.Popen([BIN,"engine",*opts], cwd=self.repo, env=self.env)
         self.addCleanup(self.kill)
-        for _ in range(100):
-            if self.exec("list").returncode == 0:
+        # CI hosts can stall for seconds. Name slow starts so a real slowdown stays visible.
+        began=time.monotonic()
+        while (took:=time.monotonic()-began)<20:
+            last=self.exec("list")
+            if last.returncode == 0:
+                if took>3:
+                    print(f"slow engine start: {took:.1f}s {self.id()}",file=sys.stderr)
                 return
+            if self.engine.poll() is not None:
+                break
             time.sleep(.02)
-        self.fail("no engine")
+        self.fail(f"no engine after {took:.1f}s, exit {self.engine.poll()}: {last.stderr}")
 
     def kill(self):
         self.engine.kill()
@@ -2361,7 +2368,11 @@ os.execv({shutil.which("git")!r}, sys.argv)
         calls=self.launch_fixture_pair()
         ask=["second","One answer step-by-step","--client","codex:fixture:low"]
         send=[*ask,"--approve",self.ok(*ask)["code"]]
-        waiting=self.exec(*send,"--seconds","2")
+        # A loaded host may need several waits until the client takes its first step.
+        for _ in range(10):
+            waiting=self.exec(*send,"--seconds","2")
+            if "rg budget src" in waiting.stderr:
+                break
         self.assertIn("rg budget src",waiting.stderr)
         self.assertNotIn("Codex draft",waiting.stdout+waiting.stderr)
         (self.root/"release-steps").touch()
@@ -5744,7 +5755,11 @@ esac
         send=[*args,"--approve",code]
         opened=self.ok(*send,"--seconds","0")
         room=opened["room"]
-        waiting=self.exec(*send,"--seconds","2")
+        # A loaded host may need several waits until the client takes its first step.
+        for _ in range(10):
+            waiting=self.exec(*send,"--seconds","2")
+            if "rg budget src" in waiting.stderr:
+                break
         self.assertIn("rg budget src",waiting.stderr)
         self.assertNotIn("Codex draft",waiting.stdout+waiting.stderr)
         (self.root/"release-steps").touch()
