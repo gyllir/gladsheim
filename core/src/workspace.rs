@@ -44,7 +44,13 @@ pub fn snapshot(repo: &Path, keep: bool) -> Result<(String, Vec<String>)> {
     let index = dir.path().join("index");
     let current = repo.join(git(repo, &["rev-parse", "--git-path", "index"])?);
     if current.try_exists()? {
-        std::fs::copy(current, &index)?;
+        std::fs::copy(&current, &index)?;
+        // Git compares against this time to spot files changed right after they were staged.
+        let time = current.metadata()?.modified()?;
+        std::fs::File::options()
+            .write(true)
+            .open(&index)?
+            .set_modified(time)?;
     }
     // local_git leaves the owner's Git config out. What decides which files belong into a
     // commit, and with which line endings, still counts.
@@ -90,9 +96,12 @@ pub fn snapshot(repo: &Path, keep: bool) -> Result<(String, Vec<String>)> {
         Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
     };
     std::fs::create_dir(dir.path().join("objects"))?;
-    let list = ["ls-files", "-z", "-m", "-o", "--exclude-standard"];
-    let size: u64 = run(&list)?
+    let mut paths = run(&["ls-files", "-z", "-m", "-o", "--exclude-standard"])? + "\0";
+    paths += &run(&["diff-index", "--cached", "--name-only", "-z", &head])?;
+    let size: u64 = paths
         .split('\0')
+        .collect::<std::collections::HashSet<_>>()
+        .iter()
         .filter_map(|f| std::fs::symlink_metadata(repo.join(f)).ok())
         .filter(|m| m.is_file())
         .map(|m| m.len())
@@ -128,7 +137,7 @@ pub fn snapshot(repo: &Path, keep: bool) -> Result<(String, Vec<String>)> {
         let field: Vec<_> = entry.split(' ').collect();
         ensure!(
             field.get(1) != Some(&"160000"),
-            "{path} is a Git repository of its own and cannot go along. Let Git ignore it"
+            "{path} is a Git repository of its own and cannot go along. Let Git ignore it or ask without the uncommitted files"
         );
         let shown = path.replace(char::is_control, "?");
         changed.push(format!("{}  {shown}", field.last().unwrap_or(&"?")));
@@ -1187,6 +1196,17 @@ mod tests {
         let why = snapshot(p, false).unwrap_err().to_string();
         assert!(why.contains("a.txt is marked"), "{why}");
         git(p, &["update-index", "--no-assume-unchanged", "a.txt"]).unwrap();
+        // Size counts for staged files too.
+        let big = std::fs::File::create(p.join("big")).unwrap();
+        big.set_len(65 * 1024 * 1024).unwrap();
+        for staged in [false, true] {
+            if staged {
+                git(p, &["add", "big"]).unwrap();
+            }
+            let why = snapshot(p, false).unwrap_err().to_string();
+            assert!(why.contains("64 MiB"), "{why}");
+        }
+        git(p, &["rm", "-q", "-f", "big"]).unwrap();
         // A repository inside cannot be copied. Say so before a code is spent.
         std::fs::create_dir(p.join("inner")).unwrap();
         let inner = p.join("inner");

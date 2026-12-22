@@ -195,8 +195,10 @@ pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Resul
         // Like a question the owner addresses to one seat, visible to the room.
         if used >= limit
             || tx.execute(
-                "INSERT INTO jobs(job,review,seat,path,question) SELECT ?,review,seat,path,? FROM jobs
-                 JOIN reviews ON review=id WHERE review=? AND seat=? AND remaining>0 ORDER BY jobs.rowid LIMIT 1",
+                "INSERT INTO jobs(job,review,seat,path,question) SELECT ?1,review,seat,path,?2 FROM jobs
+                 JOIN reviews ON review=id WHERE review=?3 AND seat=?4
+                 -- turns the owner already asked for come first
+                 AND remaining>(SELECT count(*) FROM jobs WHERE review=?3 AND state IN ('ready','waiting')) ORDER BY jobs.rowid LIMIT 1",
                 params![new, body, id, seat],
             )? == 0
         {

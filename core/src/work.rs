@@ -990,11 +990,6 @@ pub fn apply(db: &Connection, id: &str, cmd: Command, policy: Option<Value>) -> 
             text(&result["next"]),
             text(&result["message"])
         ));
-        if stage == "running"
-            && let Some(seen) = running(db, id)?["last"].as_str()
-        {
-            description.push_str(&format!("\nNow: {seen}"));
-        }
         for taken in result["adopted"].as_array().into_iter().flatten() {
             description.push_str(&format!(
                 "\nAdopted as branch {} in {}",

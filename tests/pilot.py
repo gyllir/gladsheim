@@ -1793,7 +1793,10 @@ class Pilot(unittest.TestCase):
         self.assertEqual(shown["edits"],["A  .gitignore","A  draft","M  example"])
         self.assertIn("  A  draft",sp.run([BIN,*coded],cwd=self.repo,env=self.env,text=True,capture_output=True,timeout=10).stdout)
         (self.repo/"draft").write_text("changed since")
+        objects=lambda:sorted(p for p in (self.repo/".git/objects").rglob("*") if p.is_file())
+        stored=objects()
         self.assertIn("Preview again",self.exec(*coded,"--approve",shown["code"]).stderr)
+        self.assertEqual(objects(),stored,"nothing kept without an approval")
         shown=self.ok(*coded)
         done=self.ok(*coded,"--approve",shown["code"])
         self.assertEqual(self.ok("show",done["room"])["revision"],shown["revision"])
@@ -1926,6 +1929,15 @@ class Pilot(unittest.TestCase):
         blind=self.ok("topic","q","A proposal")["id"]
         self.ok("seat",blind,"a")
         self.assertIn("open room",self.exec("report",blind,"a","my view").stderr)
+
+    def test_report_leaves_turns_asked_for(self):
+        i=self.ok("chat","one","--order","together","--budget","2")["id"]
+        a,b=[j["job"] for j in self.ok("show",i)["jobs"]]
+        self.ok("seat",i,"a")
+        self.ok("report",i,"a","@b? please check")
+        self.assertEqual(len(self.ok("show",i)["jobs"]),3)
+        self.ok("reply",a,"from a")
+        self.ok("reply",b,"from b")
 
     def test_report_starts_who_it_asks(self):
         calls=self.launch_fixture_pair()

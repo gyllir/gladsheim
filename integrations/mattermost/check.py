@@ -1384,7 +1384,12 @@ exec """ + shlex.quote(git) + ' "$@"\n')
                         b.tick()
                         self.assertIn("verworfen",wire.out[-1][1])
                         preview=wire.post("!glad link https://github.com/example/private Local review")
-                        b.tick()
+                        # The link is looked up in the background.
+                        for _ in range(140):
+                            b.tick()
+                            if "example/private" in wire.out[-1][1]:
+                                break
+                            time.sleep(.1)
                         # The missing source is named; the question stays in the thread.
                         self.assertIn("example/private",wire.out[-1][1])
                         self.assertIn("bleibt hier",wire.out[-1][1])

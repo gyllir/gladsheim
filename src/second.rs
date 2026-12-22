@@ -104,7 +104,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
     let mut edits = None;
     let revision = match repo.as_deref() {
         Some(repo) if req.with_edits => {
-            let (sha, files) = gladsheim_core::workspace::snapshot(repo, req.approve.is_some())?;
+            let (sha, files) = gladsheim_core::workspace::snapshot(repo, false)?;
             edits = Some(files);
             Some(sha)
         }
@@ -199,6 +199,14 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
             "This code was used before, so the question may have been sent. Do not ask again. Find the room with gladsheim list"
         );
         return Err(first.context("Nothing sent. Preview again"));
+    }
+    // Only what was approved is written to the owner's repository.
+    if let (true, Some(repo)) = (req.with_edits, repo.as_deref()) {
+        let (kept, _) = gladsheim_core::workspace::snapshot(repo, true)?;
+        ensure!(
+            Some(&kept) == revision.as_ref(),
+            "Nothing sent. A file changed just now. Preview again"
+        );
     }
     let root = env::var_os("GLADSHEIM_WORK")
         .map(std::path::absolute)

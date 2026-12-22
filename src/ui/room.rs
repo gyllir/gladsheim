@@ -840,9 +840,10 @@ pub(super) fn perform(
                 return Ok(None);
             };
             ensure!(v[0] == "interrupt", "Round still active");
+            // The owner's round, whatever participants said among themselves since.
             let last = view["jobs"]
                 .as_array()
-                .and_then(|jobs| jobs.last())
+                .and_then(|jobs| jobs.iter().rev().find(|j| j["asked_by"].is_null()))
                 .context("no pending turn")?;
             call(
                 home,

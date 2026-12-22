@@ -187,14 +187,19 @@ fn activity(v: &Value, base: &Path) -> Option<String> {
     // Clients name the resolved path, e.g. /private/var on macOS.
     let real = base.canonicalize().unwrap_or_else(|_| base.into());
     let local = |text: &str| {
-        [real.as_path(), base]
-            .iter()
-            .fold(text.to_owned(), |text, dir| {
-                let dir = dir.display().to_string();
-                let dir = dir.trim_start_matches(r"\\?\");
-                text.replace(&format!("{dir}/"), "")
+        let mut text = text.to_owned();
+        for dir in [real.as_path(), base] {
+            let dir = dir.display().to_string();
+            let dir = dir.trim_start_matches(r"\\?\");
+            // Windows clients write either separator.
+            for dir in [dir, &dir.replace('\\', "/")] {
+                text = text
+                    .replace(&format!("{dir}/"), "")
                     .replace(&format!("{dir}\\"), "")
-            })
+                    .replace(dir, ".");
+            }
+        }
+        text
     };
     if v["type"] == "assistant" {
         let block = v["message"]["content"].as_array()?.last()?;
@@ -1079,4 +1084,25 @@ pub fn assignment(
     };
     runner.start(job, "")?;
     runner.finish(job)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn steps_leave_local_paths_out() {
+        let read = |path: &str| {
+            json!({"type":"assistant","message":{"content":[
+                {"type":"tool_use","name":"Read","input":{"file_path":path}}]}})
+        };
+        let win = Path::new(r"C:\Users\A\work");
+        for path in [r"C:\Users\A\work\src\a.rs", "C:/Users/A/work/src/a.rs"] {
+            let step = activity(&read(path), win).unwrap();
+            assert!(!step.contains("Users"), "{step}");
+        }
+        let run = json!({"method":"item/started","params":{"item":{
+            "type":"commandExecution","command":"/bin/zsh -lc 'ls /home/a/work'"}}});
+        let step = activity(&run, Path::new("/home/a/work")).unwrap();
+        assert_eq!(step, "ls .");
+    }
 }
