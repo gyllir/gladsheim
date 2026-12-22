@@ -375,7 +375,9 @@ else:
         profile=config["permissions"]["gladsheim"]
         assert profile["network"]["enabled"] is False
         rules=profile["filesystem"]
-        assert rules[":root"]==rules[":slash_tmp"]=="deny" and str(home) not in rules
+        assert rules[":root"]=="deny" and str(home) not in rules
+        closed=None if sys.platform=="linux" else "deny"
+        assert rules.get(":slash_tmp")==closed
         assert rules[":minimal"]=="read"
         if sys.platform=="darwin":
             assert rules["/opt/homebrew"]==rules["/Library/Developer"]=="read"
@@ -384,7 +386,7 @@ else:
             assert rules[":workspace_roots"][".git"]=="read"
             assert rules[os.environ["TMPDIR"]]=="write" and Path(os.environ["TMPDIR"]).parent==home
         else:
-            assert rules[":tmpdir"]=="deny" and rules[":workspace_roots"]["."]=="read"
+            assert rules.get(":tmpdir")==closed and rules[":workspace_roots"]["."]=="read"
         if "sandbox" in sys.argv:
             assert sys.argv[7:11]==["sandbox","-P","gladsheim","-C"]
             assert Path(sys.argv[11]).resolve()==Path.cwd() and sys.argv[12]=="--"

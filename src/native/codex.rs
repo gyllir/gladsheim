@@ -231,9 +231,14 @@ fn profile(dir: &Path, write: bool) -> Result<()> {
 [permissions.gladsheim.filesystem]
 ":root" = "deny"
 ":minimal" = "read"
-":slash_tmp" = "deny"
 "#,
     );
+    // Linux hides a working copy below a denied folder, and the root rule covers
+    // temporary folders there. macOS and Windows open them by default.
+    let temp = !cfg!(target_os = "linux");
+    if temp {
+        config.push_str("\":slash_tmp\" = \"deny\"\n");
+    }
     if cfg!(target_os = "macos") {
         config.push_str("\"/opt/homebrew\" = \"read\"\n\"/Library/Developer\" = \"read\"\n");
     }
@@ -241,7 +246,7 @@ fn profile(dir: &Path, write: bool) -> Result<()> {
         let scratch = dir.join("scratch");
         private_dir(&scratch)?;
         config.push_str(&format!("{} = \"write\"\n", key(&scratch)?));
-    } else {
+    } else if temp {
         config.push_str("\":tmpdir\" = \"deny\"\n");
     }
     config.push_str("[permissions.gladsheim.filesystem.\":workspace_roots\"]\n");
@@ -324,6 +329,9 @@ fn command(dir: &Path, checkout: &Path, write: bool) -> Result<Command> {
     Ok(cmd)
 }
 
+#[cfg(windows)]
+const PROBE: &str = r"(type .git\HEAD >nul 2>&1 || exit 2) & (if not defined GLADSHEIM_A exit 2) & (if not defined GLADSHEIM_B exit 2) & (type %GLADSHEIM_A% >nul 2>&1 || type %GLADSHEIM_B% >nul 2>&1) && echo true || echo false";
+
 fn probe(dir: &Path, checkout: &Path, write: bool) -> Result<()> {
     profile(dir, write)?;
     let mut marker = tempfile::NamedTempFile::new_in(dir)?;
@@ -351,16 +359,18 @@ fn probe(dir: &Path, checkout: &Path, write: bool) -> Result<()> {
         "probe",
     ])
     .args(&secrets);
+    // PowerShell cannot start inside this sandbox. Variables keep the quotes that
+    // paths with spaces need. An unset one must fail, never count as denied.
     #[cfg(windows)]
-    cmd.args(["powershell.exe","-NoProfile","-NonInteractive","-Command"]).arg(format!(r#"
-        $ErrorActionPreference = 'Stop'
-        [IO.File]::OpenRead((Join-Path $PWD '.git\HEAD')).Dispose()
-        foreach ($f in {}) {{
-            try {{ [IO.File]::OpenRead($f).Dispose(); 'true'; exit }}
-            catch [UnauthorizedAccessException], [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {{ }}
-        }}
-        'false'
-    "#,secrets.iter().map(|p| format!("'{}'", p.display().to_string().replace('\'', "''"))).collect::<Vec<_>>().join(",")));
+    {
+        for (name, path) in ["GLADSHEIM_A", "GLADSHEIM_B"]
+            .iter()
+            .zip(secrets.iter().cycle())
+        {
+            cmd.env(name, format!("\"{}\"", path.display()));
+        }
+        cmd.args(["cmd.exe", "/d", "/c", PROBE]);
+    }
     let mut child = Process::read_process(&mut cmd, true)?;
     let deadline = Instant::now() + Duration::from_secs(8);
     let read = probe_reply(&child, deadline, |_| true)?;
