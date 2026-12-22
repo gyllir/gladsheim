@@ -103,6 +103,17 @@ impl DecisionDetails {
 }
 #[derive(Debug, clap::Subcommand, Serialize, Deserialize)]
 pub enum Action {
+    /// Add text to every running fresh client in ROOM. This uses no turn.
+    Add {
+        #[arg(value_name = "ROOM")]
+        id: String,
+        text: String,
+        /// Send only to this seat (A to H).
+        #[arg(long)]
+        seat: Option<String>,
+        #[arg(long, hide = true)]
+        after: Option<String>,
+    },
     /// A correction kept for the next turn of an open room.
     #[command(hide = true)]
     Correction {
@@ -738,7 +749,7 @@ pub enum Action {
         #[serde(default)]
         scope: Option<String>,
     },
-    /// Inspect ordered lifecycle events without prompts or answers.
+    /// Inspect lifecycle events and additions without the original prompts or answers.
     History {
         id: String,
     },
@@ -825,10 +836,19 @@ pub fn open(path: &Path) -> Result<Connection> {
         tx.pragma_update(None, "user_version", SCHEMA)?;
         tx.commit()?;
     }
-    // Homes already on this schema have no saved round profiles yet.
+    // Also install these tables in homes already on this schema.
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS round_profiles(
-        job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE, profile TEXT NOT NULL)",
+        job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE, profile TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS additions(
+            seq INTEGER PRIMARY KEY REFERENCES events(seq), job TEXT NOT NULL REFERENCES jobs(job),
+            text TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting'
+            CHECK(state IN ('waiting','taken in','too late')));
+        CREATE INDEX IF NOT EXISTS additions_for_turn ON additions(job,seq);
+        CREATE TRIGGER IF NOT EXISTS end_additions AFTER UPDATE OF state ON jobs
+        WHEN OLD.state='reserved' AND NEW.state!='reserved' BEGIN
+            UPDATE additions SET state='too late' WHERE job=NEW.job AND state='waiting';
+        END;",
     )?;
     // A previous upgrade also copied one-time voices into the seat list.
     if db
@@ -980,7 +1000,22 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
     view["basis"] = jobs.last().context("missing initial jobs")?["basis"].clone();
     let mut jobs = jobs;
+    let mut additions =
+        db.prepare("SELECT seq,state,text FROM additions WHERE job=? ORDER BY seq")?;
     for item in &mut jobs {
+        let entries = additions
+            .query_map([item["job"].as_str()], |row| {
+                let mut entry =
+                    json!({"seq":row.get::<_,i64>(0)?, "state":row.get::<_,String>(1)?});
+                if public {
+                    entry["text"] = json!(row.get::<_, String>(2)?);
+                }
+                Ok(entry)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !entries.is_empty() {
+            item["additions"] = json!(entries);
+        }
         if item["state"] == "reserved" {
             let seen = progress::view(item["job"].as_str().unwrap_or_default(), public);
             if !seen.is_null() {
@@ -1264,6 +1299,7 @@ fn markdown(view: &Value, reader: bool) -> String {
                 block(&Value::String(followup(view, job)))
             );
         }
+        out += &corrections::record(job, index + 1);
         if let Some(reason) = job["omission"].as_str() {
             out += &format!("No answer ({reason})\n\n");
         } else {
@@ -1716,6 +1752,18 @@ fn apply_room(
             json!(adopt::accepted(&tx, &id, ticket.as_deref())?)
         }
         Approval { op } => approvals::apply(&tx, op)?,
+        Add {
+            id,
+            seat,
+            text,
+            after,
+        } => {
+            discussion::check_latest(&tx, &id, after.as_deref())?;
+            let added = corrections::add(&tx, &id, seat.as_deref(), &text)?;
+            let mut view = state(&tx, &id)?;
+            view["added"] = json!(added);
+            view
+        }
         Correction { op } => corrections::apply(&tx, op, &|id| state(&tx, id))?,
         Cite { op } => cite::apply(&tx, op, &|id| state(&tx, id))?,
         Address { id, text } => mention::address(&state(&tx, &id)?, &text),

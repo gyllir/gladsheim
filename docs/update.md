@@ -14,12 +14,14 @@ PATH and `legacy` for a client without this command. All three block.
 
 ## Check the versions before switching
 
-Expect **protocol 21 and schema 16** (`21/16`) from this build. The report
+Expect **protocol 22 and schema 16** (`22/16`) from this build. The report
 describes the binary. Use `gladsheim --json doctor` to inspect the selected
 home's database header. A new home may have no database yet.
 
-Protocol 21 requires the engine to give the running session seat A and
-disable questions between participants when opening a second opinion.
+Protocol 22 adds `gladsheim add`. Update the engine before sending an
+addition to a running fresh client. The engine must also give the running
+session seat A and disable questions between participants when opening a
+second opinion.
 Update the engine before using `gladsheim second` with this client.
 
 Keep the previous programs and matching backups of both the engine home

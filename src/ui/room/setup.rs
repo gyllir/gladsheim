@@ -1050,6 +1050,13 @@ impl Editor<'_> {
                 } else {
                     history.extend(wrap(ask, w));
                 }
+                for a in j["additions"].as_array().into_iter().flatten() {
+                    if a["state"] == "taken in" {
+                        let text = field(&a["text"]);
+                        bytes += text.len();
+                        history.extend(wrap(&format!("Owner addition\n{text}"), w));
+                    }
+                }
                 history.extend(wrap(answer, w));
             }
             rows.push(format!(

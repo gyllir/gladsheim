@@ -88,6 +88,20 @@ fn history(view: &Value, importing: bool) -> Result<Vec<(usize, String)>> {
         } else if i == 0 || j["discussion"]["first"] == true {
             text += &format!("You\n{}\n\n", field(&j["question"]));
         }
+        for entry in j["additions"].as_array().into_iter().flatten() {
+            if entry["state"] == "taken in" {
+                let label = if importing {
+                    "Owner addition"
+                } else {
+                    "Ergänzung"
+                };
+                text += &format!(
+                    "{label} · {}\n{}\n\n",
+                    short_author(j),
+                    field(&entry["text"])
+                );
+            }
+        }
         let readable = forseti::choices::rendered(view, j);
         let answer = readable.as_deref().unwrap_or(answer);
         text += &format!("{}\n{answer}\n\n", author(view, j));

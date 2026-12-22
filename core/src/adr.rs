@@ -189,7 +189,7 @@ pub(super) fn draft(view: &Value, numbers: &[usize]) -> Result<String> {
     Ok(out)
 }
 
-/// Only the decision, the selected excerpts and the human findings.
+/// The decision, owner additions, selected excerpts and human findings.
 /// No provider sessions, workspace paths or private scratch notes.
 pub(super) fn reasons(view: &Value) -> Result<String> {
     ensure!(
@@ -222,6 +222,9 @@ pub(super) fn reasons(view: &Value) -> Result<String> {
         if view["record"][field].is_string() {
             out += &format!("{title}\n{}\n", block(&view["record"][field]));
         }
+    }
+    for (i, job) in view["jobs"].as_array().into_iter().flatten().enumerate() {
+        out += &corrections::record(job, i + 1);
     }
     for p in view["points"].as_array().into_iter().flatten() {
         out += &format!(

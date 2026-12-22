@@ -359,6 +359,8 @@ files get no reply. The pilot's messages are in German.
 | `!glad d20 What happens exactly at the boundary?` | Roll for speaking order. The second participant sees the first answer. |
 | `!glad order round-robin`, `!glad order together` or `!glad order d20` | Short and German forms also work: `rr`, `rotate`, `dice`, `reihum`, `gleichzeitig`, `w20`. Set the order for every later question to the group, here and in the terminal, until you change it. `!glad order` and `!glad status` show it. `!glad d20 Question` stays a one-off. |
 | `!glad a Check the example` or `!glad b Check the example` | Ask one participant. The reply is shared history. |
+| `!glad add Zero is valid.` | In the thread only. Add to every fresh client currently working in this room. No new turn. |
+| `!glad add B Check Windows too.` | Send the addition only to seat B. |
 | `!glad correct Consider Windows too.` | Save a correction in this thread. No model call. Replaces the previous draft and cancels any queued automatic follow-up. |
 | `!glad next` or `!glad w20` | Send that draft to both participants once the room is ready. Use the normal order or roll for order. |
 | `!glad discard` | Drop the correction without removing the original chat message. |
@@ -366,6 +368,19 @@ files get no reply. The pilot's messages are in German.
 | `!glad status` | Inspect the phase, active participants, pause state, turns, draft and gaps in posted answers. |
 | `!glad pause` or `!glad resume` | Control new starts. A running request may finish. Resuming alone sends no question. |
 | `!glad stop` | Close this thread. Calls already sent might keep running. |
+
+An addition waits for each client's confirmation. The progress post shows
+which clients took it in and which were too late. Nothing is retried.
+After the round you can send missed text with `!glad next Text`.
+Ordinary messages keep their usual behavior. Only the owner's unchanged
+command counts. Check `!glad status` after an uncertain reply.
+
+In a blind review, omit the seat to reach all active reviewers.
+A targeted addition stays out of the other reviewers' prompts until
+reveal. Channel members can still read your post. Later participants see
+confirmed additions with the question in shared history. For a running
+session or a manual turn, ask in the next round. For assignments and checks
+tied to approved material, prepare a new correction or check.
 
 Use `!glad w20 Question` as a short form of `!glad d20 Question`.
 The progress post shows the rolls and actual speaking order. A draft belongs
@@ -755,7 +770,7 @@ It never automatically retries an ambiguous post. Check the thread before
 taking any manual action. This also applies to individual parts of long replies.
 
 [Upgrade the engine, clients and bridge together](../../docs/update.md).
-Check for protocol 21 and engine schema 16 with `gladsheim compatibility`.
+Check for protocol 22 and engine schema 16 with `gladsheim compatibility`.
 Stop the bridge, let outstanding work finish and stop the engine. Preserve
 the engine home and the separate `bridge.db` before restarting. Use matching
 backups for a rollback only before the new engine can start work. Upgrading alone

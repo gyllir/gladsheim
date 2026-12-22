@@ -1,9 +1,85 @@
-//! A correction drafted while a round runs. It belongs to the room and to the
-//! answer that was last started; once a newer answer exists it is stale.
+//! Owner additions to running turns and drafts for the next round.
 use anyhow::{Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+/// Select and record the recipients under the same write lock as stop.
+pub(super) fn add(db: &Connection, id: &str, seat: Option<&str>, text: &str) -> Result<Vec<i64>> {
+    super::valid(text)?;
+    let seat = seat.map(str::to_ascii_lowercase);
+    if let Some(s) = &seat {
+        ensure!(
+            crate::participants::SEATS.contains(&s.as_str()),
+            "Choose a seat from A to H."
+        );
+    }
+    ensure!(
+        !db.prepare("SELECT 1 FROM work_orders WHERE review=? AND state='running'")?
+            .exists([id])?,
+        "An assignment uses approved text. Prepare a correction after it finishes."
+    );
+    let (phase, paused, expired): (String, bool, bool) = db.query_row(
+        "SELECT phase,paused,deadline<=unixepoch() FROM reviews WHERE id=?",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    ensure!(
+        matches!(phase.as_str(), "open" | "blind"),
+        "This room is closed. Ask in a new room."
+    );
+    ensure!(
+        !paused,
+        "This room is paused. Resume it before adding text."
+    );
+    ensure!(
+        !expired,
+        "Time is up. Extend the room and ask a new question."
+    );
+    let mut turns = db.prepare(
+        "SELECT j.job,coalesce(p.owner LIKE 'session:%',0),m.job IS NOT NULL,
+                j.state='reserved' AND n.job IS NOT NULL AND d.state IS 'started' AND w.status IS 'active',
+                j.state='reserved' AND n.job IS NULL
+         FROM jobs j LEFT JOIN participants p USING(review,seat)
+         LEFT JOIN check_material m USING(job) LEFT JOIN native_runs n USING(job)
+         LEFT JOIN deliveries d USING(job) LEFT JOIN local_workers w USING(job)
+         WHERE j.review=?1 AND (?2 IS NULL OR j.seat=?2) AND j.state!='done' ORDER BY j.rowid")?;
+    let mut rows = turns.query(params![id, seat])?;
+    let mut added = Vec::new();
+    let mut reason = "No fresh client is running. Send the text as the next question.";
+    while let Some(row) = rows.next()? {
+        if row.get::<_, bool>(1)? {
+            reason = "A running session holds this seat. Address it in the next round.";
+        } else if row.get::<_, bool>(2)? {
+            reason = "This check uses approved material. Prepare a new check with the change.";
+        } else if row.get::<_, bool>(3)? {
+            let job: String = row.get(0)?;
+            crate::event(db, id, "addition", Some(&job), "owner")?;
+            db.execute(
+                "INSERT INTO additions(seq,job,text) SELECT max(seq),?,? FROM events",
+                params![job, text],
+            )?;
+            added.push(db.last_insert_rowid());
+        } else if row.get::<_, bool>(4)? {
+            reason = "This is a manual turn. Send the text as the next question.";
+        }
+    }
+    ensure!(!added.is_empty(), "{reason}");
+    Ok(added)
+}
+
+pub(super) fn record(job: &Value, turn: usize) -> String {
+    let mut out = String::new();
+    for a in job["additions"].as_array().into_iter().flatten() {
+        out += &format!(
+            "Owner addition · Turn {turn} · {} · {}\n\n{}\n",
+            job["seat"].as_str().unwrap_or_default().to_uppercase(),
+            a["state"].as_str().unwrap_or_default(),
+            crate::block(&a["text"])
+        );
+    }
+    out
+}
 
 #[derive(Debug, Clone, clap::Subcommand, Serialize, Deserialize)]
 pub enum Op {

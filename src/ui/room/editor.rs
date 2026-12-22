@@ -11,6 +11,7 @@ pub(in crate::ui) fn form(
 
 pub(super) enum Submit<'a, 'b> {
     Save,
+    Addition(&'a mut bool),
     Start(&'a str),
     Message(&'static str, Option<&'a mut setup::Editor<'b>>),
 }
@@ -21,7 +22,16 @@ pub(super) fn edit_fields(
     fields: &[(&str, String)],
     submit: Submit<'_, '_>,
 ) -> Result<Option<Vec<String>>> {
+    let mut add = None;
     let (send_help, start, mut editor) = match submit {
+        Submit::Addition(now) => {
+            add = Some(now);
+            (
+                "Enter keep draft   F5 send now   Tab seat   Ctrl-N newline   Esc cancel".into(),
+                None,
+                None,
+            )
+        }
         Submit::Save => (String::new(), None, None),
         Submit::Start(label) => (String::new(), Some(label), None),
         Submit::Message(label, editor) => {
@@ -416,7 +426,10 @@ pub(super) fn edit_fields(
                 _ => continue,
             }
         }
+        let send_now = add.is_some()
+            && matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::F(5));
         let submit = match &event {
+            _ if send_now => true,
             Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => start
                 .is_some_and(|label| {
                     button_visible
@@ -472,6 +485,9 @@ pub(super) fn edit_fields(
                     warning = Some("Check profiles, roles and limits before sending.");
                     continue;
                 }
+            }
+            if let Some(now) = add {
+                *now = send_now;
             }
             return Ok(Some(values));
         }

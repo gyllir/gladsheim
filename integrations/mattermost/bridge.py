@@ -41,6 +41,24 @@ ORDER = {"draft": "Entwurf", "held": "angehalten", "paused": "pausiert",
          "uncertain": "Ausgang unklar", "complete": "fertig, wartet auf Abnahme"}
 
 
+ADDITION = {"waiting": "wartet auf Bestätigung", "taken in": "aufgenommen", "too late": "zu spät"}
+
+
+def additions(jobs, selected=None):
+    lines = []
+    for job in jobs:
+        for entry in job.get("additions", []):
+            if selected is not None and entry["seq"] not in selected:
+                continue
+            line = f"{addressing.name(job)} · Ergänzung {entry['seq']} · {ADDITION[entry['state']]}"
+            if entry["state"] == "too late":
+                if entry.get("text"):
+                    line += " · " + addressing.safe(entry["text"])[:120]
+                line += " · Nach der Runde als Frage mit `!glad next Text` senden."
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
@@ -146,6 +164,7 @@ class Bridge:
         self.channel = channel
         self.desktop_home = None
         self.last = {}
+        self.addition_posts = {}
         self.call = call
         self.desktop = config.get("desktop", True)
         if not isinstance(self.desktop, bool):
@@ -448,6 +467,8 @@ class Bridge:
                     material = self.turn_material(self.launched(view), entry)
                     text = (f"**{seat} meldet**{material}\n{answer}" if report else
                             f"**Am Rechner** · Antwort {index} · {question}\n\n**{seat}**{material}\n{answer}")
+                    if entry.get("additions"):
+                        text += "\n" + additions([entry])
                     if entry.get("tool_issue"):
                         text = TOOL_WARNING + "\n" + text
                     if entry.get("limits"):
@@ -593,6 +614,8 @@ class Bridge:
                              "Nach der Prüfung mit `!glad work accept` abnehmen oder mit `!glad work stop` ablehnen.")
             elif phase:
                 steps.append("Mit `!glad status` den Stand prüfen.")
+            if phase in ("blind", "open") and not view.get("paused"):
+                steps.append("Laufende Antworten im Thread ergänzen mit `!glad add Text` oder `!glad add B Text`.")
             if phase == "decided":
                 steps.append("Nach dem Beschluss: " + successor.USAGE)
         steps.append("Neues Textgespräch im Kanal mit `!glad chat Frage`. Auch `!glad solo Frage`, `!glad brainstorm Thema` und `!glad groups`.")
@@ -709,6 +732,8 @@ class Bridge:
             role = " · "+addressing.safe(j["role"]) if j.get("role") else ""
             material = self.turn_material(choice, j)
             lines.append(f"{icon} **{addressing.name(j)}**{role} · `{profile}`{material} · {label}")
+            if j.get("additions"):
+                lines.append(additions([j]))
             if j.get("limits"):
                 lines.append(addressing.limit_text(j["limits"]))
         title = "Unabhängige Bewertungen" if stage == "blind" else " → ".join(
@@ -720,8 +745,8 @@ class Bridge:
             order=summary.split("   ·   ",1)[0].replace("Round robin","Reihum").replace("D20","W20")
             title=order+" · "+title
         if not end and any(j["state"]!="done" for j in jobs):
-            lines.append("Korrektur als Entwurf mit `!glad correct Text`. "
-                         "Kein neuer Auftrag. Schon gesendete Fragen bleiben unverändert.")
+            lines.append("Zusatz mit `!glad add Text` oder nur für B mit `!glad add B Text`. "
+                         "Korrektur als Entwurf mit `!glad correct Text`.")
             if stage!="blind" and not paused:
                 lines.append("Nur diese Runde abbrechen mit `!glad interrupt`. Verbrauchte Antworten bleiben gezählt.")
         title += " · " + choice["source"]
@@ -771,7 +796,7 @@ class Bridge:
                       "work", "fix", "correct", "guide", "recheck")
         retry_job = None
         readers = not p.get("file_ids") and text.split() == ["!glad", "readers"]
-        control = not plain and op in ("pause", "resume", "stop", "interrupt", "reveal", "unrequest", "step", "order")
+        control = not plain and op in ("add", "pause", "resume", "stop", "interrupt", "reveal", "unrequest", "step", "order")
         if not deferred:
             if self.one("SELECT 1 FROM inbox WHERE id=?", msg):
                 return
@@ -1037,6 +1062,7 @@ class Bridge:
                 "Bei solo erhält nur A deinen Text. !glad repos für freigegebene Projekte, !glad context für Quellen und !glad defaults für Profile.\n"
                 "Im Thread: `!glad reveal`, `!glad next Frage`, `!glad d20 Frage`, `!glad order reihum` (oder gleichzeitig, w20; englisch together, round-robin, d20) für die Reihenfolge aller weiteren Fragen, "
                 "`!glad a Frage`, `!glad b Frage`, `!glad status`, `!glad pause`, `!glad resume`, `!glad stop`. "
+                "Laufende Antworten ergänzen mit `!glad add Text` oder `!glad add B Text`. Für später mit `!glad correct Text` vormerken. "
                 "Gespeicherte Gruppen mit `!glad groups`. Absatz prüfen mit `!glad quote Rolle 2.1`. "
                 "Mitlesende nach einer Mitgliederänderung mit !glad readers bestätigen. Alle Threads mit !glad inbox, hier !glad waiting. Mit !glad defer P1 | Grund vertagen. !glad decide Beschluss | Beleg schließt das Thema. !glad why zeigt den Verlauf. Nach einem Beschluss: " + successor.USAGE + " !glad guide Vorlage zeigt den nächsten Vorlagenschritt mit Anlass und Folgen. "
                 "!glad recheck P2 kriterium Windows prüft nur diese Aussage erneut, ebenso mit frage oder material. "
@@ -1058,6 +1084,41 @@ class Bridge:
             elif plain and op == "next":
                 op = "chat"
         room = self.one("SELECT room FROM active_threads WHERE root=?", root)
+        if op == "add":
+            parts = question.split(None, 1)
+            seat = []
+            if parts and re.fullmatch("[a-hA-H]", parts[0]):
+                seat = ["--seat", parts[0].lower()]
+                question = parts[1] if len(parts) == 2 else ""
+            if not room or msg == root or not question or len(question.encode()) > 8192:
+                say("Im Thread `!glad add Text` oder `!glad add B Text` mit bis zu 8192 UTF-8-Bytes senden.")
+                return
+            self.checked(root, msg, signature(p))
+            try:
+                view = self.call("--send-id", "mm-"+msg, "add", room, "--after", retry_job, *seat, "--", question)
+            except (Blocked, OSError, ValueError, subprocess.SubprocessError) as error:
+                detail = getattr(error, "detail", "")
+                reasons = {
+                    "This room is paused": "Der Raum ist pausiert. Zuerst mit `!glad resume` fortsetzen.",
+                    "This room is closed": "Der Raum ist geschlossen. Mit `!glad chat Frage` ein neues Gespräch beginnen.",
+                    "Time is up": "Die Zeit ist abgelaufen. Im Terminal verlängern und die Frage neu stellen.",
+                    "A running session": "Eine laufende Sitzung hält diesen Platz. In der nächsten Runde gezielt fragen.",
+                    "An assignment": "Für diesen Auftrag gilt der freigegebene Text. Danach eine Korrektur vorbereiten.",
+                    "This is a manual turn": "Diese Antwort entsteht manuell. Als nächste Frage mit `!glad next Text` senden.",
+                    "This check": "Für diese Prüfung gilt der freigegebene Text. Eine neue Prüfung vorbereiten.",
+                    "No fresh client": "Kein frisch gestarteter Client arbeitet gerade. Als nächste Frage mit `!glad next Text` senden.",
+                    "Conversation changed": "Die Runde hat gewechselt. Mit `!glad status` prüfen.",
+                }
+                say(next((body for key, body in reasons.items() if key in detail),
+                         "Ergänzung unbestätigt. Mit `!glad status` prüfen. Kein automatischer Neuversand."))
+                return
+            selected = view.get("added", [])
+            body = additions(view["jobs"], selected)
+            say(body or "Schon erhalten. Mit `!glad status` prüfen.")
+            if body:
+                self.last[msg] = body
+                self.addition_posts[msg] = (room, root, signature(p), selected)
+            return
         if op in ("work","fix","adjust","drop"):
             if (not self.projects and op in ("work", "fix") and question
                     and question not in ("pause", "resume", "stop")):
@@ -1240,6 +1301,8 @@ class Bridge:
                     if [j["job"] for j in jobs] == json.loads(ids):
                         details = "\n" + self.activity(self.seated(choice, view), jobs, stage, view.get("paused"))[0]
                         shown = True
+                if not shown and (record := additions(view["jobs"])):
+                    details += "\n" + record
                 if not shown and view.get("current_limits"):
                     details += "\n" + addressing.limit_text(view["current_limits"])
                 checkpoint = self.checkpoint(self.call("progress",room))
@@ -2063,6 +2126,8 @@ class Bridge:
         if op == "defer":
             self.point_card(root,room,msg,stamp)
         report = addressing.safe(self.call("why",room))
+        report = re.sub(r"(?m)^Owner addition · Turn (\d+) · ([A-H]) · (waiting|taken in|too late)$",
+                        lambda m: f"Ergänzung · Antwort {m[1]} · {m[2]} · {ADDITION[m[3]]}", report)
         if op != "why":
             report = "Gespeichert. Verlauf mit `!glad why` anzeigen.\n\n"+report
         for i in range(0,len(report),3500):
@@ -2149,6 +2214,22 @@ class Bridge:
         if self.desktop:
             self.link_desktop()
             self.publish_desktop()
+        # A turn started at the terminal may have no round card in this thread.
+        for msg, (room, root, stamp, selected) in list(self.addition_posts.items()):
+            try:
+                if self.one("SELECT room FROM active_threads WHERE root=?", root) != room:
+                    raise InvalidPost("Room changed")
+                jobs = self.call("show", room)["jobs"]
+                body = additions(jobs, selected)
+                if body:
+                    self.update(msg, root, stamp, body, set())
+                if any(a["seq"] in selected and a["state"] == "waiting"
+                       for j in jobs for a in j.get("additions", [])):
+                    continue
+            except (Blocked, OSError, ValueError, subprocess.SubprocessError):
+                print("Addition status unavailable. Check the room.", file=sys.stderr)
+            del self.addition_posts[msg]
+            self.last.pop(msg, None)
         for args in self.db.execute("SELECT * FROM pending").fetchall():
             try:
                 self.deliver(*args)

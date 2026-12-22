@@ -307,7 +307,7 @@ esac
         import runpy
         from unittest.mock import patch
         rehearse = runpy.run_path(str(ROOT/"scripts/check-update.py"))["rehearse"]
-        receipt = dict(protocol=21, schema=16, target="test")
+        receipt = dict(protocol=22, schema=16, target="test")
         turn = dict(job="turn", seat="a", state="done", question="test", answer="Keep reply a")
         room = dict(id="room", jobs=[turn], phase="open",
                     remaining=4, question="test", revision=None, deadline=None, paused=True)
@@ -2578,6 +2578,61 @@ os.execv({shutil.which("git")!r}, sys.argv)
         self.ok("--send-id","seven",*profiles,"discuss",i,"seven","--order","together")
         settled(2)
         self.assertEqual(len(calls.read_text().splitlines()),4)
+
+    def test_running_additions(self):
+        calls = self.launch_fixture_pair()
+        profiles = ("--profile","claude:fixture:low","--profile","codex:fixture:low")
+        for mode, expected in (("live-add-pair","taken in"),("live-add-late","too late")):
+            room = self.ok("--send-id",mode,*profiles,"chat",mode,"--order","together","--budget","3")["id"]
+            for _ in range(100):
+                jobs = self.ok("show",room)["jobs"]
+                if all(j.get("native",{}).get("state") == "started" for j in jobs):
+                    break
+                time.sleep(.05)
+            self.ok("pause",room)
+            self.reject("add",room,"paused")
+            self.ok("resume",room)
+            self.reject("add",room,"absent","--seat","C")
+            if mode == "live-add-pair":
+                args = ("--send-id","mm-post","add",room,"only B","--seat","B")
+                self.ok(*args)
+                self.ok(*args)
+            sent = self.ok("add",room,"both")
+            self.assertEqual(len(sent["added"]),2)
+            self.ok("wait",room,"--seconds","6")
+            view = self.ok("show",room)
+            self.assertEqual(view["remaining"],1)
+            self.assertEqual(len(view["jobs"]),2)
+            for job in view["jobs"]:
+                self.assertEqual(job["state"],"done")
+                self.assertEqual(job["additions"][-1]["state"],expected)
+                self.assertEqual(job["additions"][-1]["text"],"both")
+                self.assertIn("fixture",job["answer"])
+            if mode == "live-add-pair":
+                self.assertEqual([len(j["additions"]) for j in view["jobs"]],[1,2])
+                self.assertEqual(view["jobs"][1]["additions"][0]["state"],"taken in")
+            self.reject("add",room,"ended")
+            self.assertIn(expected,self.ok("why",room))
+            self.ok("delete",room)
+            with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM additions").fetchone()[0],0)
+        self.assertEqual(len(calls.read_text().splitlines()),4)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_add_from_terminal_too_late(self):
+        calls = self.launch_fixture_pair()
+        i = self.ok("chat","live-add-late","--member","Reviewer","--budget","3")["id"]
+        job = self.ok("show",i)["jobs"][0]["job"]
+        self.ok("run",job,"claude","--model","fixture","--effort","low")
+        ui,step,master = self.open_room()
+        step((b"[+] Add detail",b"Working"),b"+")
+        step(b"F5 send now",b"both\tA\x1b[15~")
+        step(b"Addition too late",b"m")
+        step(b"both",b"\x1b")
+        step(b"[m] Review draft",b"q")
+        step(b"Leave active thread?",b"k")
+        self.assertEqual(wait_terminal(ui,master),0)
+        self.assertEqual(calls.read_text().splitlines(),[job])
 
     def test_running_steps(self):
         # While a client works the room shows its current step, before a reveal only the count.
@@ -5190,6 +5245,8 @@ esac
         self.engine.wait(timeout=5)
         # M09: an unsent correction draft goes with the conversation.
         with closing(sqlite3.connect(self.home/"state.sqlite3")) as db, db:
+            event = db.execute("INSERT INTO events(review,job,kind) VALUES(?,?,'addition')",(rid,job))
+            db.execute("INSERT INTO additions VALUES(?,?,?,'taken in')",(event.lastrowid,job,"addition-Z5"))
             db.execute("INSERT INTO corrections(room,text,job) VALUES(?,?,?)",(rid,"correction-W3",job))
             db.execute("INSERT INTO voices(job,kind,profile,role) VALUES(?,?,?,?)",
                        (job,"check","claude:fixture:low",json.dumps(dict(name="Reader",brief="role-J7"))))
@@ -5226,7 +5283,7 @@ esac
         token=self.ok(*cmd)["approve"]
         self.ok(*cmd,"--approve",token)
         path=self.home/"state.sqlite3"
-        for text in [b"conversation-R6",b"answer-S7",b"correction-W3",b"role-J7"]:
+        for text in [b"conversation-R6",b"answer-S7",b"correction-W3",b"addition-Z5",b"role-J7"]:
             self.assertNotIn(text,path.read_bytes())
         self.launch()
         view=self.ok("show",rid)

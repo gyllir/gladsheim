@@ -379,6 +379,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             && view["phase"] == "open"
             && matches!(field(&view["purpose"]), "chat" | "brainstorm");
         let room_id = field(&view["id"]).to_owned();
+        drafts.check_additions(&view, &mut notice);
         let mut input_rows = Vec::new();
         if entry {
             let text = drafts.message(&room_id);
@@ -1423,6 +1424,13 @@ fn details(
             String::new()
         };
         text.push_str(&format!("{letter}{who}{state}\n"));
+        for a in job["additions"].as_array().into_iter().flatten() {
+            text.push_str(&format!("Owner addition · {}\n", field(&a["state"])));
+            if let Some(body) = a["text"].as_str() {
+                text.push_str(body);
+                text.push('\n');
+            }
+        }
         if job["progress"].is_object() {
             text.push_str(&format!("{}\n", step(&job["progress"])));
         }

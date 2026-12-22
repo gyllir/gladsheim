@@ -1741,6 +1741,63 @@ class Test(unittest.TestCase):
         self.assertIn("**Am Rechner**",wire.out[-1][1])
         self.assertNotIn("@owner",wire.out[-1][1])
 
+    def test_running_additions(self):
+        wire = Wire()
+        jobs = [dict(job=s,seat=s,state="reserved",native=dict(state="started"),additions=[]) for s in "ab"]
+        view = dict(id="room",jobs=jobs,phase="open")
+        sends = []
+        def call(*args):
+            if args[0] == "--send-id" and args[2] == "add":
+                sends.append(args)
+                if args[-1] == "unclear":
+                    raise Blocked()
+                if args[-1] == "paused":
+                    error = Blocked()
+                    error.detail = "This room is paused. Resume it before adding text."
+                    raise error
+                added = []
+                for job in jobs:
+                    if "--seat" in args and job["seat"] != args[args.index("--seat")+1]:
+                        continue
+                    seq = 2*len(sends)+len(added)
+                    added.append(seq)
+                    job["additions"].append(dict(seq=seq,state="waiting",text=args[-1]))
+                return dict(view,added=added)
+            return view
+        b = Bridge(wire,dict(desktop=False),":memory:",call)
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad chat Thema")
+        b.tick()
+        for change in (dict(user_id="other"),dict(edit_at=now()),dict(props=dict(from_webhook=True))):
+            wire.posts[wire.post("!glad add Text",root)].update(change)
+        wire.post("!glad add Text")
+        wire.post("!glad add B",root)
+        b.tick()
+        self.assertFalse(sends)
+        msg = wire.post("!glad add B Ergänze das",root)
+        b.tick()
+        self.assertEqual(sends,[("--send-id","mm-"+msg,"add","room","--after","b","--seat","b","--","Ergänze das")])
+        self.assertIn("wartet auf Bestätigung",wire.out[-1][1])
+        jobs[1]["additions"][0]["state"] = "taken in"
+        wire.post("!glad add Für beide",root)
+        b.tick()
+        self.assertNotIn("--seat",sends[-1])
+        self.assertIn("aufgenommen",wire.updates[-1][0])
+        self.assertIn("aufgenommen",wire.out[wire.positions["notice-"+msg]][1])
+        jobs[0]["additions"][0]["state"] = "too late"
+        b.tick()
+        self.assertIn("zu spät · Für beide",wire.updates[-1][0])
+        self.assertIn("!glad next",wire.updates[-1][0])
+        wire.post("!glad add paused",root)
+        b.tick()
+        self.assertIn("!glad resume",wire.out[-1][1])
+        wire.post("!glad add unclear",root)
+        b.tick()
+        self.assertIn("unbestätigt",wire.out[-1][1])
+        b.db.execute("UPDATE cursor SET ts=0")
+        b.tick()
+        self.assertEqual(len(sends),4)
+
     def test_blind_progress(self):
         wire = Wire()
         jobs = [dict(job=s, seat=s, state="reserved", native=dict(state="started")) for s in "ab"]

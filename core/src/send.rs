@@ -167,6 +167,7 @@ impl Submission {
                 );
                 1
             }
+            Add { .. } => 0,
             Check { .. } | Challenge { .. } => 1,
             Voice(req) if !req.preview => {
                 ensure!(

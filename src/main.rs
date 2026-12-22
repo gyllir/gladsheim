@@ -471,7 +471,7 @@ fn call(home: &Path, cmd: Action) -> Result<Value> {
 // v1 clients promised to exclude addressed answers. Neither direction
 // of a rolling upgrade should silently change the scope of a send.
 use gladsheim_core::SCHEMA;
-const CURRENT_PROTOCOL: u8 = 21;
+const CURRENT_PROTOCOL: u8 = 22;
 /// The previewed guide a send is bound to.
 fn guide_of(cmd: &Action) -> Option<&str> {
     match cmd {
@@ -505,6 +505,11 @@ fn check_guide(home: &Path, guide: &str, project: Option<&str>) -> Result<()> {
 }
 
 fn request_version(cmd: &Action) -> u8 {
+    if matches!(cmd, Action::Add { .. })
+        || matches!(cmd, Action::Send(s) if matches!(s.message, Action::Add { .. }))
+    {
+        return 22;
+    }
     // The engine must take seat A and turn off participant questions before B starts.
     if matches!(cmd, Action::Send(s) if s.token.starts_with("second-")) {
         return 21;

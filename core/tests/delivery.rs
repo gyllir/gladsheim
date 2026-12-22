@@ -1829,3 +1829,188 @@ fn names_cannot_redirect_a_question() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn additions_follow_only_the_running_turns() -> Result<()> {
+    use gladsheim_core::{complete_native, send::Submission};
+    let (dir, db, id, [a, b]) = fixture()?;
+    // A home on the current schema can predate additions.
+    db.execute("DROP TABLE additions", [])?;
+    drop(db);
+    let mut db = open(&dir.path().join("db"))?;
+    let add = |seat: Option<&str>, text: &str| Add {
+        id: id.clone(),
+        seat: seat.map(str::to_owned),
+        text: text.into(),
+        after: None,
+    };
+    let show = || Show { id: id.clone() };
+    let history = || History { id: id.clone() };
+    assert!(apply(&mut db, add(None, "idle")).is_err());
+    let mut fake = Fake {
+        calls: 0,
+        fail: false,
+    };
+    for job in [&a, &b] {
+        let t = prepare(&db, job, &fake)?;
+        reserve_native(&mut db, &t, "fixture", "low")?;
+        assert!(
+            apply(
+                &mut db,
+                add(Some(if job == &a { "A" } else { "B" }), "queued")
+            )
+            .is_err()
+        );
+        dispatch(&mut db, job, &mut fake)?;
+    }
+    apply(&mut db, Pause { id: id.clone() })?;
+    assert!(apply(&mut db, add(None, "paused")).is_err());
+    apply(&mut db, Resume { id: id.clone() })?;
+    assert!(apply(&mut db, add(Some("C"), "absent")).is_err());
+    assert!(apply(&mut db, add(None, "  ")).is_err());
+    let submitted = |text| Submission {
+        token: "mm-post".into(),
+        mattermost: None,
+        message: add(Some("B"), text),
+        profiles: vec![],
+        resume: None,
+        label: Default::default(),
+    };
+    assert!(submitted("only B").accept(&mut db)?.1);
+    assert!(!submitted("only B").accept(&mut db)?.1);
+    assert!(submitted("changed").accept(&mut db).is_err());
+    let v = apply(&mut db, add(None, "both seats"))?;
+    assert_eq!(v["remaining"], 0);
+    assert_eq!(v["added"].as_array().unwrap().len(), 2);
+    assert_eq!(v["jobs"][1]["additions"].as_array().unwrap().len(), 2);
+    assert_eq!(v["jobs"][0]["additions"][0]["state"], "waiting");
+    assert!(!v.to_string().contains("only B"));
+    assert!(!apply(&mut db, history())?.to_string().contains("only B"));
+    db.execute(
+        "UPDATE additions SET state='taken in' WHERE job=? AND text='only B'",
+        [&b],
+    )?;
+    complete_native(&mut db, a, "answer A".into())?;
+    assert!(apply(&mut db, add(Some("A"), "finished")).is_err());
+    complete_native(&mut db, b.clone(), "answer B".into())?;
+    assert_eq!(
+        apply(&mut db, show())?["jobs"][0]["additions"][0]["state"],
+        "too late"
+    );
+    let v = apply(&mut db, Reveal { id: id.clone() })?;
+    assert_eq!(v["jobs"][1]["additions"][0]["text"], "only B");
+    let log = apply(&mut db, history())?;
+    assert!(
+        log.as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["job"] == b && e["state"] == "taken in" && e["text"] == "only B")
+    );
+    let transcript = gladsheim_core::channel::transcript(&v)?;
+    assert!(transcript.contains("only B") && !transcript.contains("both seats"));
+    db.execute("UPDATE reviews SET remaining=2", [])?;
+    for (seat, shared_context) in [("b", false), ("a", true)] {
+        apply(
+            &mut db,
+            Challenge {
+                id: id.clone(),
+                seat: seat.into(),
+                question: "now?".into(),
+                criterion: false,
+                shared_context,
+                after: None,
+            },
+        )?;
+        let prompt = apply(
+            &mut db,
+            Prompt {
+                id: id.clone(),
+                seat: seat.into(),
+            },
+        )?;
+        assert!(prompt.to_string().contains("only B"));
+        assert!(!prompt.to_string().contains("both seats"));
+        apply(
+            &mut db,
+            Respond {
+                job: prompt["job"].as_str().unwrap().into(),
+                text: "OK".into(),
+            },
+        )?;
+    }
+    apply(
+        &mut db,
+        Decide {
+            id: id.clone(),
+            decision: "done".into(),
+            evidence: "answers".into(),
+            record: Default::default(),
+        },
+    )?;
+    for cmd in [Why { id: id.clone() }, Export { id: id.clone() }] {
+        let out = apply(&mut db, cmd)?;
+        assert!(out.to_string().contains("Turn 2 · B · taken in"));
+        assert!(out.to_string().contains("only B"));
+        assert!(out.to_string().contains("too late"));
+    }
+    assert!(apply(&mut db, add(None, "closed")).is_err());
+    Ok(())
+}
+
+#[test]
+fn additions_exclude_sessions_manual_turns_and_approved_material() -> Result<()> {
+    let (_dir, mut db, id, [a, b]) = fixture()?;
+    let add = |s: &str| Add {
+        id: id.clone(),
+        seat: Some(s.into()),
+        text: "change".into(),
+        after: None,
+    };
+    apply(&mut db, Start { job: a })?;
+    assert!(apply(&mut db, add("a")).is_err());
+    db.execute(
+        "UPDATE participants SET owner='session:held' WHERE seat='b'",
+        [],
+    )?;
+    assert!(
+        apply(&mut db, add("b"))
+            .unwrap_err()
+            .to_string()
+            .contains("session")
+    );
+    db.execute("UPDATE participants SET owner='local-owner'", [])?;
+    let mut fake = Fake {
+        calls: 0,
+        fail: false,
+    };
+    let t = prepare(&db, &b, &fake)?;
+    reserve_native(&mut db, &t, "fixture", "low")?;
+    dispatch(&mut db, &b, &mut fake)?;
+    db.execute(
+        "INSERT INTO check_material VALUES(?,'argument','sha')",
+        [&b],
+    )?;
+    assert!(
+        apply(&mut db, add("b"))
+            .unwrap_err()
+            .to_string()
+            .contains("approved")
+    );
+    db.execute("DELETE FROM check_material", [])?;
+    db.execute(
+        "INSERT INTO work_orders(ticket,review,state,plan,stamp) VALUES('t',?,'running','{}','s')",
+        [&id],
+    )?;
+    assert!(
+        apply(&mut db, add("b"))
+            .unwrap_err()
+            .to_string()
+            .contains("assignment")
+    );
+    db.execute("DELETE FROM work_orders", [])?;
+    apply(&mut db, add("b"))?;
+    let stopped = apply(&mut db, Stop { id: id.clone() })?;
+    assert_eq!(stopped["jobs"][1]["additions"][0]["state"], "too late");
+    assert!(apply(&mut db, add("b")).is_err());
+    Ok(())
+}

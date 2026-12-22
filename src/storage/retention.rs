@@ -178,6 +178,7 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
             "UPDATE notes SET body='[removed]' WHERE review=?",
             // An unsent correction draft is conversation text too (M09).
             "DELETE FROM corrections WHERE room=?",
+            "DELETE FROM additions WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "UPDATE voices SET role=NULL WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "UPDATE room_settings SET body=json_object('sources',json_extract(body,'$.sources'),'guide',json_array(),'step',0,'history_start',0) WHERE review=?",
             "UPDATE work_orders SET plan=json_set(plan,'$.instruction','[removed]') WHERE review=?",

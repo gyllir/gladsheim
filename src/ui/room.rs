@@ -132,6 +132,10 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
             }
             if phase == "open" && jobs.iter().any(|j| j["state"] != "done") {
                 keys.push(('x', "Interrupt"));
+            }
+            if jobs.iter().any(|j| {
+                j["native"]["state"] == "started" || phase == "open" && j["state"] != "done"
+            }) {
                 keys.push(('+', "Add detail"));
             }
             let expired = reading::seconds_left(view) == 0;

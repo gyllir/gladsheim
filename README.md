@@ -964,7 +964,7 @@ sign-in failures when the client identifies them. A tool error adds a
 warning to the answer and sets `tool_issue` in JSON. It never triggers a
 retry. If the code no longer fits by then, look
 for the room with `gladsheim list` before you ask again. This needs a running
-[native engine](#start-two-local-reviewers) with protocol 21 under the same
+[native engine](#start-two-local-reviewers) with protocol 22 under the same
 account and `GLADSHEIM_HOME`.
 
 | Add | Effect |
@@ -1286,12 +1286,36 @@ lines of at least 24 characters. These are reading aids. A repeated statement
 does not establish agreement.
 Selecting a question opens an editable draft if a round is available. Ctrl-D discards it. Use the displayed key to send.
 
-While someone is replying in an open discussion, **+** saves a correction
-in this terminal. The running clients already have their prompts. Even if
-a reply arrives while you type, saving a draft never calls a model. After
-the round use **m** to review the text, recipients and next turn, then
-use the displayed send key. Leaving the terminal discards the draft. **p** pauses new
-starts and lets the active reply finish.
+### Add to a running turn
+
+While a fresh client is working, press **+** and type the addition.
+**F5** sends it to every fresh client working in this room. Use **Tab**
+to enter one seat first if only that participant needs it. In a blind
+review, leave the seat blank to keep all active reviewers equally informed.
+A participant who has yet to start gets no live addition.
+
+```sh
+gladsheim add ROOM "Zero is a valid input."
+gladsheim add ROOM "Check the empty list too." --seat B
+```
+
+This opens no turn and costs no turn. Each turn shows **waiting** until
+the client confirms **taken in** or the addition is **too late**. Nothing
+is sent again. The terminal keeps late text as a draft. After the round,
+use **m** to check the recipients and send it as a new question if needed.
+In the Mattermost thread use `!glad add Text` or `!glad add B Text`.
+
+The room, history, export and `why` show the status per turn. In a blind
+review the text stays hidden until reveal. Later participants who read a
+turn in the shared history also get its confirmed additions. Running
+sessions and manual turns cannot take live additions. Ask in the next
+round. For an assignment or a check tied to approved material, prepare
+a new correction or check with the updated text.
+
+To save a correction for the next round without sending it, press **+**
+and use **Enter** in the message field (**F2** on Windows). This keeps
+a local draft even if a reply arrives while you type. Leaving the terminal
+discards the draft. **p** pauses new starts and lets the active reply finish.
 
 In an open discussion **x** interrupts the current round after confirmation.
 Outstanding replies become missing. Spent turns stay spent. Late answers are
@@ -1913,7 +1937,8 @@ review. Details: [Git handover](docs/git-handover.md).
   for stable event IDs, review positions, timestamps, job references and
   the initiating role. Roles label the local code path. They do not prove
   human identity. Older events have version 0 and an unknown actor.
-  Questions, answers and tool payloads stay out of this view.
+  An addition shows its turn, current state and text after reveal.
+  Original questions, answers and tool payloads stay out of this view.
 
 - `pause REVIEW` prevents new starts. A running turn may finish.
   `resume REVIEW` cannot clear uncertainty.
@@ -2212,7 +2237,7 @@ awaiting publication are held. Fresh clients start new sessions in the
 restored home. Verify authority and grant note access again.
 No previous home is overwritten. Verify with show ID before resuming.
 
-This build uses protocol 21 and database schema 16. Check the installed
+This build uses protocol 22 and database schema 16. Check the installed
 binary with `gladsheim compatibility`. Follow the
 [upgrade and rollback guide](docs/update.md) before starting a new
 engine. It migrates older

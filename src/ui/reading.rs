@@ -194,9 +194,13 @@ pub(super) fn guidance(view: &Value, native: bool) -> (&'static str, &'static st
             "Review paused",
             "Press u to allow new starts. A reviewer already working can still finish.",
         ),
+        '+' => (
+            "Add to a running turn",
+            "Press + then F5 to send to running fresh clients. Tab selects a seat. No turn used.",
+        ),
         'x' if view["paused"] == false && view["phase"] == "open" => (
             "Mid-round correction",
-            "Use + for a draft. Pause prevents new starts. Interrupt drops outstanding replies and pauses the room.",
+            "Use + for a draft or press F5 in the form to send now. Pause prevents new starts. Interrupt drops outstanding replies and pauses the room.",
         ),
         'x' => (
             "Delivery uncertain",

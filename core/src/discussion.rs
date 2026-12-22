@@ -412,9 +412,17 @@ pub(super) fn prompt(
             }
             out.push_str("Latest message\n");
         } else {
-            out.push_str(&format!(
-                "Original review question\n{original}\n\nFollow-up question\n"
-            ));
+            out.push_str(&format!("Original review question\n{original}\n\n"));
+            // A private follow-up carries only this seat's original question.
+            let mut additions = db.prepare(
+                "SELECT text FROM additions WHERE state='taken in' AND job=(
+                 SELECT job FROM jobs WHERE review=? AND seat=(SELECT seat FROM jobs WHERE job=?)
+                 ORDER BY rowid LIMIT 1) ORDER BY seq",
+            )?;
+            for text in additions.query_map(params![id, job], |r| r.get::<_, String>(0))? {
+                out.push_str(&format!("Owner addition\n{}\n\n", text?));
+            }
+            out.push_str("Follow-up question\n");
         }
     }
     out.push_str(question);
@@ -436,7 +444,9 @@ pub(super) fn shared_rows(
             CASE WHEN mention.job IS NULL THEN 'both' ELSE seat END,
             (SELECT provider FROM native_runs WHERE job=t.job),
             (SELECT substr(kind,10) FROM events WHERE job=t.job AND kind LIKE 'asked by %'),
-            (SELECT kind FROM voices WHERE job=t.job)
+            (SELECT kind FROM voices WHERE job=t.job),
+            (SELECT group_concat(text,char(10)) FROM
+                (SELECT text FROM additions WHERE job=t.job AND state='taken in' ORDER BY seq))
         FROM turns t LEFT JOIN room_replies mention USING(job)
         WHERE state='done' AND answer IS NOT NULL AND n>=?3 AND seq < (SELECT rowid FROM jobs WHERE job=?2)
         AND (?4 IS NULL OR (seq>=?4 AND seat<>(SELECT seat FROM jobs WHERE job=?2)))
@@ -455,6 +465,9 @@ pub(super) fn shared_rows(
                     "question":r.get::<_,String>(2)?,
                     "answer":r.get::<_,String>(3)?
                 });
+                if let Some(text) = r.get::<_, Option<String>>(9)? {
+                    row["owner_additions"] = json!(text);
+                }
                 // Not a participant: nobody answers or addresses this voice.
                 if let Some(kind) = r.get::<_, Option<String>>(8)? {
                     row["commissioned"] = json!(kind);
