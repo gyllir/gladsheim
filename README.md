@@ -609,7 +609,10 @@ Each step shows one of three things:
 Answer with a number, an option's name, `ok` for the recommendation, or a
 short text of your own. For a missing fact, give it or answer `unknown`. Your
 answer is carried into the next step and changes what is asked. Earlier
-answers are not asked again.
+answers are not asked again. A participant cannot add an answer to your
+decision steps by quoting a request. Each step checks citations against
+the point verdicts and source labels recorded when you asked.
+The short answer `ok` takes the recommendation even if an option is named OK.
 
 | Where | Answer | Stop |
 | --- | --- | --- |
@@ -1091,8 +1094,10 @@ gladsheim resolve "$NEW_REVIEW" 1 fixed "Covered by the restart test"
 
 The new review takes over every point that is still open, deferred or a
 confirmed finding, shows both reviewers what changed since the last version
-and asks them about each number. `fixed` needs such a newer commit. A
-decision names what is still unresolved and keeps that list in its record.
+and asks them about each number. For `fixed`, the reviewed commit must
+descend from the commit where the point was reported. If a rebase makes
+that impossible to verify, use `deferred` to leave the point open.
+A decision names what is still unresolved and keeps that list in its record.
 It does not stop you from deciding.
 
 ### Move from review to discussion
@@ -1709,7 +1714,9 @@ still overrides the project permission for every project in that home.
 The writer works in a new private Git clone without remote: Claude with
 Read, Edit, Write, Glob and Grep and no shell, Codex in its
 `workspace-write` sandbox, which must report no network access and no
-writable roots outside the clone. It must not commit. Gladsheim then
+writable roots outside the clone. It must not commit. The writer returns
+one nonempty summary or a question for the owner. A question or an invalid
+reply stops the assignment before the commit and project test. On success Gladsheim
 removes ignored build output, checks that the clone's Git settings
 (config, info, hooks, HEAD) are unchanged, stages all changes and refuses
 files in dot directories, agent instruction files (`CLAUDE.md`,
@@ -1746,7 +1753,9 @@ Closing the TUI leaves the engine running. Open the same room and press
 effect before the next handover. Stopping cannot recall a remote request.
 A missing receipt requires investigation. Inspect the retained checkout
 under `implementations/` using the path in `gladsheim work REVIEW status`.
-Copy it separately when moving a home. A cancelled job keeps its files.
+Copy it separately when moving a home. A cancelled assignment keeps its
+registered working copies. The engine refuses shutdown until the active
+step finishes.
 
 ### Correct and review again
 
@@ -1900,9 +1909,10 @@ out of temporary storage promptly.
 The OS account is the trust boundary. Job scope limits cooperative clients.
 Another process running as the same user can bypass that scope and read
 the SQLite file. Private first answers are hidden in the ordinary interface.
-There is no sandbox or guarantee of independent model memory. Git clones
-contain local history and exclude working tree changes. Use repositories you
-trust. The pilot declines trees with submodule entries or Git LFS filter
+There is no sandbox or guarantee of independent model memory. Each Git
+working copy receives only the selected commit and its history. Local edits
+stay out unless you select a snapshot that includes them. Use repositories
+you trust. The pilot declines trees with submodule entries or Git LFS filter
 declarations because it cannot supply those dependencies.
 
 State lives under GLADSHEIM_HOME (default ~/.gladsheim on Unix) in plaintext.

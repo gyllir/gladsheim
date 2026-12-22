@@ -458,7 +458,7 @@ original threads. These commands do not call a model.
   no verdict. Changes to requirements and new checks start on the host.
 - `!glad defer P1 | Missing upgrade test | Does Windows require elevation?`
   keeps P1 open. Use `confirm` or `reject` in place of `defer` to settle it, or `fixed`
-  once the room reviews a newer commit.
+  once the room reviews a descendant of the commit where the point was reported.
 - `!glad decide Document setup | INSTALL.md line 2 | Windows upgrades still open`
   closes the conversation. The last field is optional. Include the evidence
   in the second field. The checked revision comes from the room.

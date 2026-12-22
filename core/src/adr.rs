@@ -132,7 +132,7 @@ pub(super) fn draft(view: &Value, numbers: &[usize]) -> Result<String> {
         }
     }
     for p in &selected {
-        if matches!(p["status"].as_str(), Some("open" | "deferred")) {
+        if points::unsettled(p) {
             pending = true;
             out += &format!(
                 "P{} · {}\n\n{}\n",

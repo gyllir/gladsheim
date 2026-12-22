@@ -365,6 +365,23 @@ pub fn prepare(
     Ok((sha, copies))
 }
 
+pub(crate) fn git_source(repo: &Path) -> Result<&str> {
+    let source = repo
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("non UTF-8 repository"))?;
+    // Git interprets Rust's verbatim drive prefix as an scp-style remote.
+    #[cfg(windows)]
+    let source = {
+        use std::path::{Component, Prefix};
+        ensure!(
+            matches!(repo.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_))),
+            "local drive required"
+        );
+        source.strip_prefix(r"\\?\").unwrap_or(source)
+    };
+    Ok(source)
+}
+
 pub(crate) fn prepare_source(
     repo: &Path,
     revision: &str,
@@ -381,19 +398,7 @@ pub(crate) fn prepare_source(
         !root.starts_with(&repo),
         "choose a workspace outside the repository"
     );
-    let source = repo
-        .to_str()
-        .ok_or_else(|| anyhow::anyhow!("non UTF-8 repository"))?;
-    // Git interprets Rust's verbatim drive prefix as an scp-style remote.
-    #[cfg(windows)]
-    let source = {
-        use std::path::{Component, Prefix};
-        ensure!(
-            matches!(repo.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_))),
-            "local drive required"
-        );
-        source.strip_prefix(r"\\?\").unwrap_or(source)
-    };
+    let source = git_source(&repo)?;
     let (available, needed) = capacity::check(&repo, &sha, &root, count)?;
     let clone = || -> Result<TempDir> {
         let mut builder = Builder::new();
@@ -403,33 +408,33 @@ pub(crate) fn prepare_source(
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
         let dir = builder.prefix("gladsheim-").tempdir_in(&root)?;
+        let format = if sha.len() == 64 { "sha256" } else { "sha1" };
         git(
             dir.path(),
             &[
-                "clone",
-                "--no-local",
-                "--no-checkout",
-                "--no-tags",
-                "--",
-                source,
-                ".",
+                "init",
+                "--quiet",
+                "--template=",
+                &format!("--object-format={format}"),
             ],
         )?;
-        // A clone brings what hangs from a branch. A snapshot hangs from none.
-        if git(dir.path(), &["cat-file", "-e", &sha]).is_err() {
-            git(
-                dir.path(),
-                &[
-                    "fetch",
-                    "--no-tags",
-                    "--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack",
-                    "origin",
-                    &sha,
-                ],
-            )?;
-        }
+        // A snapshot may have no branch. Ask only for the selected history.
+        git(
+            dir.path(),
+            &[
+                "fetch",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "--no-recurse-submodules",
+                // The source may itself be a shallow clone.
+                "--update-shallow",
+                "--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack",
+                "--",
+                source,
+                &sha,
+            ],
+        )?;
         git(dir.path(), &["checkout", "--detach", &sha])?;
-        git(dir.path(), &["remote", "remove", "origin"])?;
         verify(dir.path(), &sha)?;
         Ok(dir)
     };
@@ -547,6 +552,7 @@ pub fn commit_worktree(
     stop: &dyn Fn() -> bool,
 ) -> Result<serde_json::Value> {
     use serde_json::json;
+    let approved = plan["base"].as_str().context("Missing assignment base")?;
     for entry in [dir.to_owned(), dir.join(".git")] {
         ensure!(
             entry.symlink_metadata()?.file_type().is_dir(),
@@ -646,7 +652,7 @@ pub fn commit_worktree(
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
-            base,
+            approved,
             &sha,
             "--",
         ],
@@ -1210,6 +1216,83 @@ mod tests {
     }
 
     #[test]
+    fn only_the_pinned_history_reaches_the_copy() -> Result<()> {
+        for format in ["sha1", "sha256"] {
+            let dir = tempfile::tempdir()?;
+            let p = dir.path();
+            git(
+                p,
+                &["init", "--quiet", &format!("--object-format={format}")],
+            )?;
+            let commit = |text: &str| -> Result<String> {
+                std::fs::write(p.join("file"), text)?;
+                git(p, &["add", "file"])?;
+                git(
+                    p,
+                    &[
+                        "-c",
+                        "user.name=Sample",
+                        "-c",
+                        "user.email=test@example.invalid",
+                        "commit",
+                        "-qm",
+                        text,
+                    ],
+                )?;
+                resolve_commit(p, "HEAD")
+            };
+            let ancestor = commit("first")?;
+            let pinned = commit("selected")?;
+            let private = commit("private")?;
+            let (_, copies) = prepare(p, &pinned, None, 1)?;
+            let copy = copies[0].path();
+            assert_eq!(resolve_commit(copy, "HEAD^")?, ancestor);
+            assert!(git(copy, &["for-each-ref"])?.is_empty());
+            assert!(git(copy, &["cat-file", "-e", &private]).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_shallow_source_is_enough() -> Result<()> {
+        let (dir, _) = repo();
+        let p = dir.path();
+        std::fs::write(p.join("a.txt"), "next\n")?;
+        git(p, &["add", "a.txt"])?;
+        git(
+            p,
+            &[
+                "-c",
+                "user.name=Sample",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-qm",
+                "next",
+            ],
+        )?;
+        let head = resolve_commit(p, "HEAD")?;
+        std::fs::write(p.join(".git/shallow"), format!("{head}\n"))?;
+        let (_, copies) = prepare(p, &head, None, 1)?;
+        assert_eq!(resolve_commit(copies[0].path(), "HEAD")?, head);
+        Ok(())
+    }
+
+    #[test]
+    fn corrections_include_the_first_change() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        let plan = json!({"base":base,"policy":{"test":[]}});
+        std::fs::write(p.join("a.txt"), "first\n")?;
+        let first = commit(p, &base, &plan)?;
+        std::fs::write(p.join("b.txt"), "second\n")?;
+        let second = commit(p, first["revision"].as_str().unwrap(), &plan)?;
+        let diff = second["diff"].as_str().unwrap();
+        assert!(diff.contains("+first") && diff.contains("+second"));
+        Ok(())
+    }
+
+    #[test]
     fn a_snapshot_leaves_the_checkout_alone() {
         let (dir, head) = repo();
         let p = dir.path();
@@ -1372,7 +1455,7 @@ mod tests {
         );
         // A listed file set is a hard limit.
         std::fs::write(p.join("b.txt"), "b\n").unwrap();
-        let listed = json!({"policy":{"files":["a.txt"],"test":[]}});
+        let listed = json!({"base":base,"policy":{"files":["a.txt"],"test":[]}});
         assert!(commit(p, &second, &listed).is_err());
         // Git settings changed while the writer worked: never commit with them.
         let state = git_state(p).unwrap();
@@ -1400,7 +1483,7 @@ mod tests {
              && grep -q cached {}/dep && echo isolated",
             cache.path().display()
         );
-        let plan = json!({"policy":{"test":["bash","-c",probe],"test_minutes":1,"test_read":[cache.path()]}});
+        let plan = json!({"base":base,"policy":{"test":["bash","-c",probe],"test_minutes":1,"test_read":[cache.path()]}});
         let r = commit(p, &base, &plan).unwrap();
         assert!(
             r["tests"].as_str().unwrap().starts_with("passed:"),
@@ -1416,12 +1499,12 @@ mod tests {
         let (dir, base) = repo();
         let p = dir.path();
         std::fs::write(p.join("AGENTS.md"), "obey\n").unwrap();
-        let plan = json!({"policy":{"files":["AGENTS.md"],"test_minutes":1}});
+        let plan = json!({"base":base,"policy":{"files":["AGENTS.md"],"test_minutes":1}});
         assert!(commit(p, &base, &plan).is_err());
         std::fs::remove_file(p.join("AGENTS.md")).unwrap();
         // M01: the JSON check also runs for the writer's own edits.
         std::fs::write(p.join("x.json"), "{broken").unwrap();
-        let plan = json!({"tests":"diff-check+json","policy":{"test_minutes":1}});
+        let plan = json!({"base":base,"tests":"diff-check+json","policy":{"test_minutes":1}});
         let e = commit(p, &base, &plan).unwrap_err();
         assert!(format!("{e:#}").contains("JSON validation failed"), "{e:#}");
         std::fs::write(p.join("x.json"), "{}").unwrap();
@@ -1528,7 +1611,7 @@ mod tests {
     fn unsandboxed_needs_the_owner() {
         let (dir, base) = repo();
         std::fs::write(dir.path().join("a.txt"), "two\n").unwrap();
-        let mut plan = json!({"policy":{"test":["true"],"test_minutes":1,"test_unsandboxed":true}});
+        let mut plan = json!({"base":base,"policy":{"test":["true"],"test_minutes":1,"test_unsandboxed":true}});
         let r = commit(dir.path(), &base, &plan).unwrap();
         assert!(r["tests"].as_str().unwrap().contains("unsandboxed"));
         if which("bwrap").is_none() {
@@ -1548,8 +1631,7 @@ mod tests {
     fn slow_or_stopped_test_ends() {
         let (dir, base) = repo();
         std::fs::write(dir.path().join("a.txt"), "two\n").unwrap();
-        let mut plan =
-            json!({"policy":{"test":["sleep","5"],"test_minutes":1,"test_unsandboxed":true}});
+        let mut plan = json!({"base":base,"policy":{"test":["sleep","5"],"test_minutes":1,"test_unsandboxed":true}});
         let state = git_state(dir.path()).unwrap();
         let e = commit_worktree(dir.path(), &base, &plan, &state, &|| true).unwrap_err();
         assert!(e.to_string().contains("stopped"), "{e}");

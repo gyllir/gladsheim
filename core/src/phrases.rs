@@ -159,7 +159,7 @@ fn without_links(text: &str) -> String {
     text.split_inclusive(char::is_whitespace)
         .map(|part| {
             let word = part.trim_end();
-            let at = word.to_lowercase().find("https://github.com/");
+            let at = word.to_ascii_lowercase().find("https://github.com/");
             match at {
                 Some(at) => {
                     let tail = &word[at..];
@@ -251,6 +251,7 @@ mod tests {
     }
     #[test]
     fn links_and_their_question() {
+        assert_eq!(read("Khttps://github.com/org/demo")["rest"], "K");
         let r = read("Stelle https://github.com/Org/Demo/pull/3 den beiden zur Verfügung.");
         assert_eq!(r["links"], json!(["org/demo"]));
         assert_eq!(r["provide"], true);

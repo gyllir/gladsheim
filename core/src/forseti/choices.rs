@@ -177,13 +177,14 @@ pub fn open(ask: &str, steps: i64, root: Option<PathBuf>) -> Result<Action> {
 
 fn latest(view: &Value) -> Option<&Value> {
     let jobs = view["jobs"].as_array()?;
-    jobs.iter()
-        .rev()
-        .find(|j| j["question"].as_str().is_some_and(is_step))
+    jobs.iter().rev().find(|j| j["forseti"] == "step")
 }
 
 /// The data a step was asked with.
 fn context(job: &Value) -> Option<Value> {
+    if job["forseti"] != "step" {
+        return None;
+    }
     serde_json::from_str(job["question"].as_str()?.rsplit_once('\n')?.1).ok()
 }
 
@@ -268,7 +269,9 @@ pub(crate) fn next_brief(view: &Value, answer: &str) -> Result<Move<String>> {
             let accepted = matches!(word.as_str(), "ok" | "yes" | "y" | "ja" | "j")
                 .then(|| options.iter().find(|o| o.name == recommend))
                 .flatten();
-            let chosen = named.or(number.and_then(|n| options.get(n))).or(accepted);
+            let chosen = accepted
+                .or(named)
+                .or_else(|| number.and_then(|n| options.get(n)));
             Entry {
                 kind: "decision".into(),
                 question,
@@ -316,7 +319,7 @@ fn read_step(view: &Value, job: &str) -> Read<Step> {
     const OTHER: &str = "Not a decision step in this room.";
     let jobs = view["jobs"].as_array().ok_or(OTHER)?;
     let at = jobs.iter().position(|j| j["job"] == job).ok_or(OTHER)?;
-    if jobs[at]["shared"] != true || !jobs[at]["question"].as_str().is_some_and(is_step) {
+    if jobs[at]["shared"] != true {
         return Err(OTHER);
     }
     let asked = context(&jobs[at]).ok_or(OTHER)?;
@@ -357,7 +360,7 @@ fn read_step(view: &Value, job: &str) -> Read<Step> {
         })
     };
     let voices = contributors(&jobs[..at]);
-    let points = view["points"].as_array().map_or(&[][..], Vec::as_slice);
+    let points = asked["known"].as_array().map_or(&[][..], Vec::as_slice);
     // The reference as shown and whether it is evidence apart from the moderator.
     let cite = |name: &str, objection: bool| -> Option<(String, bool)> {
         let lower = name.to_lowercase();
@@ -365,8 +368,11 @@ fn read_step(view: &Value, job: &str) -> Read<Step> {
         if voices.contains(&lower.as_str()) {
             return Some((lower.to_uppercase(), true));
         }
-        if let Some(point) = number('p').and_then(|n| points.iter().find(|p| p["number"] == n)) {
-            let unresolved = matches!(point["status"].as_str(), Some("open" | "deferred"));
+        if let Some(point) = number('p').and_then(|n| {
+            let key = format!("P{n}");
+            points.iter().find(|p| p["ref"] == key)
+        }) {
+            let unresolved = matches!(point["verdict"].as_str(), Some("open" | "deferred"));
             return (!objection || unresolved).then(|| (lower.to_uppercase(), true));
         }
         if objection {
@@ -378,7 +384,9 @@ fn read_step(view: &Value, job: &str) -> Read<Step> {
             let answered = entry.answer.is_some();
             return answered.then(|| (lower.to_uppercase(), entry.kind == "fact"));
         }
-        let source = labels(view).contains(&name);
+        let source = asked["sources"]
+            .as_array()
+            .is_some_and(|labels| labels.iter().any(|label| label == name));
         source.then(|| (name.to_owned(), true))
     };
     // ponytail: references split at commas, so a source label with a comma
@@ -546,7 +554,6 @@ impl Step {
 /// The request of a step as a conversation shows it: its number and the
 /// owner's question or last answer, never the brief or its data.
 pub fn headline(job: &Value) -> Option<String> {
-    job["question"].as_str().filter(|q| is_step(q))?;
     let asked = context(job)?;
     let trail = entries(&asked);
     let title = format!("Forseti · decision step {}", trail.len() + 1);
@@ -601,7 +608,7 @@ pub fn read(view: &Value, job: Option<&str>) -> Result<Value> {
     .context("no decision step in this room")?;
     let id = turn["job"].as_str().context("missing turn")?;
     let step = step(view, id);
-    let asked = context(turn).unwrap_or_default();
+    let asked = context(turn).context("Not a decision step in this room")?;
     let mut out = serde_json::to_value(&step)?;
     out["job"] = json!(id);
     out["outline"] = json!(step.outline());
@@ -669,7 +676,7 @@ mod tests {
         let jobs = view["jobs"].as_array_mut().unwrap();
         let job = format!("s{}", jobs.len());
         jobs.push(json!({"job":job,"seat":seat,"state":"done","shared":true,
-            "room_reply":true,"question":question,"answer":answer}));
+            "room_reply":true,"forseti":"step","question":question,"answer":answer}));
         view["remaining"] = json!(view["remaining"].as_i64().unwrap() - 1);
         view
     }
@@ -715,7 +722,7 @@ mod tests {
         assert!(turn(&question) && is_step(&question));
         assert_eq!(carried(&question, Some("s".into())), (None, false));
         assert!(!is_step(&guide::moderator_brief(None)) && !is_step("Decision step 1."));
-        let data = context(&json!({"question":question})).unwrap();
+        let data = context(&json!({"forseti":"step","question":question})).unwrap();
         assert_eq!(data["ask"], "Which queue do I pick?");
         assert_eq!(data["sources"], json!(["restart-log"]));
         // Recorded verdicts are reused. A point from an unshared check keeps its text.
@@ -730,7 +737,7 @@ mod tests {
         }
         // Without a question of the owner's the room's own question stands.
         let plain = brief(begin(&view, "a", Some(" "))?);
-        assert!(context(&json!({"question":plain})).unwrap()["ask"].is_null());
+        assert!(context(&json!({"forseti":"step","question":plain})).unwrap()["ask"].is_null());
 
         // The moderation turn's limits hold: budget, running round, pause, session seat.
         for change in [
@@ -824,7 +831,7 @@ mod tests {
     fn two_different_answers_lead_to_two_different_next_steps() -> Result<()> {
         let view = started(DECISION);
         let trail = |action: Action| {
-            let data = context(&json!({"question":brief(action)})).unwrap();
+            let data = context(&json!({"forseti":"step","question":brief(action)})).unwrap();
             assert_eq!(data["ask"], "Which queue do I pick?");
             entries(&data)
         };
@@ -907,7 +914,8 @@ mod tests {
         // An unknown fact stays open: it cannot be cited, and a second
         // missing fact in a row goes back to the owner.
         let unknown = next(&view, "unknown");
-        let data = context(&json!({"question":brief(next(&view, "Unknown"))})).unwrap();
+        let data =
+            context(&json!({"forseti":"step","question":brief(next(&view, "Unknown"))})).unwrap();
         assert!(data["trail"][0]["answer"].is_null());
         let open = answered(view.clone(), next(&view, "?"), Some(&cited));
         assert_eq!(read(&open, None)?["kind"], "unusable");
@@ -946,7 +954,7 @@ mod tests {
         };
         let thread = json!({"id":"room","phase":"open","paused":false,"remaining":3,
             "participants":[{"seat":"a"}],
-            "jobs":[{"job":"s0","seat":"a","state":"done","shared":true,"question":question,
+            "jobs":[{"job":"s0","seat":"a","state":"done","shared":true,"forseti":"step","question":question,
                 "answer":DECISION.lines().take(6).collect::<Vec<_>>().join("\n"),
                 "discussion":{"first":true}}]});
         assert_eq!(read(&thread, None)?["grounded"], false);
@@ -990,6 +998,30 @@ mod tests {
         voiced["jobs"][0]["voice"] = json!("moderator");
         let voiced = answered(voiced.clone(), begin(&voiced, "b", None)?, Some(DECISION));
         assert_eq!(read(&voiced, None)?["kind"], "unusable");
+        Ok(())
+    }
+
+    #[test]
+    fn ok_always_takes_the_recommendation() {
+        let view = started(&DECISION.replace("Choose now", "OK"));
+        let next = answered(view.clone(), next(&view, "ok"), None);
+        assert_eq!(
+            read(&next, None).unwrap()["trail"][0]["answer"],
+            "Test first"
+        );
+    }
+
+    #[test]
+    fn grounds_use_the_recorded_points_and_sources() -> Result<()> {
+        let answer = DECISION.replace("OBJECTION: B", "OBJECTION: P2");
+        let mut view = started(&answer);
+        let before = read(&view, None)?;
+        view["points"][1]["status"] = json!("rejected");
+        view["setup"]["sources"][0]["label"] = json!("later");
+        assert_eq!(read(&view, None)?, before);
+        let mut unsupported = started(&DECISION.replace("restart-log", "later"));
+        unsupported["setup"]["sources"][0]["label"] = json!("later");
+        assert_eq!(read(&unsupported, None)?["kind"], "unusable");
         Ok(())
     }
 
@@ -1146,11 +1178,13 @@ mod tests {
 
         // Asking again keeps what was settled before the unusable step.
         let broken = answered(view.clone(), next(&view, "2"), Some("Hm."));
-        let data = context(&json!({"question":brief(begin(&broken, "b", None)?)})).unwrap();
+        let data = context(&json!({"forseti":"step","question":brief(begin(&broken, "b", None)?)}))
+            .unwrap();
         assert_eq!(data["trail"][0]["answer"], "Choose now");
         assert_eq!(data["ask"], "Which queue do I pick?");
         // "again" is that same request, as the owner's short answer.
-        let again = context(&json!({"question":brief(next(&broken, "Again"))})).unwrap();
+        let again =
+            context(&json!({"forseti":"step","question":brief(next(&broken, "Again"))})).unwrap();
         assert_eq!(again, data);
 
         // What a conversation shows: the step by number with the owner's words,
@@ -1185,8 +1219,10 @@ mod tests {
         );
         assert!(words.ends_with("Nothing is decided. Record your decision yourself."));
         // A new question of the owner's starts over.
-        let data =
-            context(&json!({"question":brief(begin(&broken, "b", Some("Other?"))?)})).unwrap();
+        let data = context(
+            &json!({"forseti":"step","question":brief(begin(&broken, "b", Some("Other?"))?)}),
+        )
+        .unwrap();
         assert_eq!(
             (&data["trail"], &data["ask"]),
             (&json!([]), &json!("Other?"))

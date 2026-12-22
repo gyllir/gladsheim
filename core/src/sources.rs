@@ -3,6 +3,7 @@
 //! process. The engine only stores entries and their history.
 //! A local checkout registered by path is only read, never changed or deleted.
 use super::*;
+use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 use std::{fs, process::Command};
 
@@ -205,6 +206,21 @@ pub fn list(db: &Connection) -> Result<Vec<Entry>> {
 
 const CHANGED: &str = "Source changed meanwhile. Reload and try again";
 
+// Older entries can omit fields with defaults. Compare their meaning first,
+// then use the exact stored text to guard the write.
+fn stored(db: &Connection, previous: &Entry) -> Result<String> {
+    let raw: String = db
+        .query_row(
+            "SELECT entry FROM sources WHERE name=?",
+            [&previous.name],
+            |r| r.get(0),
+        )
+        .optional()?
+        .context(CHANGED)?;
+    ensure!(serde_json::from_str::<Entry>(&raw)? == *previous, CHANGED);
+    Ok(raw)
+}
+
 /// The engine is the trust boundary: it accepts only well-formed entries and
 /// only changes the stored entry the client read before.
 pub(crate) fn record(
@@ -242,7 +258,7 @@ pub(crate) fn record(
             );
             let n = db.execute(
                 "UPDATE sources SET entry=? WHERE name=? AND entry=?",
-                params![text, entry.name, serde_json::to_string(old)?],
+                params![text, entry.name, stored(db, old)?],
             )?;
             ensure!(n == 1, CHANGED);
         }
@@ -290,7 +306,7 @@ pub(crate) fn forget(db: &Connection, previous: &Entry) -> Result<()> {
     ensure!(
         db.execute(
             "DELETE FROM sources WHERE name=? AND entry=?",
-            params![name, serde_json::to_string(previous)?]
+            params![name, stored(db, previous)?]
         )? == 1,
         CHANGED
     );
@@ -437,14 +453,14 @@ pub fn run(
         Op::Update { name } => {
             let old = find(&name)?;
             let mut entry = old.clone();
-            let before = entry.head.clone();
             entry.head = if entry.managed {
                 restore(dir, &entry)?;
                 fast_forward(dir, &entry)?
             } else {
+                entry.branch = branch_of(&entry.path);
                 workspace::resolve_commit(&entry.path, "HEAD")?
             };
-            if entry.head == before {
+            if entry == old {
                 return Ok(json!({"result":"unchanged","source":entry.view()}));
             }
             // A lost engine answer leaves the copy ahead of the entry; the next
@@ -1090,14 +1106,34 @@ fn owned(sources: &Path, entry: &Entry) -> Result<()> {
     );
     let git = |args: &[&str]| workspace::git(dir, args);
     let branch = entry.branch.as_deref().context("Missing branch")?;
+    let local = format!("refs/heads/{branch}");
     ensure!(
-        git(&["symbolic-ref", "--quiet", "HEAD"])? == format!("refs/heads/{branch}")
-            && git(&["for-each-ref", "--format=%(refname)", "refs/heads"])?
-                == format!("refs/heads/{branch}")
-            && current_or_fetched(entry)?
-            && git(&["rev-parse", "--verify", "--quiet", "refs/stash"]).is_err(),
-        "{shown} has local commits, branches or a stash. Left untouched"
+        git(&["symbolic-ref", "--quiet", "HEAD"])? == local && current_or_fetched(entry)?,
+        "{shown} has local commits or a different branch. Left untouched"
     );
+    let refs = git(&["for-each-ref", "--format=%(objectname) %(refname)"])?;
+    let remote = entry.remote.as_deref().context("Missing remote")?;
+    let kept: std::collections::HashSet<_> = refs
+        .lines()
+        .filter_map(|line| line.split_once(" refs/gladsheim/kept/"))
+        .filter_map(|(sha, key)| (sha == key).then_some(sha))
+        .collect();
+    for line in refs.lines() {
+        let (sha, name) = line.split_once(' ').context("Invalid Git reference")?;
+        if name == local || name.strip_prefix("refs/gladsheim/kept/") == Some(sha) {
+            continue;
+        }
+        // A failed switch can leave a fetched branch without a saved entry.
+        // A local reference under origin alone does not prove a fetch.
+        ensure!(
+            name.starts_with("refs/remotes/origin/")
+                && (sha == entry.head
+                    || kept.contains(sha)
+                    || git(&["reflog", "show", "-1", "--format=%H %gs", name])?
+                        .starts_with(&format!("{sha} fetch --quiet --no-tags -- {remote} "))),
+            "{shown} has a local reference {name}. Left untouched"
+        );
+    }
     ensure!(
         git(&[
             "status",
@@ -1601,6 +1637,17 @@ mod tests {
         })?;
         let e = w.one();
         assert!(!e.managed && e.remote.is_none());
+        sh(&w.work, &["checkout", "-qb", "same"]);
+        w.run(Op::Update {
+            name: "mine".into(),
+        })?;
+        assert_eq!(w.one().branch.as_deref(), Some("same"));
+        assert_eq!(w.one().head, e.head);
+        sh(&w.work, &["checkout", "--detach"]);
+        w.run(Op::Update {
+            name: "mine".into(),
+        })?;
+        assert!(w.one().branch.is_none());
         let next = commit(&w.work, "local");
         fs::write(w.work.join("scratch"), "x")?;
         assert_eq!(
@@ -1710,6 +1757,9 @@ mod tests {
             "commit",
             "branch",
             "stash",
+            "tag",
+            "custom",
+            "tracking",
             "ignored",
             "detached",
             "worktree",
@@ -1727,6 +1777,19 @@ mod tests {
                 }
                 "branch" => {
                     sh(&dir, &["branch", "side"]);
+                }
+                "tag" | "custom" | "tracking" => {
+                    let original = branch_of(&dir).unwrap();
+                    sh(&dir, &["checkout", "-qb", "side"]);
+                    let sha = commit(&dir, "local");
+                    let name = match case {
+                        "tag" => "refs/tags/saved",
+                        "tracking" => "refs/remotes/origin/saved",
+                        _ => "refs/archive/saved",
+                    };
+                    sh(&dir, &["update-ref", name, &sha]);
+                    sh(&dir, &["checkout", "-q", &original]);
+                    sh(&dir, &["branch", "-D", "side"]);
                 }
                 "stash" => {
                     fs::write(dir.join("f"), "x")?;
@@ -1997,6 +2060,29 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("changed meanwhile"), "{err:#}");
         assert!(w.one().pinned.is_some(), "pin survives");
+        Ok(())
+    }
+
+    #[test]
+    fn old_permissions_can_be_revoked_and_removed() -> Result<()> {
+        let w = world();
+        w.run(Op::Local {
+            name: "mine".into(),
+            path: w.work.clone(),
+        })?;
+        let mut old = serde_json::to_value(w.one())?;
+        old["work"] = json!({"profiles":["codex:fixture:low"],"test":[],"test_minutes":1});
+        let grant = || {
+            w.db.execute("UPDATE sources SET entry=?", [old.to_string()])
+        };
+        grant()?;
+        w.run(Op::Revoke {
+            name: "mine".into(),
+        })?;
+        assert!(w.one().work.is_none());
+        grant()?;
+        forget(&w.db, &w.one())?;
+        assert!(list(&w.db)?.is_empty());
         Ok(())
     }
 

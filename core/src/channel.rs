@@ -42,6 +42,17 @@ pub fn display_name(view: &Value, seat: &str, provider: &str) -> String {
 }
 
 pub fn published(view: &Value) -> Result<Vec<(usize, String)>> {
+    history(view, false)
+}
+
+pub fn transcript(view: &Value) -> Result<String> {
+    Ok(history(view, true)?
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect())
+}
+
+fn history(view: &Value, importing: bool) -> Result<Vec<(usize, String)>> {
     ensure!(
         matches!(field(&view["phase"]), "open" | "decided" | "superseded"),
         "Choose a revealed or decided conversation"
@@ -53,6 +64,13 @@ pub fn published(view: &Value) -> Result<Vec<(usize, String)>> {
         .iter()
         .enumerate()
     {
+        if importing
+            && (j["point"]["material"].is_string()
+                || j["voice"]["kind"] == "check"
+                || j["reassessment"] == true)
+        {
+            continue;
+        }
         let mention = j["room_reply"] == true;
         if (i >= view["participants"].as_array().map_or(2, Vec::len)
             || view["jobs"][0]["discussion"].is_object())

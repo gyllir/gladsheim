@@ -908,14 +908,15 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
     EXISTS(SELECT 1 FROM direct_replies d WHERE d.job=j.job),
     EXISTS(SELECT 1 FROM room_replies r WHERE r.job=j.job), EXISTS(SELECT 1 FROM shared_turns t WHERE t.job=j.job),
     (SELECT min(seq) FROM events e WHERE e.job=j.job AND
-        (kind IN ('done','manual_recovery') OR kind='asked by '||j.seat))
+        (kind IN ('done','manual_recovery') OR kind='asked by '||j.seat)),
+    EXISTS(SELECT 1 FROM reassessments a WHERE a.job=j.job)
     FROM jobs j WHERE review=? ORDER BY j.rowid")?;
     let jobs=q.query_map([id],|r|{
         let mut item=json!({"job":r.get::<_,String>(0)?,"seat":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,"question":r.get::<_,String>(3)?});
         item["basis"]=json!(r.get::<_,i64>(5)?);
         item["new_criterion"]=json!(r.get::<_,bool>(6)?);
         item["shared"]=json!(r.get::<_,bool>(10)?);
-        if let Some(kind)=forseti::kind(&r.get::<_,String>(3)?) {item["forseti"]=json!(kind);}
+        if r.get::<_,bool>(12)? {item["reassessment"]=json!(true);}
         if r.get::<_,bool>(8)? {item["room_reply"]=json!(r.get::<_,bool>(9)?);}
         if public {
             item["answer"]=json!(r.get::<_,Option<String>>(4)?);
@@ -1023,6 +1024,18 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
         view["setup"] = settings;
     }
     voice::annotate(db, id, &mut jobs)?;
+    for job in &mut jobs {
+        // Participant questions carry an engine event even if they quote a whole brief.
+        if job["asked_by"].is_null()
+            && let Some(kind) = job["question"].as_str().and_then(forseti::kind)
+            && (kind != "step"
+                || job["voice"]["kind"] == "step"
+                || (job["voice"].is_null()
+                    && (job["discussion"]["first"] == true || job["room_reply"] == true)))
+        {
+            job["forseti"] = json!(kind);
+        }
+    }
     limits::annotate(db, id, &mut jobs)?;
     let notices = limits::current(&jobs, people.len());
     if !notices.is_empty() {

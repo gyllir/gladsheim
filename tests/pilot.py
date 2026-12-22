@@ -4817,6 +4817,35 @@ esac
         self.ok(*args,"resume")
         self.assertEqual(self.wait_work("complete")["started"],2)
 
+    def test_shutdown_waits_for_cancelled_step(self):
+        room=self.ok("new","Check shutdown")["id"]
+        # The owner cancelled. The assignment step has yet to exit.
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+            with db:
+                db.execute("INSERT INTO work_orders(ticket,review,state,plan,stamp) VALUES('t',?,'cancelled','{}','stamp')",(room,))
+                db.execute("""INSERT INTO work_steps(job,ticket,seq,role,profile,path,base,deadline,outcome)
+                    VALUES('step','t',1,'writer','fixture','','base',9999999999,'running')""")
+            self.reject("shutdown")
+            with db:
+                db.execute("UPDATE work_steps SET outcome='cancelled' WHERE job='step'")
+        self.ok("shutdown")
+
+    def test_permission_changed_during_preparation(self):
+        import shlex
+        args=self.implementation()
+        # Change the policy as Git prepares the new working copy.
+        git=self.root/"git"
+        git.write_text("""#!/bin/sh
+case "$PWD" in
+    */implementations/gladsheim-*) echo '{"profiles":["codex:fixture:low"]}' > "$GLADSHEIM_HOME/work-policy.json" ;;
+esac
+exec """+shlex.quote(shutil.which("git"))+' "$@"\n')
+        git.chmod(0o700)
+        self.ok(*args,"approve",self.stamp)
+        result=self.wait_work("held")
+        self.assertIn("Project permissions changed",result["message"])
+        self.assertEqual(list((self.home/"implementations").iterdir()),[])
+
     def test_work_permissions(self):
         args=self.implementation("permissions")
         self.ok(*args,"approve",self.stamp)

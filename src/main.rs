@@ -812,7 +812,7 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 return send::follow_up(home, &mut db, cmd, enable_native);
             }
             if matches!(cmd, Action::Shutdown) {
-                let active:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM deliveries WHERE state IN ('claimed','pending','started')) OR EXISTS(SELECT 1 FROM local_workers WHERE status='active') OR EXISTS(SELECT 1 FROM work_orders WHERE state='running')",[],|r|r.get(0))?;
+                let active:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM deliveries WHERE state IN ('claimed','pending','started')) OR EXISTS(SELECT 1 FROM local_workers WHERE status='active') OR EXISTS(SELECT 1 FROM work_orders WHERE state='running') OR EXISTS(SELECT 1 FROM work_steps WHERE outcome='running')",[],|r|r.get(0))?;
                 ensure!(!active, "stop or reconcile outstanding native jobs first");
                 stop = true;
             }

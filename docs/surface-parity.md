@@ -18,7 +18,7 @@ its old menus.
 | Ask without taking a seat | **!** → **Independent moderator** or **Decide step by step**. In **c** select a paragraph and press **i** (excerpt) or **Shift+I** (include original code) | `!glad forseti fresh A` or `!glad step start fresh A`. For a check use `!glad quote B 1.1`, optionally `!glad original B`, then `!glad fresh Question` |
 | Hear from a running session unasked | It appears in the room as “A reports” | It appears in the thread and mentions you |
 | Review a change with its diff | **n**, revision `main..HEAD` | Open it on the command line with `new --base` |
-| Settle a finding | **j** → Confirm, Reject, Defer or Fixed at a newer commit | `!glad confirm P1 &#124; Evidence`, also `reject`, `defer`, `fixed` |
+| Settle a finding | **j** → Confirm, Reject, Defer or Fixed at a descendant commit | `!glad confirm P1 &#124; Evidence`, also `reject`, `defer`, `fixed` |
 | Decide step by step | **!**, then **Decide step by step** below the seats. **!** again answers the open step with a number, a short text or `stop` | `!glad step start B` in the open thread, then `!glad step 1`, `!glad step ok`, a short text or `!glad step stop`. Nothing is decided. |
 | Continue from a decision | **Shift+C** in a decided thread: question, choice of carried parts, preview, **Enter** starts. **Shift+K** jumps between decision and follow-ups | `!glad weiter Question` in the decided thread, then `!glad weiter ja` or `nein`. `!glad weiter` lists the linked threads. Only decisions recorded in the channel; no points, sources or commits. |
 | Reuse people and roles | **z** → saved name | `!glad groups`, then `!glad group Name &#124; Question` starts a fresh text chat. For Git use `!glad group-review Project Name &#124; Question` |

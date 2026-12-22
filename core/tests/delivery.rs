@@ -503,6 +503,112 @@ fn recover_only_a_confirmed_private_review() -> Result<()> {
 }
 
 #[test]
+fn a_confirmed_finding_needs_a_descendant_for_fixed() -> Result<()> {
+    use gladsheim_core::Verdict;
+    let (d, mut db, id, jobs) = fixture()?;
+    db.execute("UPDATE reviews SET remaining=8", [])?;
+    for (job, text) in jobs
+        .into_iter()
+        .zip(["FINDING high example:1 broken", "Checked"])
+    {
+        apply(&mut db, Start { job: job.clone() })?;
+        apply(
+            &mut db,
+            Answer {
+                job,
+                text: text.into(),
+            },
+        )?;
+    }
+    let initial = apply(&mut db, Reveal { id: id.clone() })?;
+    let resolve = |id: &str, verdict| Resolve {
+        id: id.into(),
+        number: 1,
+        verdict,
+        evidence: "Checked the change".into(),
+        guard: None,
+        objection: None,
+    };
+    apply(&mut db, resolve(&id, Verdict::Confirmed))?;
+    let draft = apply(
+        &mut db,
+        Adr {
+            id: id.clone(),
+            points: vec![1],
+        },
+    )?;
+    assert!(!draft.as_str().unwrap().contains("No unresolved points"));
+    let recent = apply(
+        &mut db,
+        CatchUp {
+            id: id.clone(),
+            through: None,
+        },
+    )?;
+    assert_eq!(recent["points"][0]["number"], 1);
+
+    let repo = d.path().join("repo");
+    std::fs::write(repo.join("change"), "fix")?;
+    let (fixed, _) = gladsheim_core::workspace::snapshot(&repo, true)?;
+    // First review a different history, then the actual fix.
+    let other = Command::new("git")
+        .current_dir(&repo)
+        .args([
+            "-c",
+            "user.name=Sample",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit-tree",
+            "HEAD^{tree}",
+            "-m",
+            "unrelated root",
+        ])
+        .output()?;
+    assert!(other.status.success());
+    let different = std::str::from_utf8(&other.stdout)?.trim();
+    let mut previous = id;
+    for revision in [different, fixed.as_str()] {
+        let view = apply(
+            &mut db,
+            Revise {
+                id: previous,
+                point: None,
+                question: None,
+                repo: repo.clone(),
+                revision: revision.into(),
+                root: Some(d.path().into()),
+            },
+        )?;
+        previous = view["id"].as_str().unwrap().to_owned();
+        for j in view["jobs"].as_array().unwrap() {
+            let job = j["job"].as_str().unwrap().to_owned();
+            apply(&mut db, Start { job: job.clone() })?;
+            apply(
+                &mut db,
+                Answer {
+                    job,
+                    text: "Checked".into(),
+                },
+            )?;
+        }
+        let view = apply(
+            &mut db,
+            Reveal {
+                id: previous.clone(),
+            },
+        )?;
+        assert_ne!(view["revision"], initial["revision"]);
+        let result = apply(&mut db, resolve(&previous, Verdict::Fixed));
+        if revision == different {
+            assert!(result.unwrap_err().to_string().contains("deferred"));
+        } else {
+            result?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn reading_copy_keeps_source_and_recheck_separate_across_rooms() -> Result<()> {
     use gladsheim_core::{MaterialChoice, recheck::Request};
     let (d, mut db, id, jobs) = fixture()?;

@@ -304,18 +304,21 @@ pub(super) fn collect(db: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// What a decision would leave behind: points without a verdict and defects confirmed but not fixed.
-pub fn unresolved(view: &Value) -> Vec<&Value> {
-    let left = |p: &&Value| match p["status"].as_str() {
+pub(super) fn unsettled(p: &Value) -> bool {
+    match p["status"].as_str() {
         Some("open" | "deferred") => true,
         Some("confirmed") => p["finding"] == true,
         _ => false,
-    };
+    }
+}
+
+/// What a decision would leave behind: points without a verdict and defects confirmed but not fixed.
+pub fn unresolved(view: &Value) -> Vec<&Value> {
     view["points"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(left)
+        .filter(|p| unsettled(p))
         .collect()
 }
 
@@ -400,7 +403,6 @@ pub(super) fn resolve(
         );
     }
     if matches!(verdict, Verdict::Fixed) {
-        // A fix cannot be older than the finding: something newer must have been looked at.
         let first = &point["past"][0]["revision"];
         let reported = if first.is_string() {
             first
@@ -415,6 +417,18 @@ pub(super) fn resolve(
         ensure!(
             reported != seen,
             "P{n} was reported on this commit. Commit the fix and review it with gladsheim revise first"
+        );
+        let reported = reported.as_str().context("Missing reported commit")?;
+        let seen = seen.as_str().context("Missing reviewed commit")?;
+        let mut copies = db.prepare("SELECT path FROM jobs JOIN job_inputs USING(job) WHERE review=? AND input_sha=? AND path<>''")?;
+        let mut paths = copies.query_map(params![id, seen], |row| row.get::<_, String>(0))?;
+        ensure!(
+            paths.any(|path| path.is_ok_and(|dir| workspace::git(
+                Path::new(&dir),
+                &["merge-base", "--is-ancestor", reported, seen]
+            )
+            .is_ok())),
+            "Cannot prove that the reviewed commit descends from the commit reported for P{n}. Use deferred if the history changed."
         );
     }
     let label = serde_json::to_value(verdict)?;

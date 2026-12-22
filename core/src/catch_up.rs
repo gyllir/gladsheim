@@ -48,12 +48,7 @@ pub(super) fn read(db: &Connection, id: &str, through: Option<&str>) -> Result<V
             })
         })
         .collect::<Vec<_>>();
-    let points = view["points"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|p| matches!(p["status"].as_str(), Some("open" | "deferred")))
-        .collect::<Vec<_>>();
+    let points = points::unresolved(&view);
     Ok(json!({"id":id,"new":entries,"points":points,"question":view["question"]}))
 }
 pub(super) fn annotate(db: &Connection, id: &str, jobs: &[Value], view: &mut Value) -> Result<()> {
