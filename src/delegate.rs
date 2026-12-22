@@ -73,7 +73,11 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         "paused" => format!(
             "Paused before the next handover. {status} To continue, run gladsheim work {room} resume."
         ),
-        "held" if review["verdict"] == "question" => format!(
+        "held" if result["awaiting_answer"] == true => format!(
+            "Use gladsheim work {room} answer TEXT or cancel with gladsheim work {room} cancel {}.",
+            order["stamp"].as_str().unwrap_or_default()
+        ),
+        "held" if review["verdict"] == "question" && review["answer"].is_null() => format!(
             "{} Then end this attempt with gladsheim work {room} cancel {} and start again.",
             review["next_step"].as_str().unwrap_or(&status),
             order["stamp"].as_str().unwrap_or_default()
@@ -87,7 +91,8 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
     Ok(
         json!({"sent":true,"room":room,"ticket":ticket,"state":state,"stamp":order["stamp"],
         "revision":result["revision"],"started":result["started"],"message":result["message"],
-        "tests":latest("writer")["tests"],"verdict":review["verdict"],"reason":review["reason"],"next_step":review["next_step"],"finding":review["finding"],
+        "base_failed":result["base_test"]["test_status"]=="failed","summary":latest("writer")["summary"],
+        "answer_stamp":result["answer_stamp"],"tests":latest("writer")["tests"],"verdict":review["verdict"],"reason":review["reason"],"next_step":review["next_step"],"finding":review["finding"],
         "coverage":review["coverage"],"reviews":reviews,"reviewed":review["revision"],"next":next}),
     )
 }
@@ -103,6 +108,12 @@ pub fn text(out: &Value) -> String {
             s("revision"),
             s("tests")
         )];
+        if out["base_failed"] == true {
+            lines.push("Project test already fails on the base.".into());
+        }
+        if let Some(summary) = out["summary"].as_str() {
+            lines.push(format!("Writer summary · {summary}"));
+        }
         for review in out["reviews"].as_array().into_iter().flatten() {
             let f = |k: &str| review[k].as_str().unwrap_or("unknown");
             lines.push(format!(

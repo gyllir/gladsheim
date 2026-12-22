@@ -38,6 +38,12 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
         let summary = field(&order["summary"]);
         if order["state"] != "draft" {
             let mut report = provider_limits::lines(&order["limits"]) + summary;
+            if let Some(output) = order["result"]["base_test"]["test_output"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                report.push_str(&format!("\nBase test output\n{output}"));
+            }
             for record in order["result"]["history"].as_array().into_iter().flatten() {
                 if let Some(output) = record["test_output"].as_str().filter(|s| !s.is_empty()) {
                     report.push_str(&format!("\nProject test output\n{output}"));
@@ -64,7 +70,11 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
             ) {
                 return Ok(format!("Assignment · {state}"));
             }
+            let question = order["result"]["answer_stamp"].as_str();
             let hint = match state {
+                "held" if question.is_some() => {
+                    "answer TEXT continues with the same profile · stop ends the assignment · Esc back"
+                }
                 "accepted" => {
                     "adopt names this commit with a new branch in your checkout · handover shows push commands · Esc back"
                 }
@@ -100,6 +110,10 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
                     reason: v.get(1).cloned(),
                     revision: field(&order["result"]["reviewed"]).into(),
                     stamp: field(&order["stamp"]).into(),
+                },
+                line if question.is_some() && line.starts_with("answer ") => Command::Answer {
+                    text: line[7..].trim().into(),
+                    expected: question.map(String::from),
                 },
                 "pause" => Command::Pause,
                 "resume" => Command::Resume,

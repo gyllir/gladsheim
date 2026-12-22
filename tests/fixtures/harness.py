@@ -49,6 +49,27 @@ def review(provider, prompt):
     if prompt.startswith("Gladsheim assignment"):
         context=json.loads(prompt.splitlines()[-1])
         mode=context["criteria"]
+        if "candidate" in context:
+            assert "summary" not in context["candidate"]
+        if mode=="writer question" and provider=="Codex":
+            if "clarification" not in context:
+                Path("example").write_text("unfinished\n")
+                return 'One question.\n```json\n{"question":"Which text?"}\n```'
+            assert context["clarification"]==dict(question="Which text?",answer="Use new text")
+            assert Path("example").read_text()=="unfinished\n"
+            Path("example").write_text("new text\n")
+            return 'Finished. {"done":"private writer summary"}'
+        if mode=="test retry" and provider=="Codex":
+            evidence=context["failed_test"]
+            assert evidence["command"][0]=="python3"
+            if evidence["revision"]==context["base"]:
+                assert "return 3" in evidence["output"]
+                Path("example").write_text("first try\n")
+            else:
+                assert "first try" in evidence["output"]
+                assert Path("example").read_text()=="first try\n"
+                Path("example").write_text("new text\n")
+            return json.dumps(dict(done="private writer summary"))
         if mode=="file review":
             if "candidate" in context:
                 assert context["candidate"]["role"]=="writer"
@@ -73,6 +94,9 @@ def review(provider, prompt):
                 assert "+from the session" in context["candidate"]["diff"]
                 assert "-return 3" in context["candidate"]["diff"]
         if mode=="question" and provider=="Claude":
+            if "clarification" in context:
+                assert context["clarification"]==dict(question="Who may approve a permissions change?",answer="No change needed")
+                return 'Checked. {"verdict":"pass","finding":"No extra permissions needed"}'
             return json.dumps(dict(verdict="question",reason="permission",finding="Who may approve a permissions change?"))
         if "correct" in mode:
             if "previous_review" in context:

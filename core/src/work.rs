@@ -42,6 +42,13 @@ pub enum Command {
     Pause,
     /// Resume a paused handover, preserving the original deadline.
     Resume,
+    /// Answer the current question. The same profile uses one more approved call.
+    Answer {
+        text: String,
+        /// Bind to the answer stamp from status. Defaults to the current question.
+        #[arg(long)]
+        expected: Option<String>,
+    },
     /// Accept the unchanged local commit after its test and all required reviews pass.
     Accept {
         revision: String,
@@ -684,7 +691,7 @@ fn choose(plan: &mut Value, reference: &str) -> Result<()> {
     Ok(())
 }
 fn draft(instruction: &str, revision: &Value) -> Value {
-    json!({"base":revision,"room_revision":revision,
+    json!({"base":revision,"room_revision":revision,"follow_up":true,
         "instruction":instruction,"reference":"","task":"","choices":{},
         "writer":"","reviewer":"","scope":"ordinary project text files only",
         "criteria":"","tests":"diff-check","minutes":30,"budget":4,"fixes":1,"transport":"rehearsal"})
@@ -944,6 +951,16 @@ fn summary(p: &Value) -> String {
             "Project {} · files {files} · project test {test}. The writer edits a new private checkout, Gladsheim commits and tests. No push or merge.",
             p["policy"]["source"].as_str().unwrap_or("from work-policy.json")
         ));
+        if p["follow_up"] == true
+            && p["policy"]["test"]
+                .as_array()
+                .is_some_and(|t| !t.is_empty())
+        {
+            lines.push(
+                "Test the base first. A failing test after a writer call uses one correction."
+                    .into(),
+            );
+        }
         // The test's effective rights belong in the preview (M01).
         let reads = p["policy"]["test_read"]
             .as_array()
@@ -989,16 +1006,30 @@ pub(super) fn normalize_questions(result: &mut Value) {
 pub fn question_reason(record: &Value) -> (&'static str, &'static str) {
     match text(&record["reason"]) {
         "requirements" => ("requirements", "Answer the requirement."),
-        "permission" => ("permission", "Extend the permission."),
-        "environment" => ("environment", "Repair the environment and start again."),
+        "permission" => ("permission", "Extend the permission only with a new plan."),
+        "environment" => ("environment", "Repair the environment before continuing."),
         _ => ("other", "Answer the question."),
     }
 }
 
 pub(super) fn acceptances(db: &Connection, id: &str) -> Result<String> {
-    let mut q = db.prepare("SELECT result->>'accepted', result->>'acceptance_reason' FROM work_orders WHERE review=? AND state='accepted' AND result->>'accepted' IS NOT NULL ORDER BY rowid")?;
+    let mut q = db.prepare("SELECT h.value->>'role',h.value->>'finding',h.value->>'answer'
+        FROM work_orders w, json_each(w.result,'$.history') h WHERE w.review=? AND w.plan->>'follow_up'=1
+        AND h.value->>'verdict'='question' ORDER BY w.rowid,h.key")?;
     let mut rows = q.query([id])?;
     let mut out = String::new();
+    while let Some(row) = rows.next()? {
+        out += &format!(
+            "\nAssignment question from {}\n{}\n",
+            row.get::<_, String>(0)?,
+            super::block(&json!(row.get::<_, String>(1)?))
+        );
+        if let Some(answer) = row.get::<_, Option<String>>(2)? {
+            out += &format!("Owner answer\n{}\n", super::block(&json!(answer)));
+        }
+    }
+    let mut q = db.prepare("SELECT result->>'accepted', result->>'acceptance_reason' FROM work_orders WHERE review=? AND state='accepted' AND result->>'accepted' IS NOT NULL ORDER BY rowid")?;
+    let mut rows = q.query([id])?;
     while let Some(row) = rows.next()? {
         out += &format!("\nAccepted commit {}\n", row.get::<_, String>(0)?);
         if let Some(reason) = row.get::<_, Option<String>>(1)? {
@@ -1020,7 +1051,10 @@ pub(super) fn notice(plan: &Value, result: &Value) -> Value {
         .as_array()
         .cloned()
         .unwrap_or_else(|| reviewers(plan, Some("")));
-    for (review, record) in required.iter_mut().zip(attempt.iter().skip(1)) {
+    for (review, record) in required
+        .iter_mut()
+        .zip(attempt.iter().skip(1).filter(|r| r["answer"].is_null()))
+    {
         review["verdict"] = record["verdict"].clone();
         if record["verdict"] == "question" {
             review["reason"] = json!(question_reason(record).0);
@@ -1037,6 +1071,8 @@ pub(super) fn notice(plan: &Value, result: &Value) -> Value {
     json!({"ticket":plan["ticket"],"task":title,
         "writer":plan["writer"],"reviewer":plan["reviewer"],"reviews":required,
         "project_test":plan["policy"]["test"].as_array().is_some_and(|t| !t.is_empty()),
+        "base_failed":result["base_test"]["test_status"]=="failed",
+        "awaiting_answer":result["awaiting_answer"]==true,
         "passed":writer["tests_passed"],"reason":reason})
 }
 
@@ -1058,13 +1094,43 @@ pub fn next(plan: &Value, result: &Value) -> Result<Option<Value>> {
         .as_array()
         .context("missing assignment history")?;
     let revision = &result["revision"];
+    let follow_up = plan["follow_up"] == true;
+    let failed = |h: &Value| {
+        follow_up
+            && h["role"] == "writer"
+            && h["test_status"] == "failed"
+            && h["tests_passed"] == false
+    };
     let mut remaining = Vec::new();
-    if !history.is_empty() {
+    let mut write = history.last().is_none_or(|h| h["verdict"] == "fix");
+    if let Some(writer) = history.last().filter(|h| {
+        follow_up
+            && h["role"] == "writer"
+            && h["revision"] == *revision
+            && (h["verdict"] == "question" || failed(h))
+    }) {
+        if writer["verdict"] == "question" {
+            ensure!(
+                writer["profile"] == plan["writer"] && writer["answer"].is_string(),
+                "Owner decision required. {}",
+                text(&writer["finding"])
+            );
+        }
+        write = true;
+    } else if !history.is_empty() {
         let start = history
             .iter()
             .rposition(|h| h["role"] == "writer")
             .context("missing writer")?;
         let writer = &history[start];
+        if follow_up
+            && matches!(
+                text(&writer["test_status"]),
+                "timeout" | "stopped" | "unavailable"
+            )
+        {
+            bail!("{}", text(&writer["tests"]));
+        }
         ensure!(
             tested(plan, writer, revision),
             "The project test must pass on the reviewed commit. Cancel and plan again."
@@ -1079,8 +1145,9 @@ pub fn next(plan: &Value, result: &Value) -> Result<Option<Value>> {
                 .clone()
         };
         let reviews = &history[start + 1..];
+        let mut passed = 0;
         for (index, record) in reviews.iter().enumerate() {
-            let expected = remaining.get(index).context("unexpected review")?;
+            let expected = remaining.get(passed).context("unexpected review")?;
             ensure!(
                 record["role"] == "reviewer"
                     && record["revision"] == *revision
@@ -1089,13 +1156,20 @@ pub fn next(plan: &Value, result: &Value) -> Result<Option<Value>> {
                 "Missing required review on the current reviewed revision"
             );
             match text(&record["verdict"]) {
-                "pass" => (),
+                "pass" => passed += 1,
+                "question"
+                    if follow_up
+                        && record["answer"].is_string()
+                        && record["profile"] == expected["profile"] =>
+                {
+                    continue;
+                }
                 "fix" if index + 1 == reviews.len() => break,
                 "question" => bail!("Owner decision required. {}", text(&record["finding"])),
                 _ => bail!("Invalid review history"),
             }
         }
-        remaining.drain(..reviews.len());
+        remaining.drain(..passed);
     }
     let used = history.len() as u64;
     let budget = plan["budget"].as_u64().context("missing budget")?;
@@ -1103,14 +1177,27 @@ pub fn next(plan: &Value, result: &Value) -> Result<Option<Value>> {
         result["started"] == used && used <= budget,
         "Check the assignment call count"
     );
-    let fixes = history.iter().filter(|h| h["verdict"] == "fix").count() as u64;
-    let write = history.last().is_none_or(|h| h["verdict"] == "fix");
+    let fixes = history
+        .iter()
+        .filter(|h| h["verdict"] == "fix" || failed(h))
+        .count() as u64;
+    if write && history.last().is_some_and(|h| h["verdict"] == "question") {
+        ensure!(
+            used + 2 <= budget,
+            "Insufficient budget for the writer and review. Need 2 calls, {} left",
+            budget - used
+        );
+    }
     if fixes > plan["fixes"].as_u64().context("missing correction limit")?
         || (write && used + 2 > budget)
     {
         bail!(
             "Correction or turn limit reached. Open finding: {}",
-            history.last().map_or("", |h| text(&h["finding"]))
+            history.last().map_or("", |h| if failed(h) {
+                "Project test failed."
+            } else {
+                text(&h["finding"])
+            })
         );
     }
     if write {
@@ -1239,6 +1326,50 @@ pub fn apply_with_policy(
                 ensure!(stage != "cancelled", "approval no longer valid");
             }
         }
+        Command::Answer {
+            text: answer,
+            expected,
+        } => {
+            ensure!(
+                stage == "held"
+                    && data["follow_up"] == true
+                    && result["awaiting_answer"] == true
+                    && expected
+                        .as_deref()
+                        .is_some_and(|s| result["answer_stamp"] == s),
+                "No matching question. Check the latest assignment"
+            );
+            clean(&answer)?;
+            let question = result["history"]
+                .as_array_mut()
+                .and_then(|a| a.last_mut())
+                .filter(|q| q["verdict"] == "question" && q["answer"].is_null())
+                .context("No open question")?;
+            let now: i64 = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+            let asked = question["asked_at"]
+                .as_i64()
+                .context("Missing question time")?;
+            question["answer"] = json!(answer);
+            question["answered_at"] = json!(now);
+            let step = next(&data, &result)?.context("No call needed")?;
+            verify_state(db, &data, &stamp)?;
+            ensure!(
+                policy(text(review_base(&data)))?.as_ref() == Some(&data["policy"]),
+                "Project permissions changed. Check the assignment"
+            );
+            let deadline = result["deadline"].as_i64().context("Missing deadline")?;
+            ensure!(deadline > asked, "Approved time elapsed");
+            result["deadline"] = json!(deadline + (now - asked).max(0));
+            result["next"] = step["role"].clone();
+            result["message"] = json!("Owner answered. Continue with the same profile.");
+            stage = if result["pause"] == true {
+                "paused"
+            } else {
+                "queued"
+            }
+            .into();
+            changed = true;
+        }
         Command::Cancel { stamp: token } => {
             ensure!(
                 token == stamp
@@ -1280,7 +1411,7 @@ pub fn apply_with_policy(
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter(|h| h["role"] == "reviewer")
+                    .filter(|h| h["role"] == "reviewer" || h["verdict"] == "question")
                     .collect();
                 out.push(json!({"ticket":row.get::<_,String>(0)?,"state":row.get::<_,String>(1)?,"task":p["task"],"base":review_base(&p),"findings":findings,"accepted":r["accepted"],"acceptance_reason":r["acceptance_reason"],"adopted":r["adopted"]}));
             }
@@ -1357,6 +1488,12 @@ pub fn apply_with_policy(
         return Ok(json!({"state":"none"}));
     }
     if changed {
+        if stage != "held"
+            && let Some(obj) = result.as_object_mut()
+        {
+            obj.remove("awaiting_answer");
+            obj.remove("answer_stamp");
+        }
         if stage == "draft" {
             if bind {
                 let allowed = if let Some(base) = data["base"].as_str() {
@@ -1409,6 +1546,12 @@ pub fn apply_with_policy(
             text(&result["next"]),
             text(&result["message"])
         ));
+        if result["base_test"]["test_status"] == "failed" {
+            description.push_str("\nProject test already fails on the base.");
+        }
+        if result["awaiting_answer"] == true {
+            description.push_str("\nUse answer TEXT to continue. This uses one call.");
+        }
         if let Some(reason) = result["acceptance_reason"].as_str() {
             description.push_str(&format!("\nAcceptance reason · {reason}"));
         }
@@ -1433,6 +1576,14 @@ pub fn apply_with_policy(
                 } else {
                     "\nOpen finding"
                 });
+            }
+            if let Some(answer) = record["answer"].as_str() {
+                description.push_str(&format!(
+                    "\n{} question · {}\nOwner answer · {answer}",
+                    text(&record["role"]),
+                    text(&record["finding"])
+                ));
+                continue;
             }
             if record["role"] == "reviewer" {
                 pending.retain(|v| v["profile"] != record["profile"]);
@@ -1462,6 +1613,14 @@ pub fn apply_with_policy(
                     text(&record["tests"])
                 ));
             }
+        }
+        // Only the latest account counts. Older ones would push the verdicts off the screen.
+        if let Some(summary) = result["history"]
+            .as_array()
+            .and_then(|h| h.iter().rfind(|r| r["role"] == "writer"))
+            .and_then(|w| w["summary"].as_str())
+        {
+            description.push_str(&format!("\nWriter summary · {summary}"));
         }
         for review in &pending {
             description.push_str(&format!("\n{} · no verdict", review_label(&data, review)));
@@ -1671,6 +1830,54 @@ mod tests {
             .push(json!({"role":"reviewer","revision":"two","profile":"c","verdict":"fix"}));
         r["started"] = json!(6);
         assert!(next(&plan, &r).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_finished_failure_can_use_a_correction() -> Result<()> {
+        let mut p = json!({"follow_up":true,"budget":3,"fixes":1,"writer":"w","reviewer":"r","policy":{"test":["check"]}});
+        let mut r = json!({"started":1,"revision":"one","history":[{"role":"writer","revision":"one","tests":"failed","tests_passed":false,"test_status":"failed"}]});
+        assert_eq!(next(&p, &r)?.unwrap()["profile"], "w");
+        for (field, value) in [
+            ("budget", json!(2)),
+            ("fixes", json!(0)),
+            ("follow_up", json!(false)),
+        ] {
+            let old = p[field].take();
+            p[field] = value;
+            assert!(next(&p, &r).is_err());
+            p[field] = old;
+        }
+        for status in ["timeout", "unavailable", "stopped"] {
+            r["history"][0]["test_status"] = json!(status);
+            assert!(next(&p, &r).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn answering_keeps_the_same_file_reviewer_and_counts_the_call() -> Result<()> {
+        let mut p = json!({"follow_up":true,"budget":4,"fixes":0,"writer":"w","reviewer":"a","policy":{"review_files":["file=b"]}});
+        let mut r = json!({"started":3,"revision":"one","history":[
+            {"role":"writer","revision":"one","tests":"passed","tests_passed":true,"reviewers":[{"profile":"a"},{"profile":"b"}]},
+            {"role":"reviewer","revision":"one","profile":"a","verdict":"pass"},
+            {"role":"reviewer","revision":"one","profile":"b","verdict":"question","finding":"Why?","answer":"Because"}]});
+        assert_eq!(next(&p, &r)?.unwrap()["profile"], "b");
+        p["budget"] = json!(3);
+        assert!(
+            next(&p, &r)
+                .unwrap_err()
+                .to_string()
+                .contains("Insufficient budget")
+        );
+        p["budget"] = json!(4);
+        r["history"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role":"reviewer","revision":"one","profile":"b","verdict":"pass"}));
+        r["started"] = json!(4);
+        assert!(next(&p, &r)?.is_none());
+        assert_eq!(notice(&p, &r)["reviews"][1]["verdict"], "pass");
         Ok(())
     }
 

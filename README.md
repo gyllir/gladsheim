@@ -1980,6 +1980,8 @@ a new preview. Other local assignments stay silent.
 The second call opens one room with the task as its question. The default
 allows 30 minutes and one correction. Use `--minutes 1` through `240` and
 `--fixes 0` through `3`. Each writer and reviewer pair costs two calls.
+A project test failure after a writer call uses one correction. A question
+can take another call. Answer with `gladsheim work ROOM answer "Your answer"`.
 Progress goes to stderr. After `--seconds` (default 540), only the wait ends.
 After a lost reply repeat the same command with the same code. A changed
 snapshot, plan or permission needs a new preview. Check `gladsheim list`
@@ -2103,14 +2105,26 @@ The writer works in a new private Git clone without remote: Claude with
 Read, Edit, Write, Glob and Grep and no shell, Codex in its
 `workspace-write` sandbox, which must report no network access and no
 writable roots outside the clone. It must not commit. The writer returns
-one nonempty summary or a question for the owner. A question or an invalid
-reply stops the assignment before the commit and project test. On success Gladsheim
-removes ignored build output, checks that the clone's Git settings
+one nonempty summary or a question for the owner. Each reply must contain
+exactly one JSON object valid for that role. A sentence or code fence around
+it is fine. A missing or ambiguous reply holds the assignment.
+Gladsheim saves allowed edits before a question in the private working copy.
+The next writer continues there. Tests and review wait for a finished change.
+On success Gladsheim removes ignored build output. It checks that the
+clone's Git settings
 (config, info, hooks, HEAD) are unchanged, stages all changes and refuses
 files in dot directories, agent instruction files (`CLAUDE.md`,
 `AGENTS.md` and variants) or anything outside `files`, links and
 submodules. It runs `git diff --cached --check`, commits locally and runs
 the owner's test command in that clone with the time limit.
+
+Before the first writer call, the assignment worker runs the configured
+project test on a separate copy of the base. For `delegate --with-edits`
+this includes the session's edits. A failure may be the bug to fix.
+The writer gets the command and output tail as untrusted evidence. The
+work view, `delegate` and the linked thread flag the existing failure.
+A test that cannot start or runs out of time holds the assignment before
+any model call.
 
 **The project test runs code the model wrote** (tests, build scripts,
 package hooks). On Linux it runs under bubblewrap: no network, only the
@@ -2129,23 +2143,29 @@ says *unsandboxed*. Ignored files the writer left behind are removed before the
 commit and named in the record (`dropped_ignored`). Build output is
 removed afterwards; a test that changes tracked files
 stops the work, and stopping the work or its deadline ends a running
-test. A failed or timed-out project test holds the assignment before
-review. Inspect the output tail with **8** or `gladsheim work REVIEW status`.
-Stop the attempt and plan again. After the tests pass, Gladsheim compares
+test. A failing test on a writer's change sends the command and output
+tail back to the same writer. It uses one correction just like a **fix**.
+Only a passing revision goes to review. A timeout, interrupted test,
+start failure or exhausted limit holds the assignment. Inspect the output
+tail with **8** or `gladsheim work REVIEW status`. Stop the attempt and plan
+again if needed. After the tests pass, Gladsheim compares
 the entire candidate with the approved base. Deleted files and both names
 of a rename count. The plan's reviewer goes first. Each additional matching
 profile reviews once, even if several rules match. Each reviewer starts
 as a fresh client and sees no other verdict on this commit. Each gets
 a separate read-only checkout at that exact commit, the diff, criteria,
-test summary and output tail. Acceptance checks the recorded test result
-for that commit again. No automated push or adoption occurs. A
+test summary and output tail. The writer's summary stays with the owner.
+Read it in the room, under **8** or at acceptance. Acceptance checks the
+recorded test result for that commit again. No automated push or adoption occurs. A
 project is matched by its commit: a mirror that contains the same commit
 counts as the same project.
 
 Closing the TUI leaves the engine running. Open the same room and press
 **8** for details, the diff and controls. In the thread use `!glad work`,
 `!glad work pause`, `!glad work resume` or `!glad work stop`. Pause takes
-effect before the next handover. Stopping cannot recall a remote request.
+effect before the next handover. It interrupts a running base test.
+Resume restarts an interrupted base test and keeps the original deadline.
+Stopping cannot recall a remote request.
 A missing receipt requires investigation. Inspect the retained checkout
 under `implementations/` using the path in `gladsheim work REVIEW status`.
 Copy it separately when moving a home. A cancelled assignment keeps its
@@ -2173,13 +2193,28 @@ is a hard limit. A correction requires at least two calls left. If the
 tested candidate needs more reviews than fit, the assignment stops before
 the first review. The first **fix** ends that attempt. After a correction,
 Gladsheim matches the files again and starts all required reviews afresh.
-A question, changed rights or a failed check
-leaves the work with its owner.
+Changed rights or a failed file check leave the assignment with its owner.
+
+A writer or reviewer can ask the owner a question. The assignment stays
+`held` with `awaiting_answer` set. Read the question under **8**, press
+**Enter** and type `answer TEXT`. In the original thread use
+`!glad work answer Text`. From the command line use
+`gladsheim work ROOM answer "Your answer"`. For scripts, pass
+`--expected STAMP` with `result.answer_stamp` from `work ROOM status`.
+Each question accepts one answer. The history and export keep both.
+
+The same role and profile get the question and answer in a fresh call.
+It costs one approved call. Gladsheim refuses if too few calls remain
+to finish. It adds the time spent waiting for the owner to the deadline.
+An ordinary pause adds no time. The approved scope, files, profiles and
+permissions still apply. Assignments from older builds keep their original
+rules for questions and failed tests.
 
 For a `question` verdict, the reviewer gives a `reason`. For `requirements`,
-answer the requirement. For `permission`, extend the permission. For
-`environment`, repair the environment and start again. Read the question
-for `other`. Missing or unknown reasons count as `other`.
+answer the requirement. For `permission`, clarify what the current permission
+allows. To extend it, stop and approve a new plan. For `environment`,
+repair the environment and answer or start again. Read the question for
+`other`. Missing or unknown reasons count as `other`.
 
 Each reviewer returns a JSON `coverage` string with the same `CHECKED:`
 and `NOT CHECKED:` lines. The result shows these next to the verdict.

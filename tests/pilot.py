@@ -5334,7 +5334,7 @@ esac
         self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='participants'").fetchall())
         db.close()
 
-    def implementation(self,criteria="ok",fixes=0,budget=2,source=None):
+    def implementation(self,criteria="ok",fixes=0,budget=2,source=None,test=None):
         if os.name!="posix":
             self.skipTest("the stand-in clients are Unix scripts")
         import shutil
@@ -5351,7 +5351,10 @@ esac
         a,b="codex:fixture:low","claude:fixture:low"
         self.policy=self.home/"work-policy.json"
         if source is None:
-            self.policy.write_text(json.dumps(dict(base=self.sha,profiles=[a,b],files=["example"],required_reviewer=b)))
+            policy=dict(base=self.sha,profiles=[a,b],files=["example"],required_reviewer=b)
+            if test:
+                policy.update(test=test,test_unsandboxed=True)
+            self.policy.write_text(json.dumps(policy))
         self.launch("--enable-native")
         if source is not None:
             self.ok("source","local","proj",str(self.repo))
@@ -5693,6 +5696,100 @@ esac
         self.assertIn("owner",held["message"].lower())
         self.assertEqual(held["history"][-1]["reason"],"permission")
         self.assertIn("Extend the permission",self.ok(*args,"status")["summary"])
+        self.reject(*args,"answer","--expected","stale","No change needed")
+        self.ok(*args,"answer","No change needed")
+        self.reject(*args,"answer","No change needed")
+        finished=self.wait_work("complete")
+        writer,question,review=finished["history"]
+        self.assertEqual(question["profile"],review["profile"])
+        self.assertEqual(question["answer"],"No change needed")
+        self.assertEqual(writer["revision"],review["revision"])
+        self.assertEqual(finished["started"],3)
+        self.ok(*args,"accept",finished["revision"],self.stamp)
+
+    def test_writer_question_survives_restart(self):
+        args=self.implementation("writer question",0,3)
+        self.ok(*args,"approve",self.stamp)
+        held=self.wait_work("held")
+        self.assertTrue(held["awaiting_answer"])
+        self.assertNotIn("tests",held["history"][0])
+        self.assertEqual((Path(held["checkout"])/"example").read_text(),"unfinished\n")
+        self.kill()
+        self.launch("--enable-native")
+        self.assertEqual(held,self.wait_work("held"))
+        permitted=self.policy.read_text()
+        self.policy.unlink()
+        self.reject(*args,"answer","Use new text")
+        self.policy.write_text(permitted)
+        ui,step,master=self.open_room("--review",self.work_id)
+        step(b"Implementation",b"8")
+        step(b"Which text?",b"\r")
+        step(b"Implementation controls",b"answer Use new text\r")
+        step(b"Assignment",b"q")
+        wait_terminal(ui,master)
+        result=self.wait_work("complete")
+        self.assertGreaterEqual(result["deadline"],held["deadline"])
+        self.assertEqual(result["started"],3)
+        self.assertEqual(result["history"][0]["answer"],"Use new text")
+        self.assertIn("private writer summary",self.ok(*args,"status")["summary"])
+        self.assertIn("Use new text",self.ok("export",self.work_id))
+        self.assertEqual(len((self.root/"calls").read_text().splitlines()),3)
+
+    def test_assignment_answer_refusals(self):
+        args=self.implementation("writer question")
+        self.ok(*args,"approve",self.stamp)
+        held=self.wait_work("held")
+        self.assertIn("Insufficient budget",self.exec(*args,"answer","Use new text").stderr)
+        self.assertEqual(self.wait_work("held"),held)
+        self.ok(*args,"cancel",self.stamp)
+        self.reject(*args,"answer","--expected",held["answer_stamp"],"Use new text")
+
+    def test_assignment_test_correction(self):
+        runs=self.root/"tests"
+        check=("from pathlib import Path; text=Path('example').read_text(); print(text); "
+               f"open({str(runs)!r},'a').write(str(Path.cwd())+'\\n'); exit(text.strip()!='new text')")
+        args=self.implementation("test retry",1,3,test=["python3","-c",check])
+        self.assertIn("uses one correction",self.ok(*args,"status")["summary"])
+        self.ok(*args,"approve",self.stamp)
+        result=self.wait_work("complete")
+        base,first,second=runs.read_text().splitlines()
+        self.assertNotEqual(base,first)
+        self.assertEqual(first,second)
+        self.assertEqual(result["base_test"]["test_status"],"failed")
+        self.assertIn("test already fails on the base",self.ok(*args,"status")["summary"])
+        bad,good,review=result["history"]
+        self.assertFalse(bad["tests_passed"])
+        self.assertTrue(good["tests_passed"])
+        self.assertEqual(good["revision"],review["revision"])
+        self.assertEqual(result["started"],3)
+
+    def test_assignment_base_test_controls(self):
+        marker=self.root/"base"
+        check=f"from pathlib import Path; import time; Path({str(marker)!r}).touch(); time.sleep(30)"
+        args=self.implementation(test=["python3","-c",check])
+        self.ok(*args,"approve",self.stamp)
+        running=self.wait_work("running")
+        self.assertEqual(running["started"],0)
+        self.ok(*args,"pause")
+        self.assertEqual(self.wait_work("paused")["deadline"],running["deadline"])
+        marker.unlink(missing_ok=True)
+        self.ok(*args,"resume")
+        for _ in range(120):
+            if marker.exists():
+                break
+            time.sleep(.04)
+        self.assertTrue(marker.exists())
+        self.ok(*args,"cancel",self.stamp)
+        self.assertEqual(self.wait_work("cancelled")["started"],0)
+        self.assertFalse((self.root/"calls").exists())
+
+    def test_missing_base_test_holds_before_writer(self):
+        args=self.implementation(test=["missing-project-test"])
+        self.ok(*args,"approve",self.stamp)
+        result=self.wait_work("held")
+        self.assertEqual(result["started"],0)
+        self.assertEqual(result["base_test"]["test_status"],"unavailable")
+        self.assertFalse((self.root/"calls").exists())
 
     def test_policy_null_is_refused(self):
         """N20: an explicit null is a wrong type, never the open default."""
@@ -5730,8 +5827,10 @@ esac
         self.ok(*args,"plan","Install help")
         for field,value in zip(("writer","reviewer","criteria"),[*policy["profiles"],"ok"]):
             draft=self.ok(*args,"set",field,value)
+        draft=self.ok(*args,"set","fixes","0")
         self.ok(*args,"approve",draft["stamp"])
         result=self.wait_work("held")
+        self.assertIn("limit",result["message"])
         self.assertEqual(result["started"],1)
         writer,=result["history"]
         self.assertFalse(writer["tests_passed"])
@@ -5839,7 +5938,8 @@ esac
         self.env.update(TMPDIR=str(scratch),TMP=str(scratch),TEMP=str(scratch))
         self.launch_fixture_pair()
         self.ok("source","local","app",str(self.repo))
-        self.ok("source","allow","app","--profile","codex:fixture:low","--profile","claude:fixture:low")
+        self.ok("source","allow","app","--profile","codex:fixture:low","--profile","claude:fixture:low",
+                "--unsandboxed-test","--","python3","-c","from pathlib import Path; exit(Path('example').read_text()=='return 3')")
         args=["delegate","-","--repo",".","--criteria","question","--to","codex"]
         def ask(task,*extra):
             return sp.run([BIN,"--json",*args,*extra],cwd=self.repo,env=self.env,input=task,
@@ -5868,7 +5968,9 @@ esac
         self.assertIn("Room",result.stderr)
         held=json.loads(result.stdout)["data"]
         self.assertEqual((held["state"],held["verdict"]),("held","question"))
+        self.assertTrue(held["base_failed"])
         self.assertIn("Who may approve",held["message"])
+        self.assertIn("answer TEXT",held["next"])
         self.assertIn("cancel",held["next"])
         self.assertNotIn(" accept ",held["next"])
         self.assertEqual(self.ok("chat-queue","b"*64),[])
@@ -6008,7 +6110,8 @@ esac
 
     def test_permission_changed_during_preparation(self):
         import shlex
-        args=self.implementation()
+        marker=self.root/"unauthorized-test"
+        args=self.implementation(test=["python3","-c",f"from pathlib import Path; Path({str(marker)!r}).touch()"])
         # Change the policy as Git prepares the new working copy.
         git=self.root/"git"
         git.write_text("""#!/bin/sh
@@ -6020,6 +6123,8 @@ exec """+shlex.quote(shutil.which("git"))+' "$@"\n')
         self.ok(*args,"approve",self.stamp)
         result=self.wait_work("held")
         self.assertIn("Project permissions changed",result["message"])
+        self.assertFalse(marker.exists())
+        self.assertEqual(result["started"],0)
         self.assertEqual(list((self.home/"implementations").iterdir()),[])
 
     def test_work_permissions(self):

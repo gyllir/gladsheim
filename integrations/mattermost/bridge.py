@@ -117,6 +117,7 @@ MANUAL_CODE = [
         ("fix Auftrag", "direkte Korrektur ohne Beschluss"),
         ("work", "Stand des Auftrags mit aktuellem Schritt und Dauer"),
         ("work accept | Grund", "Diff ansehen und mit ✅ abnehmen, der Grund ist freiwillig"),
+        ("work answer Text", "Rückfrage im selben Thread beantworten und mit einem weiteren Aufruf fortfahren"),
         ("work stop", "ablehnen oder beenden"),
         ("work adopt", "abgenommene Arbeit als Branch übernehmen"),
     ]),
@@ -1219,10 +1220,11 @@ class Bridge:
         else:
             self.checked(root, msg, signature(p))
         accepting = not plain and op == "work" and question.partition("|")[0].strip().lower() == "accept"
+        answering = not plain and op == "work" and question.split(None, 1)[:1] == ["answer"]
         order = None
         if not deferred and not readers:
             # A status read may be retried. Consume the command before the first diff post.
-            if (accepting and msg != root and target and not p.get("file_ids")
+            if ((accepting or answering) and msg != root and target and not p.get("file_ids")
                     and -30000 <= now()-p["create_at"] <= 120000):
                 order = self.call("work", target, "status")
             # Commit before the first change, even if its reply never arrives.
@@ -1274,9 +1276,9 @@ class Bridge:
                                            or op == "reveal" and question):
             say("Bitte im Thread des Gesprächs senden.")
             return
-        if accepting:
+        if accepting or answering:
             if not -30000 <= now()-p["create_at"] <= 120000:
-                say("Anfrage veraltet. Bitte `!glad work accept` erneut senden.")
+                say("Anfrage veraltet. Bitte mit `!glad work` prüfen." if answering else "Anfrage veraltet. Bitte `!glad work accept` erneut senden.")
                 return
             room = self.one("SELECT room FROM active_threads WHERE root=?",root)
             assignment.request(self,room,root,p,op,question,signature,say,order)

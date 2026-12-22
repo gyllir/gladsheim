@@ -2204,6 +2204,19 @@ fn run() -> Result<()> {
                 }
             }
             match &mut cmd {
+                Action::Work {
+                    id,
+                    command: gladsheim_core::work::Command::Answer { expected, .. },
+                } if expected.is_none() => {
+                    let order = call(
+                        &home,
+                        Action::Work {
+                            id: id.clone(),
+                            command: gladsheim_core::work::Command::Status,
+                        },
+                    )?;
+                    *expected = order["result"]["answer_stamp"].as_str().map(String::from);
+                }
                 Action::Brief { cwd, .. }
                 | Action::JobStatus { cwd, .. }
                 | Action::Propose { cwd, .. }

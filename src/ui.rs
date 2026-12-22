@@ -1267,6 +1267,9 @@ fn details(
             field(&a["message"])
         );
         rows.extend(wrap(&msg, width));
+        if let Some(summary) = a["summary"].as_str() {
+            rows.extend(wrap(&format!("Writer summary · {summary}"), width));
+        }
         if let Some(reason) = a["acceptance_reason"].as_str() {
             rows.extend(wrap(&format!("Acceptance reason · {reason}"), width));
         }

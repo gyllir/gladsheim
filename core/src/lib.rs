@@ -166,7 +166,8 @@ pub enum Action {
         op: approvals::Op,
     },
     /// Prepare a bounded implementation and independent review for this room.
-    /// A question gives a reason and a next step. Accept with an optional --reason.
+    /// A question gives a reason and a next step. Use answer TEXT to spend one call on it.
+    /// A failing test after a writer call uses one correction. Accept with an optional --reason.
     /// Status shows each verdict and its coverage. Missing coverage does not prevent acceptance.
     Work {
         id: String,
@@ -2308,7 +2309,10 @@ fn apply_room(
                 let result:Value=serde_json::from_str(raw.as_deref().unwrap_or("null"))?;
                 view["implementation"]=json!({"ticket":ticket,"state":stage,"next":result["next"],"started":result["started"],"message":result["message"],"pause":result["pause"]});
                 view["implementation"]["acceptance_reason"]=result["acceptance_reason"].clone();
-                if let Some(record) = result["history"].as_array().and_then(|h|h.last()).filter(|r|r["verdict"]=="question") {
+                if let Some(writer) = result["history"].as_array().and_then(|h|h.iter().rfind(|r|r["role"]=="writer")) {
+                    view["implementation"]["summary"]=writer["summary"].clone();
+                }
+                if let Some(record) = result["history"].as_array().and_then(|h|h.last()).filter(|r|r["verdict"]=="question" && r["answer"].is_null()) {
                     let (reason,step) = work::question_reason(record);
                     view["implementation"]["reason"]=json!(reason);
                     view["implementation"]["next_step"]=json!(step);

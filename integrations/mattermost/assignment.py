@@ -7,11 +7,15 @@ from addressing import SEATS, safe, limit_text, model_note, coverage_text, step_
 from transport import Blocked
 
 
+ANSWER="Antworte hier mit `!glad work answer Text`. Das gleiche Profil erhält einen weiteren Aufruf. Mit `!glad work stop` beenden."
+BASE_FAILED="Der Projekttest schlägt bereits auf der Basis fehl."
 AFTER_QUESTION="Danach `!glad work stop` und den Auftrag neu stellen. Kein automatischer Neustart."
 
 
 def next_step(order):
     state=order["state"]
+    if state=="held" and (order.get("result") or {}).get("awaiting_answer"):
+        return ANSWER
     if state=="rehearsed":
         return "Probelauf abgeschlossen. Keine Modellaufrufe und keine Projektänderungen. Für echte Aufträge muss der Betreiber die Umsetzung freigeben."
     if state=="none":
@@ -129,8 +133,8 @@ def judgment(plan, review):
     if review.get("verdict")=="question":
         verdict+=" · "+{
             "requirements":"Anforderungen · Beantworte die Frage zur Anforderung.",
-            "permission":"Berechtigung · Erweitere die Freigabe.",
-            "environment":"Umgebung · Repariere die Umgebung und starte erneut.",
+            "permission":"Berechtigung · Erweitere die Freigabe nur mit einem neuen Auftrag.",
+            "environment":"Umgebung · Repariere die Umgebung, bevor du fortfährst.",
         }.get(review.get("reason"),"Sonstiges · Beantworte die Rückfrage.")
     return safe(f"Urteil von {profile} · {verdict} · Grund: {', '.join(reasons)}")
 
@@ -147,6 +151,8 @@ def reason(message):
         return CODEX_LOGIN
     if message.startswith("Codex sandbox check failed"):
         return CODEX_SANDBOX
+    if message.startswith("Insufficient budget for the writer"):
+        return "Die verbleibenden Aufrufe reichen nicht für die Umsetzung und die Prüfung."
     if message.startswith("Insufficient budget"):
         return "Die verbleibenden Aufrufe reichen nicht für alle vorgeschriebenen Prüfungen."
     if message.startswith("Correction or turn limit"):
@@ -163,6 +169,12 @@ def reason(message):
         return "Der Raum, der Beschluss oder der freigegebene Umfang hat sich geändert."
     if message.startswith(("writer checkout changed","Writer checkout changed","The permitted checkout changed")):
         return "Die Arbeitskopie hat sich geändert."
+    if message.startswith("Project test failed. Correction queued"):
+        return "Der Projekttest ist fehlgeschlagen. Eine Korrektur ist eingeplant."
+    if message.startswith(("Project test stopped","stopped after","Owner stopped the work")):
+        return "Der Projekttest wurde gestoppt oder die Zeit ist abgelaufen."
+    if message.startswith(("Project test ","The project test needs")):
+        return "Der Projekttest konnte nicht starten. Bitte im Terminal prüfen."
     if message.startswith("The project test must pass"):
         return "Der Projekttest muss bestanden sein."
     if message.startswith(("Start or receipt uncertain","Client receipt uncertain")):
@@ -186,12 +198,14 @@ def notice(item):
     lines=[f"**Auftrag · {status}**",safe(plan["task"]), "Umsetzung: "+safe(plan["writer"])]
     lines.extend(judgment(plan,review) for review in plan["reviews"])
     test={True:"bestanden",False:"nicht bestanden",None:"noch kein Ergebnis"}[plan["passed"]]
+    if plan.get("base_failed"):
+        lines.append(BASE_FAILED)
     lines.append("Projekttest: "+(test if plan["project_test"] else "nicht eingerichtet · nur Diff-Prüfung"))
     if state!="complete":
         lines.append(reason(plan["reason"]) or "Der Auftrag konnte nicht sicher fortgesetzt werden.")
     lines.append("Einzelheiten mit `!glad work`.")
     asked=any(r.get("verdict") == "question" for r in plan["reviews"])
-    lines.append(AFTER_QUESTION if asked else next_step(item))
+    lines.append(ANSWER if plan.get("awaiting_answer") else AFTER_QUESTION if asked else next_step(item))
     return "\n".join(lines)
 
 
@@ -219,6 +233,8 @@ def assignment_text(order):
                       "Ohne Sandbox: Der Test kann deine Dateien lesen und ändern und das Netzwerk nutzen."
                       if policy.get("test_unsandboxed") else "In der Sandbox ohne Netzwerk.",
                       "Getrennte Sitzungen in privaten Arbeitskopien. Kein Push oder Merge."])
+        if plan.get("follow_up") and policy.get("test"):
+            lines.append("Zuerst läuft der Test auf der Basis. Schlägt er nach der Umsetzung fehl, verbraucht das eine Korrektur.")
         for rule in policy.get("review_files",[]):
             path,profile=rule.split("=",1)
             lines.append(f"Bei Änderungen an {path} prüft {profile}.")
@@ -269,6 +285,14 @@ def acceptance(b, room, root, post, signature, order, say, explanation):
     else:
         blocks("diff",text,"diff")
 
+    if writer.get("summary"):
+        summary="Zusammenfassung der Umsetzung\n"+literal(writer["summary"])
+        if len(summary)>500:
+            blocks("summary",summary)
+        else:
+            note+="```\n"+summary+"\n```\n"
+    if result.get("base_test",{}).get("test_status")=="failed":
+        note+=BASE_FAILED+"\n"
     test=writer["tests"]
     if test=="diff-check passed, no project test configured":
         test="Diff-Prüfung bestanden, kein Projekttest eingerichtet"
@@ -276,6 +300,8 @@ def acceptance(b, room, root, post, signature, order, say, explanation):
         test=test.replace("passed","bestanden",1).replace("(unsandboxed)","(ohne Sandbox)",1)
     reviews=[]
     for review in history[start+1:]:
+        if review.get("answer"):
+            continue
         finding=literal(review["finding"])
         if len(finding)>800:
             finding="…"+finding[-800:]
@@ -347,15 +373,20 @@ def refresh(b):
 def request(b, room, root, post, op, question, signature, say, order=None):
     command,_,explanation=question.partition("|")
     accepting=op=="work" and command.strip().lower()=="accept"
+    parts=question.split(None,1)
+    answering=op=="work" and parts[:1]==["answer"] and str(post.get("message","")).lstrip().startswith("!glad")
+    if answering and (not room or not post.get("root_id") or len(parts)!=2):
+        say("Bitte im ursprünglichen Thread mit `!glad work answer Text` antworten.")
+        return
     if accepting and (not room or not post.get("root_id")):
         say("Bitte im ursprünglichen Thread des Auftrags mit `!glad work accept` antworten.")
         return
     # An explicit `!glad work adopt|handover`, also mistyped or in the wrong phase,
     # is answered here and never becomes an assignment.
-    if op=="work" and not accepting and str(post.get("message","")).lstrip().startswith("!glad") and b.call("intent","--",question)["git"]:
+    if op=="work" and not accepting and not answering and str(post.get("message","")).lstrip().startswith("!glad") and b.call("intent","--",question)["git"]:
         handoff(b,room,root,post,question,say)
         return
-    proposing = not accepting and op in ("work","fix") and bool(question) and question not in ("pause","resume","stop")
+    proposing = not accepting and not answering and op in ("work","fix") and bool(question) and question not in ("pause","resume","stop")
     # A proposal can open a dedicated thread from the current channel topic.
     # Editing, approval and lifecycle controls stay in that exact thread.
     if not room or (not post.get("root_id") and not (b.conversation and proposing)):
@@ -384,6 +415,21 @@ def request(b, room, root, post, op, question, signature, say, order=None):
             return
         if b.one("SELECT ticket FROM work_threads WHERE room=? AND root=?",room,root)!=order["plan"]["ticket"]:
             say("Der Auftrag gehört zu einem anderen Verlauf. Im ursprünglichen Thread oder im Terminal mit 8 öffnen.")
+            return
+        if answering:
+            result=order.get("result") or {}
+            stamp=result.get("answer_stamp")
+            if (order["state"]!="held" or not stamp or not result.get("awaiting_answer")
+                    or post["create_at"] < result["history"][-1]["asked_at"]*1000):
+                say("Keine passende Rückfrage. Bitte mit `!glad work` prüfen.")
+                return
+            try:
+                work("answer","--expected",stamp,"--",parts[1])
+            except Blocked as error:
+                detail=getattr(error,"detail","")
+                say((reason(detail) or "Antwort nicht bestätigt.")+" Bitte mit `!glad work` prüfen.")
+                return
+            say("Antwort gespeichert. Den aktuellen Stand zeigt `!glad work`.")
             return
         if accepting:
             acceptance(b,room,root,post,signature,order,say,explanation.strip())
@@ -415,16 +461,24 @@ def request(b, room, root, post, op, question, signature, say, order=None):
         title="Übergebener Auftrag" if order["plan"].get("delegated") else "Umsetzung"
         history=result.get("history",[])
         # An ended assignment needs no advice about its last question.
-        asked = order["state"]=="held" and history and history[-1].get("verdict") == "question"
+        asked = order["state"]=="held" and history and history[-1].get("verdict") == "question" and not history[-1].get("answer") and not result.get("awaiting_answer")
         step = AFTER_QUESTION if asked else next_step(order)
         lines=[title+" · "+state,step,notice]
+        if result.get("base_test",{}).get("test_status")=="failed":
+            lines.append(BASE_FAILED)
         if "started" in result:
             lines.append(f"Bisherige Aufrufe: {result['started']}")
         lines.append(reason(result.get("message","")))
         if result.get("acceptance_reason"):
             lines.append("Abnahmegrund: "+safe(result["acceptance_reason"]))
         for item in history:
+            if item.get("answer"):
+                lines.append("Rückfrage: "+safe(item["finding"])+"\nAntwort: "+safe(item["answer"]))
+                continue
             if item["role"]=="writer":
+                # Only the latest account counts.
+                if item.get("summary") and not any(later["role"]=="writer" for later in history[history.index(item)+1:]):
+                    lines.append("Zusammenfassung der Umsetzung: "+safe(item["summary"]))
                 lines.append("Commit "+item["revision"])
                 if item.get("tests_passed") is False:
                     lines.append("Projekttest nicht bestanden.")

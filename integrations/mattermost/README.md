@@ -267,10 +267,26 @@ profile review the tested commit independently. A correction starts a new
 set of reviews against the original base. If the remaining calls cannot
 cover all required reviews, the assignment stops before the first one.
 Use `!glad work` to see each verdict, its reason and the reported coverage.
-For a question, follow the suggested step. Answer the requirement, extend
-the permission or repair the environment and start again. For an unknown
-reason, read the question.
 The acceptance card also shows coverage. Missing coverage leaves acceptance available.
+
+The worker runs the configured project test on a separate copy of the base
+before the first writer call. The thread flags a test that already fails.
+The writer gets the command and output tail. A failure after a writer call
+uses one correction and sends the evidence back to that writer. Only a
+passing revision goes to review. A start failure, timeout or exhausted
+limit holds the assignment. The owner sees the writer's summary in
+`!glad work` and at acceptance. Reviewers do not see it.
+
+When a writer or reviewer asks a question, read it with `!glad work`.
+Only the owner can send `!glad work answer Text` in the original thread.
+The same profile gets the question and answer. A writer keeps unfinished
+edits. The answer uses one more approved call. Gladsheim refuses if the
+remaining calls cannot cover the required work. It adds the wait for
+the owner to the deadline. Ordinary `!glad work pause` and
+`!glad work resume` keep the deadline. Answer the requirement or repair
+the environment. For an unknown reason, read the question. To extend
+permissions, stop and approve a new plan. Older assignments keep their
+original rules.
 
 After all required reviews pass, send `!glad work accept` in the original assignment
 thread. The bridge posts the diff from the approved base to the reviewed

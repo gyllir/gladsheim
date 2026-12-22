@@ -635,6 +635,19 @@ pub fn commit_worktree(
     before: &str,
     stop: &dyn Fn() -> bool,
 ) -> Result<serde_json::Value> {
+    writer_result(dir, base, plan, before, stop, None, base)
+}
+
+/// Save partial edits under the same file rules. Only a finished attempt goes to the test.
+pub fn writer_result(
+    dir: &Path,
+    base: &str,
+    plan: &serde_json::Value,
+    before: &str,
+    stop: &dyn Fn() -> bool,
+    question: Option<&str>,
+    attempt_base: &str,
+) -> Result<serde_json::Value> {
     use serde_json::json;
     let approved = crate::work::review_base(plan)
         .as_str()
@@ -662,9 +675,9 @@ pub fn commit_worktree(
         .collect();
     git(dir, &["clean", "-fdXq"])?;
     git(dir, &["add", "-A", "--", "."])?;
-    let checked = (|| -> Result<()> {
+    let checked = (|| -> Result<bool> {
         let raw = raw_git(dir, &["diff", "--cached", "--raw", "-z", "--no-renames"])?;
-        ensure!(!raw.is_empty(), "writer supplied no tracked difference");
+        let edited = !raw.is_empty();
         let files = plan["policy"]["files"].as_array();
         let mut fields = raw.split('\0').filter(|f| !f.is_empty());
         while let Some(meta) = fields.next() {
@@ -684,7 +697,14 @@ pub fn commit_worktree(
                 "{name} is outside the permitted files. Does the owner authorize it? Review the plan before changing scope"
             );
         }
-        git(dir, &["diff", "--cached", "--check"])
+        if question.is_some() {
+            return Ok(edited);
+        }
+        ensure!(
+            edited || base != attempt_base,
+            "writer supplied no tracked difference"
+        );
+        git(dir, &["diff", "--cached", "--check", attempt_base])
             .context("diff-check failed. Inspect the saved worktree")?;
         // The chosen JSON check runs here too, not only for typed replacements (M01).
         if plan["tests"] == "diff-check+json" {
@@ -698,6 +718,7 @@ pub fn commit_worktree(
                     "-z",
                     "--no-renames",
                     "--diff-filter=AMT",
+                    attempt_base,
                 ],
             )?;
             for name in names.split('\0').filter(|n| n.ends_with(".json")) {
@@ -705,32 +726,43 @@ pub fn commit_worktree(
                     .with_context(|| format!("{name}: JSON validation failed"))?;
             }
         }
-        Ok(())
+        Ok(edited)
     })();
-    if let Err(e) = checked {
+    let edited = checked.inspect_err(|_| {
         // Leave the writer's files for inspection, but nothing staged by Gladsheim.
         let _ = git(dir, &["reset", "-q"]);
-        return Err(e);
+    })?;
+    if edited {
+        git(
+            dir,
+            &[
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "user.name=Gladsheim local work",
+                "-c",
+                "user.email=local@example.invalid",
+                "commit",
+                "--no-gpg-sign",
+                "--no-verify",
+                "-qm",
+                if question.is_some() {
+                    "Unfinished edits before an owner question"
+                } else {
+                    "Proposed change for independent review"
+                },
+            ],
+        )?;
     }
-    git(
-        dir,
-        &[
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "user.name=Gladsheim local work",
-            "-c",
-            "user.email=local@example.invalid",
-            "commit",
-            "--no-gpg-sign",
-            "--no-verify",
-            "-qm",
-            "Proposed change for independent review",
-        ],
-    )?;
     let sha = resolve_commit(dir, "HEAD")?;
     verify(dir, &sha)
         .with_context(|| format!("Commit {sha} left changes behind. Inspect the checkout"))?;
+    if let Some(question) = question {
+        return Ok(
+            json!({"role":"writer","profile":plan["writer"],"revision":sha,
+            "attempt_base":attempt_base,"verdict":"question","finding":question,"dropped_ignored":dropped}),
+        );
+    }
     let mut diff = raw_git(
         dir,
         &[
@@ -753,7 +785,8 @@ pub fn commit_worktree(
     }
     // Our own commit moves a detached HEAD: compare against the state right before the test.
     let committed = git_state(dir)?;
-    let (passed, tests, output) = project_test(dir, &plan["policy"], stop)?;
+    let mut record = assignment_test(dir, plan, stop)?;
+    let passed = record["tests_passed"] == true;
     // The test sees .git read-only; a changed state here means something else wrote it.
     ensure!(
         git_state(dir)? == committed,
@@ -767,7 +800,10 @@ pub fn commit_worktree(
     // Build output is not part of the revision. Leave the checkout as committed.
     git(dir, &["clean", "-ffdxq"])?;
     verify(dir, &sha)?;
-    let mut record = json!({"role":"writer","revision":sha,"diff":diff,"tests":tests,"tests_passed":passed,"test_output":output,"dropped_ignored":dropped});
+    record["role"] = json!("writer");
+    record["revision"] = json!(sha);
+    record["diff"] = json!(diff);
+    record["dropped_ignored"] = json!(dropped);
     if passed
         && plan["policy"]["review_files"]
             .as_array()
@@ -986,14 +1022,39 @@ fn which(program: &str) -> Option<std::path::PathBuf> {
     })
 }
 
-/// Run the owner's test argv with a time limit. Returns a summary and the output tail.
-/// The test runs model-written code: by default without network, with the home
-/// directory hidden and only a minimal environment (bubblewrap on Linux).
 pub(crate) fn project_test(
     dir: &Path,
     policy: &serde_json::Value,
     stop: &dyn Fn() -> bool,
 ) -> Result<(bool, String, String)> {
+    let (status, summary, log) = run_test(dir, policy, stop, false)?;
+    Ok((status == "passed", summary, log))
+}
+
+pub fn assignment_test(
+    dir: &Path,
+    plan: &serde_json::Value,
+    stop: &dyn Fn() -> bool,
+) -> Result<serde_json::Value> {
+    let follow_up = plan["follow_up"] == true;
+    let (status, tests, output) = match run_test(dir, &plan["policy"], stop, follow_up) {
+        Err(e) if follow_up => ("unavailable", e.to_string(), String::new()),
+        other => other?,
+    };
+    Ok(
+        serde_json::json!({"tests":tests,"test_output":output,"tests_passed":status=="passed","test_status":status}),
+    )
+}
+
+/// Run the owner's test argv with a time limit. Returns a summary and the output tail.
+/// The test runs model-written code: by default without network, with the home
+/// directory hidden and only a minimal environment (bubblewrap on Linux).
+fn run_test(
+    dir: &Path,
+    policy: &serde_json::Value,
+    stop: &dyn Fn() -> bool,
+    check_start: bool,
+) -> Result<(&'static str, String, String)> {
     use std::io::{Read, Seek, SeekFrom};
     let argv: Vec<&str> = policy["test"]
         .as_array()
@@ -1001,7 +1062,7 @@ pub(crate) fn project_test(
         .unwrap_or_default();
     let Some((program, args)) = argv.split_first() else {
         return Ok((
-            true,
+            "passed",
             "diff-check passed, no project test configured".into(),
             String::new(),
         ));
@@ -1016,10 +1077,23 @@ pub(crate) fn project_test(
         "The project test needs bubblewrap (bwrap) on this host to run without network and home. \
          Install it, or let the owner allow an unsandboxed test (source allow ... --unsandboxed-test)"
     );
+    // Bubblewrap reports an exit code only after a successful exec.
+    let mut report = (check_start && bwrap.is_some())
+        .then(tempfile::tempfile)
+        .transpose()?;
     let mut cmd = match &bwrap {
         Some(bwrap) => {
             let home = std::env::var_os("HOME").unwrap_or_else(|| "/nonexistent".into());
-            let mut c = std::process::Command::new(bwrap);
+            let mut c = if report.is_some() {
+                // Pass the report on fd 3 and keep stdin at EOF. No test argument is shell code.
+                let mut c = Command::new("/bin/sh");
+                c.args(["-c", r#"exec "$@" 3<&0 </dev/null"#, "sh"])
+                    .arg(bwrap)
+                    .args(["--json-status-fd", "3"]);
+                c
+            } else {
+                Command::new(bwrap)
+            };
             c.args([
                 "--die-with-parent",
                 "--new-session",
@@ -1107,7 +1181,11 @@ pub(crate) fn project_test(
                 scratch.path()
             },
         )
-        .stdin(std::process::Stdio::null())
+        .stdin(if let Some(report) = &report {
+            std::process::Stdio::from(report.try_clone()?)
+        } else {
+            std::process::Stdio::null()
+        })
         .stdout(log.try_clone()?)
         .stderr(log.try_clone()?);
     #[cfg(unix)]
@@ -1135,7 +1213,9 @@ pub(crate) fn project_test(
         }
         if stop() {
             group(&mut child);
-            bail!("Owner stopped the work or its time ran out during the project test");
+            let reason = "Owner stopped the work or its time ran out during the project test";
+            ensure!(check_start, "{reason}");
+            return Ok(("stopped", reason.into(), String::new()));
         }
         if std::time::Instant::now() > deadline {
             group(&mut child);
@@ -1160,12 +1240,37 @@ pub(crate) fn project_test(
     } else {
         " (unsandboxed)"
     };
-    let summary = match status {
-        Ok(s) if s.success() => format!("passed{mode}: {line}"),
-        Ok(s) => format!("failed ({s}){mode}: {line}"),
-        Err(()) => format!("stopped after {minutes} min{mode}: {line}"),
+    let (outcome, summary) = match status {
+        Ok(s) if s.success() => ("passed", format!("passed{mode}: {line}")),
+        Ok(s) => {
+            if let Some(report) = &mut report {
+                report.rewind()?;
+                let exited = serde_json::Deserializer::from_reader(report)
+                    .into_iter::<serde_json::Value>()
+                    .any(|v| v.is_ok_and(|v| v["exit-code"].is_number()));
+                if !exited {
+                    return Ok((
+                        "unavailable",
+                        format!("Project test could not start in the sandbox: {line}"),
+                        out,
+                    ));
+                }
+            }
+            if s.code().is_none() {
+                (
+                    "stopped",
+                    format!("Project test stopped ({s}){mode}: {line}"),
+                )
+            } else {
+                ("failed", format!("failed ({s}){mode}: {line}"))
+            }
+        }
+        Err(()) => (
+            "timeout",
+            format!("stopped after {minutes} min{mode}: {line}"),
+        ),
     };
-    Ok((status.is_ok_and(|s| s.success()), summary, out))
+    Ok((outcome, summary, out))
 }
 
 /// Apply a typed replacement in an isolated owner-created checkout. No commands from model output.
@@ -1781,6 +1886,62 @@ mod tests {
     }
 
     #[test]
+    fn a_question_keeps_partial_edits_without_testing_them() -> Result<()> {
+        let (dir, base) = repo();
+        let path = dir.path();
+        let plan = json!({"base":base,"writer":"w","tests":"diff-check+json","policy":{"files":["a.json"],"test":["false"],"test_unsandboxed":true}});
+        let ask = || {
+            writer_result(
+                path,
+                &base,
+                &plan,
+                &git_state(path)?,
+                &|| false,
+                Some("Which value?"),
+                &base,
+            )
+        };
+        assert_eq!(ask()?["revision"], base);
+        std::fs::write(path.join("a.txt"), "wrong file")?;
+        assert!(ask().is_err());
+        std::fs::write(path.join("a.txt"), "one\n")?;
+        std::fs::write(path.join("a.json"), "{")?;
+        let partial = ask()?;
+        let sha = partial["revision"].as_str().unwrap();
+        assert_ne!(sha, base);
+        assert!(partial.get("tests").is_none());
+        assert!(partial.get("diff").is_none());
+        verify(path, sha)?;
+        let finish = || writer_result(path, sha, &plan, &git_state(path)?, &|| false, None, &base);
+        assert!(finish().is_err());
+        std::fs::write(path.join("a.json"), "{}\n")?;
+        let writer = finish()?;
+        assert_eq!(writer["test_status"], "failed");
+        assert!(writer["diff"].as_str().unwrap().contains("+{}"));
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_finished_test_can_report_a_failure() -> Result<()> {
+        let (dir, _) = repo();
+        let check = |command: &str, stopped: bool, sandbox: bool| {
+            let plan =
+                json!({"follow_up":true,"policy":{"test":[command],"test_unsandboxed":!sandbox}});
+            assignment_test(dir.path(), &plan, &|| stopped).unwrap()["test_status"].clone()
+        };
+        assert_eq!(check("false", false, false), "failed");
+        assert_eq!(check("missing-test-program", false, false), "unavailable");
+        assert_eq!(check("missing-test-program", false, true), "unavailable");
+        let plan =
+            json!({"follow_up":true,"policy":{"test":["sleep","5"],"test_unsandboxed":true}});
+        assert_eq!(
+            assignment_test(dir.path(), &plan, &|| true)?["test_status"],
+            "stopped"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn slow_or_stopped_test_ends() {
         let (dir, base) = repo();
         std::fs::write(dir.path().join("a.txt"), "two\n").unwrap();
@@ -1794,6 +1955,7 @@ mod tests {
         // ponytail: 0 minutes only reachable here; the engine refuses it in Work::check.
         let r = commit(dir.path(), &head, &plan).unwrap();
         assert_eq!(r["tests_passed"], false);
+        assert_eq!(r["test_status"], "timeout");
         assert!(!crate::work::tested(&plan, &r, &r["revision"]));
         assert!(
             r["tests"].as_str().unwrap().starts_with("stopped"),

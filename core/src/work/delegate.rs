@@ -33,6 +33,7 @@ pub struct Request {
     #[arg(long, default_value_t = 30)]
     pub minutes: u32,
     /// Corrections with a fresh review, 0 to 3. Each pair takes two calls.
+    /// A failed test after a writer call uses one correction.
     #[arg(long, default_value_t = 1)]
     pub fixes: u32,
     /// Stop waiting after this many seconds. The assignment continues.

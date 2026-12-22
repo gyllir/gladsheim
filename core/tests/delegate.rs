@@ -149,6 +149,51 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
     let order = work::apply(&db, &id, work::Command::Status, None)?;
     let plan = &order["plan"];
     let snapshot = plan["base"].as_str().unwrap();
+    // A held question survives reopening. Only its own stamp can release it.
+    let now: i64 = db.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+    let held = json!({"started":1,"deadline":now-5,"revision":snapshot,
+        "awaiting_answer":true,"answer_stamp":"question-1","next":"owner",
+        "history":[{"role":"writer","profile":plan["writer"],"revision":snapshot,
+            "verdict":"question","finding":"Which line?","asked_at":now-60}]});
+    db.execute(
+        "UPDATE work_orders SET result=?,state='held' WHERE review=?",
+        rusqlite::params![held.to_string(), id],
+    )?;
+    drop(db);
+    let mut db = open(&root.join("state.db"))?;
+    let answer = |stamp: &str, text: &str| work::Command::Answer {
+        text: text.into(),
+        expected: Some(stamp.into()),
+    };
+    let cmd = || answer("question-1", "The second line");
+    assert!(
+        gladsheim_core::check_actor(
+            Some("job"),
+            &Action::Work {
+                id: id.clone(),
+                command: cmd()
+            }
+        )
+        .is_err()
+    );
+    let permitted = Some(plan["policy"].clone());
+    for stale in [answer("question-0", "No"), answer("question-1", " ")] {
+        assert!(work::apply(&db, &id, stale, permitted.clone()).is_err());
+    }
+    assert!(work::apply(&db, &id, cmd(), None).is_err());
+    let queued = work::apply(&db, &id, cmd(), permitted.clone())?;
+    assert_eq!(queued["state"], "queued");
+    assert_eq!(queued["stamp"], sent["stamp"]);
+    assert_eq!(queued["result"]["next"], "writer");
+    assert!(queued["result"]["deadline"].as_i64().unwrap() >= now + 55);
+    assert!(work::apply(&db, &id, cmd(), permitted).is_err());
+    let paused = work::apply(&db, &id, work::Command::Pause, None)?;
+    let resumed = work::apply(&db, &id, work::Command::Resume, None)?;
+    assert_eq!(paused["result"]["deadline"], resumed["result"]["deadline"]);
+    assert_eq!(
+        work::apply(&db, &id, work::Command::History, None)?[0]["findings"][0]["answer"],
+        "The second line"
+    );
     let share = |revision: &str| Action::SharePreview {
         id: id.clone(),
         catalog: json!({"channel":"test","destination":"test","interactive":true,

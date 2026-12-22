@@ -2179,6 +2179,49 @@ class Test(unittest.TestCase):
         plan["ticket"]="different"
         self.assertIn("anderen Verlauf",status())
 
+    def test_assignment_answer(self):
+        wire=Wire()
+        root=wire.post("Review")
+        elsewhere=wire.post("Anderer Auftrag")
+        actions=[]
+        question=dict(role="writer",verdict="question",finding="Welche Datei?",asked_at=now()//1000)
+        result=dict(awaiting_answer=True,answer_stamp="current",history=[question])
+        order=dict(state="held",plan=dict(ticket="t"),result=result,stamp="plan")
+        def local(*args):
+            if args==("work","room","status"):
+                return order
+            actions.append(args)
+            if args[-1]=="zu spät":
+                error=Blocked("held")
+                error.detail="Insufficient budget for the writer and review"
+                raise error
+            return dict(state="queued")
+        b=Bridge(wire,dict(desktop=False),":memory:",local)
+        self.addCleanup(b.db.close)
+        b.db.execute("INSERT INTO rooms VALUES(?,?,?)",(root,"room",bridge_module.signature(wire.get(root))))
+        b.db.execute("INSERT INTO links VALUES(?,?,?)",(elsewhere,root,bridge_module.signature(wire.get(elsewhere))))
+        b.db.execute("INSERT INTO work_threads VALUES('room',?,'t')",(root,))
+        def send(text,thread=root,**changes):
+            post=wire.get(wire.post("!glad work answer "+text,thread))
+            post.update(changes)
+            b.incoming(post)
+            return post
+        send("falsch",user_id="reader")
+        send("falsch",elsewhere)
+        send("falsch",create_at=now()-5000)
+        send("")
+        self.assertFalse(actions)
+        send("zu spät")
+        self.assertIn("Aufrufe reichen nicht",wire.out[-1][1])
+        post=send("Änderung | nur hier")
+        self.assertIn("Antwort gespeichert",wire.out[-1][1])
+        self.assertEqual(actions[-1],("work","room","answer","--expected","current","--","Änderung | nur hier"))
+        b.incoming(post)
+        order["state"]="cancelled"
+        send("wiederholt")
+        self.assertIn("Keine passende Rückfrage",wire.out[-1][1])
+        self.assertEqual(len(actions),2)
+
     def test_assignment_acceptance(self):
         import assignment
         from bridge import signature
@@ -2247,6 +2290,7 @@ class Test(unittest.TestCase):
         self.assertNotIn("@here",body)
         self.assertIn("Auftragsplan",body)
         self.assertIn("Kein Prüfumfang angegeben",body)
+        result["history"][0]["summary"]="Änderung am Beispiel"
         result["history"][1]["coverage"]=dict(checked="Beispiel",not_checked="Tests fehlen")
         extra="codex:fixture:high"
         original=result["history"]
@@ -2254,6 +2298,7 @@ class Test(unittest.TestCase):
                            *original,dict(role="reviewer",profile=extra,paths=["core","scripts"],verdict="pass",finding="Geprüft")]
         _,multi=send()
         body=wire.get(multi)["message"]
+        self.assertIn("Änderung am Beispiel",body)
         for item in (plan["reviewer"],extra,"core, scripts","Geprüft: Beispiel","Nicht geprüft: Tests fehlen","cargo test"):
             self.assertIn(item,body)
         self.assertEqual(body.count("Urteil von"),2)
@@ -2378,7 +2423,7 @@ class Test(unittest.TestCase):
         profile="codex:fixture:high"
         plan=dict(ticket="t",task="Hilfe",scope="Text",criteria="Lesbar",tests="diff-check",
                   base="a"*40,writer="codex:fixture:low",reviewer="claude:fixture:low",transport="native",
-                  choices={},reference="direct",budget=2,minutes=30,fixes=1,policy=dict(review_files=["core="+profile]))
+                  choices={},reference="direct",budget=2,minutes=30,fixes=1,follow_up=True,policy=dict(test=["check"],review_files=["core="+profile]))
         order=dict(plan=plan,state="draft",missing=[],stamp="s",possible_calls=6)
         requests=[]
         def local(*args):
@@ -2398,7 +2443,7 @@ class Test(unittest.TestCase):
             self.assertIn("Kriterien: Lesbar",wire.out[-1][1])
             show('--template "Offen')
             self.assertIn("Beispiel",replies[-1])
-        for text in ("Bei Änderungen an core prüft "+profile,"6 Aufrufe","2 Aufrufe","✅"):
+        for text in ("Bei Änderungen an core prüft "+profile,"verbraucht das eine Korrektur","6 Aufrufe","2 Aufrufe","✅"):
             self.assertIn(text,wire.out[-1][1])
         order.update(state="held",result=dict(message="Insufficient budget for all required reviews"),
                      pending_reviews=[dict(profile=profile,paths=["core"])])
@@ -2627,11 +2672,13 @@ class Test(unittest.TestCase):
         plan.update(reason="Client receipt uncertain")
         publish("three","uncertain")
         self.assertIn("nicht bestätigt",wire.out[-1][1])
-        plan.update(reason="Owner decision required")
+        plan.update(reason="Owner decision required",awaiting_answer=True,base_failed=True)
         plan["reviews"][1].update(verdict="question",finding="private")
         publish("question","held")
         self.assertIn("Zweite · Rückfrage",wire.out[-1][1])
         self.assertIn("Eine Rückfrage ist offen.",wire.out[-1][1])
+        self.assertIn("!glad work answer Text",wire.out[-1][1])
+        self.assertIn("bereits auf der Basis",wire.out[-1][1])
         self.assertNotIn("private",wire.out[-1][1])
         wire.posts[child]["message"]="changed"
         publish("four","held")
