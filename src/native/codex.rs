@@ -317,13 +317,13 @@ fn command(dir: &Path, checkout: &Path, write: bool) -> Result<Command> {
     {
         let tools = Path::new("/Library/Developer/CommandLineTools/usr/bin");
         if tools.is_dir() {
-            cmd.env(
-                "PATH",
-                env::join_paths(
-                    std::iter::once(tools.to_owned())
-                        .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
-                )?,
-            );
+            // The programs in /usr/bin are stubs that need a cache in a denied folder.
+            // Anything the owner installed earlier in PATH still comes first.
+            let mut path: Vec<_> =
+                env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
+            let at = path.iter().position(|p| p == Path::new("/usr/bin"));
+            path.insert(at.unwrap_or(path.len()), tools.to_owned());
+            cmd.env("PATH", env::join_paths(path)?);
         }
     }
     Ok(cmd)
@@ -401,7 +401,11 @@ pub(super) fn prepare(
     write: bool,
 ) -> Result<PathBuf> {
     ensure!(
-        matches!(seat.as_bytes(), [b'a'..=b'h'])
+        // A seat letter, or a fresh client's own name such as check2.
+        (!seat.is_empty()
+            && seat
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
             || seat
                 .strip_prefix("impl-")
                 .is_some_and(|s| Uuid::parse_str(s).is_ok()),

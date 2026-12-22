@@ -1155,8 +1155,8 @@ class Test(unittest.TestCase):
         self.assertNotIn("c"*12, str(wire.out))
         for body in (progress, excerpt):
             self.assertIn("nur die Aussage, keine Git-Kopie", body)
-        self.assertIn("Geprüft: Datei",change)
-        self.assertIn("Nicht geprüft: Tests fehlen",change)
+        # The answer itself ends with its coverage.
+        self.assertNotIn("Geprüft",change)
         self.assertIn("Warnung: andere Modellfamilie",change)
         self.assertIn("claude-opus-5-6",change)
         for body in (progress, change):
