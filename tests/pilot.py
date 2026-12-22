@@ -5707,7 +5707,7 @@ esac
         b.publish_desktop()
         b.publish_desktop()
         post,=wire.posts.values()
-        self.assertIn("@owner **Am Rechner übergebener Auftrag · angehalten**",post["message"])
+        self.assertIn("@owner **Auftrag am Rechner · angehalten**",post["message"])
         self.assertNotIn("Finish it",post["message"])
         self.assertEqual(self.ok("chat-queue",b.scope),[])
         again=json.loads(ask("Finish it","--quiet","--approve",quiet["code"]).stdout)["data"]
