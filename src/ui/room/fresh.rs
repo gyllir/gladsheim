@@ -139,6 +139,7 @@ pub(super) fn write(
         profiles: vec![profile],
         resume: None,
         token: String::new(),
+        label: Default::default(),
     };
     let hash = send.fingerprint()?;
     send.token = drafts

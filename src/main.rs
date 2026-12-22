@@ -51,6 +51,12 @@ struct Args {
     /// Native profile, once per recipient, in seat order.
     #[arg(long, requires = "send_id")]
     profile: Vec<String>,
+    /// Send a follow-up to the recipients this room was opened with.
+    #[arg(long, requires = "send_id", conflicts_with = "profile")]
+    room_profiles: bool,
+    /// Where the recipients of a new room came from, as JSON (source, project, advice).
+    #[arg(long, hide = true, requires = "send_id")]
+    launch: Option<gladsheim_core::launch::Label>,
     /// Ask one profile for a clarifying question or a plan (order, roles, guiding
     /// question) for this draft. The goal may be empty. Starts a separate one-turn chat.
     #[arg(long, requires="send_id", conflicts_with_all=["group_version","forseti"])]
@@ -144,7 +150,7 @@ enum Cmd {
         #[arg(long, conflicts_with = "project")]
         import_room: Option<PathBuf>,
     },
-    /// Does this sentence ask for implementation plus review? Local, no engine or model.
+    /// What a plain sentence asks for: an assignment, help, sources, links. Local, no engine or model.
     Intent { text: String },
     /// Read Forseti's recorded reply: a plan, a clarifying question or a summary.
     /// Nothing is sent, changed or decided.
@@ -157,6 +163,11 @@ enum Cmd {
         #[arg(long, conflicts_with = "job")]
         answer: Option<String>,
     },
+    /// Open the conversation Forseti planned in an advice thread, or the same
+    /// thought with your own built-in roles in seat order.
+    FollowPlan { id: String, role: Vec<String> },
+    /// Answer Forseti's one clarifying question. The next reply is the plan.
+    AnswerForseti { id: String, answer: String },
     /// Manage Git sources: add from a remote, update, pin, unpin, remove. No model starts.
     Source {
         #[command(subcommand)]
@@ -199,6 +210,13 @@ enum Cmd {
         /// With --reset: only if the project file still has this digest (from the preview).
         #[arg(long, requires = "reset")]
         expect: Option<String>,
+        /// Confirm the reset shown without this code. A changed project or home
+        /// file gives another code.
+        #[arg(long, requires = "reset")]
+        approve: Option<String>,
+        /// Show what the reset would change, with its code. Nothing is changed.
+        #[arg(long, requires = "reset", conflicts_with = "approve")]
+        preview: bool,
         /// With --reset: only if the home config still has this digest, empty for none (R17).
         #[arg(long, requires = "reset")]
         expect_home: Option<String>,
@@ -429,7 +447,7 @@ fn call(home: &Path, cmd: Action) -> Result<Value> {
 // v1 clients promised to exclude addressed answers. Neither direction
 // of a rolling upgrade should silently change the scope of a send.
 use gladsheim_core::SCHEMA;
-const CURRENT_PROTOCOL: u8 = 17;
+const CURRENT_PROTOCOL: u8 = 18;
 /// The previewed guide a send is bound to.
 fn guide_of(cmd: &Action) -> Option<&str> {
     match cmd {
@@ -454,6 +472,18 @@ fn check_guide(home: &Path, guide: &str) -> Result<()> {
 }
 
 fn request_version(cmd: &Action) -> u8 {
+    // An older engine would drop the label and open the room without its origin.
+    if matches!(
+        cmd,
+        Action::Queue { .. }
+            | Action::Round { .. }
+            | Action::Cite { .. }
+            | Action::Address { .. }
+            | Action::ChooseLineup { .. }
+    ) || matches!(cmd, Action::Send(s) if s.label != Default::default())
+    {
+        return 18;
+    }
     if matches!(
         cmd,
         Action::Voice(_) | Action::Continue { .. } | Action::Linked { .. }
@@ -1077,6 +1107,33 @@ fn run() -> Result<()> {
             "expected an existing private review request"
         );
     }
+    let followed = |id: &str, own: Option<&str>, names: &[String]| -> Result<_> {
+        ensure!(
+            args.send_id.is_some() && args.profile.is_empty() && !args.room_profiles,
+            "Name the send with --send-id. The recipients come from the advice thread"
+        );
+        let view = call(&home()?, Action::Show { id: id.into() })?;
+        let roles = presets::Config::parse("")?.roles;
+        match own {
+            Some(answer) => gladsheim_core::forseti::clarify(&view, answer, &roles),
+            None => gladsheim_core::forseti::follow(&view, names, &roles),
+        }
+    };
+    let follow = match &args.command {
+        Cmd::FollowPlan { id, role } => Some(followed(id, None, role)?),
+        Cmd::AnswerForseti { id, answer } => Some(followed(id, Some(answer), &[])?),
+        _ => None,
+    };
+    match follow {
+        Some(gladsheim_core::forseti::Follow::Refused(why)) => return print_value(why, args.json),
+        Some(gladsheim_core::forseti::Follow::Open(open)) => {
+            let (message, profiles, label) = *open;
+            args.command = Cmd::Action(message);
+            args.profile = profiles;
+            args.launch = Some(label);
+        }
+        None => {}
+    }
     if let Cmd::Compatibility { peer } = &args.command {
         let mut blocked = vec![];
         let mut devices = vec![];
@@ -1184,7 +1241,10 @@ fn run() -> Result<()> {
     }
     let home = home()?;
     match args.command {
-        Cmd::Compatibility { .. } | Cmd::Doctor { .. } => unreachable!(),
+        Cmd::Compatibility { .. }
+        | Cmd::Doctor { .. }
+        | Cmd::FollowPlan { .. }
+        | Cmd::AnswerForseti { .. } => unreachable!(),
         Cmd::Rescue {
             operation: storage::rescue::Operation::Browse { destination },
         } => {
@@ -1226,11 +1286,7 @@ fn run() -> Result<()> {
         Cmd::ChatPreview { id, bind_digest } => {
             print_value(channel::preview(&home, id, bind_digest)?, args.json)
         }
-        Cmd::Intent { text } => print_value(
-            json!({"intent": gladsheim_core::work::intent(&text),
-                   "visibility": gladsheim_core::work::visibility_question(&text)}),
-            args.json,
-        ),
+        Cmd::Intent { text } => print_value(gladsheim_core::phrases::read(&text), args.json),
         Cmd::Forseti { id, job, answer } => print_value(
             decide::shown(
                 &call(&home, Action::Show { id })?,
@@ -1308,8 +1364,10 @@ fn run() -> Result<()> {
             global,
             repo,
             reset,
-            expect,
-            expect_home,
+            mut expect,
+            mut expect_home,
+            approve,
+            preview,
         } => {
             ensure!(
                 env::var_os("GLADSHEIM_JOB").is_none(),
@@ -1318,6 +1376,25 @@ fn run() -> Result<()> {
             if reset {
                 let dir = repo.as_deref().context("name the project with --repo")?;
                 let project = settings::project_for(&home, dir)?;
+                if preview || approve.is_some() {
+                    // The code covers everything shown: the project, its own values
+                    // and digest, and the home values that take over.
+                    let own = shown_defaults(&home, Some(project.clone()))?;
+                    let base = shown_defaults(&home, None)?;
+                    if own["source"] != "project" {
+                        return print_value(json!({"reset":false,"now":base}), args.json);
+                    }
+                    let code = rounds::digest(&json!([project, own, base]))?[..10].to_owned();
+                    if approve.as_ref() != Some(&code) {
+                        return print_value(
+                            json!({"reset":false,"project":own,"home":base,"approve":code,
+                                "changed":approve.is_some()}),
+                            args.json,
+                        );
+                    }
+                    let file = |v: &Value| Some(v["file"].as_str().unwrap_or_default().to_owned());
+                    (expect, expect_home) = (file(&own), file(&base));
+                }
                 // R17: the home settings that take over are the previewed, valid ones,
                 // checked before the move and again after it.
                 let home_ok = || -> Result<bool> {
@@ -1352,24 +1429,7 @@ fn run() -> Result<()> {
                 None if global => None,
                 None => settings::project_path(&home).ok(),
             };
-            // The digest of the file in effect binds a reset to what was shown (M10, N22):
-            // the project file, or the home config for --global and projects without one.
-            let source = match &path {
-                Some(p) if p.try_exists()? => p.clone(),
-                _ => home.join("config.toml"),
-            };
-            // Digest and shown values come from the same version of the file (R17).
-            let file = settings::digest(&source)?;
-            let config = presets::Config::load_for(&home, path)?;
-            ensure!(
-                settings::digest(&source)? == file,
-                "Settings changed while reading. Show them again"
-            );
-            let mut out = json!(config.choices());
-            out["file"] = json!(file);
-            out["roles"] = json!(config.roles.iter().map(|r| &r.name).collect::<Vec<_>>());
-            out["knowledge"] = json!(config.knowledge);
-            print_value(out, args.json)
+            print_value(shown_defaults(&home, path)?, args.json)
         }
         Cmd::Configure {
             project,
@@ -1841,17 +1901,7 @@ fn run() -> Result<()> {
                     "name one built-in role per participant"
                 );
                 let known = presets::Config::parse("")?.roles;
-                let mut chosen = gladsheim_core::meeting::Setup::default();
-                for (name, slot) in args.role.iter().zip(chosen.roles_mut()) {
-                    *slot = Some(
-                        known
-                            .iter()
-                            .find(|r| r.name == *name)
-                            .cloned()
-                            .with_context(|| format!("unknown role {name}"))?,
-                    );
-                }
-                chosen.validate()?;
+                let chosen = gladsheim_core::meeting::Setup::named(&args.role, &known)?;
                 *setup = Some(Box::new(chosen));
             }
             if let Some(goal) = args.advice_goal {
@@ -1929,6 +1979,21 @@ fn run() -> Result<()> {
                 Action::Linked { scope, .. } => *scope = args.channel_origin.clone(),
                 _ => (),
             }
+            if args.room_profiles {
+                let (id, seat) = match &cmd {
+                    Action::Discuss { id, .. } => (id, None),
+                    Action::Challenge { id, seat, .. } | Action::Check { id, seat, .. } => {
+                        (id, Some(seat.as_str()))
+                    }
+                    _ => bail!("--room-profiles applies to a follow-up in a room"),
+                };
+                let view = call(&home, Action::Show { id: id.clone() })?;
+                args.profile = gladsheim_core::launch::recipients(
+                    &view,
+                    seat,
+                    &presets::Config::load_for(&home, None)?.profile("a", String::new()),
+                )?;
+            }
             if let Some(token) = args.send_id.filter(|_| !follow_up) {
                 let submission = Box::new(gladsheim_core::send::Submission {
                     mattermost: args.channel_origin,
@@ -1936,6 +2001,7 @@ fn run() -> Result<()> {
                     message: cmd,
                     profiles: args.profile,
                     resume: None,
+                    label: args.launch.unwrap_or_default(),
                 });
                 cmd = if args.confirm_review {
                     Action::ConfirmReview(submission)
@@ -1993,6 +2059,28 @@ fn run() -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// The defaults in effect for this project file, or for the home without one.
+fn shown_defaults(home: &Path, path: Option<PathBuf>) -> Result<Value> {
+    // The digest of the file in effect binds a reset to what was shown (M10, N22):
+    // the project file, or the home config for --global and projects without one.
+    let source = match &path {
+        Some(p) if p.try_exists()? => p.clone(),
+        _ => home.join("config.toml"),
+    };
+    // Digest and shown values come from the same version of the file (R17).
+    let file = settings::digest(&source)?;
+    let config = presets::Config::load_for(home, path)?;
+    ensure!(
+        settings::digest(&source)? == file,
+        "Settings changed while reading. Show them again"
+    );
+    let mut out = json!(config.choices());
+    out["file"] = json!(file);
+    out["roles"] = json!(config.roles.iter().map(|r| &r.name).collect::<Vec<_>>());
+    out["knowledge"] = json!(config.knowledge);
+    Ok(out)
 }
 
 fn print_value(data: Value, json: bool) -> Result<()> {

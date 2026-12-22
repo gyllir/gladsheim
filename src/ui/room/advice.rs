@@ -16,6 +16,7 @@ fn turn(home: &Path, message: Action, profile: &str) -> Result<Option<Value>> {
         resume: None,
         mattermost: None,
         token: uuid::Uuid::new_v4().to_string(),
+        label: Default::default(),
     };
     let mut view = call(home, Action::Send(Box::new(submission)))?;
     let id = view["id"]

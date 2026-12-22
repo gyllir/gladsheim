@@ -63,9 +63,58 @@ pub(super) fn list(db: &Connection) -> Result<Value> {
         item["name"] = json!(r.get::<_, String>(0)?);
         use sha2::{Digest, Sha256};
         item["version"] = json!(format!("{:x}", Sha256::digest(serde_json::to_vec(&item)?)));
+        item["complete"] = json!(complete(&item));
         out.push(item);
     }
     Ok(Value::Array(out))
+}
+
+/// Every seat has a client, so the group can start as saved.
+fn complete(group: &Value) -> bool {
+    let size = group["size"].as_u64().unwrap_or(0) as usize;
+    participants::SEATS
+        .get(..size)
+        .is_some_and(|s| !s.is_empty() && s.iter().all(|s| group["profiles"][s].is_string()))
+}
+
+/// `Name [H=provider:model:effort ...] | question`: the saved group with the
+/// recipients of this one start. Null when no single complete group fits.
+pub(super) fn choose(groups: &Value, text: &str) -> Value {
+    let read = || -> Option<Value> {
+        let (name, question) = text.split_once('|')?;
+        let mut words: Vec<&str> = name.split_whitespace().collect();
+        let mut swaps = std::collections::BTreeMap::new();
+        while let Some((seat, spec)) = words.last().and_then(|w| w.split_once('=')) {
+            let seat = seat.to_lowercase();
+            if !participants::SEATS.contains(&seat.as_str())
+                || defaults::parse_profile(spec).is_err()
+            {
+                break;
+            }
+            swaps.insert(seat, spec.to_owned());
+            words.pop();
+        }
+        let name = words.join(" ").to_lowercase();
+        let mut found = groups.as_array()?.iter().filter(|g| {
+            complete(g) && g["name"].as_str().is_some_and(|n| n.to_lowercase() == name)
+        });
+        let mut group = found.next().filter(|_| found.next().is_none())?.clone();
+        if question.trim().is_empty() || swaps.keys().any(|s| !group["profiles"][s].is_string()) {
+            return None;
+        }
+        for (seat, spec) in &swaps {
+            group["profiles"][seat] = json!(spec);
+        }
+        let pair: Vec<&Value> = participants::SEATS[..group["size"].as_u64()? as usize]
+            .iter()
+            .map(|s| &group["profiles"][s])
+            .collect();
+        Some(
+            json!({"name":group["name"],"version":group["version"],"pair":pair,
+            "swaps":swaps.keys().collect::<Vec<_>>(),"question":question.trim()}),
+        )
+    };
+    read().unwrap_or(Value::Null)
 }
 
 impl Action {
@@ -134,5 +183,32 @@ impl Action {
         }
         *setup = Some(Box::new(roles));
         Ok(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_swap_is_for_one_start() {
+        let groups = json!([
+            {"name":"Install team","version":"v","size":2,"profiles":{"a":"claude:x:low","b":"codex:y:low"}},
+            {"name":"Half","version":"h","size":2,"profiles":{"a":"claude:x:low"}}]);
+        let got = choose(&groups, "install  Team B=claude:z:high | Does it run?");
+        assert_eq!(
+            got,
+            json!({"name":"Install team","version":"v","pair":["claude:x:low","claude:z:high"],
+                "swaps":["b"],"question":"Does it run?"})
+        );
+        for text in [
+            "Install team",
+            "Install team | ",
+            "Other | q",
+            "Half | q",
+            "Install team C=claude:z:high | q",
+            "Install team B=nonsense | q",
+        ] {
+            assert!(choose(&groups, text).is_null(), "{text}");
+        }
     }
 }

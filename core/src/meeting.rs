@@ -46,6 +46,23 @@ fn label(s: &str) -> bool {
     !s.trim().is_empty() && s.len() <= 192 && !s.chars().any(char::is_control)
 }
 impl Setup {
+    /// One built-in role per participant, in seat order.
+    pub fn named(names: &[String], known: &[Role]) -> Result<Self> {
+        let mut chosen = Self::default();
+        ensure!(names.len() <= chosen.roles_mut().len(), "too many roles");
+        for (name, slot) in names.iter().zip(chosen.roles_mut()) {
+            *slot = Some(
+                known
+                    .iter()
+                    .find(|r| r.name == *name)
+                    .cloned()
+                    .with_context(|| format!("unknown role {name}"))?,
+            );
+        }
+        chosen.validate()?;
+        Ok(chosen)
+    }
+
     pub fn roles(&self) -> [&Option<Role>; participants::SEATS.len()] {
         [
             &self.a, &self.b, &self.c, &self.d, &self.e, &self.f, &self.g, &self.h,

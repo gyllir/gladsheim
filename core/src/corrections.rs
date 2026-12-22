@@ -47,6 +47,8 @@ pub fn apply(db: &Connection, op: Op, view: &dyn Fn(&str) -> Result<Value>) -> R
                 "INSERT OR REPLACE INTO corrections(room,text,job,origin) VALUES(?,?,?,?)",
                 params![room, text, last_job(&v), origin],
             )?;
+            // The draft is the next question now, not the one that waited.
+            crate::queue::withdraw(db, &room)?;
             Ok(json!({"room":room,"job":last_job(&v),"sent":false}))
         }
         Op::Show { room } => {

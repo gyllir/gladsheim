@@ -826,7 +826,7 @@ pub fn github_slug(url: &str) -> Option<String> {
 }
 
 /// Distinct repositories linked in a text, in order of appearance.
-fn github_links(text: &str) -> Vec<String> {
+pub(crate) fn github_links(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     for word in text.split(|c: char| c.is_whitespace() || "<>()[]\"'`,".contains(c)) {
         let word = word.trim_end_matches(['.', '!', ':', ';']);

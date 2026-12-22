@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 pub mod channel;
+pub mod cite;
 pub mod defaults;
 pub mod delivery;
 mod discussion;
@@ -25,6 +26,7 @@ pub mod github;
 pub mod guide;
 mod history;
 pub mod inbox;
+pub mod launch;
 mod lineup;
 pub mod material;
 pub mod meeting;
@@ -32,9 +34,12 @@ pub mod mention;
 pub mod notebook;
 mod notes;
 pub mod participants;
+pub mod phrases;
 mod points;
+pub mod queue;
 mod reader;
 pub mod recheck;
+mod rights;
 mod search;
 pub mod work;
 pub use points::{MaterialChoice, Verdict, paragraphs};
@@ -100,6 +105,31 @@ pub enum Action {
     Correction {
         #[command(subcommand)]
         op: corrections::Op,
+    },
+    /// One question that waits for the running round of an open room.
+    Queue {
+        #[command(subcommand)]
+        op: queue::Op,
+    },
+    /// Keep one quoted paragraph of a thread until its question is asked.
+    Cite {
+        #[command(subcommand)]
+        op: cite::Op,
+    },
+    /// Who "@Name question" addresses in this room. Nothing is sent.
+    Address {
+        id: String,
+        text: String,
+    },
+    /// Read "Group [B=profile] | question" against the saved groups.
+    ChooseLineup {
+        text: String,
+    },
+    /// How a round of these turns stands: running, finished or failed, and why.
+    Round {
+        id: String,
+        #[arg(required = true)]
+        jobs: Vec<String>,
     },
     /// One-time approvals with a deadline, checked by the engine.
     Approval {
@@ -685,7 +715,7 @@ pub enum Action {
     Shutdown,
 }
 
-pub const SCHEMA: i64 = 14;
+pub const SCHEMA: i64 = 15;
 
 pub fn open(path: &Path) -> Result<Connection> {
     let db = Connection::open(path)?;
@@ -702,6 +732,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     let corrections = "SELECT room,text,job,origin,created FROM corrections LIMIT 0";
     let voices = "SELECT job,kind,profile,template,role FROM voices LIMIT 0";
     let limits = "SELECT review,job,provider,window,status,resets_at FROM provider_limits LIMIT 0";
+    let rooms = "SELECT launches.room,settings,queued.origin,job,dropped,thread,pin,expires FROM launches LEFT JOIN queued USING(room) LEFT JOIN citations USING(room) LIMIT 0";
     let links = "SELECT token,origin,request,binding,record,created,surface,expires FROM successors LIMIT 0";
     if version < SCHEMA {
         let tx = db.unchecked_transaction()?;
@@ -717,6 +748,7 @@ pub fn open(path: &Path) -> Result<Connection> {
         tx.prepare(voices)?;
         tx.prepare(limits)?;
         tx.prepare(links)?;
+        tx.prepare(rooms)?;
         tx.pragma_update(None, "user_version", SCHEMA)?;
         tx.commit()?;
     }
@@ -727,6 +759,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     db.prepare(voices)?;
     db.prepare(limits)?;
     db.prepare(links)?;
+    db.prepare(rooms)?;
     Ok(db)
 }
 
@@ -944,6 +977,8 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
         }
     }
     view["jobs"] = json!(jobs);
+    launch::annotate(db, id, &mut view)?;
+    rights::annotate(&mut view)?;
     Ok(view)
 }
 // Quote every line as literal text. Model-written Markdown stays inert.
@@ -1479,6 +1514,16 @@ fn apply_room(
         }
         Approval { op } => approvals::apply(&tx, op)?,
         Correction { op } => corrections::apply(&tx, op, &|id| state(&tx, id))?,
+        Cite { op } => cite::apply(&tx, op, &|id| state(&tx, id))?,
+        Address { id, text } => mention::address(&state(&tx, &id)?, &text),
+        ChooseLineup { text } => lineup::choose(&lineup::list(&tx)?, &text),
+        Queue { op } => queue::apply(&tx, op, &|id| state(&tx, id))?,
+        Round { id, jobs } => {
+            let mut view = state(&tx, &id)?;
+            let now = tx.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
+            view["round"] = rights::round(&view, &jobs, now)?;
+            view
+        }
         Waiting { id, after } => inbox::waiting(&tx, id.as_deref(), after)?,
         Flag {
             id,
@@ -2066,10 +2111,12 @@ fn apply_room(
                         [id],
                     )?;
                     tx.execute("UPDATE reviews SET paused=1 WHERE id=?", [id])?;
+                    queue::withdraw(&tx, id)?;
                     "interrupt"
                 }
                 Pause { .. } => {
                     tx.execute("UPDATE reviews SET paused=1 WHERE id=?", [id])?;
+                    queue::withdraw(&tx, id)?;
                     "pause"
                 }
                 Resume { .. } => {
@@ -2097,6 +2144,7 @@ fn apply_room(
                     )?;
                     tx.execute("UPDATE deliveries SET state=CASE WHEN state='pending' THEN 'cancelled' ELSE 'uncertain' END WHERE job IN (SELECT job FROM jobs WHERE review=? AND state!='done')",[id])?;
                     tx.execute("UPDATE jobs SET state=CASE state WHEN 'waiting' THEN 'cancelled' WHEN 'ready' THEN 'cancelled' WHEN 'queued' THEN 'cancelled' ELSE 'uncertain' END WHERE review=? AND state!='done'",[id])?;
+                    queue::withdraw(&tx, id)?;
                     "stop"
                 }
                 Reveal { .. } => {
@@ -2140,7 +2188,7 @@ fn apply_room(
                     meeting::save(&tx, id, setup.as_deref())?;
                     let order = match order {
                         Some(order) => *order,
-                        None => discussion::standing(&tx, id)?.unwrap_or(Order::RoundRobin),
+                        None => discussion::usual(&tx, id)?,
                     };
                     discussion::queue(&tx, id, question, order, None)?;
                     "discuss"

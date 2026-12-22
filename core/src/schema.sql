@@ -142,3 +142,13 @@ CREATE TABLE IF NOT EXISTS provider_limits(
     PRIMARY KEY(job,window)
 );
 CREATE INDEX IF NOT EXISTS provider_limit_rooms ON provider_limits(review);
+
+-- Schema 15: what a room was opened with, and one question behind a running round.
+CREATE TABLE IF NOT EXISTS launches(
+    room TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE, settings TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS queued(
+    room TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
+    origin TEXT NOT NULL, job TEXT NOT NULL, dropped INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS citations(
+    thread TEXT PRIMARY KEY, room TEXT NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+    pin TEXT NOT NULL, expires INTEGER NOT NULL);

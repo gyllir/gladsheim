@@ -109,6 +109,7 @@ fn send(db: &mut Connection, token: &str, request: Request) -> Result<(Value, bo
         message: voice(request),
         profiles,
         resume: None,
+        label: Default::default(),
     }
     .accept(db)
 }

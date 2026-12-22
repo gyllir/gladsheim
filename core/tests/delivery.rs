@@ -395,6 +395,7 @@ fn recover_only_a_confirmed_private_review() -> Result<()> {
         },
         profiles: vec!["claude:fixture:low".into(), "codex:fixture:low".into()],
         resume: None,
+        label: Default::default(),
     };
     assert!(request().confirmed_review(&mut db).is_err());
     let before = db.total_changes();
@@ -676,6 +677,7 @@ fn held_seat_needs_no_client_and_shows_who_listens() -> Result<()> {
         },
         profiles: vec!["claude:fixture:low".into(), "codex:fixture:low".into()],
         resume: None,
+        label: Default::default(),
     };
     let missing = request("one")
         .accept_with_preflight(&mut db, |needed| {

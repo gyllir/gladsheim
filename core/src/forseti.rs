@@ -605,6 +605,122 @@ impl Review {
     }
 }
 
+/// What following an advice thread leads to: a new conversation for the
+/// recipients fixed when the advice was asked, or the reason it cannot start.
+#[derive(Debug)]
+pub enum Follow {
+    Open(Box<(Action, Vec<String>, launch::Label)>),
+    Refused(Value),
+}
+
+fn advised(view: &Value) -> Option<launch::Audience> {
+    serde_json::from_value(view["launch"]["advice"].clone()).ok()
+}
+
+/// Start the planned conversation, or the same thought with the owner's own
+/// roles. The same roles open one conversation per plan.
+pub fn follow(view: &Value, own: &[String], roles: &[meeting::Role]) -> Result<Follow> {
+    let refused = |v: Value| Ok(Follow::Refused(v));
+    let Some(base) = advised(view) else {
+        return refused(json!({"refused":"no_advice"}));
+    };
+    if view["can"]["record"] == "busy" {
+        return refused(json!({"refused":"busy"}));
+    }
+    let thought = asked(view)
+        .and_then(|r| r["thought"].as_str().map(String::from))
+        .context("missing thought")?;
+    let (order, names, question) = match opening(view, roles) {
+        Opening::Clarify { question } if own.is_empty() => {
+            return refused(json!({"refused":"clarify","question":question}));
+        }
+        Opening::Plan(plan) => (
+            plan.order,
+            if own.is_empty() {
+                plan.seats.iter().map(|s| s.role.clone()).collect()
+            } else {
+                own.to_vec()
+            },
+            plan.message(&thought),
+        ),
+        _ => (Order::Together, own.to_vec(), thought),
+    };
+    if names.len() != base.pair.len() || names.iter().any(|n| !roles.iter().any(|r| r.name == *n)) {
+        return refused(
+            json!({"refused":"roles","known":roles.iter().map(|r| &r.name).collect::<Vec<_>>()}),
+        );
+    }
+    if view["launch"]["followed"]
+        .as_array()
+        .is_some_and(|done| done.contains(&json!(names)))
+    {
+        return refused(json!({"refused":"followed","roles":names}));
+    }
+    let members = match base.pair.len() {
+        2 => vec![],
+        n => participants::SEATS[..n]
+            .iter()
+            .map(|s| s.to_uppercase())
+            .collect(),
+    };
+    Ok(Follow::Open(Box::new((
+        Action::Chat {
+            advice: false,
+            members,
+            question,
+            brainstorm: false,
+            order,
+            root: None,
+            budget: base.turns,
+            seconds: base.hours * 3600,
+            setup: Some(Box::new(meeting::Setup::named(&names, roles)?)),
+        },
+        base.pair,
+        launch::Label {
+            source: Some(format!("Forseti {} · {}", names.join(" / "), base.source)),
+            plan: Some(launch::Plan {
+                room: view["id"].as_str().context("missing room")?.into(),
+                roles: names,
+            }),
+            ..Default::default()
+        },
+    ))))
+}
+
+/// Answer the one clarifying question. The thought stays the recorded one, so
+/// the owner sends only the answer; the next reply is the plan.
+pub fn clarify(view: &Value, answer: &str, roles: &[meeting::Role]) -> Result<Follow> {
+    let refused = |why: &str| Ok(Follow::Refused(json!({"refused":why})));
+    let Some(base) = advised(view) else {
+        return refused("no_advice");
+    };
+    if view["can"]["record"] == "busy" {
+        return refused("busy");
+    }
+    let Opening::Clarify { question } = opening(view, roles) else {
+        return refused("no_question");
+    };
+    let thought = asked(view)
+        .and_then(|r| r["thought"].as_str().map(String::from))
+        .context("missing thought")?;
+    let label = launch::Label {
+        source: view["launch"]["source"].as_str().map(String::from),
+        advice: Some(base.clone()),
+        ..Default::default()
+    };
+    Ok(Follow::Open(Box::new((
+        opening_request(
+            &thought,
+            Some((&question, answer.trim())),
+            base.pair.len(),
+            roles,
+            None,
+        )?,
+        launch::recipients(view, None, "")?,
+        label,
+    ))))
+}
+
 /// What a surface shows for a room: the opening of an advice thread, or a
 /// moderation turn (the latest one unless a job is named). The result carries
 /// the parsed reply, its outline and, for a plan, the first message to edit.
@@ -676,6 +792,62 @@ mod tests {
         ROLE: Skeptic | Doubts the cost.\n\
         ROLE: Operations | Covers on-call.\n\
         QUESTION: Which queue loses no message when a broker restarts?";
+
+    #[test]
+    fn a_plan_opens_one_conversation_per_role_list() {
+        let ask = opening_request("Which queue?", None, 2, &roles(), None).unwrap();
+        let plan = "PROCEDURE: round-robin | Builds up.\nROLE: Architect | Design.\nROLE: Skeptic | Doubt.\nQUESTION: What breaks first?";
+        let mut view = thread(&ask, Some(plan));
+        view["id"] = json!("r");
+        view["participants"] = json!([{"seat":"a"}]);
+        let why = |v: &Value, own: &[String]| match follow(v, own, &roles()).unwrap() {
+            Follow::Refused(v) => v["refused"].as_str().unwrap().to_owned(),
+            Follow::Open(_) => "open".into(),
+        };
+        assert_eq!(why(&view, &[]), "no_advice");
+        view["launch"] = json!({"pair":["claude:x:low"],"source":"Forseti",
+            "advice":{"pair":["claude:x:low","codex:y:low"],"turns":7,"hours":3,"source":"home"}});
+        let Follow::Open(open) = follow(&view, &[], &roles()).unwrap() else {
+            panic!()
+        };
+        let (
+            Action::Chat {
+                question,
+                order,
+                budget,
+                seconds,
+                setup,
+                ..
+            },
+            pair,
+            label,
+        ) = *open
+        else {
+            panic!()
+        };
+        assert_eq!(question, "Which queue?\n\nWhat breaks first?");
+        assert!(matches!(order, Order::RoundRobin));
+        assert_eq!((budget, seconds, pair.len()), (7, 10800, 2));
+        assert_eq!(setup.unwrap().b.unwrap().name, "Skeptic");
+        assert_eq!(label.plan.unwrap().roles, ["Architect", "Skeptic"]);
+        view["launch"]["followed"] = json!([["Architect", "Skeptic"]]);
+        assert_eq!(why(&view, &[]), "followed");
+        let own = |a: &str, b: &str| vec![a.to_owned(), b.to_owned()];
+        assert_eq!(why(&view, &own("Skeptic", "Architect")), "open");
+        assert_eq!(why(&view, &own("Skeptic", "Nobody")), "roles");
+        assert_eq!(why(&view, &["Skeptic".to_owned()]), "roles");
+        view["jobs"][0]["answer"] = json!("CLARIFY: For which site?");
+        assert_eq!(why(&view, &[]), "clarify");
+        assert_eq!(why(&view, &own("Skeptic", "Architect")), "open");
+        let Follow::Open(next) = clarify(&view, " Osby ", &roles()).unwrap() else {
+            panic!()
+        };
+        assert!(
+            matches!(&next.0, Action::Chat { question, advice: true, .. } if question.contains("Osby"))
+        );
+        assert_eq!(next.1, ["claude:x:low"]);
+        assert!(next.2.advice.is_some());
+    }
 
     #[test]
     fn opening_is_one_turn_for_any_group_size() -> Result<()> {

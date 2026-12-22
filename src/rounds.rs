@@ -209,6 +209,7 @@ impl Plan {
                     resume: None,
                     profiles: self.participant.clone(),
                     token: format!("round-{hash}-{i}"),
+                    label: Default::default(),
                 })),
             )?;
             ensure!(

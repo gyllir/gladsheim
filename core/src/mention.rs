@@ -52,6 +52,69 @@ pub fn parse(text: &str, people: &[(String, String)], author: &str) -> Vec<(Stri
     found
 }
 
+/// The seats a room view knows under this name: letter, label, role or client.
+/// Several seats under one name address nobody.
+pub fn seat(view: &Value, name: &str) -> Option<String> {
+    let name = name.trim().to_lowercase();
+    let known = |v: &Value| v.as_str().is_some_and(|s| s.to_lowercase() == name);
+    let mut found = view["participants"]
+        .as_array()?
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| {
+            let role = p["seat"].as_str().map(|s| &view["setup"][s]);
+            let client = view["launch"]["pair"][*i]
+                .as_str()
+                .and_then(|s| s.split(':').next());
+            known(&p["seat"])
+                || known(&p["label"])
+                || role.is_some_and(known)
+                || client == Some(&name)
+        });
+    let (_, only) = found.next()?;
+    found
+        .next()
+        .is_none()
+        .then(|| only["seat"].as_str().map(String::from))?
+}
+
+/// Seat and the name it is best known under, for a surface to offer.
+pub(super) fn names(view: &Value) -> Vec<Value> {
+    view["participants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let seat = p["seat"].as_str()?;
+            let role = &view["setup"][seat];
+            Some(json!({"seat":seat,"name":if role.is_string() { role } else { &p["label"] }}))
+        })
+        .collect()
+}
+
+/// `@Name question` as an owner writes it: one participant, or `@all`.
+/// Null when the recipient is missing, unknown or ambiguous.
+pub(super) fn address(view: &Value, text: &str) -> Value {
+    let read = || -> Option<Value> {
+        let rest = text.trim().strip_prefix('@')?;
+        let (name, body) = match rest.strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"')?,
+            None => rest.split_once(|c: char| c.is_whitespace() || ":,".contains(c))?,
+        };
+        let body = body.trim_start_matches([':', ',']).trim();
+        if body.is_empty() || body.starts_with('@') {
+            return None;
+        }
+        let seat = if name.eq_ignore_ascii_case("all") {
+            Value::Null
+        } else {
+            json!(seat(view, name)?)
+        };
+        Some(json!({"seat":seat,"question":body}))
+    };
+    read().unwrap_or(Value::Null)
+}
+
 /// (seat, label, client) of everyone in the room. A seat that a client has
 /// answered for also answers to that client's name: a new chat seats A and B,
 /// and people write @Codex.
@@ -181,6 +244,30 @@ pub fn startable(db: &Connection) -> Result<Vec<(String, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_owner_addresses_one_or_all() {
+        let view = json!({"participants":[{"seat":"a","label":"A"},{"seat":"b","label":"Ops team"}],
+            "setup":{"a":"Skeptic"},"launch":{"pair":["claude:x:low","codex:y:low"]}});
+        for (text, seat, question) in [
+            ("@a why?", json!("a"), "why?"),
+            ("@Skeptic: why?", json!("a"), "why?"),
+            ("@\"Ops team\", cost?", json!("b"), "cost?"),
+            ("@Codex how", json!("b"), "how"),
+            ("@all go on", Value::Null, "go on"),
+        ] {
+            assert_eq!(
+                address(&view, text),
+                json!({"seat":seat,"question":question}),
+                "{text}"
+            );
+        }
+        for text in ["@c hi", "@a", "@a @b hi", "hello"] {
+            assert!(address(&view, text).is_null(), "{text}");
+        }
+        let mut twins = view.clone();
+        twins["launch"]["pair"][1] = json!("claude:y:low");
+        assert!(address(&twins, "@claude hi").is_null(), "ambiguous");
+    }
     #[test]
     fn notes_and_questions() {
         let people = [

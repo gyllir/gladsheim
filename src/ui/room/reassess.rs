@@ -117,6 +117,7 @@ pub(super) fn start(
                 token: uuid::Uuid::new_v4().to_string(),
                 resume: None,
                 mattermost: None,
+                label: Default::default(),
             })),
         )?;
         return Ok(Some((id, field(&reply["notice"]).to_owned())));

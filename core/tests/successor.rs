@@ -56,6 +56,7 @@ fn decided(db: &mut Connection, home: &Path, scope: Option<&str>, via: &str) -> 
                 message: topic,
                 profiles: vec![],
                 resume: None,
+                label: Default::default(),
             }
             .accept(db)?
             .0

@@ -424,6 +424,10 @@ pub fn apply(db: &mut Connection, op: Op) -> Result<Value> {
                 message: plan.message,
                 profiles: request.profiles.clone(),
                 resume: None,
+                label: launch::Label {
+                    source: Some("successor".into()),
+                    ..Default::default()
+                },
             }
             .accept(db);
             match sent {

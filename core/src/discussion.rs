@@ -5,9 +5,10 @@ use rusqlite::OptionalExtension;
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum, Serialize, Deserialize)]
 pub enum Order {
+    #[value(alias = "rr", alias = "rotate", alias = "reihum")]
     RoundRobin,
     /// Everyone answers the message at once: a conversation, not a review.
-    #[value(alias = "parallel")]
+    #[value(alias = "parallel", alias = "gleichzeitig", alias = "zusammen")]
     Together,
     #[value(alias = "dice", alias = "w20")]
     D20,
@@ -116,6 +117,18 @@ pub(super) fn standing(db: &Connection, id: &str) -> Result<Option<Order>> {
     Ok(kind.and_then(|k| Order::from_str(&k[6..], true).ok()))
 }
 
+/// The order a shared question gets when it names none. A conversation answers
+/// at once; a review keeps its sequence.
+pub(super) fn usual(db: &Connection, id: &str) -> Result<Order> {
+    if let Some(order) = standing(db, id)? {
+        return Ok(order);
+    }
+    Ok(match purpose(db, id)?.as_str() {
+        "chat" | "brainstorm" => Order::Together,
+        _ => Order::RoundRobin,
+    })
+}
+
 pub(super) fn switch(db: &Connection, id: &str, order: Order) -> Result<()> {
     ensure!(
         db.query_row(
@@ -133,6 +146,7 @@ pub(super) fn switch_view(db: &Connection, id: &str, view: &mut Value) -> Result
     if let Some(order) = standing(db, id)? {
         view["order"] = json!(name(order));
     }
+    view["next_order"] = json!(name(usual(db, id)?));
     let count = participants::count(db, id)?;
     if count >= 2 {
         view["first"] =

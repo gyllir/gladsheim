@@ -12,12 +12,24 @@ pub struct Submission {
     pub message: Action,
     pub profiles: Vec<String>,
     pub resume: Option<String>,
+    /// Kept with a new room. Not part of the message a send ID stands for.
+    #[serde(default)]
+    pub label: launch::Label,
 }
-pub(super) struct Receipt(String, String, Option<String>, usize);
+pub(super) struct Receipt(
+    String,
+    String,
+    Option<String>,
+    usize,
+    Option<launch::Opening>,
+);
 impl Receipt {
     pub(super) fn opening(mut self, db: &Connection, id: &str) -> Result<()> {
         if let Some(scope) = self.2.take() {
             dispatch::bind(db, id, &scope)?;
+        }
+        if let Some(opening) = self.4.take() {
+            launch::record(db, id, &opening)?;
         }
         self.save(db, id)
     }
@@ -177,6 +189,7 @@ impl Submission {
                 ),
             "unsupported channel message"
         );
+        let mut opening = None;
         if let New {
             budget,
             seconds,
@@ -202,6 +215,12 @@ impl Submission {
             ..
         } = &self.message
         {
+            opening = Some(launch::Opening {
+                profiles: self.profiles.clone(),
+                budget: *budget,
+                seconds: *seconds,
+                label: self.label,
+            });
             defaults::validate_launch(
                 &self.profiles,
                 &budget.to_string(),
@@ -222,7 +241,7 @@ impl Submission {
             .map(|(_, profile)| profile.clone())
             .collect();
         ready(&needed)?;
-        let receipt = Receipt(self.token, digest, self.mattermost, count);
+        let receipt = Receipt(self.token, digest, self.mattermost, count, opening);
         Ok((apply_inner(db, self.message, false, Some(receipt))?, true))
     }
 }

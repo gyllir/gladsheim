@@ -242,6 +242,7 @@ pub(crate) fn preview(
             "Preview changed. Check the thread before retrying."
         );
         dispatch::bind(db, id, scope)?;
+        launch::shared(db, view, &pair, &json!(project))?;
     }
     Ok(data)
 }

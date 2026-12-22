@@ -4046,7 +4046,7 @@ esac
 
     def test_schema_refusal(self):
         import sqlite3
-        expected_schema = 14
+        expected_schema = 15
         self.ok("shutdown")
         self.engine.wait(timeout=5)
         path=self.home/"state.sqlite3"

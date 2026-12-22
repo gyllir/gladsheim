@@ -964,6 +964,7 @@ pub(super) fn write(
                 vec![]
             },
             resume: prior.filter(|_| v[2] == "resume"),
+            label: Default::default(),
         };
         let hash = submission.fingerprint()?;
         submission.token = drafts
