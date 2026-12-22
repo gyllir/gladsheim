@@ -152,16 +152,17 @@ if ! start_engine; then
 fi
 
 # The bridge replaces the catalog after checking the private channel.
+# The new file can get the old inode number, so compare the time too.
 catalog=$GLADSHEIM_HOME/mattermost.json
 previous=
 if [[ -f $catalog ]]; then
-    previous=$(stat -c %i "$catalog")
+    previous=$(stat -c '%i %y' "$catalog")
 fi
 start_bridge() {
     local current
     systemctl --user start "$BRIDGE" || return 1
     for _ in {1..30}; do
-        if [[ -f $catalog ]] && current=$(stat -c %i "$catalog") && [[ $current != "$previous" ]]; then
+        if [[ -f $catalog ]] && current=$(stat -c '%i %y' "$catalog") && [[ $current != "$previous" ]]; then
             sleep 5
             systemctl --user is-active -q "$BRIDGE" || return 1
             systemctl --user is-active -q "$ENGINE" || return 1
