@@ -5619,6 +5619,8 @@ esac
         self.assertIn(f"gladsheim work {room} accept {done['revision']} {done['stamp']}",done["next"])
         self.assertIn(f"gladsheim adopt branch {room}",done["next"])
         self.assertEqual(self.ok(*send),done)
+        plain=sp.check_output([BIN,*send],cwd=self.repo,env=self.env,text=True)
+        self.assertIn("Verdict pass by claude:fixture:low\nFinding "+done["finding"],plain)
         self.assertEqual(len(calls.read_text().splitlines()),2)
         self.assertEqual(len(self.ok("list")),1)
         self.assertEqual(self.ok("show",room)["question"],task)

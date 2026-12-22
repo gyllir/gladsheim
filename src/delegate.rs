@@ -53,6 +53,9 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
             .unwrap_or(&Value::Null)
     };
     let review = latest("reviewer");
+    let history = result["history"].as_array().cloned().unwrap_or_default();
+    let last = history.iter().rposition(|h| h["role"] == "writer");
+    let reviews = &history[last.map_or(0, |i| i + 1)..];
     let state = order["state"]
         .as_str()
         .context("missing assignment state")?;
@@ -80,26 +83,36 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         json!({"sent":true,"room":room,"ticket":ticket,"state":state,"stamp":order["stamp"],
         "revision":result["revision"],"started":result["started"],"message":result["message"],
         "tests":latest("writer")["tests"],"verdict":review["verdict"],"finding":review["finding"],
-        "reviewed":review["revision"],"next":next}),
+        "reviews":reviews,"reviewed":review["revision"],"next":next}),
     )
 }
 
 pub fn text(out: &Value) -> String {
     let s = |k: &str| out[k].as_str().unwrap_or("pending");
     if out["sent"] == true {
-        return format!(
-            "Room {} · {} · {} calls\nCommit {}\nProject test {}\nVerdict {} on {}\nFinding {}\n{}\n{}",
+        let mut lines = vec![format!(
+            "Room {} · {} · {} calls\nCommit {}\nProject test {}",
             s("room"),
             s("state"),
             out["started"],
             s("revision"),
-            s("tests"),
-            s("verdict"),
-            s("reviewed"),
-            s("finding"),
+            s("tests")
+        )];
+        for review in out["reviews"].as_array().into_iter().flatten() {
+            let f = |k: &str| review[k].as_str().unwrap_or("unknown");
+            lines.push(format!(
+                "Verdict {} by {}\nFinding {}",
+                f("verdict"),
+                f("profile"),
+                f("finding")
+            ));
+        }
+        lines.push(format!(
+            "{}\n{}",
             out["message"].as_str().unwrap_or_default(),
             s("next")
-        );
+        ));
+        return lines.join("\n");
     }
     let mut lines = vec![
         "Preview. Nothing started.".to_owned(),
