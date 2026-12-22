@@ -124,7 +124,7 @@ fn eligible(path: &Path, home: &Path) -> Result<()> {
     let implementations = home.canonicalize()?.join("implementations");
     ensure!(
         path.canonicalize()? == path
-            && (path.parent() == Some(&root()?) || path.parent() == Some(&implementations))
+            && (path.parent() == Some(&implementations) || path.parent() == Some(&root()?))
             && !home.canonicalize()?.starts_with(path)
             && path
                 .file_name()
@@ -281,19 +281,30 @@ pub fn run(home: &Path, op: Operation) -> Result<Value> {
         return Ok(view);
     }
     verify(&dir, &sha)?;
-    ensure!(meta["digest"] == archive_tree(&path, None)?, "tree changed");
     if purge {
+        ensure!(meta["digest"] == archive_tree(&path, None)?, "tree changed");
         fs::remove_dir_all(&path)?;
         fs::remove_file(record)?;
         let _ = fs::remove_dir(path.parent().unwrap());
         return Ok(json!({"deleted":path,"retained":dir}));
     }
-    let dest = fresh(&root()?)?.keep().join("checkout");
+    // A previous attempt may have saved its receipt before the move failed.
+    if record.try_exists()? {
+        ensure!(
+            record.symlink_metadata()?.is_file(),
+            "invalid quarantine receipt"
+        );
+        let (old, _): (PathBuf, i64) = serde_json::from_slice(&fs::read(&record)?)?;
+        ensure!(!old.try_exists()?, "quarantine already exists");
+    }
+    let dest = fresh(path.parent().context("missing work root")?)?
+        .keep()
+        .join("checkout");
     let at: i64 = tx.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
-    let mut file = fs::File::create_new(record)?;
-    file.write_all(&serde_json::to_vec(&(&dest, at))?)?;
-    file.sync_all()?;
-    fs::rename(&path, &dest).with_context(|| format!("check quarantine {}", dest.display()))?;
+    let mut file = tempfile::NamedTempFile::new_in(home)?;
+    serde_json::to_writer(&mut file, &(&dest, at))?;
+    file.as_file().sync_all()?;
+    file.persist(&record)?;
     let shown = path.to_str().context("invalid checkout")?;
     for table in ["jobs", "work_steps"] {
         tx.execute(
@@ -307,7 +318,8 @@ pub fn run(home: &Path, op: Operation) -> Result<Value> {
          WHERE json_extract(result,'$.checkout')=?",
         params![dest.to_str().context("invalid quarantine")?, shown],
     )?;
-    tx.commit()?;
+    let hash = meta["digest"].as_str().context("missing digest")?;
+    quarantine(home, tx, &[(path, dest.clone(), hash.into())])?;
     Ok(json!({"quarantine":dest,"retained":dir}))
 }
 

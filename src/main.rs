@@ -285,7 +285,7 @@ enum Cmd {
     Turn {
         id: String,
         seat: String,
-        /// Give up after this many seconds. The room is unchanged.
+        /// Stop waiting after this many seconds. The seat stays taken. Use gladsheim seat ROOM SEAT --release to give it back.
         #[arg(long, default_value_t = 1800)]
         seconds: u32,
         /// Keep running and print one JSON line per new turn instead of the prompt.
@@ -433,6 +433,10 @@ fn check_isolation(cmd: &Action, client: &Value) -> Result<()> {
         Action::Work { .. }
             | Action::Adopt { .. }
             | Action::Send(_)
+            | Action::Continue {
+                approve: Some(_),
+                ..
+            }
             | Action::ConfirmReview(_)
             | Action::New { .. }
             | Action::ProjectChat { .. }
@@ -478,11 +482,20 @@ fn guide_of(cmd: &Action) -> Option<&str> {
 
 /// NAME=SHA256: the template's rules are still the previewed ones. Names may
 /// contain `=`, the digest never does (R22).
-fn check_guide(home: &Path, guide: &str) -> Result<()> {
+fn check_guide(home: &Path, guide: &str, project: Option<&str>) -> Result<()> {
     let (name, sha) = guide
         .rsplit_once('=')
         .context("expected --guide NAME=SHA256")?;
-    let template = presets::Config::load(home)?.resolve(name)?;
+    let project = project
+        .map(|key| {
+            ensure!(
+                key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+                "invalid project key"
+            );
+            Ok(home.join(format!("project-{key}.toml")))
+        })
+        .transpose()?;
+    let template = presets::Config::load_for(home, project)?.resolve(name)?;
     ensure!(
         rounds::digest(&json!(template))? == sha,
         "template changed. Preview again"
@@ -632,6 +645,13 @@ fn request_version(cmd: &Action) -> u8 {
     }
 }
 fn request(home: &Path, cmd: Action) -> Result<(Value, bool, bool)> {
+    let project = if let Some(guide) = guide_of(&cmd) {
+        let project = gladsheim_core::project::key(&env::current_dir()?).ok();
+        check_guide(home, guide, project.as_deref())?;
+        project
+    } else {
+        None
+    };
     let mut conn =
         Stream::connect(name(home)?).context("run gladsheim engine in another terminal")?;
     #[cfg(unix)]
@@ -639,7 +659,7 @@ fn request(home: &Path, cmd: Action) -> Result<(Value, bool, bool)> {
     writeln!(
         conn,
         "{}",
-        json!({"v":request_version(&cmd),"cmd":cmd,"minimum":minimum_isolation(),"job_scope":env::var_os("GLADSHEIM_JOB").map(|s|s.to_string_lossy().into_owned())})
+        json!({"v":request_version(&cmd),"guide_project":project,"cmd":cmd,"minimum":minimum_isolation(),"job_scope":env::var_os("GLADSHEIM_JOB").map(|s|s.to_string_lossy().into_owned())})
     )?;
     let mut reply = read(&mut conn, 100_000_000)?;
     ensure!(reply["v"] == 1, "unsupported protocol");
@@ -725,8 +745,11 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
         Err(std::fs::TryLockError::WouldBlock) => bail!("engine already running"),
         Err(e) => return Err(e).context("cannot lock engine state"),
     }
+    storage::recover_moves(home)?;
     let mut db = open(&home.join("state.sqlite3"))?;
     gladsheim_core::delivery::recover(&mut db)?;
+    // Queued assignments can start without another client request.
+    let enable_native = enable_native && minimum_isolation() == "trusted";
     implementation::start(home, &db, enable_native)?;
     #[cfg(windows)]
     let listener = windows_listener(home)?;
@@ -767,7 +790,7 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
             check_isolation(&cmd, &req["minimum"])?;
             // Checked in the same request that accepts the send (R18).
             if let Some(guide) = guide_of(&cmd) {
-                check_guide(home, guide)?;
+                check_guide(home, guide, req["guide_project"].as_str())?;
             }
             gladsheim_core::check_actor(req["job_scope"].as_str(), &cmd)?;
             if let Action::Exchange { job, cwd, request } = cmd {
@@ -827,7 +850,7 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
             );
             let mut data = apply(&mut db, cmd)?;
             if answered {
-                if enable_native && data["new"] != false {
+                if enable_native && req["minimum"] == "trusted" && data["new"] != false {
                     native::start_asked(home, &mut db, &data);
                 }
                 data.as_object_mut().unwrap().remove("asked");
@@ -970,13 +993,16 @@ use gladsheim_core::defaults::parse_profile;
 
 fn run_request(job: &str, spec: &str, continue_from: Option<String>) -> Result<Action> {
     let (provider, model, effort) = parse_profile(spec)?;
-    Ok(Action::Run {
+    let run = Action::Run {
         job: job.into(),
         provider: provider.into(),
         model: model.into(),
         effort: effort.into(),
         continue_from,
-    })
+    };
+    // Automatic turns and ordered rounds also come through here.
+    check_isolation(&run, &json!("trusted"))?;
+    Ok(run)
 }
 fn run_discussion(home: &Path, view: &Value, a: &str, b: &str) -> Result<Value> {
     let jobs = view["jobs"].as_array().context("missing turns")?;
@@ -1129,8 +1155,21 @@ fn main() -> Result<()> {
 /// Text piped in on stdin. Windows shells and editors send CRLF; rooms store LF.
 fn piped(text: &mut String) -> Result<()> {
     text.clear();
-    io::stdin().take(65537).read_to_string(text)?;
-    *text = text.replace("\r\n", "\n");
+    let mut input = io::stdin().lock();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        // Only a final CRLF can shrink this line. Read one more byte to detect overflow.
+        let left = 65536 - text.len();
+        if (&mut input).take(left as u64 + 2).read_line(&mut line)? == 0 {
+            break;
+        }
+        if line.ends_with("\r\n") {
+            line.remove(line.len() - 2);
+        }
+        ensure!(line.len() <= left, "expected at most 65536 bytes of text");
+        text.push_str(&line);
+    }
     Ok(())
 }
 
@@ -1687,7 +1726,7 @@ fn run() -> Result<()> {
                         } else {
                             println!(
                                 "JOB {job}\n\n{}\n\nAnswer with: gladsheim reply {job} -   (text on stdin)\nThen wait for the next turn: gladsheim turn {id} {seat}\nTell the room something without being asked: gladsheim report {id} {seat} -\nLater turns list only what is new since your answer. Add --all to repeat the whole history.",
-                                turn["prompt"].as_str().unwrap_or_default()
+                                clean(turn["prompt"].as_str().unwrap_or_default())
                             );
                         }
                         return Ok(());
@@ -1730,7 +1769,7 @@ fn run() -> Result<()> {
                 }
                 ensure!(
                     follow || start.elapsed() < limit,
-                    "no turn within {seconds} seconds, room unchanged"
+                    "No turn within {seconds} seconds. The seat stays taken. To give it back, run gladsheim seat {id} {seat} --release"
                 );
                 std::thread::sleep(Duration::from_secs(1));
             }
@@ -1941,18 +1980,20 @@ fn run() -> Result<()> {
                         *r = std::path::absolute(&*r)?;
                     }
                 }
-                Action::Chat {
-                    root,
-                    question: brief,
-                    ..
-                }
-                | Action::Topic { root, brief, .. } => {
+                Action::Chat { root, .. }
+                | Action::Continue { root, .. }
+                | Action::Topic { root, .. } => {
                     *root = root
                         .take()
                         .or_else(|| env::var_os("GLADSHEIM_WORK").map(PathBuf::from))
                         .map(std::path::absolute)
                         .transpose()?;
-                    if brief == "-" {
+                    if let Action::Chat {
+                        question: brief, ..
+                    }
+                    | Action::Topic { brief, .. } = &mut cmd
+                        && brief == "-"
+                    {
                         piped(brief)?;
                     }
                 }
@@ -2044,8 +2085,6 @@ fn run() -> Result<()> {
                 cmd = cmd.with_lineup(&groups, &version, &args.profile, &args.group_swap)?;
             }
             if let Some(guide) = &args.guide {
-                // Checked here for a quick answer and again by the engine on acceptance (N23, R18).
-                check_guide(&home, guide)?;
                 match &mut cmd {
                     Action::Discuss { guide: g, .. } => *g = Some(guide.clone()),
                     _ => bail!("--guide only applies to discuss"),

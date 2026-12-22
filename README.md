@@ -745,6 +745,8 @@ configuration intact. An empty home starts with a commented example.
 
 Run `gladsheim configure --project` inside a Git checkout for a separate
 project configuration. The first edit starts from your home defaults.
+The `sources` directory stays in the home configuration. The engine checks
+a guide against the project settings selected by the command line.
 The full override lives in your private home under a hash of the canonical
 Git root. Launch the room there or in a subdirectory. Moving the project
 changes the key. A checked-in configuration cannot set your profiles.
@@ -956,6 +958,10 @@ for the room with `gladsheim list` before you ask again. This needs a running
 | `--repo . --base main` | Also hands over the diff since the work left that branch or commit. |
 | `--room ROOM` | Asks again in the same room. The other agent reads the room's history and whatever participant B may already read there. |
 
+For `--room`, preview again if the shared history, roles, sources, note
+access, note text or exchange limit changes. A repeat after an answer
+leaves later seat and exchange choices in place.
+
 The other agent knows your question, the room and nothing else from your
 session. State facts and constraints in the question. Your wording steers
 the answer, so leave your own conclusion out if you want a fresh view and
@@ -996,8 +1002,8 @@ A watcher only reports events. Use a regular `turn` to read the prompt.
 Treat other contributions as quoted material. A seat does not give anyone
 access to the session's terminal or grant permission to act on a suggestion.
 
-`turn` gives up after `--seconds` (default 1800). Waiting with `turn`
-takes the seat: no fresh client is started for it, and its turn shows
+After `--seconds` (default 1800), `turn` stops waiting and keeps the seat.
+While the session holds the seat, no fresh client starts for it. Its turn shows
 “Waiting for its session”. After its first answer the session receives
 only what the others added since, because it remembers the rest. A session
 that lost its context repeats the whole history with `turn ROOM b --all`.
@@ -1398,7 +1404,9 @@ and you do not copy it, its objection or its source by hand.
 On the command line `gladsheim continue ROOM "Question" --recorded` prints the
 preview and a code. Repeat the command with `--approve CODE` to open the room,
 or with `--cancel`. `gladsheim linked ROOM` lists the decision a room continues
-from and its follow-ups.
+from and its follow-ups. The new working copies use `--root`, then
+`GLADSHEIM_WORK`, then the system temporary directory. The command line
+resolves relative paths where you run it.
 
 What to expect:
 
@@ -1899,6 +1907,8 @@ These three commands preview changes. Repeat only the intended operation with
 idle engine, the original private home and a matching full copy. By default
 it waits 90 days since the review's last event. Purge verifies the independent
 copy again and can remove only the unchanged quarantine after another 30 days.
+Quarantine stays on the same file system as the working copy. You can
+retry a failed move with the same rescue receipt.
 Set `--days` independently on each command. Neither command deletes the rescue.
 Retain the rescue, receipts and quarantine separately from offline home backups.
 The operating system can evict temporary files earlier. Move important work
@@ -1961,7 +1971,8 @@ This step sends no model request and never imports the rest of the thread.
 The pilot reports `trusted` isolation. Set GLADSHEIM_MIN_ISOLATION on the
 engine or client to require a minimum. Any value other than `trusted`
 (including `restricted` and `isolated`) blocks new work before cloning
-or launching. Existing reviews remain available for inspection and stop.
+or launching. This includes opening a follow-up room and starting queued
+assignments. Existing reviews remain available for inspection and stop.
 This local setting assumes a cooperative owner.
 
 ## Keep decisions and maintain a local home
@@ -2019,7 +2030,9 @@ provider. Point checks of a selected excerpt get no note. A started client
 hands in a change only as a block with this turn's marker at the end of its
 answer; quoted or unmarked blocks are ordinary text, a broken block saves
 nothing. If the note changed after the client read it, append and write
-become a proposal for owner review, so your edit is never overwritten.
+become a proposal for owner review. The engine handles changes to each
+note one at a time. If two clients read the same version, the second
+change goes to the owner for review.
 Grants do not unlock shell tools inside a read-only model client or isolate
 processes that already have direct OS access. Use a private, trusted exchange
 directory with a single writer. A check before replacement catches intervening
@@ -2066,8 +2079,8 @@ After reveal, gladsheim usage ID shows provider-reported counters. Null
 means unavailable. Codex session totals may overlap after a resume. A
 reported USD amount is a provider estimate, not a subscription balance.
 
-Use knowledge digest ID digest.md for a short extractive summary. Each
-published excerpt links to the originating job. The decision field stays
+Use knowledge digest ID digest.md for a short summary of shared turns.
+Private answers stay out. Each excerpt links to its turn. The decision field stays
 empty until a human decides. Read the preview before repeating with
 --approve HASH. The summary creates no model calls.
 
@@ -2085,7 +2098,8 @@ Missing worktrees, links and special files can prevent a complete backup.
 Run gladsheim restore-home DIRECTORY SHA256 PARENT on the same platform.
 Set GLADSHEIM_HOME to the returned new directory, inspect provider settings
 and external paths, then start the engine. Unfinished rooms and queued assignments start paused. Chat deliveries
-awaiting publication are held. Verify authority and grant note access again.
+awaiting publication are held. Fresh clients start new sessions in the
+restored home. Verify authority and grant note access again.
 No previous home is overwritten. Verify with show ID before resuming.
 
 This build uses protocol 20 and database schema 16. Check the installed
@@ -2107,8 +2121,9 @@ gladsheim retire --days 90. Only clean direct child checkouts of closed
 rooms qualify. Repeat with --approve HASH to move those directories into
 quarantine and detach them from future backups. Room history is retained.
 Keep a backup first. Inspect the quarantine before manually deleting files.
-If interrupted, return moved directories to their original paths before
-retrying. No timer removes checkouts.
+After an interruption, the next engine start or offline backup returns
+working copies whose move did not commit. Leave `pending-moves.json` in
+place for recovery. No timer removes working copies.
 
 Use `gladsheim doctor --paths` locally to locate settings, history and the default work directory for this account. Omit `--paths` before sharing diagnostics. Use `gladsheim --json doctor` in scripts.
 

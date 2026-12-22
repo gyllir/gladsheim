@@ -1,7 +1,7 @@
 //! A second opinion while a session keeps working: one command opens the room,
 //! gives the session its seat, asks one other agent and waits for its answer.
 //! The preview sends nothing. Its code covers exactly what it showed.
-use crate::{call, presets, provider_limits, request, rounds, run_request, settings};
+use crate::{call, knowledge, presets, provider_limits, request, rounds, run_request, settings};
 use anyhow::{Context, Result, bail, ensure};
 use gladsheim_core::{Action, Order, approvals, send::Submission};
 use serde_json::{Value, json};
@@ -94,6 +94,104 @@ fn check(what: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
+fn context(
+    home: &Path,
+    view: &Value,
+    setup: Value,
+    rights: Value,
+    profile: &str,
+) -> Result<String> {
+    let access = presets::Config::load_for(home, None)?.knowledge;
+    let mut notes = Vec::new();
+    for grant in rights["grants"]
+        .as_array()
+        .context("missing note permissions")?
+    {
+        if grant["seat"] == "b" && grant["profile"] == profile {
+            let note = grant["note"].as_str().context("missing note")?;
+            let text = if grant["permission"] == "disabled" {
+                None
+            } else {
+                access.read(Path::new(note)).ok()
+            };
+            notes.push((grant, rounds::digest(&json!(text))?));
+        }
+    }
+    let mut people = view["participants"].clone();
+    for person in people.as_array_mut().context("missing participants")? {
+        person
+            .as_object_mut()
+            .context("invalid participant")?
+            .remove("listening");
+    }
+    rounds::digest(&json!([
+        gladsheim_core::guide::guard(view)?,
+        people,
+        view["mattermost"],
+        view["material"],
+        setup,
+        notes,
+        view["exchanges"]
+    ]))
+}
+
+// The engine checks a new send after redemption. A receipt only reads the old answer.
+pub fn verify(home: &Path, db: &mut rusqlite::Connection, send: &Submission) -> Result<()> {
+    let (
+        Some(code),
+        Action::Challenge {
+            id,
+            question,
+            after,
+            seat,
+            shared_context: true,
+            criterion: false,
+        },
+        [spec],
+    ) = (
+        send.token.strip_prefix("second-"),
+        &send.message,
+        send.profiles.as_slice(),
+    )
+    else {
+        bail!("Invalid second opinion")
+    };
+    ensure!(
+        seat == "b" && send.resume.is_none() && send.mattermost.is_none(),
+        "Invalid second opinion"
+    );
+    if db
+        .prepare("SELECT 1 FROM sent_messages WHERE token=?")?
+        .exists([&send.token])?
+    {
+        return Ok(());
+    }
+    crate::clients::required_all([spec.as_str()])?;
+    let view = gladsheim_core::apply(db, Action::Show { id: id.clone() })?;
+    let setup = gladsheim_core::apply(db, Action::RoomSetup { id: id.clone() })?;
+    let rights = knowledge::exchange::serve(
+        home,
+        db,
+        None,
+        home,
+        &serde_json::to_string(&knowledge::Operation::Rights { id: id.clone() })?,
+    )?;
+    let current = context(home, &view, setup, rights, spec)?;
+    let binding = rounds::digest(&json!([question, id, after, spec, current]))?;
+    approvals::apply(
+        db,
+        approvals::Op::Redeem {
+            code: code.into(),
+            scope: SCOPE.into(),
+            binding,
+            check: false,
+            again: true,
+        },
+    )
+    .context("Conversation changed. Preview again")?;
+    Ok(())
+}
+
 pub fn run(home: &Path, req: Request) -> Result<Value> {
     check("question", &req.question)?;
     if let Some(view) = &req.view {
@@ -140,27 +238,48 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         );
     }
     let spec = client(home, &req, repo.as_deref(), view.as_ref())?;
-    // In a room the code also names the last turn that was shown.
-    let (code, after) = match req.approve.as_deref().map(|c| c.split_once(':')) {
-        Some(Some((code, after))) => (Some(code.to_owned()), Some(after.to_owned())),
-        Some(None) => (req.approve.clone(), None),
-        None => {
-            let jobs = view.as_ref().and_then(|v| v["jobs"].as_array());
-            let last = jobs.and_then(|j| j.last()).and_then(|j| j["job"].as_str());
-            (None, last.map(String::from))
+    // Keep the approved context in the code so a retry can read its own answer.
+    let mut parts = req.approve.as_deref().map(|s| s.split(':'));
+    let code = parts.as_mut().and_then(|p| p.next()).map(String::from);
+    let (after, stamp) = match (&req.room, &view, &mut parts) {
+        (Some(_), _, Some(p)) => {
+            let after = p.next().context("Missing turn in approval")?;
+            let stamp = p.next().context("Missing context in approval")?;
+            ensure!(p.next().is_none(), "Invalid approval");
+            (Some(after.to_owned()), Some(stamp.to_owned()))
         }
+        (Some(id), Some(view), None) => {
+            let last = view["jobs"]
+                .as_array()
+                .and_then(|j| j.last())
+                .context("missing turn")?;
+            let setup = call(home, Action::RoomSetup { id: id.clone() })?;
+            let rights = knowledge::exchange::request(
+                home,
+                knowledge::Operation::Rights { id: id.clone() },
+            )?;
+            (
+                Some(last["job"].as_str().context("missing job")?.to_owned()),
+                Some(context(home, view, setup, rights, &spec)?),
+            )
+        }
+        _ => (None, None),
     };
-    let binding = rounds::digest(&json!([
-        req.question,
-        req.room,
-        after,
-        spec,
-        req.view,
-        req.challenge,
-        repo,
-        revision,
-        base
-    ]))?;
+    let binding = if let Some(stamp) = &stamp {
+        rounds::digest(&json!([req.question, req.room, after, spec, stamp]))?
+    } else {
+        rounds::digest(&json!([
+            req.question,
+            req.room,
+            after,
+            spec,
+            req.view,
+            req.challenge,
+            repo,
+            revision,
+            base
+        ]))?
+    };
     let Some(code) = code else {
         if let Some(view) = &view {
             let can = view["can"]["ask_one"].as_str().unwrap_or("closed");
@@ -191,7 +310,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
             json!({"sent":false,"client":spec,"question":req.question,"room":room,
             "view":req.view,"view_sent":req.challenge,"repo":repo,"revision":revision,"base":base,
             "edits":edits,"local_edits":repo.as_deref().map(gladsheim_core::local_edits).transpose()?,
-            "code":after.map_or(code.to_owned(), |a| format!("{code}:{a}"))}),
+            "code":after.zip(stamp).map_or(code.to_owned(), |(a, s)| format!("{code}:{a}:{s}"))}),
         );
     };
     // A repeated call after a lost reply finds the same room by its send ID.
@@ -272,7 +391,10 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
     let show = || call(home, Action::Show { id: id.clone() });
     let job = turn(&opened, "b", after.as_deref())?["job"].clone();
     let job = job.as_str().context("missing job")?;
-    if req.room.is_none() {
+    if req.room.is_none()
+        && (turn(&opened, "a", None)?["state"] != "done"
+            || turn(&opened, "b", None)?["state"] == "ready")
+    {
         open(home, &req, &id, job, &spec)
             .with_context(|| format!("Room {id} is open. Check it with gladsheim show {id}"))?;
     }
@@ -314,32 +436,13 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
     }
 }
 
-/// Seat the session, start the other agent and record the session's own answer.
+/// Start the other agent and record the session's own answer.
 /// Every step looks first, so a repeated call continues where the last one broke off.
 fn open(home: &Path, req: &Request, id: &str, job: &str, spec: &str) -> Result<()> {
     let show = || call(home, Action::Show { id: id.into() });
     let begun = show()?;
     if turn(&begun, "b", None)?["state"] == "uncertain" {
         return Ok(());
-    }
-    if begun["participants"][0]["session"] != true {
-        // One question, one answer: nobody gives the other a further turn.
-        call(
-            home,
-            Action::Exchanges {
-                id: id.into(),
-                count: 0,
-            },
-        )?;
-        call(
-            home,
-            Action::Seat {
-                id: id.into(),
-                seat: "a".into(),
-                release: false,
-                session: None,
-            },
-        )?;
     }
     let start = || -> Result<()> {
         let view = show()?;

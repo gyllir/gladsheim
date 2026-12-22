@@ -199,10 +199,7 @@ fn summary(v: &Value) -> Result<String> {
         .iter()
         .enumerate()
     {
-        if j["room_reply"] != true
-            && j["discussion"].is_null()
-            && (i >= 2 || v["jobs"][0]["discussion"].is_object())
-        {
+        if j["shared"] != true {
             continue;
         }
         let n = i + 1;

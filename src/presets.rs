@@ -80,7 +80,10 @@ impl Config {
                 fs::read_to_string(path)?
             }
         };
-        let mut config = Self::parse(&text).context("Check config.toml")?;
+        Self::parse_for(&text, is_project).context("Check config.toml")
+    }
+    pub fn parse_for(text: &str, is_project: bool) -> Result<Self> {
+        let mut config = Self::parse(text)?;
         // A project must not move where this home keeps its downloads.
         ensure!(
             !is_project || config.sources.is_none(),

@@ -76,7 +76,9 @@ fn inventory(db: &Connection, home: &Path, id: &str) -> Result<Value> {
     let related = list(
         db,
         id,
-        "SELECT review FROM lineage WHERE previous=?1 UNION SELECT previous FROM lineage WHERE review=?1",
+        "SELECT review FROM lineage WHERE previous=?1 UNION SELECT previous FROM lineage WHERE review=?1
+        UNION SELECT m.review FROM successors s JOIN sent_messages m USING(token) WHERE s.origin=?1 AND m.review IS NOT NULL
+        UNION SELECT s.origin FROM successors s JOIN sent_messages m USING(token) WHERE m.review=?1",
     )?;
     let jobs = list(db, id, "SELECT job FROM jobs WHERE review=? ORDER BY rowid")?;
     let assignments = list(
@@ -176,6 +178,7 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
             "UPDATE notes SET body='[removed]' WHERE review=?",
             // An unsent correction draft is conversation text too (M09).
             "DELETE FROM corrections WHERE room=?",
+            "UPDATE voices SET role=NULL WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "UPDATE room_settings SET body=json_object('sources',json_extract(body,'$.sources'),'guide',json_array(),'step',0,'history_start',0) WHERE review=?",
             "UPDATE work_orders SET plan=json_set(plan,'$.instruction','[removed]') WHERE review=?",
         ]);
@@ -192,6 +195,8 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
         statements.extend([
             "UPDATE reviews SET evidence=NULL WHERE id=?",
             "DELETE FROM review_sources WHERE review=?",
+            "DELETE FROM citations WHERE room=?",
+            "UPDATE participants SET owner='local-owner' WHERE review=? AND owner LIKE 'session:%'",
             "UPDATE jobs SET path='' WHERE review=?",
             "UPDATE points SET excerpt='[removed]',question='[removed]' WHERE review=?",
             "UPDATE point_decisions SET evidence='[removed]' WHERE review=?",
