@@ -275,8 +275,17 @@ esac
 
     @unittest.skipUnless(sys.platform == "linux", "Linux user units")
     def test_rollout_installs_committed_bridge(self):
+        # Hash order and age differ on purpose. Names the script never uses stay.
+        backups = self.root/"success/.local/state/gladsheim-rollouts"
+        old = [f"{9-i}abcdef-2026010{i}T000000" for i in range(1,8)]
+        for name in (*old, "by-hand", "4deca046"):
+            (backups/name/"before").mkdir(parents=True)
         result, root, log = self.rollout("success")
         self.assertEqual(result.returncode, 0, result.stderr)
+        kept = {p.name for p in backups.iterdir()}
+        self.assertLessEqual({"by-hand", "4deca046", *old[3:]}, kept)
+        self.assertFalse(kept & set(old[:3]))
+        self.assertEqual(len(kept), 7)
         self.assertFalse((root/"lib/extra.py").exists())
         self.assertTrue((root/"lib/bridge.py").is_file())
         self.assertIn("copy --json show 123", log)

@@ -522,7 +522,8 @@ and checks SQLite backups of both databases under
 `~/.local/state/gladsheim-rollouts/`. The new engine opens each room on a
 copy of the backup with native work disabled. If this fails, the previous
 services restart. Otherwise the script installs the new engine and the
-bridge files from the commit.
+bridge files from the commit. After a successful rollout it keeps the
+newest five of its backups and removes older ones.
 
 The engine service can start approved turns immediately. If either service
 fails its checks, keep the new programs and both databases. The bridge

@@ -182,4 +182,11 @@ if ! start_bridge; then
     echo "Fix the cause, then run systemctl --user start $BRIDGE. Do not restore $OUT/before." >&2
     exit 1
 fi
+# Keep the newest five backups. Only touch directories named like $OUT.
+(
+    cd "${OUT%/*}"
+    find . -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
+        -regex '\./[0-9a-f]{7,40}-[0-9]{8}T[0-9]{6}' -printf '%f\n' |
+        sort -t- -k2 | head -n -5 | xargs -r rm -rf --
+) || echo "rollout: could not remove old backups in ${OUT%/*}" >&2
 echo "rollout: $("$LIB/gladsheim" --version) is live, previous state in $OUT/before"
