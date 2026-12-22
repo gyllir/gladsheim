@@ -2572,6 +2572,14 @@ fn apply_room(
                     voice::participant(&tx, id, seat)?;
                     if forseti::turn(question) {
                         forseti::open_seat(&tx, id, seat)?;
+                        if forseti::choices::is_step(question) && tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM events WHERE job=? AND kind='step stopped')",
+                            [after.as_deref()], |r| r.get::<_, bool>(0),
+                        )? {
+                            // Only a new request made after the stop can restart the steps.
+                            let context: Value = serde_json::from_str(question.lines().last().unwrap_or_default())?;
+                            ensure!(context["restart"] == true, "This decision step has stopped.");
+                        }
                     }
                     ensure!(
                         !(*shared_context && *criterion),

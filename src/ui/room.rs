@@ -50,7 +50,7 @@ pub(super) fn unframed() -> bool {
     )
 }
 
-pub(super) fn ask(view: &Value) -> Result<Option<String>> {
+pub(super) fn ask(view: &Value, message: &str) -> Result<Option<String>> {
     let people = view["participants"].as_array().context("missing roster")?;
     let items = people
         .iter()
@@ -67,7 +67,8 @@ pub(super) fn ask(view: &Value) -> Result<Option<String>> {
         return Ok(None);
     };
     let seat = people[i]["seat"].as_str().context("missing seat")?;
-    Ok(Some(format!("@{} ", seat.to_uppercase())))
+    let (_, question) = address::resolve(view, message)?;
+    Ok(Some(format!("@{} {question}", seat.to_uppercase())))
 }
 
 /// The participant a typed `@name message` will go to, once it resolves.
@@ -220,6 +221,8 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
                                 keys.push(('r', "Reply to author"));
                                 keys.push(('!', "Forseti"));
                             }
+                        } else if decide::open(view).is_some() {
+                            keys.push(('!', "Stop decision step"));
                         }
                         if count >= 2 && view["remaining"].as_u64().unwrap_or(0) >= count as u64 {
                             keys.extend([
@@ -890,6 +893,17 @@ pub(super) fn perform(
             Action::Stop { id }
         }
         'r' if view["phase"] == "blind" => Action::Reveal { id },
+        '!' if view["remaining"] == 0 => {
+            if !repositories::confirm(
+                "Stop the open decision step?",
+                "Stop",
+                "No turns left. Nothing will be sent.",
+            )? {
+                return Ok(None);
+            }
+            crate::decide::stop(home, view)?;
+            return Ok(Some((id, "Decision step stopped. Nothing sent.".into())));
+        }
         '!' | 'r' | '@' | 'o' | '3' | 'f' | 'g' | 'i' | 'n' | 'G' | 't' | 'a' | 'b' | 'm' | 'w'
         | 'h' | 'c' => {
             return compose::write(home, view, key, native_enabled, drafts, focus, None);

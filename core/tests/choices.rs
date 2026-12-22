@@ -216,6 +216,7 @@ fn a_stopped_step_stays_closed_after_restart() -> Result<()> {
     answer(&mut db, &job, "FACT: How long?\nBLOCKS: Recovery.")?;
     let before = apply(&mut db, Show { id: id.clone() })?;
     assert_eq!(choices::read(&before, None)?["open"], true);
+    let stale = step(&before, "two hours");
     db.execute("UPDATE events SET at=unixepoch()-60", [])?;
     let waiting = || Waiting { id: None, after: 0 };
     let list = apply(&mut db, waiting())?;
@@ -241,6 +242,12 @@ fn a_stopped_step_stays_closed_after_restart() -> Result<()> {
     );
     assert_eq!(choices::read(&after, None)?["open"], false);
     assert!(choices::reply(&after, "ok").is_err());
+    assert!(
+        apply(&mut db, stale)
+            .unwrap_err()
+            .to_string()
+            .contains("step has stopped")
+    );
     assert_eq!(before["remaining"], after["remaining"]);
     assert_eq!(after["jobs"].as_array().unwrap().len(), 1);
     apply(&mut db, choices::begin(&after, "a", Some("Start again?"))?)?;

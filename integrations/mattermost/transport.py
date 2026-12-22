@@ -213,8 +213,8 @@ class Channel:
             raise Blocked("Unexpected thread receipt")
         return identifier(post["id"])
 
-    def reply(self, root, text, key):
-        self.check()
+    def reply(self, root, text, key, *, readers=None):
+        self.check(readers)
         origin = self.get(root)
         if origin.get("root_id") or (origin.get("user_id") != self.owner
                 and not (self.desktop_origin and self.desktop_origin(origin))):

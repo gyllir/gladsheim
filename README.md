@@ -629,7 +629,8 @@ Limits and errors:
 
 * Each step is one reply from the moderator's seat and counts against the
   conversation's remaining turns. Stopping closes the step in both the terminal and the thread.
-  It sends nothing and costs nothing.
+  It sends nothing and costs nothing. With no turns left, press **!**
+  and confirm **Stop** in the terminal.
   When no turn is left, your last answer comes back with what is settled.
 * Nothing is decided for you. Record the decision yourself with **d** or
   `!glad decide Decision | Evidence`.
@@ -908,8 +909,9 @@ robin or D20. Type `@name` to ask one participant with the shared history.
 One turn left is enough to ask one participant. The frame names the
 participant and shows the Mattermost thread as the destination if the room
 is shared. **@** in the command keys lists the participants and inserts the
-chosen seat letter. The history stays visible while you write. **PgUp** and
-**PgDn** scroll it, and at the end it follows new answers.
+chosen seat letter in place of any existing address. The history stays
+visible while you write. **PgUp** and **PgDn** scroll it, and at the end
+it follows new answers.
 
 **Esc** switches to the command keys and **m** returns to the input field.
 
@@ -928,7 +930,9 @@ Alt with a letter is never a command key, so Ctrl+P cannot pause.
 
 **F2** opens the full form with the typed text, for profiles, roles and
 [F6](#limit-what-you-share). **Esc** keeps the edited text in the input
-field. **Ctrl-D** in the form discards it in both places. On Windows 11, and with
+field. If the draft changes the room settings or profiles, **Enter** opens
+the form again so you can review them before sending. **Ctrl-D** in the
+form discards the draft in both places. On Windows 11, and with
 `GLADSHEIM_UNFRAMED_INPUT=1`, **Enter** opens that form and **F2** sends,
 because a pasted line ending arrives there as Enter. If the engine stops while
 a room is open, the window says so, tries again every second and keeps

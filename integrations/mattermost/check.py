@@ -74,8 +74,8 @@ class Wire:
         self.posts[post].update(user_id=self.bot,props={"gladsheim_receipt":key})
         return post
 
-    def reply(self, root, body, key):
-        self.check()
+    def reply(self, root, body, key, *, readers=None):
+        self.check(readers)
         self.cards[key]=dict(id=key,root_id=root,user_id=self.bot,channel_id=self.channel,message=body,create_at=now())
         self.positions[key] = len(self.out)
         self.out.append((root, body))
@@ -995,6 +995,24 @@ class Test(unittest.TestCase):
         self.assertEqual(b.db.execute("SELECT id FROM readers").fetchall(), [(reader,)])
         self.assertIn("Mitlesende im Kanal: 1 (@\u200bben)", wire.out[-1][1])
 
+    def test_failed_reader_check_needs_new_command(self):
+        wire = Wire()
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: None)
+        self.addCleanup(b.db.close)
+        wire.members = lambda: {"y"*26}
+        wire.api = lambda path: dict(username="reader")
+        msg = wire.post("!glad readers")
+        with patch.object(wire, "get", side_effect=Blocked):
+            b.tick()
+        self.assertIn("erneut senden", wire.out[-1][1])
+        self.assertFalse(b.one("SELECT 1 FROM received WHERE id=?", msg))
+        wire.members = lambda: {"y"*26, "x"*26}
+        b.tick()
+        self.assertFalse(wire.readers)
+        wire.post("!glad readers")
+        b.tick()
+        self.assertEqual(wire.readers, wire.members())
+
     def test_reader_change_on_restart(self):
         wire = Wire()
         reader = "x"*26
@@ -1040,6 +1058,15 @@ class Test(unittest.TestCase):
         view["points"] = [dict(check_job="later", material="argument", input_revision=None,
                                past=[dict(check_job="again", basis=dict(commit=new))])]
         self.assertIn(new[:12], b.turn_material(b.launched(view), jobs[1]))
+
+    def test_independent_forseti_material(self):
+        choice = dict(revision="a"*40, inputs={})
+        for kind in ("moderation", "step"):
+            text = Bridge.turn_material(choice, dict(job="turn", voice=dict(kind=kind)))
+            self.assertIn("gemeinsamer Verlauf", text)
+            self.assertIn("keine Git-Kopie", text)
+            self.assertNotIn("a"*12, text)
+            self.assertEqual("Quellen" in text, kind == "step")
 
     def test_retry_before_start(self):
         wire = Wire()
@@ -1098,6 +1125,35 @@ class Test(unittest.TestCase):
                     b.tick()
                     b.tick()
                     self.assertEqual(controls, [] if changed else [(op, "room")])
+
+    def test_stop_without_pending(self):
+        wire = Wire()
+        jobs = [dict(job="first", seat="a", state="done", answer="Done")]
+        stopped = []
+        def call(*args):
+            if args[0] == "stop":
+                stopped.append(args)
+            return dict(id="room", jobs=jobs)
+        b = Bridge(wire, dict(desktop=False), ":memory:", call)
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad chat First")
+        b.tick()
+        self.assertFalse(b.one("SELECT 1 FROM pending"))
+        wire.allowed = False
+        msg = wire.post("!glad stop", root)
+        b.tick()
+        self.assertEqual(b.one("SELECT last_job FROM received WHERE id=?", msg), "first")
+        jobs.append(dict(job="desktop", seat="b", state="reserved"))
+        wire.allowed = True
+        b.tick()
+        self.assertFalse(stopped)
+        self.assertIn("Runde hat inzwischen gewechselt", wire.out[-1][1])
+        wire.post("!glad stop", root)
+        with patch.object(b, "call", side_effect=Blocked):
+            b.tick()
+        self.assertIn("Runde unbekannt", wire.out[-1][1])
+        b.tick()
+        self.assertFalse(stopped)
 
     def test_round_notice_receipt(self):
         for failed in (False, True):
@@ -1325,16 +1381,53 @@ class Test(unittest.TestCase):
         self.addCleanup(b.db.close)
         view = dict(id="room", participants=[dict(seat="a", label="A")],
                     jobs=[dict(answer="Answer", seat="a", delivery_status="sent")])
-        pin = dict(seat="a", answer=1, question="", paragraph=1, of=1, excerpt="Answer",
+        pin = dict(room="room", seat="a", answer=1, question="", paragraph=1, of=1, excerpt="Answer",
                    material="argument", profile="example", origin=post["id"]+":"+bridge_module.signature(post))
-        with patch.object(b, "call", return_value=pin) as call, patch.object(wire, "reply", side_effect=Blocked):
-            with self.assertRaises(Blocked):
+        key = "notice-"+post["id"]
+        def lose(*args):
+            Wire.reply(wire, *args)
+            raise TimeoutError("Lost receipt")
+        with patch.object(b, "call", return_value=pin) as call:
+            with patch.object(wire, "reply", side_effect=lose), self.assertRaises(TimeoutError):
                 addressing.preview(b, root, view, "quote", "A 1.1",
-                                   lambda body: b.send(root, "notice-"+post["id"], body), post, bridge_module.signature)
-            call.assert_called_with("cite", "drop", "--thread", b.thread(root))
-            # Even a crash before the drop cannot route a later message to the seat.
-            self.assertFalse(b.quoted(root))
-            self.assertIsNone(addressing.request(b, root))
+                                   lambda body: b.send(root, key, body), post, bridge_module.signature)
+            self.assertFalse(any(args[:2] == ("cite","drop") for args, _ in call.call_args_list))
+            self.assertTrue(b.quoted(root))
+            later = dict(create_at=wire.cards[key]["create_at"]+1)
+            with patch.object(wire, "recover", side_effect=Blocked):
+                self.assertIsNone(addressing.request(b, root, view, later))
+            self.assertIs(addressing.request(b, root, view, later), pin)
+            self.assertEqual(b.one("SELECT receipt FROM outbox WHERE id=?", key), key)
+            self.assertEqual(len(wire.out), 1)
+
+    def test_question_must_follow_quote(self):
+        wire = Wire()
+        view = dict(id="room", jobs=[dict(job="turn", state="done", answer="Answer",
+                                         seat="a", delivery_status="sent")])
+        def call(*args):
+            self.assertEqual(args[0], "show")
+            return view
+        b = Bridge(wire, dict(desktop=False, conversation=True), ":memory:", call)
+        self.addCleanup(b.db.close)
+        root = wire.post("Room")
+        b.handled(root)
+        b.bind(root, "room", bridge_module.signature(wire.get(root)), False)
+        b.since = 0
+        reach = b.call
+        for offset in (1, 0, None):
+            post = wire.get(wire.post("!glad quote A 1.1", root))
+            question = wire.get(wire.post("Question", root))
+            pin = dict(room="room", seat="a", answer=1, question="", paragraph=1, of=1, excerpt="Answer",
+                       material="argument", profile="example", source="turn", after="turn",
+                       origin=post["id"]+":"+bridge_module.signature(post))
+            def reply(*args):
+                receipt = Wire.reply(wire, *args)
+                wire.cards[receipt]["create_at"] = None if offset is None else question["create_at"] + offset
+                return receipt
+            with patch.object(b, "call", side_effect=lambda *a: pin if a[0] == "cite" else reach(*a)), \
+                    patch.object(wire, "reply", side_effect=reply):
+                b.tick()
+            self.assertIn("Bitte erneut mit !glad quote", wire.out[-1][1])
 
     def test_mobile_draft(self):
         wire=Wire()
@@ -2230,6 +2323,33 @@ exec """ + shlex.quote(git) + ' "$@"\n')
             with patch("sources.run") as run:
                 sources.command(None, "root", "add local "+path, lambda message: None, None)
                 run.assert_not_called()
+
+    def test_saved_local_source_refused(self):
+        import sources
+        wire = Wire()
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: None)
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad repo add local file:///repo")
+        post = wire.reply(root, "Vorschau", "card")
+        sources.remember(b, post, root, ["add", "local", "file:///repo", "--approve", "code"])
+        wire.votes[post] = now()
+        with patch("sources.start") as start:
+            sources.reactions(b)
+            start.assert_not_called()
+        self.assertIn("HTTPS- oder SSH-Adressen", wire.out[-1][1])
+
+    def test_download_timeout_while_readers_changed(self):
+        wire = Wire()
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: None)
+        self.addCleanup(b.db.close)
+        b.db.execute("INSERT INTO source_jobs VALUES(?,?,?,?,0,0,'token','source')",
+                     ("job", "root", '["add","x"]', 42))
+        wire.members = lambda: {"x"*26}
+        with patch("sources.running", return_value=True), patch("sources.stop", return_value=True) as stop:
+            b.tick()
+            stop.assert_called_once_with(b, "job", 42, "token")
+        self.assertFalse(wire.out)
+        self.assertEqual(b.one("SELECT done FROM source_jobs"), 0)
 
     def test_source_process_after_restart(self):
         import sources as src

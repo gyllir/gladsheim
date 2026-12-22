@@ -12,7 +12,7 @@ pub(super) enum Mode {
 const BEGIN: &str = "Decide step by step";
 const ANSWER: &str = "Answer the open decision step";
 
-fn open(view: &Value) -> Option<Value> {
+pub(super) fn open(view: &Value) -> Option<Value> {
     choices::read(view, None)
         .ok()
         .filter(|step| step["open"] == true)

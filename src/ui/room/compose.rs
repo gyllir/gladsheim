@@ -3,6 +3,9 @@
 use super::*;
 use gladsheim_core::{Order, guide, meeting::Setup};
 
+pub(super) const TOGETHER: &str =
+    "Everyone can start at the same time. Late starters may see earlier answers from this round.";
+
 struct Draft {
     // Only a saved form or a supplement needs the review prompt on m.
     inline: bool,
@@ -325,9 +328,7 @@ pub(super) fn write(
                 Order::D20 => "D20",
             },
             match order {
-                Order::Together => {
-                    "Everyone answers at the same time. No one sees another answer from this round."
-                }
+                Order::Together => TOGETHER,
                 Order::RoundRobin => {
                     "Participants take turns. Each sees the earlier answers in this round."
                 }
@@ -684,8 +685,18 @@ pub(super) fn write(
         fields.push(("Hours", choices.limits.hours.to_string()));
     }
     let after = jobs.last().map(|j| field(&j["job"]).to_owned());
-    // A message sent from the input field never inherits unseen form edits.
-    let direct = key == 'm' && drafts.direct;
+    // Review saved settings before sending from the input field.
+    let direct = key == 'm'
+        && drafts.direct
+        && !drafts.text.get(&draft_key).is_some_and(|draft| {
+            draft.after.is_some()
+                && (draft.setup != editor.plan
+                    || draft
+                        .values
+                        .iter()
+                        .skip(1)
+                        .ne(fields.iter().skip(1).map(|(_, v)| v)))
+        });
     if let Some(draft) = drafts.text.get(&draft_key)
         && !direct
         && (key != 'h' || draft.setup == editor.plan)

@@ -1893,6 +1893,34 @@ class Pilot(unittest.TestCase):
         self.assertEqual((len(jobs),jobs[-1]["seat"]),(3,"a"))
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_picker_replaces_draft_address(self):
+        i=self.answered_chat()
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        ui,step,master=self.open_room()
+        step(b"Esc commands",b"\x1bOQ")
+        step(b"Esc keep",b"@all Question\x1b")
+        step((b"Esc commands",b"@all Question"),b"\x1b@")
+        step(b"Ask one participant",b"\x1b[B\r")
+        step(b"@B Question",b"\r")
+        step(b"Pass turn")
+        jobs=self.ok("show",i)["jobs"]
+        self.assertEqual((len(jobs),jobs[-1]["seat"],jobs[-1]["question"]),(3,"b","Question"))
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_review_draft_history(self):
+        i=self.answered_chat()
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        ui,step,master=self.open_room()
+        step(b"Esc commands",b"\x1bOQ")
+        step(b"F6 context",b"Question\x1b[17~")
+        step(b"History   2/2",b"\x1b[C")
+        step(b"History   1/2",b"\r")
+        step(b"History from 2",b"\x1b")
+        step((b"Esc commands",b"Question"),b"\r")
+        step((b"History from 2",b"Unsent draft",b"Question"))
+        self.assertEqual(len(self.ok("show",i)["jobs"]),2)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_message_line_and_form_share_text(self):
         i=self.answered_chat()
         del self.env["GLADSHEIM_ROOM_INPUT"]
@@ -1975,7 +2003,9 @@ class Pilot(unittest.TestCase):
         i=self.answered_chat()
         ui,step,master=self.open_room()
         step(b"Ask both",b"m")
-        step((b"Together",b"at the same time"),b"\x04")
+        step((b"Together",b"at the same time",b"may see earlier answers"),b"\x1b[17~")
+        step((b"History   2/2",b"may see earlier answers"),b"\r")
+        step(b"F6 context",b"\x04")
         step(b"Ask both")
         self.ok("order",i,"d20")
         step(b"D20 each round",b"m")
@@ -4279,6 +4309,30 @@ esac
         self.assertEqual([j["native"]["provider"] for j in room["jobs"][:2]],["claude","codex"])
         self.assertEqual(len(room["setup"]["sources"]),1)
         self.assertEqual(len(calls.read_text().splitlines()),6)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_stop_last_decision_step(self):
+        view=self.ok("new","Question","--budget","3")
+        i=view["id"]
+        for job in view["jobs"]:
+            self.ok("start",job["job"])
+            self.ok("answer",job["job"],"Evidence")
+        self.ok("reveal",i)
+        ui,step,master=self.open_room()
+        step(b"Ask A",b"!")
+        step(b"Decide step by step",b"\x1b[B\x1b[B\r")
+        step(b"choose the moderator",b"\r")
+        step(b"One step per turn",b"Next?\r")
+        step(b"decision step 1")
+        turn=self.ok("show",i)["jobs"][-1]
+        self.ok("start",turn["job"])
+        self.ok("answer",turn["job"],"FACT: When?\nBLOCKS: Release.")
+        self.assertEqual(self.ok("show",i)["remaining"],0)
+        step(b"Stop decision step",b"!")
+        step(b"Stop the open decision step?",b"\x1b[B\r")
+        step(b"Decision step stopped")
+        self.assertFalse(self.ok("forseti",i)["open"])
+        self.assertEqual(len(self.ok("show",i)["jobs"]),3)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_forseti(self):

@@ -112,6 +112,9 @@ fn request(view: &Value, ask: Option<&str>, trail: &[Entry]) -> Result<String> {
         })
         .collect();
     let mut context = json!({"trail":trail,"known":known,"sources":labels(view)});
+    if jobs.last().is_some_and(|j| j["step_stopped"] == true) {
+        context["restart"] = json!(true);
+    }
     if let Some(ask) = ask {
         valid(ask)?;
         context["ask"] = json!(ask);

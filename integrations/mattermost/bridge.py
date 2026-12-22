@@ -499,6 +499,11 @@ class Bridge:
 
     @staticmethod
     def turn_material(choice, job):
+        kind = (job.get("voice") or {}).get("kind")
+        if kind == "moderation":
+            return " · gemeinsamer Verlauf, keine Git-Kopie"
+        if kind == "step":
+            return " · gemeinsamer Verlauf und freigegebene Quellen, keine Git-Kopie"
         revision = choice["revision"]
         point = job.get("point") or {}
         if point.get("material"):
@@ -763,30 +768,62 @@ class Bridge:
                       "status", "order", "pause", "resume", "stop", "reveal", "waiting", "why",
                       "work", "fix", "correct", "guide", "recheck")
         retry_job = None
+        readers = not p.get("file_ids") and text.split() == ["!glad", "readers"]
+        control = not plain and op in ("pause", "resume", "stop", "interrupt", "reveal", "unrequest", "step", "order")
         if not deferred:
             if self.one("SELECT 1 FROM inbox WHERE id=?", msg):
                 return
             follow = self.conversation and msg == root and (plain or op in follow_ups or op.startswith("@"))
             topic = projects.current_topic(self) if follow else root
             target = self.one("SELECT room FROM active_threads WHERE root=?", topic)
-            last = self.one("SELECT json_extract(jobs,'$[#-1]') FROM pending "
-                            "JOIN active_threads USING(root) WHERE room=?", target)
             saved = self.db.execute("SELECT stamp,room,last_job FROM received WHERE id=?", (msg,)).fetchone()
+            if saved and (saved[0] != signature(p) or saved[1] != target):
+                raise InvalidPost("Message or room changed")
+            last = None if control else self.one(
+                "SELECT json_extract(jobs,'$[#-1]') FROM pending JOIN active_threads USING(root) WHERE room=?", target)
             if saved:
-                if saved[0] != signature(p) or saved[1] != target or (last and last != saved[2]):
-                    raise InvalidPost("Message, room or round changed")
+                if last and last != saved[2]:
+                    raise InvalidPost("Round changed")
                 retry_job = saved[2]
-            else:
+            elif not readers:
                 self.db.execute("INSERT INTO received VALUES(?,?,?,?,?)",
                                 (msg, signature(p), p["create_at"], target, last))
+                # A desktop round may have no pending post. A crash during lookup leaves
+                # the command unbound, so a retry cannot pick up a newer round.
+                if control and target:
+                    try:
+                        jobs = self.call("show", target)["jobs"]
+                        retry_job = jobs[-1].get("job") if jobs else None
+                    except (Blocked, OSError, ValueError, subprocess.SubprocessError):
+                        pass
+                    self.db.execute("UPDATE received SET last_job=? WHERE id=?", (retry_job, msg))
+            if control and target and not retry_job:
+                self.handled(msg)
+                self.send(root, "notice-"+msg, "Runde unbekannt. Bitte den Befehl erneut senden.")
+                return
 
         found = None
-        if not p.get("file_ids") and text.split() == ["!glad", "readers"] and -30000 <= now()-p["create_at"] <= 120000:
-            # The owner changed the members in Mattermost and accepts the channel as it is now.
-            found = self.channel.members()
-        self.checked(root, msg, signature(p), found)
-        if not deferred:
-            # Commit before the first engine call, even if its reply never arrives.
+        if readers:
+            # A second check would approve a different set of readers.
+            if deferred or not self.handled(msg):
+                return
+            try:
+                if saved or not -30000 <= now()-p["create_at"] <= 120000:
+                    raise Blocked("Expired reader approval")
+                found = self.channel.members()
+                self.checked(root, msg, signature(p), found)
+            except InvalidPost:
+                raise
+            except (Blocked, OSError, ValueError):
+                print("Reader check failed. Send !glad readers again.", file=sys.stderr)
+                # This one-time notice contains no room data. Check the same audience again.
+                self.channel.reply(root, "Prüfung fehlgeschlagen. Bitte `!glad readers` erneut senden.",
+                                   "notice-"+msg, readers=found)
+                return
+        else:
+            self.checked(root, msg, signature(p))
+        if not deferred and not readers:
+            # Commit before the first change, even if its reply never arrives.
             if not self.handled(msg):
                 return
             if saved and not -30000 <= now()-p["create_at"] <= 120000:
@@ -1293,9 +1330,9 @@ class Bridge:
                 return
             count = 1
             if op == "ask":
-                pin = addressing.request(self,root)
+                pin = addressing.request(self, root, view, p)
                 if not pin:
-                    say("Zitat fehlt oder ist veraltet. Bitte erneut mit !glad quote Rolle auswählen.")
+                    say("Zitat fehlt, ist veraltet oder war noch nicht bestätigt. Bitte erneut mit !glad quote Rolle auswählen.")
                     return
                 question = question or pin["question"]
                 action = ["check",room,pin["source"],pin["seat"],"--paragraph",str(pin["paragraph"]),
@@ -1504,10 +1541,8 @@ class Bridge:
 
     def quoted(self, root):
         pin = self.call("cite", "show", "--thread", self.thread(root))
-        if pin.get("refused"):
-            return pin["refused"] != "none"
-        post = pin["origin"].partition(":")[0]
-        return bool(self.one("SELECT receipt FROM outbox WHERE id=?", "notice-"+post))
+        # An uncertain preview must never turn a question into a group round.
+        return pin.get("refused") != "none"
 
     def links(self, text):
         return self.call("intent","--",text)["links"]
@@ -2044,6 +2079,7 @@ class Bridge:
         self.db.execute("ALTER TABLE choices RENAME TO choices_taken")
 
     def tick(self):
+        sources.poll(self)
         if time.time() - self.sources_checked > 30:
             self.sources_checked = time.time()
             sources.refresh(self)

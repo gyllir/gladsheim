@@ -1064,7 +1064,7 @@ impl Editor<'_> {
                     {
                         "Independent first answers stay hidden until reveal."
                     } else if self.together {
-                        "Everyone answers at the same time. No one sees another answer from this round."
+                        super::compose::TOGETHER
                     } else {
                         "Later speakers also see earlier replies in this round."
                     }

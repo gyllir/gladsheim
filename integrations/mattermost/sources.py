@@ -20,6 +20,8 @@ USAGE = ("**Quellen verwalten**\n"
          "`!glad repo remove NAME` Vorschau, dann ✅ zum Entfernen\n"
          "`!glad repos` zeigt alle Quellen")
 STARTED = {"switch": "Branchwechsel läuft.", "adopt": "Übernahme läuft."}
+REMOTE = re.compile(r"(?:https://|ssh://|[\w.-]+@[\w.-]+:).+")
+REMOTE_ONLY = "Aus dem Kanal nur HTTPS- oder SSH-Adressen. Einen lokalen Pfad im Terminal auf dem Rechner eintragen."
 WINDOW = 600000
 LIMIT = 900  # seconds for one clone or fetch
 
@@ -170,6 +172,11 @@ def poll(bridge):
             continue
         if active and (time.time() - started <= LIMIT or not stop(bridge, key, pid, started_ident)):
             continue
+        # Keep the result until the channel can receive it.
+        try:
+            bridge.channel.check()
+        except (Blocked, OSError, ValueError):
+            continue
         bridge.db.execute("UPDATE source_jobs SET done=1 WHERE key=?", (key,))
         data, error = result(bridge, key)
         if active and data is None:
@@ -278,8 +285,8 @@ def command(bridge, root, text, say, reply):
     if sub not in shapes or not shapes[sub][0] <= len(rest) <= shapes[sub][1] or any(w.startswith("-") for w in rest):
         say(USAGE)
         return
-    if sub == "add" and not re.fullmatch(r"(?:https://|ssh://|[\w.-]+@[\w.-]+:).+", rest[1]):
-        say("Aus dem Kanal nur HTTPS- oder SSH-Adressen. Einen lokalen Pfad im Terminal auf dem Rechner eintragen.")
+    if sub == "add" and not REMOTE.fullmatch(rest[1]):
+        say(REMOTE_ONLY)
         return
     args = [sub, *rest[:2]]
     if sub == "add" and len(rest) == 3:
@@ -371,11 +378,13 @@ def reactions(bridge):
                         "Diese Vorschau wurde durch eine neuere ersetzt oder ist abgelaufen. Nichts geändert.")
             continue
         args = args["args"]
+        if args[0] == "add" and not REMOTE.fullmatch(args[2]):
+            bridge.send(root, "source-local-" + post, REMOTE_ONLY)
+            continue
         bridge.send(root, "source-started-" + post,
                     "Herunterladen läuft. Der Kanal bleibt bedienbar, das Ergebnis folgt hier."
                     if args[0] == "add" else STARTED.get(args[0], "Entfernen läuft."))
         start(bridge, post, root, args)
-    poll(bridge)
     checks(bridge)
 
 

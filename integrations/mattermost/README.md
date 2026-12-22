@@ -154,6 +154,9 @@ The engine keeps one list of repositories for the channel, the terminal and
 the CLI. A change in one place shows up in the others within 30 seconds.
 Use an HTTPS or SSH remote for `!glad repo add`. The bridge refuses local
 paths and `file://` URLs before asking Git for the branch or commit.
+It checks the URL again when you approve a saved preview. The 15-minute
+timeout for Git operations still applies while a change of readers holds
+channel posts.
 
 | Message | Result |
 |---|---|
@@ -554,7 +557,8 @@ original threads. These commands do not call a model.
   one summary or `!glad step start fresh B` for the next question. B
   selects a model profile for one turn. The client sees the shared
   discussion. Decision steps also receive the room's selected source
-  snapshots. A session, notebook and vote stay with their owner.
+  snapshots. Both turns run without a Git working copy, even in a Git room.
+  A session, notebook and vote stay with their owner.
   `!glad step 2` continues a step with that profile. A step opened on
   the desktop with a profile outside the thread must be answered there.
   If a start is uncertain, check `!glad status`. `!glad unrequest`
@@ -606,7 +610,9 @@ In that thread use `!glad quote Betrieb 2.1` to preview the first paragraph
 of answer 2. `!glad quote Betrieb` picks the first paragraph of the latest
 answer. A seat letter works if two roles have the same name. The preview
 shows the exact text, participant and audience. The selection takes effect
-only once the bridge posts the preview. No turn is spent on previews.
+only for questions posted after the preview. If delivery is uncertain,
+the bridge checks for one exact copy of the preview. Until it finds one,
+a plain reply starts no turn. No turn is spent on previews.
 Use `!glad ask What is your evidence?`, or simply write the question as a
 reply in conversation mode. Only Betrieb answers. Everyone in the group and
 the private channel can see the exchange. Use `!glad cancel` to discard the
@@ -778,10 +784,12 @@ their choices across restarts.
   Avoid replaying an old database. There is no guaranteed delivery.
 - The bridge reads the backlog in pages, oldest first. It saves its place
   and skips handled posts. If a channel or post check fails before the
-  first engine call, the bridge can retry within two minutes of the post.
-  It checks the original message and room again. A delayed `!glad stop`
-  or `!glad pause` cannot target a newer pending round. The bridge never
-  repeats a start after an uncertain reply.
+  command takes effect, the bridge can retry within two minutes of the post.
+  It checks the original message and room again. For controls such as
+  `!glad stop` and `!glad pause`, it records the engine's last turn when
+  it first sees the command. If the turn is unknown or has changed, send
+  the command again. This includes rounds started in the terminal.
+  The bridge never repeats a start after an uncertain reply.
   It refuses model commands older than two minutes when it first reads them.
   A question accepted in time can wait longer than two minutes. The bridge
   checks the post again and sends it when the running round finishes.
@@ -847,6 +855,8 @@ readers the service now accepts.
   until the owner sends `!glad readers` again. This includes changes made
   by an administrator or while the bridge was offline. The bridge checks
   the owner's post and thread before accepting the new readers.
+  If that check fails, send `!glad readers` again. The bridge never retries
+  this command on its own.
 - Platform administrators remain trusted, and a reader can copy a post.
 
 Letting other people ask or steer an agent is outside Gladsheim; see

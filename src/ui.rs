@@ -957,12 +957,9 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             if entry && code == KeyCode::Char('@') && commands.iter().any(|(c, _)| *c == '@') {
                 previous.clear();
                 active = None;
-                match room::ask(&view) {
-                    Ok(Some(mention)) => {
-                        let input = drafts.input(&room_id);
-                        if !input.starts_with('@') {
-                            input.insert_str(0, &mention);
-                        }
+                match room::ask(&view, drafts.message(&room_id)) {
+                    Ok(Some(message)) => {
+                        *drafts.input(&room_id) = message;
                         typing = true;
                     }
                     Ok(None) => (),
