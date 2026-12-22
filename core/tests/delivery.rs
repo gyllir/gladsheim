@@ -670,8 +670,15 @@ fn reading_copy_keeps_source_and_recheck_separate_across_rooms() -> Result<()> {
         material: Some("Private attachment".into()),
         repo: Some(repo.clone()),
         revision: Some("HEAD".into()),
+        profile: None,
         approve: None,
     };
+    let mut fresh = request.clone();
+    fresh.profile = Some("claude:fixture:low".into());
+    let bound = apply(&mut db, Recheck(Box::new(fresh.clone())))?;
+    fresh.approve = Some(bound["approve"].as_str().unwrap().into());
+    fresh.profile = Some("codex:fixture:low".into());
+    assert!(apply(&mut db, Recheck(Box::new(fresh))).is_err());
     let preview = apply(&mut db, Recheck(Box::new(request.clone())))?;
     request.approve = Some(preview["approve"].as_str().unwrap().into());
     let v = apply(&mut db, Recheck(Box::new(request)))?;
@@ -792,6 +799,25 @@ fn held_seat_needs_no_client_and_shows_who_listens() -> Result<()> {
         resume: None,
         label: Default::default(),
     };
+    for target in ["a", "b"] {
+        let mut single = request("direct");
+        single.message = Challenge {
+            id: id.clone(),
+            seat: target.into(),
+            question: "Why?".into(),
+            after: None,
+            shared_context: true,
+            criterion: false,
+        };
+        single.profiles.truncate(1);
+        let error = single
+            .accept_with_preflight(&mut db, |needed| {
+                assert_eq!(needed.is_empty(), target == "a");
+                anyhow::bail!("checked")
+            })
+            .unwrap_err();
+        assert_eq!(error.to_string(), "checked");
+    }
     let missing = request("one")
         .accept_with_preflight(&mut db, |needed| {
             assert_eq!(needed, ["codex:fixture:low"]);
@@ -804,6 +830,86 @@ fn held_seat_needs_no_client_and_shows_who_listens() -> Result<()> {
         assert!(needed.is_empty());
         Ok(())
     })?;
+    Ok(())
+}
+
+#[test]
+fn ordered_round_survives_a_session_answer_and_restart() -> Result<()> {
+    use gladsheim_core::{
+        Order, apply_session,
+        send::{Submission, ready_round},
+    };
+    let (d, mut db, id, _) = fixture()?;
+    db.execute("UPDATE jobs SET state='done',answer='public'", [])?;
+    apply(&mut db, Reveal { id: id.clone() })?;
+    apply(
+        &mut db,
+        Seat {
+            id: id.clone(),
+            seat: "a".into(),
+            release: false,
+            session: Some("first".into()),
+        },
+    )?;
+    let (view, _) = Submission {
+        token: "ordered".into(),
+        mattermost: None,
+        resume: None,
+        label: Default::default(),
+        message: Discuss {
+            id: id.clone(),
+            question: "Next?".into(),
+            order: Some(Order::RoundRobin),
+            after: None,
+            guide: None,
+            setup: None,
+            guard: None,
+        },
+        profiles: vec!["codex:fixture:low".into(), "claude:fixture:low".into()],
+    }
+    .accept(&mut db)?;
+    let turn = |n: usize| view["jobs"][n]["job"].as_str().unwrap().to_owned();
+    let reply = || Respond {
+        job: turn(2),
+        text: "answer".into(),
+    };
+    for cmd in [
+        Hear {
+            id: id.clone(),
+            seat: "a".into(),
+        },
+        Prompt {
+            id: id.clone(),
+            seat: "a".into(),
+        },
+        reply(),
+    ] {
+        let err = apply_session(&mut db, cmd, Some("other")).unwrap_err();
+        assert!(err.to_string().contains("--release"));
+    }
+    assert!(ready_round(&db, None)?.is_empty());
+    apply_session(&mut db, reply(), Some("first"))?;
+    drop(db);
+    let mut db = open(&d.path().join("db"))?;
+    recover(&mut db)?;
+    assert_eq!(
+        ready_round(&db, None)?,
+        [(turn(3), "claude:fixture:low".into())]
+    );
+    apply(&mut db, Pause { id: id.clone() })?;
+    assert!(ready_round(&db, Some(&turn(2)))?.is_empty());
+    apply(&mut db, Resume { id: id.clone() })?;
+    let ticket = prepare(
+        &db,
+        &turn(3),
+        &Fake {
+            calls: 0,
+            fail: false,
+        },
+    )?;
+    assert!(reserve_native(&mut db, &ticket, "fixture", "low")?);
+    release_pending(&mut db, &turn(3))?;
+    assert!(ready_round(&db, None)?.is_empty());
     Ok(())
 }
 

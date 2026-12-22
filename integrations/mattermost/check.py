@@ -1025,6 +1025,27 @@ class Test(unittest.TestCase):
         self.assertIn("Second reply", wire.out[-1][1])
         self.assertTrue(all(r == root for r, _ in wire.out))
 
+    def test_turn_diagnostics(self):
+        for fields, expected in [({"failure":"empty"},"leer geantwortet"), ({"failure":"timeout"},"nicht mehr reagiert"),
+                                 ({"login_required":True},"neue Anmeldung"), ({"tool_issue":True},"unvollständig")]:
+            wire=Wire()
+            job=dict(job="1", seat="b", state="reserved", **fields)
+            view=dict(id="room", jobs=[job], phase="open")
+            b=Bridge(wire, dict(desktop=False,profiles=["a","b"]), ":memory:", lambda *args: view)
+            self.addCleanup(b.db.close)
+            wire.post("!glad chat order")
+            b.tick()
+            if "tool_issue" in fields:
+                job.update(state="done",answer="Answer kept")
+            else:
+                job.update(state="uncertain")
+            b.tick()
+            b.tick()
+            self.assertEqual(len(wire.out),2)
+            self.assertIn(expected,wire.out[-1][1])
+            if "tool_issue" in fields:
+                self.assertIn("Answer kept",wire.out[-1][1])
+
     def test_invalid_follow_up_releases_room(self):
         from bridge import signature
         wire = Wire()
@@ -1053,6 +1074,8 @@ class Test(unittest.TestCase):
         def local(*args):
             if args[0] == "recheck":
                 return dict(approve="0123456789ab", reviewer="a", turns=1)
+            if "--approve" in args:
+                self.assertEqual(args[args.index("--client")+1],"a")
             return dict(jobs=[dict(job="report" if args[0]=="show" else "check", seat="a", state="ready")])
         b = Bridge(wire, dict(desktop=False, profiles=["a","b"]), ":memory:", local)
         self.addCleanup(b.db.close)

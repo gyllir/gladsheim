@@ -18,7 +18,8 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 struct Process {
     child: Child,
     reaped: bool,
-    input: Option<mpsc::SyncSender<Value>>,
+    input: Option<mpsc::SyncSender<(String, bool)>>,
+    written: Receiver<()>,
     lines: Receiver<Value>,
     until: Instant,
 }
@@ -70,11 +71,15 @@ impl Process {
         // Keep the worker responsive to stop and deadlines even if a harness
         // stops draining stdin in the middle of a large request.
         let mut stdin = child.stdin.take().context("missing stdin")?;
-        let (input, requests) = mpsc::sync_channel::<Value>(4);
+        let (input, requests) = mpsc::sync_channel::<(String, bool)>(4);
+        let (sent, written) = mpsc::channel();
         thread::spawn(move || {
-            for request in requests {
-                if writeln!(stdin, "{request}").is_err() {
+            for (request, receipt) in requests {
+                if stdin.write_all(request.as_bytes()).is_err() {
                     break;
+                }
+                if receipt {
+                    let _ = sent.send(());
                 }
             }
         });
@@ -114,6 +119,7 @@ impl Process {
             child,
             reaped: false,
             input: (!single).then_some(input),
+            written,
             lines,
             // The review deadline and stop state are checked separately in next().
             until: Instant::now() + IDLE_TIMEOUT,
@@ -128,17 +134,62 @@ impl Process {
         self.input
             .as_ref()
             .context("closed stdin")?
-            .try_send(value)
+            .try_send((format!("{value}\n"), false))
             .map_err(|_| anyhow::anyhow!("harness input unavailable"))
     }
+    fn active(&self, db: &Connection, job: &str) -> Result<()> {
+        let sql = if job.starts_with("impl-") {
+            "SELECT state='running' AND outcome='running', unixepoch()>=deadline
+             FROM work_steps JOIN work_orders USING(ticket) WHERE job=?"
+        } else {
+            "SELECT state='reserved' AND phase!='stopped', unixepoch()>=deadline
+             FROM jobs JOIN reviews ON review=id WHERE job=?"
+        };
+        let (active, expired): (bool, bool) =
+            db.query_row(sql, [job], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        ensure!(active, "job stopped");
+        if expired || Instant::now() >= self.until {
+            if db.is_autocommit() {
+                delivery::timed_out(db, job)?;
+            }
+            bail!("native timeout");
+        }
+        Ok(())
+    }
+
+    /// Keep the last write of the JSON line under the same lock as stop.
+    /// A large request can fill the pipe. Leave it incomplete while it drains.
+    fn handoff(&mut self, db: &Connection, job: &str, value: Value) -> Result<()> {
+        let input = self.input.as_ref().context("closed stdin")?;
+        let mut line = format!("{value}\n");
+        if line.len() > 4096 {
+            self.active(db, job)?;
+            let end = line.split_off(line.len() - 2);
+            input.try_send((line, true))?;
+            loop {
+                match self.written.recv_timeout(Duration::from_millis(100)) {
+                    Ok(()) => break,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => bail!("client closed stdin"),
+                    Err(_) => self.active(db, job)?,
+                }
+            }
+            line = end;
+        }
+        let tx =
+            rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+        self.active(&tx, job)?;
+        input.try_send((line, true))?;
+        if self.written.recv_timeout(Duration::from_secs(1)).is_err() {
+            let _ = self.child.kill();
+            bail!("client did not read the turn");
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     fn next(&mut self, db: &Connection, job: &str, claude_session: Option<&str>) -> Result<Value> {
         loop {
-            let (active,expired):(bool,bool)=db.query_row(if job.starts_with("impl-"){"SELECT state='running' AND outcome='running', unixepoch()>=deadline FROM work_steps JOIN work_orders USING(ticket) WHERE job=?"}else{"SELECT state='reserved' AND phase!='stopped', unixepoch()>=deadline FROM jobs JOIN reviews ON review=id WHERE job=?"},[job],|r|Ok((r.get(0)?,r.get(1)?)))?;
-            ensure!(active, "job stopped");
-            if expired || Instant::now() >= self.until {
-                delivery::timed_out(db, job)?;
-                bail!("native timeout");
-            }
+            self.active(db, job)?;
             match self.lines.recv_timeout(Duration::from_millis(250)) {
                 Ok(msg) => {
                     self.until = Instant::now() + IDLE_TIMEOUT;
@@ -166,6 +217,42 @@ impl Process {
             }
         }
     }
+    fn turn_id(&mut self, db: &Connection, job: &str, session: &str) -> Result<String> {
+        let reply = self.response(db, job, 4);
+        // Stop can win while the reply to turn/start is still in flight.
+        if let Err(stopped) = self.active(db, job) {
+            let ack = reply.or_else(|_| {
+                probe_reply(self, Instant::now() + Duration::from_secs(1), |v| {
+                    v["id"] == 4 && v.get("method").is_none()
+                })
+                .map(|mut ack| ack["result"].take())
+            });
+            if let Ok(ack) = ack
+                && let Some(id) = ack["turn"]["id"].as_str()
+            {
+                self.interrupt(session, id);
+            }
+            return Err(stopped);
+        }
+        Ok(reply?["turn"]["id"]
+            .as_str()
+            .context("no turn id")?
+            .to_owned())
+    }
+
+    fn interrupt(&mut self, session: &str, turn: &str) {
+        if self
+            .write(json!({"id":5,"method":"turn/interrupt",
+            "params":{"threadId":session,"turnId":turn}}))
+            .is_ok()
+        {
+            // Give the client time to read the interrupt before reaping it.
+            let _ = probe_reply(self, Instant::now() + Duration::from_millis(500), |v| {
+                v["id"] == 5 && v.get("method").is_none()
+            });
+        }
+    }
+
     fn rpc(
         &mut self,
         db: &Connection,
@@ -175,6 +262,10 @@ impl Process {
         params: Value,
     ) -> Result<Value> {
         self.write(json!({"id":id,"method":method,"params":params}))?;
+        self.response(db, job, id)
+    }
+
+    fn response(&mut self, db: &Connection, job: &str, id: i64) -> Result<Value> {
         loop {
             let mut msg = self.next(db, job, None)?;
             if msg["id"] == id {
@@ -532,7 +623,12 @@ impl Adapter for Native {
                 &self.session,
             ]))?;
             self.record(job)?;
-            p.send(json!({"type":"user","message":{"role":"user","content":self.prompt}}))?;
+            p.handoff(
+                &self.db,
+                job,
+                json!({"type":"user","message":{"role":"user","content":self.prompt}}),
+            )?;
+            p.input.take();
             loop {
                 let v = p.next(&self.db, job, Some(&self.session))?;
                 if v["type"] == "system" && v["subtype"] == "init" {
@@ -610,11 +706,9 @@ impl Adapter for Native {
                 .context("no thread id")?
                 .to_owned();
             self.record(job)?;
-            let turn=p.rpc(&self.db,job,4,"turn/start",json!({"threadId":self.session,"effort":self.effort,"input":[{"type":"text","text":self.prompt}]}))?;
-            self.turn = turn["turn"]["id"]
-                .as_str()
-                .context("no turn id")?
-                .to_owned();
+            p.handoff(&self.db, job, json!({"id":4,"method":"turn/start",
+                "params":{"threadId":self.session,"effort":self.effort,"input":[{"type":"text","text":self.prompt}]}}))?;
+            self.turn = p.turn_id(&self.db, job, &self.session)?;
             self.proc = Some(p);
         }
         Ok(())
@@ -629,28 +723,58 @@ pub fn launch(home: &Path, db: &mut Connection, cmd: Action) -> Result<Value> {
         b,
     } = cmd
     {
-        clients::required_all([a.as_str(), b.as_str()])?;
-        let seat: String = db
+        let (id,seat): (String,String) = db
             .query_row(
-                "SELECT j.seat FROM round_turns d JOIN jobs j ON j.job=d.first_job
+                "SELECT j.review,j.seat FROM round_turns d JOIN jobs j ON j.job=d.first_job
              JOIN jobs k ON k.job=d.job JOIN reviews r ON j.review=r.id
              WHERE d.first_job=? AND d.job=? AND d.position=1 AND (SELECT count(*) FROM participants WHERE review=j.review)=2 AND j.state='ready' AND k.state='waiting'
-             AND k.review=j.review AND r.phase='open' AND r.remaining>=2",
+             AND k.review=j.review AND r.phase='open' AND r.paused=0 AND r.remaining>=2
+             AND r.deadline>unixepoch() AND NOT EXISTS(SELECT 1 FROM round_profiles WHERE job=k.job)",
                 params![first, second],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?,r.get(1)?)),
             )
             .context("round already started or unavailable")?;
-        let (left, right) = if seat == "a" { (a, b) } else { (b, a) };
-        let start = run_request(&first, &left, None)?;
-        let then = run_request(&second, &right, None)?;
-        return launch_one(home, db, start, vec![then]);
+        let people = gladsheim_core::participants::list(db, &id)?;
+        let profiles = [a, b];
+        clients::required_all(
+            people
+                .iter()
+                .zip(&profiles)
+                .filter(|(p, _)| p["session"] != true)
+                .map(|(_, spec)| spec.as_str()),
+        )?;
+        gladsheim_core::send::approve_round(db, &id, &profiles)?;
+        let i = usize::from(seat == "b");
+        if people[i]["session"] == true {
+            return Ok(json!({"job":first,"state":"ready"}));
+        }
+        return launch_one(home, db, run_request(&first, &profiles[i], None)?);
     }
-    launch_one(home, db, cmd, vec![])
+    launch_one(home, db, cmd)
+}
+
+/// Resume only an approved turn whose previous answer committed. Reservation
+/// consumes its profile before any worker can hand the turn to a client.
+pub fn continue_round(home: &Path, db: &mut Connection, after: Option<&str>) -> Result<()> {
+    let ready = gladsheim_core::send::ready_round(db, after)?;
+    for (job, profile) in ready {
+        if run_request(&job, &profile, None)
+            .and_then(|run| launch_one(home, db, run))
+            .is_err()
+        {
+            // A failed start stays available for inspection and manual start.
+            db.execute("DELETE FROM round_profiles WHERE job=?", [&job])?;
+        }
+    }
+    Ok(())
 }
 
 /// A participant asked another one for an answer: start a fresh client for
 /// every such turn whose seat no running session holds.
 pub fn start_asked(home: &Path, db: &mut Connection, answer: &Value) {
+    if let Some(job) = answer["job"].as_str() {
+        let _ = continue_round(home, db, Some(job));
+    }
     for (job, profile) in gladsheim_core::mention::startable(db, answer).unwrap_or_default() {
         // A failed start leaves the turn visible for a manual start.
         if let Ok(run) = run_request(&job, &profile, None) {
@@ -659,29 +783,7 @@ pub fn start_asked(home: &Path, db: &mut Connection, answer: &Value) {
     }
 }
 
-pub fn chain(home: &Path, db: &mut Connection, jobs: &[Value], profiles: &[String]) -> Result<()> {
-    let mut runs = Vec::new();
-    for j in jobs.iter().rev() {
-        let i = gladsheim_core::participants::SEATS
-            .iter()
-            .position(|s| j["seat"] == *s)
-            .context("unknown participant")?;
-        runs.push(run_request(
-            j["job"].as_str().context("missing turn")?,
-            profiles.get(i).context("profile missing")?,
-            None,
-        )?);
-    }
-    launch_one(home, db, runs.pop().context("empty round")?, runs)?;
-    Ok(())
-}
-
-fn launch_one(
-    home: &Path,
-    db: &mut Connection,
-    cmd: Action,
-    mut then: Vec<Action>,
-) -> Result<Value> {
+fn launch_one(home: &Path, db: &mut Connection, cmd: Action) -> Result<Value> {
     let Action::Run {
         job,
         provider,
@@ -699,8 +801,10 @@ fn launch_one(
         [&job],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    // A moderation turn is public: never a resumed session, never a notebook.
-    let (continue_from, notes) = if gladsheim_core::voice::is(db, &job)? {
+    // Commissioned voices and fresh rechecks never resume or read a notebook.
+    let (continue_from, notes) = if gladsheim_core::voice::is(db, &job)?
+        || gladsheim_core::recheck::recipient(db, &job)?.is_some()
+    {
         (None, false)
     } else {
         gladsheim_core::forseti::carried(&question, continue_from)
@@ -792,18 +896,19 @@ fn launch_one(
             start_asked(&home, &mut worker, &answer);
             Ok(())
         })();
-        // The authorization lives only in this worker. Never replay it after
-        // recovery. Pause, stop and expiry are checked again at reservation.
         if result.is_err() {
+            if let Some(p) = &mut adapter.proc
+                && !adapter.turn.is_empty()
+                && p.active(&adapter.db, &job).is_err()
+            {
+                p.interrupt(&adapter.session, &adapter.turn);
+            }
             drop(adapter);
             let _ = gladsheim_core::lost_native(&mut worker, job.clone());
             let _ = worker.execute(
                 "UPDATE local_workers SET status='finished' WHERE job=? AND status='active'",
                 [job],
             );
-        } else if let Some(next) = then.pop() {
-            // A failed handoff leaves the second job visible for manual start.
-            let _ = launch_one(&home, &mut worker, next, then);
         }
     });
     Ok(reply)
@@ -1105,6 +1210,41 @@ pub fn assignment(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn stop_blocks_handoff_and_interrupts_a_late_turn() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = open(&dir.path().join("db"))?;
+        db.execute_batch(
+            "INSERT INTO reviews(id,question,revision,remaining,deadline)
+             VALUES('r','q','x',1,unixepoch()+60);
+             INSERT INTO participants VALUES('r','a','p','A','local-owner');
+             INSERT INTO jobs(job,review,seat,state,question,path) VALUES('j','r','a','reserved','q','');",
+        )?;
+        let mut p = Process::spawn(Command::new("python3").args([
+            "-c",
+            r#"
+import json
+assert json.loads(input())["method"] == "turn/start"
+print('{"id":4,"result":{"turn":{"id":"late"}}}',flush=True)
+request = json.loads(input())
+print(json.dumps({"id":5,"result":{}}),flush=True)
+print(json.dumps(request),flush=True)
+"#,
+        ]))?;
+        p.handoff(&db, "j", json!({"method":"turn/start"}))?;
+        apply(&mut db, Action::Stop { id: "r".into() })?;
+        assert!(p.handoff(&db, "j", json!({"type":"user"})).is_err());
+        assert!(p.turn_id(&db, "j", "thread").is_err());
+        let request = p.lines.recv_timeout(Duration::from_secs(2))?;
+        assert_eq!(request["method"], "turn/interrupt");
+        assert_eq!(
+            request["params"],
+            json!({"threadId":"thread","turnId":"late"})
+        );
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn events_renew_idle_time_but_never_the_room_deadline() -> Result<()> {

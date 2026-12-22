@@ -645,6 +645,12 @@ fn request_version(cmd: &Action) -> u8 {
         1
     }
 }
+fn session_id() -> Option<String> {
+    ["CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"]
+        .into_iter()
+        .find_map(|name| env::var(name).ok().filter(|s| !s.is_empty()))
+}
+
 fn request(home: &Path, cmd: Action) -> Result<(Value, bool, bool)> {
     let project = if let Some(guide) = guide_of(&cmd) {
         let project = gladsheim_core::project::key(&env::current_dir()?).ok();
@@ -653,6 +659,16 @@ fn request(home: &Path, cmd: Action) -> Result<(Value, bool, bool)> {
     } else {
         None
     };
+    let session = match &cmd {
+        Action::Send(s) if s.token.starts_with("second-") => session_id(),
+        Action::Hear { .. }
+        | Action::Prompt { .. }
+        | Action::Start { .. }
+        | Action::Respond { .. }
+        | Action::Answer { .. }
+        | Action::Report { .. } => session_id(),
+        _ => None,
+    };
     let mut conn =
         Stream::connect(name(home)?).context("run gladsheim engine in another terminal")?;
     #[cfg(unix)]
@@ -660,7 +676,7 @@ fn request(home: &Path, cmd: Action) -> Result<(Value, bool, bool)> {
     writeln!(
         conn,
         "{}",
-        json!({"v":request_version(&cmd),"guide_project":project,"cmd":cmd,"minimum":minimum_isolation(),"job_scope":env::var_os("GLADSHEIM_JOB").map(|s|s.to_string_lossy().into_owned())})
+        json!({"v":request_version(&cmd),"guide_project":project,"session":session,"cmd":cmd,"minimum":minimum_isolation(),"job_scope":env::var_os("GLADSHEIM_JOB").map(|s|s.to_string_lossy().into_owned())})
     )?;
     let mut reply = read(&mut conn, 100_000_000)?;
     ensure!(reply["v"] == 1, "unsupported protocol");
@@ -752,6 +768,9 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
     // Queued assignments can start without another client request.
     let enable_native = enable_native && minimum_isolation() == "trusted";
     implementation::start(home, &db, enable_native)?;
+    if enable_native {
+        native::continue_round(home, &mut db, None)?;
+    }
     #[cfg(windows)]
     let listener = windows_listener(home)?;
     #[cfg(unix)]
@@ -830,7 +849,13 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 return submission.confirmed_review(&mut db);
             }
             if let Action::Send(submission) = cmd {
-                return send::submit(home, &mut db, *submission, enable_native);
+                return send::submit(
+                    home,
+                    &mut db,
+                    *submission,
+                    enable_native,
+                    req["session"].as_str(),
+                );
             }
             if matches!(cmd, Action::Continue { .. } | Action::Linked { .. }) {
                 return send::follow_up(home, &mut db, cmd, enable_native);
@@ -849,7 +874,12 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 cmd,
                 Action::Answer { .. } | Action::Respond { .. } | Action::Report { .. }
             );
-            let mut data = apply(&mut db, cmd)?;
+            // A round paused between two answers goes on here, not at the next restart.
+            let resumed = matches!(cmd, Action::Resume { .. });
+            let mut data = gladsheim_core::apply_session(&mut db, cmd, req["session"].as_str())?;
+            if resumed && enable_native && req["minimum"] == "trusted" {
+                native::continue_round(home, &mut db, None)?;
+            }
             if answered {
                 if enable_native && req["minimum"] == "trusted" && data["new"] != false {
                     native::start_asked(home, &mut db, &data);
@@ -1674,20 +1704,17 @@ fn run() -> Result<()> {
                     matches!(view["phase"].as_str(), Some("blind" | "open")),
                     "room closed"
                 );
-                ensure!(
-                    view["participants"]
-                        .as_array()
-                        .is_some_and(|p| p.iter().any(|p| p["seat"] == seat.as_str())),
-                    "unknown seat"
-                );
-                // Waiting here is taking the seat: no fresh client is started for it,
-                // and later turns list only what is new. --all starts over with everything.
+                let participant = view["participants"]
+                    .as_array()
+                    .and_then(|all| all.iter().find(|p| p["seat"] == seat))
+                    .context("unknown seat")?;
+                let held = participant["session"] == true;
+                ensure!(!claimed || held, "The owner released this seat.");
+                // Bind a seat taken by a client that did not supply an ID.
                 if !std::mem::replace(&mut claimed, true)
                     && (all
-                        || !view["participants"].as_array().is_some_and(|p| {
-                            p.iter()
-                                .any(|p| p["seat"] == seat.as_str() && p["session"] == true)
-                        }))
+                        || !held
+                        || (participant["identified"] != true && session_id().is_some()))
                 {
                     call(
                         &home,
@@ -1695,7 +1722,7 @@ fn run() -> Result<()> {
                             id: id.clone(),
                             seat: seat.clone(),
                             release: false,
-                            session: env::var("CLAUDE_CODE_SESSION_ID").ok(),
+                            session: session_id(),
                         },
                     )?;
                 }
@@ -1967,6 +1994,9 @@ fn run() -> Result<()> {
                 | Action::Propose { cwd, .. }
                 | Action::Note { cwd, .. } => *cwd = env::current_dir()?.canonicalize()?,
                 Action::Recheck(r) => {
+                    if args.send_id.is_some() && args.profile.is_empty() {
+                        args.profile.extend(r.profile.clone());
+                    }
                     if let Some(repo) = &mut r.repo {
                         *repo = std::path::absolute(&*repo)?;
                     }
@@ -2002,7 +2032,7 @@ fn run() -> Result<()> {
                 Action::Seat {
                     session: session @ None,
                     ..
-                } => *session = env::var("CLAUDE_CODE_SESSION_ID").ok(),
+                } => *session = session_id(),
                 Action::Stopped { session } if session == "-" => {
                     piped(session)?;
                     let hook: Value = serde_json::from_str(session)?;

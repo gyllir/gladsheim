@@ -820,6 +820,11 @@ pub fn open(path: &Path) -> Result<Connection> {
         tx.pragma_update(None, "user_version", SCHEMA)?;
         tx.commit()?;
     }
+    // Homes already on this schema have no saved round profiles yet.
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS round_profiles(
+        job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE, profile TEXT NOT NULL)",
+    )?;
     // A previous upgrade also copied one-time voices into the seat list.
     if db
         .prepare("SELECT 1 FROM participants WHERE seat NOT GLOB '[a-h]'")?
@@ -1370,17 +1375,21 @@ pub fn check_actor(scope: Option<&str>, cmd: &Action) -> Result<()> {
     Ok(())
 }
 pub fn apply(db: &mut Connection, cmd: Action) -> Result<Value> {
-    apply_inner(db, cmd, false, None)
+    apply_session(db, cmd, None)
+}
+
+pub fn apply_session(db: &mut Connection, cmd: Action, session: Option<&str>) -> Result<Value> {
+    apply_inner(db, cmd, false, None, session)
 }
 
 /// Only the worker handling the acknowledged turn may use this path.
 /// It cannot be selected through the serialized client command.
 pub fn complete_native(db: &mut Connection, job: String, text: String) -> Result<Value> {
-    apply_inner(db, Action::Answer { job, text }, true, None)
+    apply_inner(db, Action::Answer { job, text }, true, None, None)
 }
 
 pub fn lost_native(db: &mut Connection, job: String) -> Result<Value> {
-    apply_inner(db, Action::Lost { job }, true, None)
+    apply_inner(db, Action::Lost { job }, true, None, None)
 }
 
 fn apply_inner(
@@ -1388,10 +1397,11 @@ fn apply_inner(
     cmd: Action,
     worker: bool,
     receipt: Option<send::Receipt>,
+    session: Option<&str>,
 ) -> Result<Value> {
     // Whatever fails on a deleted room says so, instead of "no rows".
     let room = erase::target(&cmd);
-    apply_room(db, cmd, worker, receipt).map_err(|e| match room {
+    apply_room(db, cmd, worker, receipt, session).map_err(|e| match room {
         Some(id) if erase::gone(db, &id).unwrap_or(false) => {
             anyhow::anyhow!("This room was deleted.")
         }
@@ -1404,6 +1414,7 @@ fn apply_room(
     cmd: Action,
     worker: bool,
     receipt: Option<send::Receipt>,
+    session: Option<&str>,
 ) -> Result<Value> {
     use Action::*;
     // Keep the synthetic source alive until both private checkouts exist.
@@ -1663,6 +1674,29 @@ fn apply_room(
         return publish_round(tx, id, question, dirs, None, receipt);
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    match &cmd {
+        Hear { id, seat } | Prompt { id, seat } | Report { id, seat, .. } => {
+            participants::check_session(&tx, id, seat, session)?
+        }
+        Seat {
+            id,
+            seat,
+            session,
+            release: false,
+        } => participants::check_session(&tx, id, seat, session.as_deref())?,
+        Start { job } | Respond { job, .. } | Answer { job, .. } if !worker => {
+            let (id, seat): (String, String) =
+                tx.query_row("SELECT review,seat FROM jobs WHERE job=?", [job], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+            participants::check_session(&tx, &id, &seat, session)?;
+            ensure!(
+                recheck::recipient(&tx, job)?.flatten().is_none(),
+                "Only the approved fresh client can answer this recheck."
+            );
+        }
+        _ => {}
+    }
     let mut isolated = None;
     let v = match cmd {
         Work { id, command } => work::apply(&tx, &id, command, None)?,
@@ -2246,6 +2280,11 @@ fn apply_room(
                         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
                 "invalid session ID"
             );
+            if !release {
+                ensure!(!tx.prepare("SELECT 1 FROM jobs JOIN reassessments USING(job)
+                    WHERE jobs.review=? AND seat=? AND state!='done' AND json_type(body,'$.profile') IS NOT NULL")?
+                    .exists(params![id,seat])?, "Finish the recheck before taking this seat.");
+            }
             // A session that died keeps its seat until `seat --release`; whether one
             // listens right now is participants::hear.
             // The number is the seat's last finished turn: what the session answers after

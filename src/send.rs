@@ -7,6 +7,7 @@ pub fn submit(
     db: &mut rusqlite::Connection,
     submission: Submission,
     enabled: bool,
+    session: Option<&str>,
 ) -> Result<Value> {
     let profiles = submission.profiles.clone();
     let second = match submission.token.strip_prefix("second-") {
@@ -56,7 +57,7 @@ pub fn submit(
                     id,
                     seat: "a".into(),
                     release: false,
-                    session: None,
+                    session: session.map(str::to_owned),
                 },
             )?;
         }
@@ -107,27 +108,14 @@ pub fn start(
                         .checked_sub(profiles.len())
                         .context("incomplete round")?;
                     let round = &jobs[start..];
-                    if round.iter().all(|j| j["state"] == "ready") {
-                        // Together: every seat starts now, as in a blind round.
-                        for j in round.iter().filter(|j| !seated(j)) {
-                            let i = gladsheim_core::participants::SEATS
-                                .iter()
-                                .position(|s| j["seat"] == *s)
-                                .context("unknown participant")?;
-                            let profile = profiles.get(i).context("profile missing")?;
-                            native::launch(home, db, run_request(&job(j)?, profile, None)?)?;
-                        }
-                    } else {
-                        // ponytail: the chain stops at the first held seat; chaining across
-                        // a session's answer when ordered rounds with sessions get used.
-                        let free = round.iter().take_while(|j| !seated(j)).count();
-                        if free > 0 {
-                            native::chain(home, db, &round[..free], profiles)?;
-                        }
-                        ensure!(
-                            free == round.len(),
-                            "In an ordered round, seats after a running session start by hand."
-                        );
+                    // Later turns keep their approved profiles until the previous answer.
+                    for j in round.iter().filter(|j| j["state"] == "ready" && !seated(j)) {
+                        let i = gladsheim_core::participants::SEATS
+                            .iter()
+                            .position(|s| j["seat"] == *s)
+                            .context("unknown participant")?;
+                        let profile = profiles.get(i).context("profile missing")?;
+                        native::launch(home, db, run_request(&job(j)?, profile, None)?)?;
                     }
                 }
             }

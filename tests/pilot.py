@@ -318,6 +318,8 @@ class Pilot(unittest.TestCase):
         # A service account may ignore TMP and TEMP. Keep every checkout
         # under the directory owned and removed by this test case.
         self.env.pop("GLADSHEIM_ROOM_EXIT",None)
+        self.env.pop("CLAUDE_CODE_SESSION_ID",None)
+        self.env.pop("CODEX_THREAD_ID",None)
         self.work=self.root/"owned-checkouts"
         self.work.mkdir()
         self.env["GLADSHEIM_WORK"]=str(self.work)
@@ -2127,6 +2129,21 @@ class Pilot(unittest.TestCase):
             self.assertEqual(len(self.ok("show",i)["jobs"]),3)
         self.assertFalse(calls.exists())
 
+    def test_second_diagnostics(self):
+        calls=self.launch_fixture_pair()
+        def send(question):
+            ask=["second",question,"--client","codex:fixture:low"]
+            return [*ask,"--approve",self.ok(*ask)["code"]]
+        empty=send("empty-reply-case")
+        self.assertIn("empty answer",self.exec(*empty).stderr)
+        issue=send("issue-test")
+        answer=self.ok(*issue)
+        self.assertTrue(answer["tool_issue"])
+        self.assertEqual(answer["answer"],"Codex fixture")
+        result=sp.run([BIN,*issue],cwd=self.repo,env=self.env,text=True,capture_output=True,timeout=10,check=True)
+        self.assertIn("limited the review",result.stdout)
+        self.assertEqual(len(calls.read_text().splitlines()),2)
+
     def test_second_replay(self):
         calls=self.launch_fixture_pair()
         ask=["second","One answer","--client","codex:fixture:low"]
@@ -2255,6 +2272,64 @@ class Pilot(unittest.TestCase):
         self.reject("second","From inside a job")
         del self.env["GLADSHEIM_JOB"]
 
+    def test_ordered_session_restart(self):
+        calls=self.launch_fixture_pair()
+        room=self.ok("chat","one","--order","together","--member","A","--member","B","--member","C")
+        i=room["id"]
+        for j in room["jobs"]:
+            self.ok("reply",j["job"],"first")
+        self.ok("seat",i,"c")
+        send=["--send-id","ordered","--profile","claude:fixture:low","--profile","codex:fixture:low",
+              "--profile","codex:fixture:low","discuss",i,"next","--order","round-robin"]
+        view=self.ok(*send)
+        self.assertNotIn("notice",view)
+        b,c,a=view["jobs"][-3:]
+        self.assertEqual(self.ok("turn",i,"c","--seconds","5")["job"],c["job"])
+        self.kill()
+        self.launch("--enable-native")
+        self.ok("reply",c["job"],"from C")
+        self.ok("reply",c["job"],"from C")
+        self.ok("wait",i,"--seconds","6")
+        self.kill()
+        self.launch("--enable-native")
+        jobs=self.ok(*send)["jobs"][-3:]
+        self.assertEqual([j["answer"] for j in jobs],["Codex fixture","from C","Claude fixture"])
+        self.assertEqual(calls.read_text().splitlines(),[b["job"],a["job"]])
+
+    def test_session_identity(self):
+        room=self.ok("chat","one","--order","together")
+        i=room["id"]
+        job=room["jobs"][0]["job"]
+        self.env["CODEX_THREAD_ID"]="first"
+        self.ok("turn",i,"a","--seconds","0")
+        self.ok("seat",i,"a")
+        del self.env["CODEX_THREAD_ID"]
+        self.env["CLAUDE_CODE_SESSION_ID"]="second"
+        for cmd in [("seat",i,"a"),("turn",i,"a","--seconds","0","--all"),("hear",i,"a"),
+                    ("prompt",i,"a"),("reply",job,"wrong"),("start",job),("report",i,"a","wrong")]:
+            result=self.exec(*cmd)
+            self.assertNotEqual(result.returncode,0,cmd)
+            self.assertIn(f"seat {i} a --release",result.stderr)
+        self.ok("seat",i,"a","--release")
+        self.assertEqual(self.ok("turn",i,"a","--seconds","0")["job"],job)
+        self.ok("reply",job,"right")
+
+    def test_held_direct_preflight(self):
+        calls=self.launch_fixture_pair()
+        room=self.ok("--send-id","open","--channel-origin","a"*64,"chat","one","--order","together")
+        i=room["id"]
+        for j in room["jobs"]:
+            self.ok("reply",j["job"],"A claim")
+        self.ok("seat",i,"b")
+        (self.root/"codex-auth-mode").write_text("api-key")
+        flags=["--channel-origin","a"*64,"--profile","codex:fixture:low"]
+        self.reject("--send-id","free",*flags,"challenge",i,"a","why?")
+        for command in [("challenge",i,"b","why?"),("check",i,room["jobs"][0]["job"],"b","evidence?")]:
+            view=self.ok("--send-id",command[0],*flags,*command)
+            self.assertNotIn("notice",view)
+            self.ok("reply",view["jobs"][-1]["job"],"answer")
+        self.assertFalse(calls.exists())
+
     def test_seated_session(self):
         # A seat held by a running session gets no fresh client and, after its
         # first answer, only what the others added since.
@@ -2297,9 +2372,8 @@ class Pilot(unittest.TestCase):
         self.assertEqual([(j["seat"],j["state"]) for j in jobs],[("a","ready"),("b","done")])
         self.assertEqual(len(calls.read_text().splitlines()),1)
         self.ok("reply",jobs[0]["job"],"a-five")
-        # An ordered round stops at the held seat and says so.
-        # B speaks first here and is started; A follows through its session.
-        self.assertIn("start by hand",self.ok("--send-id","six",*profiles,"discuss",i,"six","--order","round-robin")["notice"])
+        # B starts first. Waiting for the session at A needs no warning.
+        self.assertNotIn("notice",self.ok("--send-id","six",*profiles,"discuss",i,"six","--order","round-robin"))
         self.assertEqual([(j["seat"],j["state"]) for j in settled(1)],[("b","done"),("a","ready")])
         self.assertEqual(len(calls.read_text().splitlines()),2)
         self.ok("stop",i)
@@ -2378,6 +2452,7 @@ class Pilot(unittest.TestCase):
             self.assertEqual(p.returncode,0,p.stderr)
             return [n["seat"] for n in json.loads(p.stdout)["data"]["noted"]]
         i=self.ok("chat","one","--order","together")["id"]
+        self.env["CLAUDE_CODE_SESSION_ID"]="s-1"
         self.reject("seat",i,"a","--session","s:1")
         self.ok("seat",i,"a","--session","s-1")
         self.assertEqual((stop(),stop()),([],[]),"not linked to a thread")
@@ -2747,8 +2822,14 @@ class Pilot(unittest.TestCase):
     def test_recheck_delivery(self):
         calls=self.launch_fixture_pair()
         i=self.platforms()
-        cmd=["recheck",i,"2","--criterion","Windows"]
+        cmd=["recheck",i,"2","--criterion","Windows","--client","claude:fixture:low"]
         preview=self.ok(*cmd)
+        self.assertEqual((preview["client"],preview["profile"]),("fresh","claude:fixture:low"))
+        self.reject("--send-id","other","--profile","codex:fixture:low",*cmd,"--approve",preview["approve"])
+        self.reject(*cmd[:-1],"codex:fixture:low","--approve",preview["approve"])
+        self.ok("seat",i,"a")
+        self.reject("--send-id","held",*cmd,"--approve",preview["approve"])
+        self.ok("seat",i,"a","--release")
         self.reject("--send-id","preview","--profile","claude:fixture:low",*cmd)
         submit=["--send-id","one","--profile","claude:fixture:low",*cmd,"--approve",preview["approve"]]
         self.ok(*submit)

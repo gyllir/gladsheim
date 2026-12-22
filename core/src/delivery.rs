@@ -105,8 +105,18 @@ fn reserve_inner(db: &mut Connection, t: &Ticket, profile: Option<(&str, &str)>)
     }
     available(&tx, &t.job)?;
     voice::admit(&tx, &t.job, &t.adapter, profile)?;
+    if let Some(expected) = recheck::recipient(&tx, &t.job)? {
+        let expected = expected.context("This recheck was approved for a manual turn.")?;
+        ensure!(
+            profile.is_some_and(
+                |(model, effort)| format!("{}:{model}:{effort}", t.adapter) == expected
+            ),
+            "This recheck needs a fresh client with profile {expected}."
+        );
+    }
     workspace::verify(Path::new(&path), &t.revision)?;
     ensure!(tx.execute("UPDATE reviews SET remaining=remaining-1 WHERE id=? AND remaining>0 AND deadline>unixepoch()",[&id])?==1,"no remaining budget or time");
+    tx.execute("DELETE FROM round_profiles WHERE job=?", [&t.job])?;
     tx.execute("UPDATE jobs SET state='queued' WHERE job=?", [&t.job])?;
     tx.execute(
         "INSERT INTO deliveries VALUES(?,?,?,'pending')",

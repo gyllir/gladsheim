@@ -417,14 +417,21 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         match turn["state"].as_str() {
             Some("done") if turn["answer"].is_string() => {
                 out["answer"] = turn["answer"].clone();
+                if turn["tool_issue"] == true {
+                    out["tool_issue"] = json!(true);
+                }
                 return Ok(out);
             }
             Some("done") => bail!("The turn ended without an answer. See gladsheim show {id}"),
             Some("uncertain") => {
                 provider_limits::report(&view["current_limits"]);
-                bail!(
-                    "It is unknown whether the question arrived. Do not send it again. See gladsheim recover {job}"
-                )
+                let reason = match turn["failure"].as_str() {
+                    Some("empty") => "The client returned an empty answer.",
+                    Some("timeout") => "The client timed out.",
+                    _ if turn["login_required"] == true => "The client requires sign-in.",
+                    _ => "It is unknown whether the question arrived.",
+                };
+                bail!("{reason} Do not send it again. See gladsheim recover {job}")
             }
             Some("ready") => bail!(
                 "Saved in room {id}, but the other agent did not start. Start turn {job} with gladsheim run or withdraw it with gladsheim pass. {}",
@@ -481,9 +488,14 @@ pub fn text(out: &Value) -> String {
     let s = |k: &str| out[k].as_str().unwrap_or_default();
     if out["sent"] == true {
         let room = s("room");
+        let warning = if out["tool_issue"] == true {
+            "A tool failed. This may have limited the review.\n\n"
+        } else {
+            ""
+        };
         return match out["answer"].as_str() {
             Some(answer) => format!(
-                "{} answered in room {room}\n\n{answer}\n\nAsk again: gladsheim second --room {room} \"QUESTION\"",
+                "{} answered in room {room}\n\n{warning}{answer}\n\nAsk again: gladsheim second --room {room} \"QUESTION\"",
                 s("client")
             ),
             None => format!(

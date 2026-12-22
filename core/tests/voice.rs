@@ -207,6 +207,57 @@ fn held_room(home: &std::path::Path, db: &mut Connection, count: usize) -> Resul
 }
 
 #[test]
+fn recheck_keeps_its_approved_fresh_client() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut db = open(&home.path().join("test.db"))?;
+    let id = held_room(home.path(), &mut db, 2)?;
+    let source = key(&show(&mut db, &id)?["jobs"][1]);
+    let checked = apply(
+        &mut db,
+        Check {
+            id: id.clone(),
+            seat: "a".into(),
+            source,
+            question: "Evidence?".into(),
+            paragraph: None,
+            material: Some(MaterialChoice::Argument),
+            after: None,
+        },
+    )?;
+    by_hand(&mut db, &key(last(&checked)), "Unclear")?;
+    let seat = |release| Seat {
+        id: id.clone(),
+        seat: "a".into(),
+        release,
+        session: None,
+    };
+    apply(&mut db, seat(true))?;
+    let mut req = recheck::Request {
+        id: id.clone(),
+        number: 1,
+        question: None,
+        criterion: Some("Restart".into()),
+        material: None,
+        repo: None,
+        revision: None,
+        profile: Some(CODEX.into()),
+        approve: None,
+    };
+    let preview = apply(&mut db, Recheck(Box::new(req.clone())))?;
+    req.approve = Some(preview["approve"].as_str().unwrap().into());
+    apply(&mut db, seat(false))?;
+    assert!(apply(&mut db, Recheck(Box::new(req.clone()))).is_err());
+    apply(&mut db, seat(true))?;
+    let job = key(last(&apply(&mut db, Recheck(Box::new(req)))?));
+    assert!(apply(&mut db, seat(false)).is_err());
+    assert!(by_hand(&mut db, &job, "old context").is_err());
+    assert!(reserve(&mut db, &job, CLAUDE).is_err());
+    start(&mut db, &job, CODEX)?;
+    complete_native(&mut db, job, "Verified".into())?;
+    Ok(())
+}
+
+#[test]
 fn forseti_moderates_rooms_whose_seats_are_all_held() -> Result<()> {
     for count in [2, 5, 8] {
         let home = tempfile::tempdir()?;
@@ -796,6 +847,7 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
         material: None,
         repo: None,
         revision: None,
+        profile: None,
         approve: None,
     };
     let error = apply(&mut db, Recheck(Box::new(again))).unwrap_err();

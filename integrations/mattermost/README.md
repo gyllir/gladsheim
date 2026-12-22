@@ -293,6 +293,9 @@ number of steps. Status follows the engine on a roughly three-second poll.
 Short jobs may finish between polls. The service needs permission to edit
 its own posts and manage its own reactions. If a status update fails,
 answers can still arrive. Use `!glad status` for a fresh snapshot.
+The bridge names empty answers, timeouts and sign-in failures when known.
+A tool error adds a warning to the published answer. It can limit the
+review. The bridge never retries the turn automatically.
 
 The progress post and `!glad status` show provider warnings for the current
 round, including a reported reset in UTC. A warning allows an answer to
@@ -590,6 +593,9 @@ the preview. The selected profile checks the excerpt in a new client without
 the role or the participant's session. Everyone in the thread sees the result.
 A request to a participant who holds the seat can draw on their own session.
 A regular native quote check includes the seat's role brief.
+For `!glad recheck`, the preview names the fresh client. Release the
+seat first if a running session holds it. Changing the profile requires
+a new approval.
 In a code review, use `!glad original Betrieb` to preview a check against
 the pinned checkout. Use `!glad argument Betrieb` to switch back. These
 checks use fresh sessions without unrelated attachments or room history.
@@ -635,7 +641,9 @@ message in the thread then gives the session a turn. No fresh client starts for 
 status card names such a seat `Sitzung`. It reads "wartet auf die Sitzung"
 while the session waits for its turn with `gladsheim turn`, and "nicht
 verbunden, antwortet nach dem Wiederverbinden" while nobody does. The turn
-stays open for the session. No fresh client takes over.
+stays open for the session. Direct questions and quote checks need no
+fresh client for that seat. In an ordered round the engine starts the
+next free seat after the session answers.
 
 This indicator measures recent polling. While a session writes a reply to
 a one-shot `turn`, it can appear disconnected. See [what the session flags mean](../../README.md#seat-a-running-agent-session)

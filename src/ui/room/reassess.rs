@@ -65,20 +65,20 @@ pub(super) fn start(
                 None
             },
             revision: git.then(|| v[3].clone()),
+            profile: native.then(|| v.last().unwrap().clone()),
             approve: None,
         };
         let preview = call(home, Action::Recheck(Box::new(req.clone())))?;
         let Some(hash) = preview["approve"].as_str() else {
             return Ok(Some((id, "No change to the claim. No turn spent.".into())));
         };
-        let profiles = if native {
-            vec![v.last().unwrap().clone()]
-        } else {
-            vec![]
-        };
-        let profile = profiles.first().map_or("queue for CLI", String::as_str);
+        let profiles: Vec<_> = req.profile.iter().cloned().collect();
+        let profile = profiles.first().map_or_else(
+            || "Manual turn".into(),
+            |spec| format!("Fresh client · {spec}"),
+        );
         let mut body = format!(
-            "P{number}   {} → open   ·   {}   ·   {profile}\nOther points keep their verdicts. The room keeps its original revision.\nOne fresh check. The question and reply are visible in this room.\n\nClaim\n{}\n\n",
+            "P{number}   {} → open   ·   {}   ·   {profile}\nOther points keep their verdicts. The room keeps its original revision.\nThe question and answer are visible in this room.\n\nClaim\n{}\n\n",
             field(&p["status"]),
             name(view, seat),
             field(&p["excerpt"])

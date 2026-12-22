@@ -22,6 +22,9 @@ import successor
 from transport import Blocked, Channel, InvalidPost, identifier
 
 
+TOOL_WARNING = "Ein Werkzeug ist fehlgeschlagen. Die Prüfung kann dadurch unvollständig sein."
+
+
 def now():
     return int(time.time()*1000)
 
@@ -430,6 +433,8 @@ class Bridge:
                     report = entry.get("asked_by") == entry["seat"]
                     text = (f"**{seat} meldet**\n{answer}" if report else
                             f"**Am Rechner** · Antwort {index} · {question}\n\n**{seat}**\n{answer}")
+                    if entry.get("tool_issue"):
+                        text = TOOL_WARNING + "\n" + text
                     if entry.get("limits"):
                         text = addressing.limit_text(entry["limits"]) + "\n" + text
                     text = text.replace("@","@\u200b").replace("![","! [")
@@ -1524,6 +1529,18 @@ class Bridge:
             note = {"start_unknown": "Zustellung unklar. Bitte lokal prüfen. Mit `!glad unrequest` zurückziehen. Kein automatischer Neustart.",
                     "withdrawn": "Einzelanfrage zurückgezogen. Kein automatischer Neustart."}.get(
                 view["round"]["reason"], "Runde unvollständig. Bitte lokal prüfen. Kein automatischer Neustart.")
+            problems = []
+            for job in jobs:
+                reason = {"empty": "Der Client hat leer geantwortet.",
+                          "timeout": "Der Client hat nicht mehr reagiert."}.get(job.get("failure"))
+                if not reason and job.get("login_required"):
+                    reason = "Der Client braucht eine neue Anmeldung."
+                if reason:
+                    problems.append(f"{addressing.name(job)} · {reason}")
+            if problems:
+                if view["round"]["reason"] == "incomplete":
+                    note = "Bitte lokal prüfen. Kein automatischer Neustart."
+                note = "\n".join(problems + [note])
             if limits:
                 note = addressing.limit_text(limits) + "\n" + note
             self.send(root, "failed-"+msg, note)
@@ -1540,6 +1557,8 @@ class Bridge:
                          choice["pair"][addressing.SEATS.index(j["seat"])])
                 label = label.split()[0] if label.startswith("Sitzung") else label
                 body = steps.published(self, room, j) or addressing.safe(j["answer"]) + self.forseti_note(room, j)
+                if j.get("tool_issue"):
+                    body = TOOL_WARNING + "\n\n" + body
                 index = view["jobs"].index(j)+1
                 role = " · "+addressing.safe(j["role"]) if j.get("role") else ""
                 for i in range(0, len(body), 3500):
@@ -1652,6 +1671,10 @@ class Bridge:
             cmd = ["recheck", room, number, flag, value]
         try:
             preview = self.call(*cmd)
+            if preview["turns"]:
+                profile = profiles[addressing.SEATS.index(preview["reviewer"])]
+                cmd += ["--client", profile]
+                preview = self.call(*cmd)
         except Blocked as error:
             say(addressing.safe("Keine erneute Prüfung: " + (getattr(error, "detail", "") or "Punkt und Gesprächsstand prüfen.")[:300]))
             return
@@ -1661,6 +1684,7 @@ class Bridge:
         if code != preview["approve"][:10]:
             labels = {"question": "Frage", "criterion": "Kriterium", "material": "Material", "commit": "Commit"}
             lines = [f"**P{number} erneut prüfen?** Aussage: {(preview.get('excerpt') or '')[:300]}"]
+            lines.append(f"Frischer Client · {profile}")
             lines += [f"- {labels[k]}: {preview['previous'].get(k) or '—'} → {preview['proposed'].get(k) or '—'}"
                       for k in preview["changed"]]
             lines.append(f"Prüft nur {preview['reviewer'].upper()} · {preview['turns']} neuer Auftrag · übrig {preview['remaining']}. "
@@ -1674,9 +1698,8 @@ class Bridge:
             say("Die Runde läuft. Danach erneut senden.")
             return
         self.checked(root, msg, signature(p))
-        profile = profiles[addressing.SEATS.index(preview["reviewer"])]
         try:
-            sent = self.call("--send-id", "mm-" + msg, "--profile", profile, *cmd, "--approve", preview["approve"])
+            sent = self.call("--send-id", "mm-" + msg, *cmd, "--approve", preview["approve"])
         except Blocked as error:
             say(addressing.safe("Nicht gestartet: " + (getattr(error, "detail", "") or "lokalen Stand prüfen.")[:300]))
             return

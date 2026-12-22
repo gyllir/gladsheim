@@ -21,6 +21,10 @@ pub struct Request {
     pub repo: Option<PathBuf>,
     #[arg(long, requires = "repo")]
     pub revision: Option<String>,
+    /// The fresh client for this turn. Omit for a manual assessment.
+    #[arg(long = "client")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     #[arg(long)]
     pub approve: Option<String>,
 }
@@ -99,6 +103,18 @@ pub(super) fn prompt(db: &Connection, job: &str, sha: &str) -> Result<Option<Str
     )))
 }
 
+/// Only new rechecks bind a recipient. A null profile means a manual turn.
+pub fn recipient(db: &Connection, job: &str) -> Result<Option<Option<String>>> {
+    Ok(db
+        .query_row(
+            "SELECT json_extract(body,'$.profile') FROM reassessments
+             WHERE job=? AND json_type(body,'$.profile') IS NOT NULL",
+            [job],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 pub(super) fn prepare(
     db: &Connection,
     req: &Request,
@@ -158,7 +174,11 @@ pub(super) fn prepare(
         .filter(|k| old[*k] != new[*k])
         .collect();
     let version = p["version"].as_u64().context("missing point version")? + 1;
-    let mut preview = json!({"point":req.number,"excerpt":p["excerpt"],"reviewer":seat,"previous":old,"proposed":new,
+    if let Some(profile) = &req.profile {
+        defaults::parse_profile(profile)?;
+    }
+    let mut preview = json!({"profile":req.profile,"client":if req.profile.is_some() {"fresh"} else {"manual"},
+        "point":req.number,"excerpt":p["excerpt"],"reviewer":seat,"previous":old,"proposed":new,
         "changed":changes,"turns":usize::from(!changes.is_empty()),"remaining":view["remaining"],"previous_status":p["status"],"previous_version":version-1});
     if changes.is_empty() {
         ensure!(req.approve.is_none(), "No change to approve");
@@ -167,6 +187,14 @@ pub(super) fn prepare(
     ensure!(
         view["remaining"].as_u64().unwrap_or_default() > 0,
         "No remaining turns"
+    );
+    ensure!(
+        !view["participants"]
+            .as_array()
+            .context("missing seats")?
+            .iter()
+            .any(|p| p["seat"] == seat && p["session"] == true),
+        "A running session holds this seat. Run gladsheim seat {id} {seat} --release before a recheck."
     );
     let body = format!(
         "P{} v{version} · Check only this claim\nQuoted statement: {}\nQuestion: {}\nCriterion: {}\nAdditional material: {}",
@@ -212,6 +240,7 @@ pub(super) fn prepare(
         "INSERT INTO check_material VALUES(?,?,?)",
         params![job, kind, sha],
     )?;
+    new["profile"] = json!(req.profile);
     db.execute("INSERT INTO reassessments SELECT ?1,?2,?3,?4,count(*),?5 FROM point_decisions WHERE review=?2 AND num=?3",
         params![job,id,req.number,version,serde_json::to_string(&new)?])?;
     event(

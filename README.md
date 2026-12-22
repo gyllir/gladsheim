@@ -950,7 +950,10 @@ gladsheim second "Can a job start at zero remaining turns?" --client codex --app
 The first call is a preview and sends nothing. The second sends exactly
 what the preview showed and waits for the answer. Repeating it after a
 lost connection asks nobody twice. While it waits it prints the other
-agent's current step on stderr. If the code no longer fits by then, look
+agent's current step on stderr. It reports empty answers, timeouts and
+sign-in failures when the client identifies them. A tool error adds a
+warning to the answer and sets `tool_issue` in JSON. It never triggers a
+retry. If the code no longer fits by then, look
 for the room with `gladsheim list` before you ask again. This needs a running
 [native engine](#start-two-local-reviewers) under the same account and
 `GLADSHEIM_HOME`.
@@ -1015,8 +1018,15 @@ While the session holds the seat, no fresh client starts for it. Its turn shows
 only what the others added since, because it remembers the rest. A session
 that lost its context repeats the whole history with `turn ROOM b --all`.
 `gladsheim seat ROOM b --release` hands the seat back to fresh clients.
-A session that ended keeps its seat until then. In an ordered round,
-seats after a held seat start by hand.
+A session that ended keeps its seat until then. When a client supplies
+`CODEX_THREAD_ID` or `CLAUDE_CODE_SESSION_ID`, Gladsheim checks that ID
+when the session waits, reads a prompt, reports or answers. Release the
+seat before changing sessions. Sessions without IDs can still take and
+use seats without IDs.
+
+In an ordered round the engine waits for each running session. After its
+answer, the next free seat starts with the profile approved for that round.
+A seat held at approval needs no installed or signed-in fresh client.
 
 **Is the session still there?** The terminal's “Waiting for its session”
 means a seat has a pending turn. The terminal does not show whether anyone
@@ -1057,9 +1067,10 @@ nothing there since its previous turn ended, the thread gets one “Ended its
 turn without a report.” It proves only that: background work may still run.
 Nothing is posted while the session polls with `turn`, and nothing twice in
 a row. The first turn that ends after taking the seat does not count. `seat`
-and `turn` recognize a Claude Code session by themselves. Elsewhere, and if
-Gladsheim runs on another host, name it with `gladsheim seat ROOM a
---session ID` and use `ssh HOST gladsheim stopped || true` as the command.
+and `turn` recognize Claude Code and Codex session IDs. If Gladsheim runs
+on another host, name the session with `gladsheim seat ROOM a --session ID`.
+Set the same ID in the client environment on that host for later commands.
+Use `ssh HOST gladsheim stopped || true` as the hook command.
 
 A seated session answers from what it already knows. For independent
 opinions start fresh clients with a review instead.
@@ -1269,8 +1280,12 @@ Only P2 reopens. P1 keeps its verdict. Use **Inspect source and replies**
 to see earlier versions. A missing answer can be deferred. Resolving the
 point requires evidence. In the CLI preview with
 `gladsheim recheck ID 2 --criterion Windows`. Repeat the command with
-`--approve HASH` to queue a turn. A changed assessment invalidates the
-approval. Unchanged inputs return zero turns without an approval token.
+`--approve HASH` to queue a manual turn. For a fresh client, add
+`--client provider:model:effort` to both commands. Put `--send-id ID`
+before `recheck` on approval to start it immediately. Only that profile
+can answer the turn. Release a running session's seat before a recheck.
+Changing the assessment or profile invalidates approval. Unchanged
+inputs return zero turns without an approval token.
 
 For a two-person
 Git review, choose **Review at a new revision** to supersede the old
@@ -1638,7 +1653,9 @@ second job stays locked until the first answer is recorded. With
 `prompt`, `start` and `answer` in the displayed order. Inspect `show` after
 an interruption. If the second job is ready, resume the review if paused
 and start just that seat.
-The engine never restores an automatic second start after a restart.
+The engine keeps the approved order and profiles across restarts. It checks
+the pause, stop, deadline and turns left before each start. A restart can
+continue from a recorded answer. It never repeats a claimed start.
 
 ### Continue one reviewer's session
 
@@ -1844,7 +1861,9 @@ review. Details: [Git handover](docs/git-handover.md).
   turn rejects manual answers. After an interruption the export labels
   a manual recovery. A verified answer to an uncertain turn also marks
   its client as finished. Resume explicitly or stop the review.
-  `stop REVIEW` closes the review. The native worker attempts to terminate
+  `stop REVIEW` closes the review. The engine checks for a stop before
+  completing the request to the client. If Codex confirms a start late,
+  the engine asks it to interrupt that turn. It attempts to terminate
   the process group on Unix and the direct child on Windows. Detached
   helpers and remote activity may survive.
 - `new --checkpoints off|manual|agent|automatic|hybrid` controls progress
