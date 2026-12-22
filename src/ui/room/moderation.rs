@@ -45,6 +45,15 @@ fn evidence(view: &Value, p: &Value, inbox: bool) -> Result<bool> {
             .unwrap_or_else(|| field(&p["author"]).to_uppercase()),
         field(&p["excerpt"])
     );
+    if let Some(a) = p.get("against") {
+        body += &format!(
+            "Paragraph {}\n\nOpposing statement from {} · paragraph {}\n{}\n",
+            p["paragraph"],
+            field(&a["author"]).to_uppercase(),
+            a["paragraph"],
+            field(&a["excerpt"])
+        );
+    }
     if p["version"].as_u64().unwrap_or_default() > 1 {
         body += &format!(
             "\nCurrent v{}   {}\nCriterion   {}\nSupplement   {}\n",

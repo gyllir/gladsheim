@@ -10,7 +10,7 @@ use gladsheim_core::{
 
 pub(super) enum Ask {
     Moderate,
-    Check(usize, Option<usize>, MaterialChoice),
+    Check(usize, Option<usize>, MaterialChoice, Option<(usize, usize)>),
     Step,
     Answer(String),
 }
@@ -26,7 +26,7 @@ pub(super) fn write(
     let id = field(&view["id"]).to_owned();
     let mut seat = "a";
     let (title, label, hint) = match &ask {
-        Ask::Check(index, part, material) => {
+        Ask::Check(index, part, material, other) => {
             let from = &jobs[*index];
             if from["seat"] == "a" && view["participants"].as_array().is_some_and(|p| p.len() > 1) {
                 seat = "b";
@@ -40,6 +40,10 @@ pub(super) fn write(
             let scope = part
                 .map(|n| format!("paragraph {n}"))
                 .unwrap_or_else(|| "whole answer".into());
+            let scope = other.map_or_else(
+                || scope.clone(),
+                |(i, n)| format!("{scope} vs {}.{n}", i + 1),
+            );
             (
                 "Independent check",
                 "Question for the new reviewer",
@@ -101,7 +105,8 @@ pub(super) fn write(
     let profile = input[1].clone();
     let focus = (!question.is_empty()).then_some(question.clone());
     let task = match ask {
-        Ask::Check(index, paragraph, material) => Task::Check {
+        Ask::Check(index, paragraph, material, other) => Task::Check {
+            against: other.map(|(i, n)| format!("{}:{n}", field(&jobs[i]["job"]))),
             source: field(&jobs[index]["job"]).into(),
             paragraph,
             material,

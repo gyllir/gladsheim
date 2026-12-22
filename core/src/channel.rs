@@ -106,6 +106,22 @@ fn history(view: &Value, importing: bool) -> Result<Vec<(usize, String)>> {
         let readable = forseti::choices::rendered(view, j);
         let answer = readable.as_deref().unwrap_or(answer);
         text += &format!("{}\n{answer}\n\n", author(view, j));
+        // The channel preview binds the exact text that the bridge will post.
+        if !importing {
+            let run = &j["native"];
+            if run["family_mismatch"] == true {
+                let names = run["models"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(field)
+                    .collect::<Vec<_>>();
+                text += &format!("Warnung: andere Modellfamilie · {}\n", names.join(", "));
+            }
+            if j["coverage"] == json!({}) {
+                text += "Kein Prüfumfang angegeben.\n";
+            }
+        }
         turns.push((i, text));
     }
     ensure!(!turns.is_empty(), "No published answers yet");

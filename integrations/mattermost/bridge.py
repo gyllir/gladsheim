@@ -400,6 +400,7 @@ class Bridge:
         if not job or view["phase"] not in ("open","decided","superseded"):
             raise Blocked("No published reply")
         text = addressing.safe(job["seat"].upper()+" · "+job["answer"])
+        text += addressing.details(job)
         return text, digest([view["revision"], job["job"], text])
 
     @staticmethod
@@ -556,6 +557,7 @@ class Bridge:
                     material = self.turn_material(self.launched(view), entry)
                     text = (f"**{seat} meldet**{material}\n{answer}" if report else
                             f"**Am Rechner** · Antwort {index} · {question}\n\n**{seat}**{material}\n{answer}")
+                    text += addressing.details(entry)
                     if entry.get("additions"):
                         text += "\n" + additions([entry])
                     if entry.get("tool_issue"):
@@ -1168,7 +1170,7 @@ class Bridge:
                 "Im Thread: `!glad reveal`, `!glad next Frage`, `!glad d20 Frage`, `!glad order reihum` (oder gleichzeitig, w20; englisch together, round-robin, d20) für die Reihenfolge aller weiteren Fragen, "
                 "`!glad a Frage`, `!glad b Frage`, `!glad status`, `!glad pause`, `!glad resume`, `!glad stop`. "
                 "Laufende Antworten ergänzen mit `!glad add Text` oder `!glad add B Text`. Für später mit `!glad correct Text` vormerken. "
-                "Gespeicherte Gruppen mit `!glad groups`. Absatz prüfen mit `!glad quote Rolle 2.1`. "
+                "Gespeicherte Gruppen mit `!glad groups`. Absatz prüfen mit `!glad quote Rolle 2.1`. Gegenposition mit `!glad quote + 1.1` hinzufügen. "
                 "Mitlesende nach einer Mitgliederänderung mit !glad readers bestätigen. Alle Threads mit !glad inbox, hier !glad waiting. Mit !glad defer P1 | Grund vertagen. !glad decide Beschluss | Beleg schließt das Thema. !glad why zeigt den Verlauf. Nach einem Beschluss: " + successor.USAGE + " !glad guide Vorlage zeigt den nächsten Vorlagenschritt mit Anlass und Folgen. "
                 "!glad recheck P2 kriterium Windows prüft nur diese Aussage erneut, ebenso mit frage oder material. "
                 f"{TALLY_HELP} "
@@ -1524,7 +1526,7 @@ class Bridge:
                     return
                 question = question or pin["question"]
                 action = ["check",room,pin["source"],pin["seat"],"--paragraph",str(pin["paragraph"]),
-                          "--after",pin["after"],"--material",pin["material"]]
+                          "--after",pin["after"],"--material",pin["material"],*addressing.against(pin)]
             elif op in ("forseti", "step") or op in tuple(addressing.SEATS):
                 if op == "step":
                     planned = steps.plan(self, room, view, question, say)
@@ -1861,6 +1863,7 @@ class Bridge:
                          choice["pair"][addressing.SEATS.index(j["seat"])])
                 label = label.split()[0] if label.startswith("Sitzung") else label
                 body = steps.published(self, room, j) or addressing.safe(j["answer"]) + self.forseti_note(room, j)
+                body += addressing.details(j)
                 if j.get("tool_issue"):
                     body = TOOL_WARNING + "\n\n" + body
                 index = view["jobs"].index(j)+1
@@ -2016,6 +2019,8 @@ class Bridge:
         if code != preview["approve"][:10]:
             labels = {"question": "Frage", "criterion": "Kriterium", "material": "Material", "commit": "Commit"}
             lines = [f"**P{number} erneut prüfen?** Aussage: {(preview.get('excerpt') or '')[:300]}"]
+            if preview.get("against"):
+                lines.append("Gegenposition: "+preview["against"]["excerpt"][:300])
             if preview["proposed"].get("commit") and "commit" not in preview["changed"]:
                 lines.append("Commit · " + preview["proposed"]["commit"])
             lines.append(f"Frischer Client · {profile}")
@@ -2137,7 +2142,13 @@ class Bridge:
         return plan["questions"][0], plan["guard"], f"{name}={plan['guide_sha256']}"
 
     def point_card(self,root,room,msg,stamp,*,stale=False,prefix=""):
-        items = self.call("waiting",room)["items"]
+        waiting = self.call("waiting",room)
+        items = waiting["items"]
+        coverage = "\n".join(f"Antwort {item['turn']} · " + addressing.safe(addressing.coverage_text(item))
+                             for item in waiting.get("coverage", []))
+        for i in range(0,len(coverage),3500):
+            self.checked(root,msg,stamp)
+            self.send(root,f"coverage-{msg}-{i}",coverage[i:i+3500])
         self.db.execute("DELETE FROM shown_points WHERE root=? AND room=?", (root,room))
         note = "Kein Eintrag. Bitte den aktuellen Stand prüfen.\n" if stale else prefix
         if not items:
@@ -2232,6 +2243,12 @@ class Bridge:
         if op == "defer":
             self.point_card(root,room,msg,stamp)
         report = addressing.safe(self.call("why",room))
+        for turn, job in enumerate(view["jobs"], 1):
+            if job.get("coverage_text"):
+                original = f"Coverage · Turn {turn}\n    " + job["coverage_text"].replace("\n", "\n    ")
+                translated = f"Prüfumfang · Antwort {turn}\n    " + addressing.coverage_text(job).replace("\n", "\n    ")
+                report = report.replace(addressing.safe(original), addressing.safe(translated))
+        report = re.sub(r"(?m)^Opposing statement · (\S+) · paragraph (\d+)$", r"Gegenposition · \1 · Absatz \2", report)
         report = re.sub(r"(?m)^Owner addition · Turn (\d+) · ([A-H]) · (waiting|taken in|too late)$",
                         lambda m: f"Ergänzung · Antwort {m[1]} · {m[2]} · {ADDITION[m[3]]}", report)
         if op != "why":

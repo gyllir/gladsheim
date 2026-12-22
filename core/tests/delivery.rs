@@ -755,6 +755,7 @@ fn recheck_a_finding_and_choose_the_assignment_base() -> Result<()> {
         },
     )?;
     let text = prompt["prompt"].as_str().unwrap();
+    assert!(text.contains("CHECKED:") && text.contains("NOT CHECKED:"));
     assert!(text.contains(original) && text.contains("Windows") && !text.contains("unrelated"));
     answer(
         &mut db,
@@ -901,41 +902,76 @@ fn revised_git_reviews_keep_the_instructions_for_each_seat() -> Result<()> {
         },
     )?;
     let gap = "FINDING medium No specification found. Requirements were not checked.";
-    let check =
-        |db: &mut rusqlite::Connection, room: &serde_json::Value, original: bool| -> Result<()> {
-            for seat in ["a", "b"] {
-                let turn = apply(
-                    db,
-                    Prompt {
-                        id: room["id"].as_str().unwrap().into(),
-                        seat: seat.into(),
-                    },
-                )?;
-                let prompt = turn["prompt"].as_str().unwrap();
-                assert_eq!(prompt.contains("Quote each requirement."), seat == "a");
-                assert_eq!(prompt.contains("Quote each rule."), seat == "b");
-                assert_eq!(prompt.contains("Old attachment"), original);
-                assert_eq!(prompt.contains(gap), !original);
-                let text = match (original, seat) {
-                    (true, "a") => gap,
-                    (true, _) => "Design judgement · Use a shorter name.",
-                    _ => "P1 remains open.",
-                };
-                apply(
-                    db,
-                    Respond {
-                        job: turn["job"].as_str().unwrap().into(),
-                        text: text.into(),
-                    },
-                )?;
-            }
-            Ok(())
-        };
+    let check = |db: &mut rusqlite::Connection,
+                 room: &serde_json::Value,
+                 original: bool|
+     -> Result<()> {
+        for seat in ["a", "b"] {
+            let turn = apply(
+                db,
+                Prompt {
+                    id: room["id"].as_str().unwrap().into(),
+                    seat: seat.into(),
+                },
+            )?;
+            let prompt = turn["prompt"].as_str().unwrap();
+            assert!(prompt.contains("CHECKED:") && prompt.contains("NOT CHECKED:"));
+            assert_eq!(prompt.contains("Quote each requirement."), seat == "a");
+            assert_eq!(prompt.contains("Quote each rule."), seat == "b");
+            assert_eq!(prompt.contains("Old attachment"), original);
+            assert_eq!(prompt.contains(gap), !original);
+            let text = match (original, seat) {
+                (true, "a") => gap,
+                (true, _) => {
+                    "Design judgement · Use a shorter name.\n\nCHECKED: naming\nNOT CHECKED: tests (offline)"
+                }
+                _ => "P1 remains open.",
+            };
+            apply(
+                db,
+                Respond {
+                    job: turn["job"].as_str().unwrap().into(),
+                    text: text.into(),
+                },
+            )?;
+        }
+        Ok(())
+    };
     check(&mut db, &first, true)?;
     let id = first["id"].as_str().unwrap().to_owned();
     let view = apply(&mut db, Reveal { id: id.clone() })?;
     assert_eq!(view["unresolved"], serde_json::json!([1]));
     assert_eq!(view["points"][0]["excerpt"], gap);
+    assert_eq!(view["jobs"][0]["coverage_text"], "no coverage stated");
+    assert_eq!(view["jobs"][1]["coverage"]["checked"], "naming");
+    let waiting = apply(
+        &mut db,
+        Waiting {
+            id: Some(id.clone()),
+            after: 0,
+        },
+    )?;
+    assert_eq!(
+        waiting["coverage"][0]["coverage_text"],
+        "no coverage stated"
+    );
+    let draft = apply(
+        &mut db,
+        Adr {
+            id: id.clone(),
+            points: vec![1],
+        },
+    )?;
+    assert!(
+        draft
+            .as_str()
+            .unwrap()
+            .contains("Not checked: tests (offline)")
+    );
+    assert_eq!(
+        view["jobs"][1]["coverage"]["not_checked"],
+        "tests (offline)"
+    );
     let next = apply(
         &mut db,
         Revise {
@@ -1216,7 +1252,8 @@ fn reading_copy_keeps_source_and_recheck_separate_across_rooms() -> Result<()> {
             seat: "a".into(),
             source: jobs[1].clone(),
             question: "Evidence?".into(),
-            paragraph: None,
+            against: Some(format!("{}:1", jobs[0])),
+            paragraph: Some(1),
             material: Some(MaterialChoice::Argument),
             after: None,
         },
@@ -1298,6 +1335,8 @@ fn reading_copy_keeps_source_and_recheck_separate_across_rooms() -> Result<()> {
     let read = || ReadingCopy { id: new.into() };
     let copy = apply(&mut db, read())?;
     let s = copy.as_str().unwrap();
+    assert!(s.contains("Opposing source a · paragraph 1"));
+    assert!(s.contains("no coverage stated"));
     assert!(s.contains(&format!("Quoted from Reviewer B · Git revision {origin}")));
     assert!(!s.contains(&format!("Quoted from Reviewer B · Git revision {amended}")));
     assert!(s.contains("Earlier assessment · Reviewer A · quoted argument only"));

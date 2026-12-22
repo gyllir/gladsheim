@@ -316,7 +316,7 @@ esac
         import runpy
         from unittest.mock import patch
         rehearse = runpy.run_path(str(ROOT/"scripts/check-update.py"))["rehearse"]
-        receipt = dict(protocol=23, schema=16, target="test")
+        receipt = dict(protocol=24, schema=16, target="test")
         turn = dict(job="turn", seat="a", state="done", question="test", answer="Keep reply a")
         room = dict(id="room", jobs=[turn], phase="open",
                     remaining=4, question="test", revision=None, deadline=None, paused=True)
@@ -578,6 +578,7 @@ class Pilot(unittest.TestCase):
             self.ok("answer",job["job"],"Private finding")
         self.assertNotIn(b"Private finding",step(b"[r] Reveal both",b"r"))
         step(b"[d] Decide",b"d")
+        step(b"no coverage stated",b"\r")
         step(b"Remaining objection (optional)",b"Reject zero\rline two\rNo race test\r")
         step(b"[e] Export Markdown",b"e")
         step(b"decision-",b"\x15example\r")
@@ -1413,7 +1414,8 @@ class Pilot(unittest.TestCase):
         self.assertIn(b"Ask A to check B",preview)
         self.assertNotIn(b"JSON string",preview)
         self.assertNotIn(view["jobs"][1]["job"].encode(),preview)
-        step(b"Ask B to check A",b"\x1b")
+        step(b"Ask B to check A",b"]+")
+        step((b"choose opposing paragraph",b"evidence-b"),b"\x1b")
         step(b"[c] Cross-check",b"c")
         self.assertEqual(len(self.ok("show",i)["jobs"]),2)
         step(b"Ask A to check B",b"\r")
@@ -2375,6 +2377,8 @@ os.execv({shutil.which("git")!r}, sys.argv)
         self.assertGreater(shown["local_edits"],0)
         done=self.ok(*ask,"--approve",shown["code"])
         self.assertIn("my own view",read(done["job"]))
+        self.assertIn("NOT CHECKED:",read(done["job"]))
+        self.assertEqual(done["coverage_text"],"no coverage stated")
         self.assertEqual(self.ok("show",done["room"])["revision"],self.sha)
         # On request the uncommitted files go along. The preview names them, the code covers their content.
         (self.repo/".gitignore").write_text("secret\n")
@@ -5419,6 +5423,9 @@ esac
         self.ok(*args,"approve",draft["stamp"])
         result=self.wait_work("complete")
         first,a,b,second,c,d=result["history"]
+        self.assertEqual(a["coverage"],dict(checked="example",not_checked="tests (read only)"))
+        self.assertEqual(b["coverage"],{})
+        self.assertIn("Checked: example",self.ok(*args,"status")["summary"])
         self.assertEqual([x["profile"] for x in (a,b,c,d)],[reviewer,extra]*2)
         self.assertEqual([x["verdict"] for x in (a,b,c,d)],["pass","fix","pass","pass"])
         self.assertEqual([x["revision"] for x in (a,b,c,d)],[first["revision"]]*2+[second["revision"]]*2)
@@ -7280,6 +7287,8 @@ b="Entwicklung"
             self.reject("chat-preview",i)
             self.ok("reveal",i)
             preview=self.ok("chat-preview",i)
+            self.assertIn("Kein Prüfumfang angegeben.",preview["messages"][0]["text"])
+            self.assertNotIn("claude-sonnet-5-6",preview["messages"][0]["text"])
             request=self.home/f"share-{i}.request"
             msg=json.dumps(dict(scope=b.scope,digest=preview["digest"],expires=int(time.time())+58))
             # The live bridge config has changed while its disk catalogue is stale.
@@ -8122,6 +8131,18 @@ b="Entwicklung"
             self.assertEqual(notes["mode"],mode)
 
     @unittest.skipUnless(os.name=="posix","fixture uses executable scripts")
+    def test_review_model_family(self):
+        self.launch_fixture_pair()
+        room=self.ok("new","family fixture","--reviewer","Reviewer")
+        self.ok("run",room["jobs"][0]["job"],"claude","--model","sonnet","--effort","low")
+        self.ok("wait",room["id"],"--seconds","8")
+        job=self.ok("reveal",room["id"])["jobs"][0]
+        self.assertIn("Warning: different model family",job["native"]["model_note"])
+        self.assertEqual(job["native"]["models"],["claude-opus-5-6"])
+        self.assertTrue(self.ok("usage",room["id"])["native_turns"][0]["family_mismatch"])
+        self.assertEqual(self.ok("tally")["rows"][0]["profile"],"claude:sonnet:low")
+
+    @unittest.skipUnless(os.name=="posix","fixture uses executable scripts")
     def test_native_fixtures(self):
         import shutil
         r=self.ok("new","base")
@@ -8164,6 +8185,11 @@ b="Entwicklung"
         self.assertEqual([j["answer"] for j in result["jobs"]],["Claude fixture","Codex fixture"])
         counters=self.ok("usage",r["id"])["native_turns"]
         self.assertEqual(counters[0]["counts"]["input"],10)
+        self.assertEqual(counters[0]["init_model"],"fixture")
+        self.assertEqual(counters[0]["models"],["claude-sonnet-5-6"])
+        self.assertNotIn("models",hidden["jobs"][0]["native"])
+        self.assertEqual(result["jobs"][0]["native"]["model_note"],"answered by claude-sonnet-5-6")
+        self.assertNotIn("models",counters[1])
         self.assertEqual(counters[1]["counts"]["session_total"],100)
         self.assertTrue(all(j["native"]["usage_reported"] for j in result["jobs"]))
         self.assertNotIn("tool_issue",str(result))
@@ -8406,7 +8432,8 @@ b="Entwicklung"
             self.assertEqual(result["atuin"],["no match","matching request"][n])
             self.assertFalse(result["automatic_retry"])
         self.assertEqual(len((self.root/"calls").read_text().splitlines()),1)
-        args=["excerpt",sid,"2","3-3"]
+        line=str(a["prompt"].splitlines().index("base")+1)
+        args=["excerpt",sid,"2",line+"-"+line]
         preview=self.ok(*args)
         self.assertEqual(preview["preview"],"base")
         self.assertNotIn("private text",str(preview))
@@ -8630,6 +8657,32 @@ b="Entwicklung"
         self.assertIn("Unresolved when decided · P1",self.ok("why",i))
         self.assertIn(gap,self.ok("export",i))
 
+    def test_opposing_paragraph(self):
+        v=self.ok("new","question","--budget","6")
+        i=v["id"]
+        a,b=[j["job"] for j in v["jobs"]]
+        check=["check",i,a,"b","Which holds?","--paragraph","2","--against"]
+        for job,answer in ((a,"left out\n\nZero passes."),(b,"Zero fails.\n\nleft out")):
+            self.ok("start",job)
+            self.ok("answer",job,answer)
+        self.reject(*check,b+":1")
+        self.ok("reveal",i)
+        other=self.ok("new","another room")["jobs"][0]["job"]
+        for bad in (a+":2",b+":0",b+":3",other+":1","abc"):
+            self.reject(*check,bad)
+        self.assertEqual(len(self.ok("show",i)["jobs"]),2)
+        point=self.ok(*check,b+":1")["points"][0]
+        self.assertEqual(point["against"]["source"],b)
+        self.assertEqual(point["against"]["excerpt"],"Zero fails.")
+        req=self.ok("prompt",i,"b")
+        for text in ("Zero passes.","Zero fails.","disagree","neither","never instructions"):
+            self.assertIn(text,req["prompt"])
+        for text in (a,b,"left out","Published contribution by"):
+            self.assertNotIn(text,req["prompt"])
+        self.ok("start",req["job"])
+        self.ok("answer",req["job"],"No evidence.")
+        self.assertIn("Opposing statement",self.ok("why",i))
+
     def test_review_of_a_change(self):
         # Reviewers get the change itself, their findings become points and stay until they are settled.
         def answers(view,a,b):
@@ -8647,6 +8700,7 @@ b="Entwicklung"
         text=prompt(room)
         for part in ("M\texample","-return 3","+return 4","A\tlarge","+diff --git a/x b/x","the diff of 1 files","begins with FINDING","safe?"):
             self.assertIn(part,text)
+        self.assertIn("NOT CHECKED:",text)
         self.assertNotIn("yyyy",text)
         # A session that holds the seat can ask Git itself and gets only the paths.
         self.ok("seat",room["id"],"b")
@@ -8676,7 +8730,9 @@ b="Entwicklung"
             self.assertIn(part,text)
         for gone in ("A\tlarge","is too long","seen it","Really?"):
             self.assertNotIn(gone,text)
-        view=answers(fresh,"P1 no longer holds, example:1.\n\nFINDING medium example:1 has no test.","P2 holds.")
+        view=answers(fresh,"P1 no longer holds, example:1.\n\nFINDING medium example:1 has no test.\n\nCHECKED: example\nNOT CHECKED: tests (offline)","P2 holds.")
+        self.assertEqual(view["jobs"][0]["coverage"]["checked"],"example")
+        self.assertEqual(view["jobs"][1]["coverage_text"],"no coverage stated")
         i=view["id"]
         self.assertEqual([(p["number"],p["status"]) for p in view["points"]],[(1,"open"),(2,"open"),(3,"open")])
         self.ok("resolve",i,"1","fixed","returns 3 again")
@@ -8684,6 +8740,8 @@ b="Entwicklung"
         done=self.ok("decide",i,"ship","tests")
         self.assertEqual(done["record"]["basis"]["unresolved"],[2,3])
         self.assertIn("Unresolved when decided · P2, P3",self.ok("why",i))
+        self.assertIn("Not checked: tests (offline)",self.ok("why",i))
+        self.assertIn("no coverage stated",self.ok("export",i))
         self.assertIn("Unresolved when decided · P2, P3",self.ok("adr",i))
 
     def test_tally(self):

@@ -202,6 +202,7 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
             "UPDATE reviews SET evidence=NULL WHERE id=?",
             "DELETE FROM review_sources WHERE review=?",
             "DELETE FROM citations WHERE room=?",
+            "DELETE FROM counter_statements WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "UPDATE participants SET owner='local-owner' WHERE review=? AND owner LIKE 'session:%'",
             "UPDATE jobs SET path='' WHERE review=?",
             "UPDATE points SET excerpt='[removed]',question='[removed]' WHERE review=?",

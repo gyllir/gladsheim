@@ -47,7 +47,7 @@ def command(bridge, post, root, view, choice, op, question, say, signature):
             return True
         profile = pin["profile"]
         task = ["check", pin["source"], "--paragraph", str(pin["paragraph"]), "--material", pin["material"],
-                "--", question]
+                *addressing.against(pin), "--", question]
     elif ((op == "forseti" and words[:1] == ["fresh"])
           or (op == "step" and words[:2] == ["start", "fresh"])):
         args = question.split(None, 2)[1:] if op == "forseti" else words[2:]

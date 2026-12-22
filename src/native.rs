@@ -426,6 +426,7 @@ struct Native {
     proc: Option<Process>,
     session: String,
     continuing: bool,
+    init_model: Option<String>,
     turn: String,
     /// Writer of an approved assignment: may edit its private checkout.
     write: bool,
@@ -528,6 +529,8 @@ impl Native {
     fn follow(&mut self, job: &str) -> Result<String> {
         let p = self.proc.as_mut().context("no native process")?;
         let mut answer = String::new();
+        // The model on each reply. The summary may also count helper calls.
+        let mut models = std::collections::BTreeSet::new();
         loop {
             let v = p.next(&self.db, job, Some((&self.session, &self.turn)))?;
             let ours = v["session_id"] == self.session
@@ -536,6 +539,13 @@ impl Native {
                 gladsheim_core::progress::step(job, &step);
             }
             if self.provider == "claude" {
+                if v["session_id"] == self.session
+                    && v["type"] == "assistant"
+                    && v["parent_tool_use_id"].is_null()
+                    && let Some(model) = v["message"]["model"].as_str()
+                {
+                    models.insert(model.to_owned());
+                }
                 if v["session_id"] == self.session
                     && ((v["type"] == "user"
                         && v["message"]["content"].as_array().is_some_and(|blocks| {
@@ -558,10 +568,12 @@ impl Native {
                         "unexpected Claude result"
                     );
                     let mut counts = v["usage"].clone();
+                    if !counts.is_object() {
+                        counts = json!({})
+                    }
+                    counts["init_model"] = json!(self.init_model);
+                    counts["models"] = json!(models);
                     if let Some(cost) = v["total_cost_usd"].as_f64() {
-                        if !counts.is_object() {
-                            counts = json!({})
-                        }
                         counts["total_cost_usd"] = json!(cost);
                     }
                     self.db.execute(
@@ -711,6 +723,7 @@ impl Adapter for Native {
                 ensure!(v["type"] != "result", "Claude ended before initialization");
                 if v["type"] == "system" && v["subtype"] == "init" {
                     ensure!(v["session_id"] == self.session, "wrong Claude session");
+                    self.init_model = v["model"].as_str().map(str::to_owned);
                     break;
                 }
             }
@@ -948,6 +961,7 @@ pub fn launch_one(
         session,
         continuing: continue_from.is_some(),
         turn: String::new(),
+        init_model: None,
         proc: None,
         write: false,
     };
@@ -1305,6 +1319,7 @@ pub fn assignment(
         session: uuid::Uuid::new_v4().to_string(),
         continuing: false,
         turn: String::new(),
+        init_model: None,
         write,
     };
     runner.start(job, "")?;

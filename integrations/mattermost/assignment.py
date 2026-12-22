@@ -1,7 +1,7 @@
 """One approval on the exact assignment in its original private thread."""
 import time
 
-from addressing import SEATS, safe, limit_text
+from addressing import SEATS, safe, limit_text, model_note, coverage_text
 from transport import Blocked
 
 
@@ -254,6 +254,9 @@ def acceptance(b, room, root, post, signature, order, say):
         finding=literal(review["finding"])
         if len(finding)>800:
             finding="…"+finding[-800:]
+        finding += "\n" + literal(coverage_text(review))
+        if model_note(review):
+            finding += "\n" + literal(model_note(review))
         reviews.append((judgment(plan,review),finding))
     verdicts="".join(f"{label}\n```\n{finding}\n```\n" for label,finding in reviews)
     if len(verdicts)>2200:
@@ -352,6 +355,9 @@ def request(b, room, root, post, op, question, signature, say, order=None):
                     lines.append("Projekttest nicht bestanden.")
             else:
                 lines.append(judgment(order["plan"],item))
+                lines.append(safe(coverage_text(item)))
+            if model_note(item):
+                lines.append(safe(model_note(item)))
         lines.extend(judgment(order["plan"],item) for item in order.get("pending_reviews",[]))
         for item in history:
             if "finding" in item and item.get("verdict")!="question":

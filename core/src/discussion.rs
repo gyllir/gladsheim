@@ -335,6 +335,15 @@ fn change(db: &Connection, checkout: &Path, id: &str, job: &str, revision: &str)
     ))
 }
 
+pub(super) fn second_review(db: &Connection, id: &str, job: &str) -> Result<bool> {
+    Ok(db
+        .prepare(
+            "SELECT 1 FROM sent_messages WHERE review=?1 AND token LIKE 'second-%'
+        AND ?2=(SELECT job FROM jobs WHERE review=?1 ORDER BY rowid LIMIT 1 OFFSET 1)",
+        )?
+        .exists(params![id, job])?)
+}
+
 pub(super) fn prompt(
     db: &Connection,
     checkout: &Path,
@@ -387,7 +396,7 @@ pub(super) fn prompt(
     out += &meeting::instructions(db, id, job)?;
     if purpose == "review" {
         out += &change(db, checkout, id, job, revision)?;
-        if !discussion && original.is_none() {
+        if (!discussion && original.is_none()) || second_review(db, id, job)? {
             out += points::FORM;
             out += &points::earlier(db, id)?;
         }

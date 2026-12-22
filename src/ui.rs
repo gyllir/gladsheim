@@ -1282,9 +1282,9 @@ fn details(
     if let Some(pair) = v.get("same_model_pair") {
         rows.extend(wrap(
             if pair["separate_sessions"] == true {
-                "A and B used the same model in separate sessions."
+                "A and B requested the same model in separate sessions."
             } else {
-                "A and B used the same model. Separate sessions unverified."
+                "A and B requested the same model. Separate sessions unverified."
             },
             width,
         ));
@@ -1417,13 +1417,22 @@ fn details(
                 field(&run["effort"])
             );
         }
+        if job["native"]["family_mismatch"] == true {
+            who += &format!("{}   ", field(&job["native"]["model_note"]));
+        }
         // A named participant is shown by name; the seat letter stays the fallback.
         let letter = if label.eq_ignore_ascii_case(seat) {
             format!("{}   ", seat.to_uppercase())
         } else {
             String::new()
         };
-        text.push_str(&format!("{letter}{who}{state}\n"));
+        // The answer itself ends with its coverage. Only a missing one needs a word.
+        let gap = if job["coverage"] == json!({}) {
+            format!("   {}", field(&job["coverage_text"]))
+        } else {
+            String::new()
+        };
+        text.push_str(&format!("{letter}{who}{state}{gap}\n"));
         for a in job["additions"].as_array().into_iter().flatten() {
             text.push_str(&format!("Owner addition · {}\n", field(&a["state"])));
             if let Some(body) = a["text"].as_str() {

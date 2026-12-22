@@ -80,6 +80,7 @@ fn decided(db: &mut Connection, home: &Path, scope: Option<&str>, via: &str) -> 
             source: jobs[1].clone(),
             seat: "a".into(),
             question: "Evidence?".into(),
+            against: None,
             paragraph: None,
             material: Some(MaterialChoice::Argument),
             after: None,

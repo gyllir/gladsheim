@@ -52,7 +52,9 @@ def review(provider, prompt):
                 assert context["candidate"]["role"]=="writer"
                 assert "first verdict" not in prompt
                 if provider=="Claude":
-                    return json.dumps(dict(verdict="pass",finding="first verdict"))
+                    assert "CHECKED:" in prompt and "NOT CHECKED:" in prompt
+                    return json.dumps(dict(verdict="pass",finding="first verdict",
+                                           coverage="CHECKED: example\nNOT CHECKED: tests (read only)"))
                 if "previous_review" not in context:
                     return json.dumps(dict(verdict="fix",finding="Missing option"))
                 assert "+corrected" in context["candidate"]["diff"]
@@ -146,7 +148,7 @@ def review(provider, prompt):
         return "  "
     if "clean-review-case" in prompt:
         return "No findings."
-    if "Quoted excerpt" in prompt and "Admin rights required." in prompt:
+    if "Quoted excerpt" in prompt and "Admin rights required." in prompt and "Reassess this single claim" not in prompt:
         if "Betrieb" in prompt:
             assert "Check operational details" in prompt
         assert "Update plan" not in prompt
@@ -296,7 +298,8 @@ if Path(sys.argv[0]).name == "claude":
     sid=sys.argv[sys.argv.index("--resume" if "--resume" in sys.argv else "--session-id")+1]
     msg=receive()
     assert ("Write" in tools)==msg["message"]["content"].startswith("Gladsheim assignment · writer"), "write access only for the writer"
-    send(type="system",subtype="init",session_id=sid)
+    model=sys.argv[sys.argv.index("--model")+1]
+    send(type="system",subtype="init",session_id=sid,model=model)
     assert "--replay-user-messages" in sys.argv
     send(type="user",isReplay=True,uuid=str(uuid.uuid4()),session_id=sid,message=msg["message"])
     record(msg["message"]["content"])
@@ -335,7 +338,12 @@ if Path(sys.argv[0]).name == "claude":
         assert addition["message"]["content"] == "The owner added this while the turn was running.\nboth"
         if not late:
             send(**addition,isReplay=True,session_id=sid)
+    used = "claude-opus-5-6" if model=="sonnet" and "family fixture" in prompt else "claude-sonnet-5-6"
+    # A helper call on another model must not count as the answer.
+    send(type="assistant",session_id=sid,parent_tool_use_id="helper",message=dict(model="claude-haiku-5-5",content=[]))
+    send(type="assistant",session_id=sid,message=dict(model=used,content=[dict(type="text",text="")]))
     send(type="result",subtype="success",session_id=sid,is_error=False,
+         modelUsage={used:dict(inputTokens=10),"claude-haiku-5-5":dict(inputTokens=1)},
          result=review("Claude",msg["message"]["content"]),total_cost_usd=0.125,
          usage=dict(input_tokens=10,cache_creation_input_tokens=2,cache_read_input_tokens=8,output_tokens=4))
     if late:

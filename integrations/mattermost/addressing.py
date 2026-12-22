@@ -23,6 +23,42 @@ def safe(text):
     return text.replace("@", "@\u200b").replace("![", "! [")
 
 
+def model_note(job):
+    run = job.get("native") or {}
+    if not run.get("family_mismatch"):
+        return ""
+    return "Warnung: andere Modellfamilie · " + ", ".join(run["models"])
+
+
+def coverage_text(item):
+    coverage = item.get("coverage") or {}
+    if not coverage:
+        return "Kein Prüfumfang angegeben."
+    remaining = coverage.get("not_checked", "nicht angegeben")
+    if remaining == "nothing":
+        remaining = "nichts"
+    return (f"Geprüft: {coverage.get('checked', 'nicht angegeben')}\n"
+            f"Nicht geprüft: {remaining}")
+
+
+def details(job):
+    lines = [model_note(job)]
+    # The answer itself ends with its coverage. Only a missing one needs a word.
+    if job.get("coverage") == {}:
+        lines.append(coverage_text(job))
+    point = job.get("point") or {}
+    other = point.get("against")
+    if other:
+        lines.append(f"P{point['number']} · {point['author'].upper()} Absatz {point['paragraph']} "
+                     f"und {other['author'].upper()} Absatz {other['paragraph']}")
+    return "".join("\n" + safe(line) for line in lines if line)
+
+
+def against(pin):
+    other = pin.get("against")
+    return ["--against", f"{other['source']}:{other['paragraph']}"] if other else []
+
+
 def limit_text(notices):
     """Only per-request notices. Provider diagnostics and balances stay private."""
     lines = []
@@ -88,6 +124,9 @@ def preview(bridge, root, view, op, text, say, post, signature):
     thread = ("--thread", bridge.thread(root))
     origin = ("--origin", post["id"] + ":" + signature(post))
     room = view["id"]
+    if op == "quote" and text.startswith("+ ") and not request(bridge, root, view, post):
+        say("Bitte zuerst einen Absatz auswählen und die Vorschau abwarten.")
+        return
     pin = (bridge.call("cite", "set", *thread, *origin, room, "--", text) if op == "quote" else
            bridge.call("cite", "switch", *thread, *origin, "--material", op, room, *(["--", text] if text else [])))
     def refuse(why):
@@ -98,7 +137,8 @@ def preview(bridge, root, view, op, text, say, post, signature):
         refuse("Eindeutige Rolle wählen. " + ", ".join(f"{p['seat'].upper()} · {p['name']}" for p in pin["people"])
                + ". Beispiel `!glad quote A 2.1`.")
     elif why:
-        refuse({"answer": "Nur bereits im Chat veröffentlichte Antworten können zitiert werden.",
+        refuse({"same": "Für die Gegenposition bitte einen anderen Absatz wählen.",
+                "answer": "Nur bereits im Chat veröffentlichte Antworten können zitiert werden.",
                 "paragraph": "Absatz fehlt. Mit `!glad quote A 2.1` den ersten Absatz von Antwort 2 ansehen.",
                 "no_source": "Kein Originalcode in diesem Raum. Starte ein Git-Review mit einem freigegebenen Projekt.",
                 "none": "Zuerst einen veröffentlichten Absatz mit `!glad quote A 2.1` auswählen.",
@@ -108,7 +148,8 @@ def preview(bridge, root, view, op, text, say, post, signature):
         return
     source = view["jobs"][pin["answer"] - 1]
     # Only this channel knows which answers its readers have seen.
-    if not published(bridge, source):
+    other = pin.get("against")
+    if not published(bridge, source) or (other and not published(bridge, view["jobs"][other["answer"] - 1])):
         refuse("Nur bereits im Chat veröffentlichte Antworten können zitiert werden.")
         return
     body = preview_text(bridge, view, pin)
@@ -124,9 +165,18 @@ def preview_text(bridge, view, pin):
     seat, question = pin["seat"], pin["question"]
     person = next(p for p in view["participants"] if p["seat"] == seat)
     role = (view.get("setup") or {}).get(seat) or person["label"]
+    other = pin.get("against")
+    if other:
+        second = view["jobs"][other["answer"] - 1]
+        comparison = (f"\n\n**Gegenposition · Antwort {other['answer']} · {name(second)} · Absatz {other['paragraph']}**\n"
+                      + "\n".join("> " + s for s in other["excerpt"].splitlines())
+                      + "\nWelche Aussage hält den Belegen stand? Auch beide können scheitern.")
+    else:
+        comparison = "\nOhne Gegenposition wird versucht, die Aussage zu widerlegen. Mit `!glad quote + 2.1` einen zweiten Absatz wählen."
     body = (
         f"**Antwort {pin['answer']} · {name(source)} · Absatz {pin['paragraph']} von {pin['of']}**\n"
         + "\n".join("> " + s for s in pin["excerpt"].splitlines())
+        + comparison
         + f"\n\nNur **{role}** antwortet. {'Beide Rollen und der private Thread lesen mit.' if len(view['participants'])==2 else 'Die Antwort erscheint im privaten Thread.'}\n"
         + "Mit `!glad ask Frage` im Thread senden oder `!glad cancel`. "
         "Andere Stelle mit `!glad quote Rolle Antwort.Absatz`."
@@ -136,6 +186,8 @@ def preview_text(bridge, view, pin):
     if bridge.conversation:
         body += " Eine normale Nachricht in diesem Thread stellt die Frage direkt."
     scope = "Originalcode am Commit " + pin["revision"] if pin["material"] == "original" else "Nur das Argument im Auszug"
+    if other and pin["material"] != "original":
+        scope = "Nur die beiden Aussagen"
     body += f"\n{scope} · {pin['profile'] or 'Sitzung'}. Keine weiteren Anhänge."
     if view.get("purpose") == "review":
         body += "\nWechsel mit `!glad original Rolle` oder `!glad argument Rolle`."
@@ -148,6 +200,8 @@ def request(bridge, root, view, question):
     """The pinned paragraph, if the engine still holds it and its post is unchanged."""
     pin = bridge.call("cite", "show", "--thread", bridge.thread(root))
     if pin.get("refused") or pin["room"] != view["id"]:
+        return None
+    if any(not published(bridge, view["jobs"][item["answer"]-1]) for item in (pin, pin.get("against")) if item):
         return None
     post, _, stamp = pin["origin"].partition(":")
     try:

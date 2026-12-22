@@ -43,7 +43,7 @@ pub mod recheck;
 mod rights;
 mod search;
 pub mod work;
-pub use points::{MaterialChoice, Verdict, paragraphs};
+pub use points::{MaterialChoice, Verdict, coverage, coverage_text, paragraphs};
 pub use workspace::{commit_worktree, prepare as prepare_work, write_revision};
 pub mod approvals;
 pub mod capacity;
@@ -55,6 +55,7 @@ pub mod sources;
 pub mod successor;
 mod tally;
 mod usage;
+pub use usage::models as reported_models;
 pub mod voice;
 pub mod workspace;
 pub use workspace::{
@@ -134,7 +135,7 @@ pub enum Action {
         #[command(subcommand)]
         op: queue::Op,
     },
-    /// Keep one quoted paragraph of a thread until its question is asked.
+    /// Keep the selected paragraphs until the question is asked.
     #[command(hide = true)]
     Cite {
         #[command(subcommand)]
@@ -165,6 +166,7 @@ pub enum Action {
         op: approvals::Op,
     },
     /// Prepare a bounded implementation and independent review for this room.
+    /// Status shows each verdict and its coverage. Missing coverage does not prevent acceptance.
     Work {
         id: String,
         #[command(subcommand)]
@@ -210,6 +212,7 @@ pub enum Action {
         text: String,
     },
     /// Create an independent review of a local Git commit.
+    /// Reviewers report findings and end with CHECKED and NOT CHECKED lines.
     New {
         /// Assign one role per seat and a guide, for example "Requirements and rules" for two seats.
         #[arg(long, value_name = "NAME")]
@@ -434,7 +437,7 @@ pub enum Action {
         id: String,
         text: String,
     },
-    /// Display available per-provider token and cost counters after reveal.
+    /// Show reported models, family warnings and usage counters after reveal.
     Usage {
         id: String,
     },
@@ -640,7 +643,7 @@ pub enum Action {
     /// Commission one turn from a fresh client that holds no seat: a moderator
     /// or an independent check. `pass` withdraws it.
     Voice(Box<voice::Request>),
-    /// Ask one participant to verify a published answer or a numbered paragraph.
+    /// Try to refute a published statement or compare two paragraphs with --against.
     Check {
         id: String,
         source: String,
@@ -648,6 +651,10 @@ pub enum Action {
         question: String,
         #[arg(long)]
         paragraph: Option<usize>,
+        /// Compare with one opposing paragraph from a published answer in this room.
+        #[arg(long, value_name = "JOB:PARAGRAPH", requires = "paragraph")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        against: Option<String>,
         /// Choose argument for a quoted excerpt or original for the reviewed Git checkout.
         #[arg(long, value_enum, default_value = "argument")]
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -850,6 +857,8 @@ pub fn open(path: &Path) -> Result<Connection> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS round_profiles(
         job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE, profile TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS counter_statements(job TEXT PRIMARY KEY REFERENCES jobs(job),
+        source TEXT NOT NULL REFERENCES jobs(job),paragraph INTEGER NOT NULL,excerpt TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS additions(
             seq INTEGER PRIMARY KEY REFERENCES events(seq), job TEXT NOT NULL REFERENCES jobs(job),
             text TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting'
@@ -1096,10 +1105,21 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
         {
             item["stop_worker"] = json!(status);
         }
-        if let Some(native)=db.query_row("SELECT provider,model,effort,usage,d.state FROM native_runs n JOIN deliveries d USING(job) WHERE job=?",[item["job"].as_str().unwrap()],|r|Ok(json!({
-        "provider":r.get::<_,String>(0)?,"model":r.get::<_,String>(1)?,"effort":r.get::<_,String>(2)?,"state":r.get::<_,String>(4)?,
-        "usage_reported":usage::reported(&r.get::<_,String>(0)?,r.get(3)?)
-        }))).optional()?{item["native"]=native;}
+        if let Some(native) = db.query_row(
+            "SELECT provider,model,effort,usage,d.state FROM native_runs n JOIN deliveries d USING(job) WHERE job=?",
+            [item["job"].as_str().unwrap()],
+            |r| {
+                let raw: Option<String> = r.get(3)?;
+                let data=raw.and_then(|s|serde_json::from_str(&s).ok()).unwrap_or_default();
+                let provider:String=r.get(0)?;
+                let mut native = json!({
+                    "provider":provider,"model":r.get::<_,String>(1)?,"effort":r.get::<_,String>(2)?,
+                    "state":r.get::<_,String>(4)?,"usage_reported":usage::reported(&provider,&data)
+                });
+                if public { usage::models(&mut native,&data); }
+                Ok(native)
+            },
+        ).optional()?{item["native"]=native;}
     }
     if let [a, b, ..] = jobs.as_slice()
         && a["seat"] == "a"
@@ -1156,6 +1176,19 @@ fn state(db: &Connection, id: &str) -> Result<Value> {
     if public {
         catch_up::annotate(db, id, &jobs, &mut view)?;
         points::annotate(db, id, &mut jobs)?;
+        for (i, job) in jobs.iter_mut().enumerate() {
+            if let Some(answer) = job["answer"].as_str()
+                && (job["reassessment"] == true
+                    || job["point"]["material"] == "original"
+                    || (view["purpose"] == "review"
+                        && i < people.len()
+                        && (job["discussion"].is_null()
+                            || discussion::second_review(db, id, job["job"].as_str().unwrap())?)))
+            {
+                job["coverage"] = coverage(answer);
+                job["coverage_text"] = json!(coverage_text(&job["coverage"]));
+            }
+        }
         let records = points::records(db, id, &jobs)?;
         if !records.is_empty() {
             view["points"] = json!(records);
@@ -1271,9 +1304,13 @@ fn markdown(view: &Value, reader: bool) -> String {
                 "manual recovery after interrupted native turn".into()
             } else if let Some(n) = job.get("native") {
                 format!(
-                    "{} / {} / requested effort {}",
+                    "{} / {}{} / requested effort {}",
                     n["provider"].as_str().unwrap(),
                     n["model"].as_str().unwrap(),
+                    n["model_note"]
+                        .as_str()
+                        .map(|s| format!(" · {s}"))
+                        .unwrap_or_default(),
                     n["effort"].as_str().unwrap()
                 )
             } else {
@@ -1329,6 +1366,9 @@ fn markdown(view: &Value, reader: bool) -> String {
         if let Some(reason) = job["omission"].as_str() {
             out += &format!("No answer ({reason})\n\n");
         } else {
+            if job["coverage"] == json!({}) {
+                out += &format!("Coverage\n\n{}\n", block(&job["coverage_text"]));
+            }
             out += &format!("Answer\n\n{}", block(&job["answer"]));
         }
     }
@@ -1360,8 +1400,19 @@ pub fn followup(view: &Value, job: &Value) -> String {
     if let Some(point) = job.get("point")
         && let Some(n) = point["paragraph"].as_u64()
     {
+        let other = point
+            .get("against")
+            .map(|a| {
+                format!(
+                    "\nOpposing statement · {} paragraph {}\n{}",
+                    a["author"].as_str().unwrap_or_default().to_uppercase(),
+                    a["paragraph"],
+                    a["excerpt"].as_str().unwrap_or_default()
+                )
+            })
+            .unwrap_or_default();
         return format!(
-            "{}\nP{} · {} paragraph {}\n{}",
+            "{}\nP{} · {} paragraph {}\n{}{other}",
             point["question"].as_str().unwrap_or_default(),
             point["number"],
             view["jobs"]
@@ -1680,7 +1731,10 @@ fn apply_room(
                 question
                     .as_deref()
                     .unwrap_or(item["question"].as_str().unwrap()),
-                item["excerpt"]
+                points::statements(
+                    item["excerpt"].as_str().context("missing excerpt")?,
+                    &item["against"]
+                )
             )
         } else {
             question.unwrap_or_else(|| old["question"].as_str().unwrap().to_string())
@@ -2641,6 +2695,7 @@ fn apply_room(
                     seat,
                     source,
                     paragraph,
+                    against,
                     material,
                     question,
                     after,
@@ -2648,8 +2703,15 @@ fn apply_room(
                 } => {
                     ensure!(phase == "open" && pending == 0, "finish the current round");
                     discussion::check_latest(&tx, id, after.as_deref())?;
-                    isolated =
-                        points::check(&tx, id, seat, source, *paragraph, question, *material)?;
+                    isolated = points::check(
+                        &tx,
+                        id,
+                        seat,
+                        (source, *paragraph),
+                        against.as_deref(),
+                        question,
+                        *material,
+                    )?;
                     "check"
                 }
                 Challenge {

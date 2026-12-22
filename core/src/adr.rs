@@ -151,6 +151,13 @@ pub(super) fn draft(view: &Value, numbers: &[usize]) -> Result<String> {
         out += "No unresolved points in this selection.\n\n";
     }
     out += "## Evidence and objections\n\n";
+    for (i, job) in view["jobs"].as_array().into_iter().flatten().enumerate() {
+        if job["shared"] == true
+            && let Some(summary) = job.get("coverage_text")
+        {
+            out += &format!("Coverage · Turn {}\n\n{}\n", i + 1, block(summary));
+        }
+    }
     for p in &selected {
         out += &points::report(&json!({"points":[p]}), block, true);
         // M13: the commit this point was last checked at, apart from the room's.
@@ -240,6 +247,14 @@ pub(super) fn reasons(view: &Value) -> Result<String> {
             out += &format!("Paragraph {n}\n");
         }
         out += &block(&p["excerpt"]);
+        if let Some(other) = p.get("against") {
+            out += &format!(
+                "Opposing statement · {} · paragraph {}\n{}",
+                other["author"].as_str().unwrap_or_default().to_uppercase(),
+                other["paragraph"],
+                block(&other["excerpt"])
+            );
+        }
         out += &block(&p["question"]);
         for entry in p["past"]
             .as_array()
@@ -284,6 +299,13 @@ pub(super) fn reasons(view: &Value) -> Result<String> {
             }
         }
         out += "\n";
+    }
+    for (i, job) in view["jobs"].as_array().into_iter().flatten().enumerate() {
+        if job["shared"] == true
+            && let Some(summary) = job.get("coverage_text")
+        {
+            out += &format!("Coverage · Turn {}\n{}", i + 1, block(summary));
+        }
     }
     Ok(out)
 }

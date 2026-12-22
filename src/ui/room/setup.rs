@@ -1047,6 +1047,14 @@ impl Editor<'_> {
                         field(&point["author"]).to_uppercase()
                     ));
                     history.extend(wrap(field(&point["excerpt"]), w));
+                    if let Some(other) = point.get("against") {
+                        history.push(format!(
+                            "Opposing statement from {} · paragraph {}",
+                            field(&other["author"]).to_uppercase(),
+                            other["paragraph"]
+                        ));
+                        history.extend(wrap(field(&other["excerpt"]), w));
+                    }
                 } else {
                     history.extend(wrap(ask, w));
                 }

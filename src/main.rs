@@ -474,7 +474,7 @@ fn call(home: &Path, cmd: Action) -> Result<Value> {
 // v1 clients promised to exclude addressed answers. Neither direction
 // of a rolling upgrade should silently change the scope of a send.
 use gladsheim_core::SCHEMA;
-const CURRENT_PROTOCOL: u8 = 23;
+const CURRENT_PROTOCOL: u8 = 24;
 /// The previewed guide a send is bound to.
 fn guide_of(cmd: &Action) -> Option<&str> {
     match cmd {
@@ -507,7 +507,43 @@ fn check_guide(home: &Path, guide: &str, project: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn opposing_paragraph_requires_protocol_24() {
+    for message in [
+        json!({"Check":{"id":"room","source":"one","seat":"b","question":"verify","paragraph":1,"against":"two:2","material":"argument"}}),
+        json!({"Voice":{"id":"room","task":{"kind":"check","source":"one","question":"verify","paragraph":1,"against":"two:2","material":"argument"}}}),
+    ] {
+        let cmd = serde_json::from_value(message).unwrap();
+        assert_eq!(request_version(&cmd), 24);
+        let sent = gladsheim_core::send::Submission {
+            message: cmd,
+            profiles: vec![],
+            resume: None,
+            mattermost: None,
+            token: "send".into(),
+            label: Default::default(),
+        };
+        assert_eq!(request_version(&Action::Send(Box::new(sent))), 24);
+    }
+}
+
 fn request_version(cmd: &Action) -> u8 {
+    let message = match cmd {
+        Action::Send(s) => &s.message,
+        _ => cmd,
+    };
+    if matches!(message, Action::Cite{op:gladsheim_core::cite::Op::Set{target,..}} if target.starts_with("+ "))
+        || matches!(
+            message,
+            Action::Check {
+                against: Some(_),
+                ..
+            }
+        )
+        || matches!(message, Action::Voice(req) if matches!(req.task, gladsheim_core::voice::Task::Check{against:Some(_),..}))
+    {
+        return 24;
+    }
     if matches!(
         cmd,
         Action::Delegate(_)

@@ -55,13 +55,17 @@ pub enum Task {
     Step { focus: Option<String> },
     /// Answer the most recent decision question.
     Answer { answer: String },
-    /// Question, quoted statement and role only. With original material, a
+    /// Try to refute a statement or compare it with --against. With original material, a
     /// fresh clone at the commit the room is bound to.
     Check {
         source: String,
         #[serde(default)]
         #[arg(long)]
         paragraph: Option<usize>,
+        /// Compare with one opposing paragraph from a published answer in this room.
+        #[arg(long, value_name = "JOB:PARAGRAPH", requires = "paragraph")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        against: Option<String>,
         question: String,
         #[arg(long, value_enum, default_value = "argument")]
         material: MaterialChoice,
@@ -268,11 +272,13 @@ fn place(db: &Connection, req: &Request) -> Result<(Value, Option<tempfile::Temp
         Task::Check {
             source,
             paragraph,
+            against,
             question,
             material,
             role,
         } => {
-            let (excerpt, request) = points::quoted(db, id, source, *paragraph, question)?;
+            let (excerpt, request, counter) =
+                points::quoted(db, id, source, *paragraph, against.as_deref(), question)?;
             let role = match (role, template) {
                 (Some(role), _) => Some(role.clone()),
                 (None, Some(seat)) => meeting::latest(db, id)?.roles()[seat].clone(),
@@ -289,8 +295,16 @@ fn place(db: &Connection, req: &Request) -> Result<(Value, Option<tempfile::Temp
                 "original code requires a Git review"
             );
             insert(db, &job, id, "check", &request)?;
-            points::pin(db, id, source, *paragraph, &excerpt, question, &job)?;
-            ("check", request, excerpt, role, original)
+            let brief = points::pin(
+                db,
+                id,
+                (source, *paragraph),
+                &counter,
+                &excerpt,
+                question,
+                &job,
+            )?;
+            ("check", request, brief, role, original)
         }
     };
     if kind != "check" {

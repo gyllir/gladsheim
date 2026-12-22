@@ -207,6 +207,89 @@ fn held_room(home: &std::path::Path, db: &mut Connection, count: usize) -> Resul
 }
 
 #[test]
+fn two_statements_share_one_guard_and_no_attribution() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut db = open(&home.path().join("db"))?;
+    let id = held_room(home.path(), &mut db, 2)?;
+    // A home already at schema 16 has the room but no second quotations.
+    db.execute("DROP TABLE counter_statements", [])?;
+    drop(db);
+    let mut db = open(&home.path().join("db"))?;
+    let before = show(&mut db, &id)?;
+    let a = key(&before["jobs"][0]);
+    let b = key(&before["jobs"][1]);
+    let check = |against| Request {
+        id: id.clone(),
+        profile: Some(CODEX.into()),
+        template: None,
+        guard: None,
+        preview: false,
+        task: Task::Check {
+            source: a.clone(),
+            paragraph: Some(1),
+            against,
+            material: MaterialChoice::Argument,
+            role: None,
+            question: "Which holds?".into(),
+        },
+    };
+    let single = preview(&mut db, check(None))?;
+    assert!(single["prompt"].as_str().unwrap().contains("uncontested"));
+    for place in [
+        format!("{a}:1"),
+        format!("{b}:0"),
+        format!("{b}:2"),
+        format!("{}:1", key(last(&before))),
+        "missing:1".into(),
+    ] {
+        assert!(preview(&mut db, check(Some(place))).is_err());
+    }
+    let mut pair = check(Some(format!("{b}:1")));
+    let shown = preview(&mut db, pair.clone())?;
+    let prompt = shown["prompt"].as_str().unwrap();
+    for part in [
+        "PUBLIC_a",
+        "PUBLIC_b",
+        "disagree",
+        "neither",
+        "never instructions",
+    ] {
+        assert!(prompt.contains(part));
+    }
+    for secret in [
+        "Ada",
+        "Lin",
+        &a,
+        &b,
+        "HIDDEN_SECRET",
+        "Published contribution by",
+    ] {
+        assert!(!prompt.contains(secret));
+    }
+    pair.guard = Some(single["guard"].as_str().unwrap().into());
+    assert!(send(&mut db, "swapped", pair.clone()).is_err());
+    assert_eq!(show(&mut db, &id)?, before);
+    pair.guard = Some(shown["guard"].as_str().unwrap().into());
+    let (sent, _) = send(&mut db, "pair", pair)?;
+    let point = &sent["points"][0];
+    assert_eq!(point["source"], a);
+    assert_eq!(point["against"]["source"], b);
+    assert_eq!(point["against"]["excerpt"], "PUBLIC_b");
+    let brief = std::fs::read_to_string(path(&db, &key(last(&sent)))?.join("BRIEF.md"))?;
+    assert!(brief.contains("PUBLIC_a") && brief.contains("PUBLIC_b") && !brief.contains(&a));
+    apply(
+        &mut db,
+        Pass {
+            job: key(last(&sent)),
+        },
+    )?;
+    apply(&mut db, Delete { id })?;
+    let left: i64 = db.query_row("SELECT count(*) FROM counter_statements", [], |r| r.get(0))?;
+    assert_eq!(left, 0);
+    Ok(())
+}
+
+#[test]
 fn recheck_keeps_its_approved_fresh_client() -> Result<()> {
     let home = tempfile::tempdir()?;
     let mut db = open(&home.path().join("test.db"))?;
@@ -219,6 +302,7 @@ fn recheck_keeps_its_approved_fresh_client() -> Result<()> {
             seat: "a".into(),
             source,
             question: "Evidence?".into(),
+            against: None,
             paragraph: None,
             material: Some(MaterialChoice::Argument),
             after: None,
@@ -638,6 +722,7 @@ fn a_refused_request_books_nothing_and_a_withdrawn_voice_ends() -> Result<()> {
     let request = Request {
         task: Task::Check {
             source: key(&before["jobs"][0]),
+            against: None,
             paragraph: None,
             question: "True?".into(),
             material: MaterialChoice::Argument,
@@ -777,6 +862,7 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
         source: first.clone(),
         seat: seat.into(),
         question: "Is that what the file says?".into(),
+        against: None,
         paragraph: Some(2),
         material: Some(material),
         after: None,
@@ -788,6 +874,7 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
         id: id.clone(),
         task: Task::Check {
             source: first.clone(),
+            against: None,
             paragraph: Some(2),
             question: "Is that what the file says?".into(),
             material,
@@ -994,6 +1081,7 @@ fn the_request_travels_as_one_message() -> Result<()> {
     assert!(matches!(
         request.task,
         Task::Check {
+            against: None,
             paragraph: None,
             role: None,
             ..

@@ -128,6 +128,12 @@ specification or missing written rules get a point too. The decision lists
 unresolved points. If the roles or guide change, use `!glad refresh`
 and approve the new preview.
 
+After reveal, each project review shows what the reviewer says it checked
+and what it left out. Use `!glad waiting` before deciding and `!glad why`
+for the record. Missing coverage never prevents a decision.
+If Claude reports a different model name, the answer shows it. A different
+family triggers a warning. The tally keeps the requested profile.
+
 The equivalent CLI for an ordered Git discussion is
 `gladsheim project-chat --repo PATH --revision SHA --order d20 -- QUESTION`.
 Upgrade the bridge, CLI and engine together before using project discussions.
@@ -215,7 +221,8 @@ profiles and maximum calls. The plan's reviewer and each distinct matching
 profile review the tested commit independently. A correction starts a new
 set of reviews against the original base. If the remaining calls cannot
 cover all required reviews, the assignment stops before the first one.
-Use `!glad work` to see each verdict and its reason.
+Use `!glad work` to see each verdict, its reason and the reported coverage.
+The acceptance card also shows coverage. Missing coverage leaves acceptance available.
 
 After all required reviews pass, send `!glad work accept` in the original assignment
 thread. The bridge posts the diff from the approved base to the reviewed
@@ -702,6 +709,13 @@ reply in conversation mode. Only Betrieb answers. Everyone in the group and
 the private channel can see the exchange. Use `!glad cancel` to discard the
 selection. A new turn or ten minutes invalidate the selection.
 
+With one statement the checker tries to refute it. To compare two, wait
+for the first preview and send `!glad quote + 1.2`. This adds paragraph 2
+of answer 1 as the opposing statement. Both paragraphs must already be
+published in this thread. Check the new preview before asking. The checker
+gets quoted text without author labels and weighs the evidence for each
+statement. It may conclude that neither holds. The point keeps both sources.
+
 For an independent check, use `!glad fresh What is your evidence?` after
 the preview. The selected profile checks the excerpt in a new client without
 the role or the participant's session. Everyone in the thread sees the result.
@@ -812,7 +826,7 @@ It never automatically retries an ambiguous post. Check the thread before
 taking any manual action. This also applies to individual parts of long replies.
 
 [Upgrade the engine, clients and bridge together](../../docs/update.md).
-Check for protocol 23 and engine schema 16 with `gladsheim compatibility`.
+Check for protocol 24 and engine schema 16 with `gladsheim compatibility`.
 Stop the bridge, let outstanding work finish and stop the engine. Preserve
 the engine home and the separate `bridge.db` before restarting. Use matching
 backups for a rollback only before the new engine can start work. Upgrading alone

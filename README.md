@@ -964,7 +964,7 @@ sign-in failures when the client identifies them. A tool error adds a
 warning to the answer and sets `tool_issue` in JSON. It never triggers a
 retry. If the code no longer fits by then, look
 for the room with `gladsheim list` before you ask again. This needs a running
-[native engine](#start-two-local-reviewers) with protocol 23 under the same
+[native engine](#start-two-local-reviewers) with protocol 24 under the same
 account and `GLADSHEIM_HOME`.
 
 | Add | Effect |
@@ -1144,6 +1144,17 @@ If either seat finds no specification or no written rules for its check,
 it reports one medium finding and says what would settle it. Reveal gives
 the gap a point number. A decision lists it while it remains unresolved.
 
+Every independent Git review ends with two lines. This includes a second
+opinion with `--repo`, a revised review, a recheck and a pair.
+
+    CHECKED: files, commands or claims actually looked at
+    NOT CHECKED: what was left out and why, or "nothing"
+
+The room shows this self-report with the answer, before you decide and in
+the decision record. Read it alongside unresolved points with `gladsheim why ID`.
+If both lines are missing, the room says “no coverage stated”. You can
+still decide.
+
 In every independent Git review the reviewers write each defect as a
 paragraph starting with `FINDING high path:line`. Use high, medium or low.
 Omit the location when none applies. Revealing the review turns
@@ -1208,7 +1219,10 @@ and eventually reach model context limits.
 - **c** lets one participant check the other's answer. Choose a published
   reply with Left or Right, press Enter to edit the question and use the
   displayed send key. Use **[** and **]** inside the preview to select a paragraph,
-  or **0** for the whole answer. By default the reviewer gets the question,
+  or **0** for the whole answer. To compare two paragraphs, select the
+  first, press **+**, then choose the other answer and paragraph in the
+  same picker. Use **Enter** for a seat or **i** for a fresh client.
+  By default the reviewer gets the question,
   their role instructions and the excerpt in a fresh session. **F4** adds
   the reviewed Git checkout at the pinned revision in a code review.
   **F8** changes the recipient. **F6** previews the scope before you send.
@@ -1394,6 +1408,14 @@ gladsheim check "$THREAD" "$ANSWER_JOB" b "Is this claim supported?" --paragraph
 gladsheim resolve "$THREAD" 1 deferred "Need a test at the new revision"
 gladsheim revise "$THREAD" --point 1 --revision HEAD
 ```
+
+With one statement the checker tries to refute it. To compare two
+statements, add `--against OTHER_JOB:3` to check paragraph 3 of another
+published answer in the same room. Use `--paragraph` for the first statement.
+This also works with `voice ROOM --client PROFILE check`. The checker
+gets both statements as quoted data without author labels. It weighs
+the evidence for each and can reject both. The point names both sources.
+Blind answers and private exchanges stay unavailable.
 
 Choose `--material original` to include the Git checkout. The CLI
 default is `--material argument`. Ordinary replies use room context.
@@ -2001,6 +2023,10 @@ Gladsheim matches the files again and starts all required reviews afresh.
 A question, changed rights or a failed check
 leaves the work with its owner.
 
+Each reviewer returns a JSON `coverage` string with the same `CHECKED:`
+and `NOT CHECKED:` lines. The result shows these next to the verdict.
+Older results and missing coverage do not prevent acceptance.
+
 Open **8**, read the results and press **Enter** for controls. After a
 pass from every required reviewer and a passing test on the same commit,
 type **accept** to record acceptance in this home, or
@@ -2316,7 +2342,13 @@ To supersede a published decision, use knowledge publish NEW_ID new.md
 the predecessor path and its SHA-256. A changed predecessor needs a new
 preview. The original file stays intact. Concurrent successors can coexist.
 
-After reveal, gladsheim usage ID shows provider-reported counters. Null
+After reveal, `gladsheim usage ID` and the detailed answer show which models
+Claude reported. For example, `sonnet · answered by claude-sonnet-5-6`
+shows how the name resolved. The result takes precedence over the initial
+model. A different model family triggers a warning. Codex verifies the
+requested model. The tally still groups by the requested profile.
+
+The usage report also shows provider-reported counters. Null
 means unavailable. Codex session totals may overlap after a resume. A
 reported USD amount is a provider estimate, not a subscription balance.
 
@@ -2360,7 +2392,7 @@ awaiting publication are held. Fresh clients start new sessions in the
 restored home. Verify authority and grant note access again.
 No previous home is overwritten. Verify with show ID before resuming.
 
-This build uses protocol 23 and database schema 16. Check the installed
+This build uses protocol 24 and database schema 16. Check the installed
 binary with `gladsheim compatibility`. Follow the
 [upgrade and rollback guide](docs/update.md) before starting a new
 engine. It migrates older

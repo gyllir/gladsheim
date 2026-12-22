@@ -1024,6 +1024,19 @@ pub(super) fn perform(
                     left.join(", ")
                 )
             };
+            let mut coverage = String::new();
+            for (i, j) in view["jobs"].as_array().into_iter().flatten().enumerate() {
+                if let Some(summary) = j["coverage_text"].as_str() {
+                    coverage += &format!(
+                        "Turn {} · {}\n{summary}\n\n",
+                        i + 1,
+                        reading::author(view, j)
+                    );
+                }
+            }
+            if !coverage.is_empty() {
+                setup::read("Review coverage before deciding", &hint, &coverage)?;
+            }
             let Some(v) = form(
                 "Record human decision",
                 &hint,
@@ -1250,8 +1263,13 @@ fn launch(home: &Path, view: &Value) -> Result<Option<(String, String)>> {
 }
 
 enum Selection {
-    Fresh(usize, Option<usize>, gladsheim_core::MaterialChoice),
-    Answer(usize, Option<usize>),
+    Fresh(
+        usize,
+        Option<usize>,
+        gladsheim_core::MaterialChoice,
+        Option<(usize, usize)>,
+    ),
+    Answer(usize, Option<usize>, Option<(usize, usize)>),
     Revisit(usize),
 }
 
@@ -1280,9 +1298,11 @@ fn counterpoint(
     let mut offset = 0usize;
     let mut raw = false;
     let mut part: usize = 0;
+    let mut first: Option<(usize, usize)> = None;
     loop {
         let job = jobs[index].1;
-        let to = match field(&job["seat"]) {
+        let selected = first.map_or(job, |(i, _)| &view["jobs"][i]);
+        let to = match field(&selected["seat"]) {
             "a" if view["participants"].as_array().is_some_and(|p| p.len() > 1) => "B",
             _ => "A",
         };
@@ -1298,6 +1318,16 @@ fn counterpoint(
             "{scope}   ·   [ ] select paragraph   0 whole   v {}",
             if raw { "format" } else { "original" }
         );
+        let hint = if reply {
+            hint
+        } else if let Some((i, n)) = first {
+            format!(
+                "First {}.{n} · choose opposing paragraph · + undo · {scope} · [ ]",
+                i + 1
+            )
+        } else {
+            format!("+ compare paragraphs   {hint}")
+        };
         let sender = reading::author(view, job);
         let target = name(view, &to.to_lowercase());
         let (w, h) = terminal::size()?;
@@ -1332,6 +1362,8 @@ fn counterpoint(
                 "{}   ·   answer {} of {}",
                 if reply {
                     format!("Reply to {sender}")
+                } else if first.is_some() {
+                    format!("Ask {target} · opposing statement from {sender}")
                 } else {
                     format!("Ask {target} to check {sender}")
                 },
@@ -1394,6 +1426,14 @@ fn counterpoint(
         };
         match code {
             KeyCode::Esc => return Ok(None),
+            KeyCode::Char('+') if !reply => {
+                if first.take().is_none() {
+                    first = Some((jobs[index].0, part.max(1)));
+                    index = (index + 1) % jobs.len();
+                    part = 1;
+                    offset = 0;
+                }
+            }
             KeyCode::Char(c @ ('[' | ']' | '0')) => {
                 let count = parts.len() + 1;
                 part = match c {
@@ -1423,6 +1463,14 @@ fn counterpoint(
             KeyCode::PageDown => offset += page,
             KeyCode::Home => offset = 0,
             KeyCode::End => offset = last,
+            KeyCode::Enter | KeyCode::Char('i' | 'I' | 'p')
+                if first.is_some()
+                    && (part == 0
+                        || first == Some((jobs[index].0, part))
+                        || code == KeyCode::Char('p')) =>
+            {
+                continue;
+            }
             KeyCode::Char(c @ ('i' | 'I'))
                 if (c == 'i' && independent) || (c == 'I' && original) =>
             {
@@ -1432,16 +1480,18 @@ fn counterpoint(
                     gladsheim_core::MaterialChoice::Argument
                 };
                 return Ok(Some(Selection::Fresh(
-                    jobs[index].0,
-                    (part > 0).then_some(part),
+                    first.map_or(jobs[index].0, |x| x.0),
+                    first.map(|x| x.1).or((part > 0).then_some(part)),
                     material,
+                    first.map(|_| (jobs[index].0, part)),
                 )));
             }
             KeyCode::Char('p') if revisit => return Ok(Some(Selection::Revisit(jobs[index].0))),
             KeyCode::Enter => {
                 return Ok(Some(Selection::Answer(
-                    jobs[index].0,
-                    (part > 0).then_some(part),
+                    first.map_or(jobs[index].0, |x| x.0),
+                    first.map(|x| x.1).or((part > 0).then_some(part)),
+                    first.map(|_| (jobs[index].0, part)),
                 )));
             }
             _ => (),

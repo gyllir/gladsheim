@@ -1135,7 +1135,9 @@ class Test(unittest.TestCase):
         old, new = "a"*40, "b"*40
         jobs = [dict(job="quote", seat="a", state="done", answer="Excerpt",
                      point=dict(material="argument", input_revision="c"*40)),
-                dict(job="again", seat="b", state="done", answer="Change", reassessment=True)]
+                dict(job="again", seat="b", state="done", answer="Change", reassessment=True,
+                     coverage=dict(checked="Datei",not_checked="Tests fehlen"),
+                     native=dict(model_note="warning",family_mismatch=True,models=["claude-opus-5-6"]))]
         view = dict(id="room", jobs=jobs, phase="open",
                     launch=dict(pair=["a","b"], source="home", project=dict(name="sample", revision=old)),
                     points=[dict(check_job="again", material="original", input_revision=new)])
@@ -1148,6 +1150,10 @@ class Test(unittest.TestCase):
         self.assertNotIn("c"*12, str(wire.out))
         for body in (progress, excerpt):
             self.assertIn("nur die Aussage, keine Git-Kopie", body)
+        self.assertIn("Geprüft: Datei",change)
+        self.assertIn("Nicht geprüft: Tests fehlen",change)
+        self.assertIn("Warnung: andere Modellfamilie",change)
+        self.assertIn("claude-opus-5-6",change)
         for body in (progress, change):
             self.assertIn(new[:12], body)
         view["points"] = [dict(check_job="later", material="argument", input_revision=None,
@@ -1451,6 +1457,30 @@ class Test(unittest.TestCase):
                   False, lambda body: None)
         self.assertEqual(json.loads(b.one("SELECT jobs FROM pending")), ["check"])
 
+    def test_coverage_before_and_after_deciding(self):
+        wire = Wire()
+        first = dict(turn=1, coverage=dict(checked="Beleg", not_checked="nothing"),
+                     coverage_text="Checked: Beleg\nNot checked: nothing")
+        second = dict(turn=2, coverage={}, coverage_text="no coverage stated")
+        view = dict(id="room", phase="open", jobs=[first,second])
+        def local(*args):
+            if args[0]=="waiting":
+                return dict(items=[],coverage=view["jobs"])
+            self.assertEqual(args, ("why","room"))
+            return ("Coverage · Turn 1\n    Checked: Beleg\n    Not checked: nothing\n"
+                    "Coverage · Turn 2\n    no coverage stated\n    Checked: Original\n")
+        b = Bridge(wire, dict(desktop=False), ":memory:", local)
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad waiting")
+        stamp = bridge_module.signature(wire.get(root))
+        b.point_card(root,"room",root,stamp)
+        b.finding("why","",view,root,root,stamp,False,None)
+        for body in (wire.out[0][1],wire.out[-1][1]):
+            self.assertIn("Geprüft: Beleg",body)
+            self.assertIn("Nicht geprüft: nichts",body)
+            self.assertIn("Kein Prüfumfang angegeben",body)
+        self.assertIn("Checked: Original",wire.out[-1][1])
+
     def test_recheck_finding_target(self):
         wire = Wire()
         calls = []
@@ -1574,13 +1604,15 @@ class Test(unittest.TestCase):
             self.assertIn(item,body)
         self.assertNotIn("@here",body)
         self.assertIn("Auftragsplan",body)
+        self.assertIn("Kein Prüfumfang angegeben",body)
+        result["history"][1]["coverage"]=dict(checked="Beispiel",not_checked="Tests fehlen")
         extra="codex:fixture:high"
         original=result["history"]
         result["history"]=[dict(role="writer",tests="alter Test"),dict(role="reviewer",verdict="fix",finding="veraltet"),
                            *original,dict(role="reviewer",profile=extra,paths=["core","scripts"],verdict="pass",finding="Geprüft")]
         _,multi=send()
         body=wire.get(multi)["message"]
-        for item in (plan["reviewer"],extra,"core, scripts","Geprüft","cargo test"):
+        for item in (plan["reviewer"],extra,"core, scripts","Geprüft: Beispiel","Nicht geprüft: Tests fehlen","cargo test"):
             self.assertIn(item,body)
         self.assertEqual(body.count("Urteil von"),2)
         self.assertNotIn("veraltet",body)
@@ -1722,6 +1754,31 @@ class Test(unittest.TestCase):
             replies = []
             assignment.request(b, "room", root, post, "work", action, bridge_module.signature, replies.append)
             self.assertIn("Kein Auftrag", replies[0])
+
+    def test_opposing_paragraph(self):
+        import addressing
+        wire=Wire()
+        root=wire.post("Room")
+        post=wire.get(wire.post("!glad quote + 2.1",root))
+        b=Bridge(wire,dict(desktop=False,profiles=["a","b"]),":memory:",lambda *args:None)
+        self.addCleanup(b.db.close)
+        view=dict(id="room",participants=[dict(seat="a",label="A")],
+                  jobs=[dict(job=s,seat=s,answer=s,delivery_status="sent") for s in "ab"])
+        pin=dict(answer=1,seat="a",question="",paragraph=1,of=1,excerpt="Ja",material="argument",
+                 profile="example",against=dict(answer=2,source="b",paragraph=1,excerpt="Nein"))
+        replies=[]
+        with patch.object(addressing,"request",return_value=pin), patch.object(b,"call",return_value=pin):
+            def preview():
+                addressing.preview(b,root,view,"quote","+ 2.1",
+                                   lambda body:replies.append(body) or True,post,bridge_module.signature)
+            preview()
+            self.assertIn("Gegenposition · Antwort 2",replies[-1])
+            self.assertIn("> Nein",replies[-1])
+            self.assertEqual(addressing.against(pin),["--against","b:1"])
+            view["jobs"][1]["delivery_status"]="held"
+            preview()
+            self.assertIn("Nur bereits im Chat veröffentlichte",replies[-1])
+            self.assertNotIn("Nein",replies[-1])
 
     def test_quote_requires_receipt(self):
         import addressing

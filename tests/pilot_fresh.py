@@ -200,6 +200,19 @@ class Fresh(pilot.Pilot):
         self.assertEqual(self.unchanged_seats(view, 1)["voice"]["kind"], "moderation")
         self.assertEqual(len(self.calls.read_text().splitlines()), 3)
 
+    def test_compare_two_published_paragraphs(self):
+        root, view = self.channel()
+        self.post("!glad quote A 1.1", root)
+        time.sleep(.01)
+        _, preview = self.post("!glad quote + 2.2", root)
+        for text in ("Gegenposition", "selected-711", "other-842"):
+            self.assertIn(text, preview)
+        time.sleep(.01)
+        self.post("!glad fresh Compare these statements", root)
+        job = self.unchanged_seats(view, 1)
+        self.assertEqual(job["point"]["against"]["source"], view["jobs"][1]["job"])
+        self.assertEqual(job["point"]["against"]["excerpt"], "other-842")
+
     def test_quote_scope_expiry_and_duplicate(self):
         root, view = self.channel()
         for change in ("cancel", "delete", "expire", "edit"):

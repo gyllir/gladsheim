@@ -1353,6 +1353,9 @@ pub fn apply_with_policy(
             if record["role"] == "writer" {
                 pending = record["reviewers"].as_array().cloned().unwrap_or_default();
             }
+            if record["native"]["family_mismatch"] == true {
+                description.push_str(&format!("\n{}", text(&record["native"]["model_note"])));
+            }
             if record["verdict"] == "fix" {
                 pending.clear();
                 description.push_str(if result["reviewed"].is_string() {
@@ -1363,13 +1366,21 @@ pub fn apply_with_policy(
             }
             if record["role"] == "reviewer" {
                 pending.retain(|v| v["profile"] != record["profile"]);
+                let stated = record["coverage"]
+                    .as_object()
+                    .is_some_and(|c| !c.is_empty());
                 description.push_str(&format!(
-                    "\n{} · {} · {}\n{}",
+                    "\n{} · {} · {}{}\n{}",
                     review_label(&data, record),
                     text(&record["verdict"]),
                     text(&record["revision"]),
+                    if stated { "" } else { " · no coverage stated" },
                     text(&record["finding"])
                 ));
+                if stated {
+                    let coverage = super::coverage_text(&record["coverage"]);
+                    description.push_str(&format!("\n{coverage}"));
+                }
             } else {
                 description.push_str(&format!(
                     "\nwriter {} {}",

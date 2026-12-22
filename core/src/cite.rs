@@ -73,7 +73,7 @@ fn set(
     target: &str,
     material: MaterialChoice,
     origin: &str,
-    question: &str,
+    prior: &Value,
 ) -> Result<Value> {
     ensure!(
         [thread, origin]
@@ -89,6 +89,15 @@ fn set(
         return Ok(refused("no_source"));
     }
     let (name, answer, number) = place(target);
+    let adding = target.starts_with("+ ");
+    let name = if adding {
+        if name != "+" || answer.is_none() {
+            return Ok(refused("paragraph"));
+        }
+        prior["seat"].as_str().context("missing seat")?
+    } else {
+        name
+    };
     let Some(seat) = mention::seat(view, name) else {
         let mut out = refused("recipient");
         out["people"] = json!(mention::names(view));
@@ -106,13 +115,30 @@ fn set(
     let Some(excerpt) = parts.get(number - 1) else {
         return Ok(refused("paragraph"));
     };
-    let pin = json!({
+    let mut pin = json!({
         "room":view["id"], "source":source.map(|j| &j["job"]), "answer":index,
         "paragraph":number, "of":parts.len(), "excerpt":excerpt, "seat":seat,
         "profile":launch::recipients(view, Some(&seat), "")?[0], "material":material,
         "revision":view["revision"], "after":jobs.last().map(|j| &j["job"]),
-        "question":question, "origin":origin,
+        "question":prior["question"].as_str().unwrap_or_default(), "origin":origin,
     });
+    if adding {
+        if prior["source"] == pin["source"] && prior["paragraph"] == pin["paragraph"] {
+            return Ok(refused("same"));
+        }
+        let mut first = prior.clone();
+        first["origin"] = json!(origin);
+        first["against"] =
+            json!({"source":pin["source"],"answer":index,"paragraph":number,"excerpt":excerpt});
+        pin = first;
+    } else if let Some(other) = prior.get("against") {
+        let index = jobs
+            .iter()
+            .position(|j| j["job"] == other["source"])
+            .context("the opposing statement is gone")?;
+        pin["against"] = other.clone();
+        pin["against"]["answer"] = json!(index + 1);
+    }
     db.execute(
         "INSERT INTO citations(thread,room,pin,expires) VALUES(?,?,?,unixepoch()+600)",
         params![thread, view["id"].as_str(), pin.to_string()],
@@ -157,7 +183,26 @@ pub(super) fn apply(
             target,
             material,
             origin,
-        } => set(db, &thread, &view(&room)?, &target, material, &origin, ""),
+        } => {
+            let first = if target.starts_with("+ ") {
+                let first = show(db, &thread, view)?;
+                if first["room"] != room || first.get("against").is_some() {
+                    return Ok(refused("stale"));
+                }
+                first
+            } else {
+                Value::Null
+            };
+            set(
+                db,
+                &thread,
+                &view(&room)?,
+                &target,
+                material,
+                &origin,
+                &first,
+            )
+        }
         Op::Switch {
             thread,
             room,
@@ -172,7 +217,7 @@ pub(super) fn apply(
             }
             let last = jobs(&view)?.last().cloned().unwrap_or_default();
             let point = &last["point"];
-            let (source, number, seat, question) = if shown["refused"] == "none" {
+            let (source, number, seat, prior) = if shown["refused"] == "none" {
                 if !point["material"].is_string() || !point["paragraph"].is_u64() {
                     return Ok(shown);
                 }
@@ -180,7 +225,7 @@ pub(super) fn apply(
                     point["source"].clone(),
                     point["paragraph"].clone(),
                     last["seat"].clone(),
-                    point["question"].clone(),
+                    point,
                 )
             } else if shown["refused"].is_string() || shown["room"] != room {
                 return Ok(refused("stale"));
@@ -189,7 +234,7 @@ pub(super) fn apply(
                     shown["source"].clone(),
                     shown["paragraph"].clone(),
                     shown["seat"].clone(),
-                    shown["question"].clone(),
+                    &shown,
                 )
             };
             let index = jobs(&view)?
@@ -202,8 +247,7 @@ pub(super) fn apply(
                 .or(seat.as_str())
                 .context("missing participant")?;
             let target = format!("{name} {}.{number}", index + 1);
-            let question = question.as_str().unwrap_or_default();
-            set(db, &thread, &view, &target, material, &origin, question)
+            set(db, &thread, &view, &target, material, &origin, prior)
         }
         Op::Show { thread } => show(db, &thread, view),
         Op::Drop { thread } => {
@@ -252,6 +296,13 @@ mod tests {
             (&json!("b"), &json!("two"), &json!(2), &json!("codex:y:low"))
         );
         assert_eq!(show()?, pin);
+        let pair = quote("+ 2.1", Argument)?;
+        assert_eq!(pair["excerpt"], "two");
+        assert_eq!(pair["against"]["excerpt"], "three");
+        assert_eq!(show()?, pair);
+        assert_eq!(quote("+ 1.1", Argument)?["refused"], "stale");
+        quote("a 1.1", Argument)?;
+        assert_eq!(quote("+ 1.1", Argument)?["refused"], "same");
         assert_eq!(quote("skeptic", Argument)?["answer"], 2, "latest answer");
         for (target, why) in [
             ("nobody 1.1", "recipient"),
@@ -263,6 +314,7 @@ mod tests {
         }
         assert_eq!(quote("a 1.1", Original)?["refused"], "no_source");
         quote("b 1.1", Argument)?;
+        quote("+ 2.1", Argument)?;
         room.borrow_mut()["purpose"] = json!("review");
         let other = apply(
             &db,
@@ -279,6 +331,8 @@ mod tests {
             (&other["seat"], &other["excerpt"], &other["material"]),
             (&json!("a"), &json!("one"), &json!("original"))
         );
+        assert_eq!(other["against"]["source"], "j2");
+        assert_eq!(other["against"]["answer"], 2);
         // A newer answer or the deadline ends it.
         room.borrow_mut()["jobs"][1]["job"] = json!("j3");
         assert_eq!(show()?["refused"], "stale");

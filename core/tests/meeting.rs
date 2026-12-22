@@ -236,6 +236,7 @@ fn reader_can_attribute_a_quote_without_a_synthetic_commit() -> Result<()> {
             source: jobs[2].clone(),
             seat: "a".into(),
             question: "What is missing?".into(),
+            against: None,
             paragraph: None,
             material: Some(MaterialChoice::Argument),
             after: None,

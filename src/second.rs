@@ -31,7 +31,7 @@ pub struct Request {
     /// Let the other agent read your answer and challenge it.
     #[arg(long, requires = "view")]
     challenge: bool,
-    /// Hand over a copy of the current commit of this checkout, with its history.
+    /// Hand over the current commit and its history. Ask what was checked and what was left out.
     #[arg(long, value_name = "DIR")]
     repo: Option<PathBuf>,
     /// Hand over the uncommitted files of --repo as well. The preview names each one.
@@ -429,6 +429,11 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         match turn["state"].as_str() {
             Some("done") if turn["answer"].is_string() => {
                 out["answer"] = turn["answer"].clone();
+                for key in ["coverage", "coverage_text", "native"] {
+                    if let Some(value) = turn.get(key) {
+                        out[key] = value.clone();
+                    }
+                }
                 if turn["tool_issue"] == true {
                     out["tool_issue"] = json!(true);
                 }
@@ -511,8 +516,16 @@ pub fn text(out: &Value) -> String {
         };
         return match out["answer"].as_str() {
             Some(answer) => format!(
-                "{} answered in room {room}\n\n{warning}{answer}\n\nAsk again: gladsheim second --room {room} \"QUESTION\"",
-                s("client")
+                "{} answered in room {room}{}\n\n{warning}{answer}{}\n\nAsk again: gladsheim second --room {room} \"QUESTION\"",
+                s("client"),
+                out["native"]["model_note"]
+                    .as_str()
+                    .map(|s| format!(" · {s}"))
+                    .unwrap_or_default(),
+                out["coverage_text"]
+                    .as_str()
+                    .map(|s| format!("\n\n{s}"))
+                    .unwrap_or_default()
             ),
             None => format!(
                 "{} is still answering in room {room}.\nLater: gladsheim wait {room}, then gladsheim show {room}",

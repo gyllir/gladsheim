@@ -83,7 +83,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         json!({"sent":true,"room":room,"ticket":ticket,"state":state,"stamp":order["stamp"],
         "revision":result["revision"],"started":result["started"],"message":result["message"],
         "tests":latest("writer")["tests"],"verdict":review["verdict"],"finding":review["finding"],
-        "reviews":reviews,"reviewed":review["revision"],"next":next}),
+        "coverage":review["coverage"],"reviews":reviews,"reviewed":review["revision"],"next":next}),
     )
 }
 
@@ -106,6 +106,15 @@ pub fn text(out: &Value) -> String {
                 f("profile"),
                 f("finding")
             ));
+            if review["native"]["family_mismatch"] == true {
+                lines.push(
+                    review["native"]["model_note"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .into(),
+                );
+            }
+            lines.push(gladsheim_core::coverage_text(&review["coverage"]));
         }
         lines.push(format!(
             "{}\n{}",

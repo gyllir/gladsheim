@@ -159,6 +159,7 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
     )?;
     let mut rows = rooms.query(params![id, after])?;
     let mut items = Vec::new();
+    let mut coverage = Vec::new();
     let mut last = 0;
     for _ in 0..25 {
         let Some(row) = rows.next()? else { break };
@@ -176,6 +177,13 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
         }
         let view = state(db, &room)?;
         let jobs = view["jobs"].as_array().context("missing replies")?;
+        if id.is_some() {
+            for (i, j) in jobs.iter().enumerate() {
+                if j["shared"] == true && j["coverage"].is_object() {
+                    coverage.push(json!({"turn":i+1,"coverage":j["coverage"],"coverage_text":j["coverage_text"]}));
+                }
+            }
+        }
         let ready = view["paused"] == false && jobs.iter().all(|j| j["state"] == "done");
         if jobs.last().is_some_and(|job| job["forseti"] == "step")
             && let Ok(step) = forseti::choices::read(&view, None)
@@ -236,7 +244,11 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
         }
     }
     let next = rows.next()?.is_some().then_some(last);
-    Ok(json!({"items":items,"next":next}))
+    let mut result = json!({"items":items,"next":next});
+    if !coverage.is_empty() {
+        result["coverage"] = json!(coverage);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

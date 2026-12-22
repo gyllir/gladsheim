@@ -115,6 +115,9 @@ pub(super) fn start(
             reviewer,
             field(&p["excerpt"])
         );
+        if let Some(other) = p.get("against") {
+            body += &format!("Opposing statement\n{}\n\n", field(&other["excerpt"]));
+        }
         for key in ["question", "criterion", "material", "commit"] {
             let before = &preview["previous"][key];
             let after = &preview["proposed"][key];

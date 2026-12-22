@@ -209,16 +209,33 @@ pub(super) fn write(
         view["jobs"].as_array().context("missing turns")?.as_slice()
     };
     let mut revisit = None;
+    let mut opposing = None;
     let quote = if matches!(key, 'c' | 'r') {
         match counterpoint(view, focus, key == 'r', native)? {
             None => return Ok(None),
-            Some(Selection::Fresh(index, part, material)) => {
-                return fresh::write(home, view, fresh::Ask::Check(index, part, material), drafts);
+            Some(Selection::Fresh(index, part, material, other)) => {
+                return fresh::write(
+                    home,
+                    view,
+                    fresh::Ask::Check(index, part, material, other),
+                    drafts,
+                );
             }
-            Some(Selection::Answer(index, part)) => Some((&jobs[index], part)),
+            Some(Selection::Answer(index, part, other)) => {
+                opposing = other;
+                Some((&jobs[index], part))
+            }
             Some(Selection::Revisit(index)) => {
                 revisit = Some(&jobs[index]);
                 let p = &jobs[index]["point"];
+                if let Some(a) = p.get("against") {
+                    opposing = Some((
+                        jobs.iter()
+                            .position(|j| j["job"] == a["source"])
+                            .context("Opposing statement unavailable")?,
+                        a["paragraph"].as_u64().context("missing paragraph")? as usize,
+                    ));
+                }
                 let source = jobs
                     .iter()
                     .find(|j| j["job"] == p["source"])
@@ -448,7 +465,7 @@ pub(super) fn write(
         },
         key,
         quote
-            .map(|(j, p)| format!("{}:{p:?}", field(&j["job"])))
+            .map(|(j, p)| format!("{}:{p:?}:{opposing:?}", field(&j["job"])))
             .or_else(|| recipient.map(|seat| decide::draft(seat, &step)))
             .or_else(|| point.map(|p| format!("P{}", p["number"])))
             .unwrap_or_default(),
@@ -572,6 +589,18 @@ pub(super) fn write(
             Some(n) => gladsheim_core::paragraphs(text).get(n - 1).copied(),
         }
     });
+    let both;
+    let selected = if let Some((i, n)) = opposing {
+        let text = gladsheim_core::paragraphs(field(&jobs[i]["answer"]))[n - 1];
+        both = format!(
+            "{}\n\nOpposing statement · answer {} paragraph {n}\n{text}",
+            selected.unwrap_or_default(),
+            i + 1
+        );
+        Some(both.as_str())
+    } else {
+        selected
+    };
     let mut editor = setup::Editor {
         flexible_group: key == '3'
             && native
@@ -1054,6 +1083,7 @@ pub(super) fn write(
                     seat: seat.into(),
                     question,
                     paragraph,
+                    against: opposing.map(|(i, n)| format!("{}:{n}", field(&jobs[i]["job"]))),
                     material,
                     after,
                 }
