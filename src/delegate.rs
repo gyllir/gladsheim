@@ -1,0 +1,131 @@
+//! Preview a session handover or wait for its assignment.
+use super::*;
+use gladsheim_core::work::{Command, delegate::Request};
+use std::time::Instant;
+
+pub fn run(home: &Path, req: Request) -> Result<Value> {
+    let wait = Duration::from_secs(req.seconds.into());
+    let mut order = call(home, Action::Delegate(req))?;
+    if order["sent"] != true {
+        return Ok(order);
+    }
+    let room = order["room"].as_str().context("missing room")?.to_owned();
+    let ticket = order["ticket"].clone();
+    let begun = Instant::now();
+    let mut last = String::new();
+    while matches!(order["state"].as_str(), Some("queued" | "running")) {
+        let step = order["progress"]["last"].as_str().unwrap_or_default();
+        let line = format!(
+            "Room {room} · {} · {} · {} calls started · {step}",
+            order["state"].as_str().unwrap_or_default(),
+            order["result"]["next"].as_str().unwrap_or_default(),
+            order["result"]["started"]
+        );
+        if line != last {
+            eprintln!("{}s · {line}", begun.elapsed().as_secs());
+            last = line;
+        }
+        if begun.elapsed() >= wait {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        order = call(
+            home,
+            Action::Work {
+                id: room.clone(),
+                command: Command::Status,
+            },
+        )
+        .with_context(|| format!("Check room {room} with gladsheim work {room} status"))?;
+        ensure!(
+            order["plan"]["ticket"] == ticket,
+            "A later assignment exists. See gladsheim work {room} history"
+        );
+    }
+    let result = &order["result"];
+    let latest = |role: &str| {
+        result["history"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rev()
+            .find(|h| h["role"] == role)
+            .unwrap_or(&Value::Null)
+    };
+    let review = latest("reviewer");
+    let state = order["state"]
+        .as_str()
+        .context("missing assignment state")?;
+    let status = format!("Inspect under 8 or run gladsheim work {room} status.");
+    let adopt = format!("gladsheim adopt branch {room}");
+    let next = match state {
+        "complete" => format!(
+            "Inspect the diff under 8 in the terminal and accept there or run gladsheim work {room} accept {} {}\nAfter acceptance, preview adoption with {adopt}.",
+            result["reviewed"]
+                .as_str()
+                .context("missing reviewed commit")?,
+            order["stamp"].as_str().context("missing stamp")?
+        ),
+        "accepted" => format!("Preview adoption with {adopt}."),
+        "paused" => format!(
+            "Paused before the next handover. {status} To continue, run gladsheim work {room} resume."
+        ),
+        "held" | "uncertain" => format!(
+            "{status} Check the retained working copy before cancelling with gladsheim work {room} cancel {}.",
+            order["stamp"].as_str().unwrap_or_default()
+        ),
+        _ => status,
+    };
+    Ok(
+        json!({"sent":true,"room":room,"ticket":ticket,"state":state,"stamp":order["stamp"],
+        "revision":result["revision"],"started":result["started"],"message":result["message"],
+        "tests":latest("writer")["tests"],"verdict":review["verdict"],"finding":review["finding"],
+        "reviewed":review["revision"],"next":next}),
+    )
+}
+
+pub fn text(out: &Value) -> String {
+    let s = |k: &str| out[k].as_str().unwrap_or("pending");
+    if out["sent"] == true {
+        return format!(
+            "Room {} · {} · {} calls\nCommit {}\nProject test {}\nVerdict {} on {}\nFinding {}\n{}\n{}",
+            s("room"),
+            s("state"),
+            out["started"],
+            s("revision"),
+            s("tests"),
+            s("verdict"),
+            s("reviewed"),
+            s("finding"),
+            out["message"].as_str().unwrap_or_default(),
+            s("next")
+        );
+    }
+    let mut lines = vec![
+        "Preview. Nothing started.".to_owned(),
+        s("summary").to_owned(),
+        format!(
+            "Up to {} calls. Commit {} and its history from {}.",
+            out["plan"]["budget"],
+            s("revision"),
+            s("repo")
+        ),
+    ];
+    if let Some(files) = out["edits"].as_array() {
+        lines.push(format!(
+            "Included files from the session ({}). Ignored files stay out.",
+            files.len()
+        ));
+        lines.extend(files.iter().filter_map(Value::as_str).map(String::from));
+    } else {
+        lines.push(format!(
+            "Uncommitted files left out: {}. Use --with-edits to include them.",
+            out["local_edits"]
+        ));
+    }
+    lines.push(format!(
+        "To start, repeat with --approve {} within 10 minutes.",
+        s("code")
+    ));
+    lines.join("\n")
+}

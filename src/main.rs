@@ -13,6 +13,7 @@ use std::{
 mod channel;
 mod clients;
 mod decide;
+mod delegate;
 mod implementation;
 mod import;
 mod knowledge;
@@ -431,6 +432,7 @@ fn check_isolation(cmd: &Action, client: &Value) -> Result<()> {
     if matches!(
         cmd,
         Action::Work { .. }
+            | Action::Delegate(_)
             | Action::Adopt { .. }
             | Action::Send(_)
             | Action::Continue {
@@ -471,7 +473,7 @@ fn call(home: &Path, cmd: Action) -> Result<Value> {
 // v1 clients promised to exclude addressed answers. Neither direction
 // of a rolling upgrade should silently change the scope of a send.
 use gladsheim_core::SCHEMA;
-const CURRENT_PROTOCOL: u8 = 22;
+const CURRENT_PROTOCOL: u8 = 23;
 /// The previewed guide a send is bound to.
 fn guide_of(cmd: &Action) -> Option<&str> {
     match cmd {
@@ -505,10 +507,13 @@ fn check_guide(home: &Path, guide: &str, project: Option<&str>) -> Result<()> {
 }
 
 fn request_version(cmd: &Action) -> u8 {
-    // Older engines expect version 13 here and would silently drop file rules.
+    if matches!(cmd, Action::Delegate(_)) {
+        return 23;
+    }
+    // Older engines would silently drop file rules.
     if matches!(cmd, Action::SourceRecord {entry,..} if entry.work.as_ref().is_some_and(|w| !w.review_files.is_empty()))
     {
-        return 22;
+        return 23;
     }
     if matches!(cmd, Action::Add { .. })
         || matches!(cmd, Action::Send(s) if matches!(s.message, Action::Add { .. }))
@@ -833,6 +838,23 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                     "wrong job scope"
                 );
                 return knowledge::exchange::serve(home, &db, job.as_deref(), &cwd, &request);
+            }
+            if let Action::Delegate(req) = cmd {
+                ensure!(
+                    enable_native,
+                    "Delegation needs an engine with --enable-native"
+                );
+                let approving = req.approve.is_some();
+                return gladsheim_core::work::delegate::run(&mut db, &req, |db, base| {
+                    implementation::policy(home, db, enable_native, base)
+                })
+                .map_err(|e| {
+                    if approving {
+                        anyhow::anyhow!("{e}. Preview again")
+                    } else {
+                        e
+                    }
+                });
             }
             if let Action::Work { id, command } = cmd {
                 let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1462,6 +1484,26 @@ fn run() -> Result<()> {
             let mut data = json!(plan);
             data["defaults"] = json!(config.choices());
             print_value(data, args.json)
+        }
+        Cmd::Action(Action::Delegate(mut req)) => {
+            ensure!(
+                env::var_os("GLADSHEIM_JOB").is_none(),
+                "requires owner context"
+            );
+            if req.task == "-" {
+                piped(&mut req.task)?;
+            }
+            req.repo = std::path::absolute(req.repo)?;
+            req.root = env::var_os("GLADSHEIM_WORK")
+                .map(std::path::absolute)
+                .transpose()?;
+            let data =
+                delegate::run(&home, req).inspect_err(|err| report_problem(err, args.json))?;
+            if args.json {
+                return print_value(data, true);
+            }
+            println!("{}", clean(&delegate::text(&data).replace('\t', "    ")));
+            Ok(())
         }
         Cmd::Second(mut req) => {
             ensure!(

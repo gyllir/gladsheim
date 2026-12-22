@@ -964,7 +964,7 @@ sign-in failures when the client identifies them. A tool error adds a
 warning to the answer and sets `tool_issue` in JSON. It never triggers a
 retry. If the code no longer fits by then, look
 for the room with `gladsheim list` before you ask again. This needs a running
-[native engine](#start-two-local-reviewers) with protocol 22 under the same
+[native engine](#start-two-local-reviewers) with protocol 23 under the same
 account and `GLADSHEIM_HOME`.
 
 | Add | Effect |
@@ -1759,6 +1759,48 @@ a new submission.
 
 ## Assign the implementation and review
 
+### Hand over unfinished work
+
+Tell your running session “let Codex finish this” or use the command
+yourself. The checkout needs [work permission](#enable-a-local-writer-and-a-separate-reviewer)
+from `gladsheim source allow` and a native engine. A home-wide
+`work-policy.json` overrides that permission and blocks this command.
+
+```sh
+gladsheim delegate "Finish the installer. The parser is ready. Add help." --repo . --with-edits --criteria "Help lists every option" --to codex
+gladsheim delegate "Finish the installer. The parser is ready. Add help." --repo . --with-edits --criteria "Help lists every option" --to codex --approve CODE
+```
+
+Use `-` for the task on stdin. Give the goal, progress and remaining steps.
+`--criteria` is required. Add `--scope TEXT` to narrow the assignment.
+Use a provider or a full `provider:model:effort` for `--to` and `--reviewer`.
+The required reviewer takes precedence. Otherwise the default reviewer
+comes from another provider. When several profiles fit, choose one by name.
+
+The first call starts nothing. Check the files, profiles, test and its
+rights before approving within ten minutes. With `--with-edits`, the
+writer starts from a snapshot of your changes, including new files and
+deletions. Ignored files stay out. Without it only HEAD and its history
+go along. Keep the handed-over files unchanged. Both participants see
+the earlier diff. The review, the diff under **8** and the branch you
+can adopt cover everything since the original HEAD.
+
+The second call opens one room with the task as its question. The default
+allows 30 minutes and one correction. Use `--minutes 1` through `240` and
+`--fixes 0` through `3`. Each writer and reviewer pair costs two calls.
+Progress goes to stderr. After `--seconds` (default 540), only the wait ends.
+After a lost reply repeat the same command with the same code. A changed
+snapshot, plan or permission needs a new preview. Check `gladsheim list`
+first if the earlier call may have arrived.
+
+Inspect the result under **8** or with `gladsheim work ROOM status`.
+Accept there in the terminal or use `gladsheim work ROOM accept REVISION STAMP`.
+Then preview [adoption](#take-accepted-work-into-your-repository) with
+`gladsheim adopt branch ROOM`. Nothing is accepted, adopted, pushed or
+merged automatically.
+
+### Start from a Git review
+
 In a revealed Git review press **8**. In the original private Mattermost
 thread use the same sentence after `!glad work`, or send it directly in
 conversation mode. Each name takes the verb of its own clause, in any
@@ -2269,7 +2311,7 @@ awaiting publication are held. Fresh clients start new sessions in the
 restored home. Verify authority and grant note access again.
 No previous home is overwritten. Verify with show ID before resuming.
 
-This build uses protocol 22 and database schema 16. Check the installed
+This build uses protocol 23 and database schema 16. Check the installed
 binary with `gladsheim compatibility`. Follow the
 [upgrade and rollback guide](docs/update.md) before starting a new
 engine. It migrates older

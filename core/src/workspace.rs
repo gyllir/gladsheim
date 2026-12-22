@@ -294,7 +294,7 @@ pub fn review_base(repo: &Path, base: &str, sha: &str) -> Result<String> {
 
 /// The change from `base` to `sha` for a reader without a shell: every changed path, then
 /// the diff file by file as far as `limit` bytes reach.
-pub(crate) fn changes(repo: &Path, base: &str, sha: &str, limit: usize) -> Result<String> {
+pub fn changes(repo: &Path, base: &str, sha: &str, limit: usize) -> Result<String> {
     let diff = |args: &[&str]| -> Result<String> {
         let mut all = vec![
             "diff",
@@ -606,7 +606,9 @@ pub(crate) fn required_reviews(
     plan: &serde_json::Value,
     revision: &str,
 ) -> Result<Vec<serde_json::Value>> {
-    let base = plan["base"].as_str().context("Missing assignment base")?;
+    let base = crate::work::review_base(plan)
+        .as_str()
+        .context("Missing assignment base")?;
     let names = raw_git(
         dir,
         &[
@@ -634,7 +636,9 @@ pub fn commit_worktree(
     stop: &dyn Fn() -> bool,
 ) -> Result<serde_json::Value> {
     use serde_json::json;
-    let approved = plan["base"].as_str().context("Missing assignment base")?;
+    let approved = crate::work::review_base(plan)
+        .as_str()
+        .context("Missing assignment base")?;
     for entry in [dir.to_owned(), dir.join(".git")] {
         ensure!(
             entry.symlink_metadata()?.file_type().is_dir(),
@@ -1505,6 +1509,12 @@ mod tests {
         std::fs::remove_file(p.join("src/b"))?;
         let last = commit(p, second["revision"].as_str().unwrap(), &plan)?;
         assert_eq!(profiles(&last), ["main", "old"]);
+        // A handover also counts what the session had changed before its snapshot.
+        let mut handed = plan.clone();
+        handed["review_base"] = json!(base);
+        handed["base"] = second["revision"].clone();
+        let found = required_reviews(p, &handed, last["revision"].as_str().unwrap())?;
+        assert_eq!(json!(found), last["reviewers"]);
         Ok(())
     }
 

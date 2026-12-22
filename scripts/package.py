@@ -55,7 +55,7 @@ def package(binary, target, destination):
     files = {name: data, **{p: (ROOT/p).read_bytes() for p in ASSETS}}
     check_links(files)
     files["build.json"]=json.dumps({"target":target,"binary":sha256(data).hexdigest(),
-                                    "protocol":22,"schema":16},sort_keys=True).encode()
+                                    "protocol":23,"schema":16},sort_keys=True).encode()
     files["SHA256SUMS"] = "".join(
         f"{sha256(b).hexdigest()}  {p}\n" for p, b in files.items()).encode()
     output = destination/f"gladsheim-{target}.zip"

@@ -128,7 +128,7 @@ def assignment_text(order):
     scope=plan["scope"]
     if scope=="ordinary project text files only":
         scope="nur gewöhnliche Textdateien im Projekt"
-    lines=[f"Auftrag: {plan['task']}",f"Basis: {plan['base'] or 'noch offen'}",
+    lines=[f"Auftrag: {plan['task']}",f"Basis: {plan.get('review_base',plan['base']) or 'noch offen'}",
            f"Umfang: {scope}",f"Kriterien: {plan['criteria']}",f"Prüfung: {plan['tests']}",
            f"Umsetzung: {plan['writer']}",f"Prüfung laut Auftragsplan: {plan['reviewer']}",
            f"Grenzen: {plan['budget']} Aufrufe · {plan['minutes']} Minuten · Korrekturen (fixes) {plan['fixes']}"]
@@ -214,7 +214,10 @@ def acceptance(b, room, root, post, signature, order, say):
         if len(verdicts)>2200:
             verdicts="Urteile und Begründungen siehe oben.\n"
     limits=limit_text(order.get("limits",[]))
-    header=(f"**Lokale Revision abnehmen?**\nGeprüfter Commit `{revision}`\nBasis `{plan['base']}`\n"+note)
+    base=plan.get("review_base",plan["base"])
+    if "review_base" in plan:
+        note=f"Mit den Änderungen der übergebenden Sitzung aus `{plan['base']}`.\n"+note
+    header=(f"**Lokale Revision abnehmen?**\nGeprüfter Commit `{revision}`\nBasis `{base}`\n"+note)
     details=(f"Projekttest und Prüfungen\n```\n{literal(test)[:500]}\n```\n"
              f"{verdicts}"
              f"Grenzen · {plan['budget']} Aufrufe · {plan['minutes']} Minuten · {plan['fixes']} Korrekturen\n")
@@ -285,7 +288,11 @@ def request(b, room, root, post, op, question, signature, say, order=None):
     if order["state"]!="draft":
         notice = limit_text(order.get("limits", []))
         result=order.get("result") or {}
-        lines=[next_step(order),notice]
+        state={"queued":"wartet","running":"läuft","paused":"pausiert","held":"angehalten",
+               "uncertain":"Ausführung unklar","complete":"geprüft","accepted":"abgenommen",
+               "cancelled":"beendet"}.get(order["state"],"im Terminal prüfen")
+        title="Übergebener Auftrag" if order["plan"].get("delegated") else "Umsetzung"
+        lines=[title+" · "+state,next_step(order),notice]
         if "started" in result:
             lines.append(f"Bisherige Aufrufe: {result['started']}")
         message=result.get("message","")

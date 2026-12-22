@@ -1425,6 +1425,44 @@ class Test(unittest.TestCase):
             self.assertIn(text,replies[0])
             self.assertIn("abc",replies[0])
 
+    def test_shared_session_assignment(self):
+        wire=Wire()
+        room="a"*36
+        cfg=dict(conversation=True,url="https://chat.invalid",channel=wire.channel,
+                 projects={"app":dict(path=str(Path.cwd()),revision="b"*40)})
+        plan=dict(ticket="original",delegated=True,writer="codex:fixture:low",reviewer="claude:fixture:high")
+        def local(*args):
+            if args[0]=="chat-preview":
+                return dict(room=room,scope=b.scope,destination=b.destination,channel=wire.channel,
+                            digest="shown",header="Übergabe",messages=[dict(job="j",text="Auftrag")],
+                            project=dict(name="app",revision="b"*40),assignment="original")
+            if args[0]=="show":
+                return dict(mattermost=b.scope)
+            if args[0]=="work":
+                self.assertEqual(args,("work",room,"status"))
+                return dict(state="complete",plan=plan)
+            self.assertEqual(args,("bind-chat",room,b.scope))
+        b=Bridge(wire,cfg,":memory:",local)
+        self.addCleanup(b.db.close)
+        with tempfile.TemporaryDirectory() as home:
+            bridge_module.write_catalog(Path(home),b,cfg)
+            request=Path(home)/f"share-{room}.request"
+            request.write_text(json.dumps(dict(digest="shown",scope=b.scope,expires=time.time()+50)))
+            b.export_desktop()
+            self.assertEqual(request.with_suffix(".status").read_text(),"linked")
+        root=b.one("SELECT root FROM work_threads WHERE room=?",room)
+        self.assertTrue(root)
+        import assignment
+        replies=[]
+        def status():
+            post=wire.get(wire.post("!glad work",root))
+            assignment.request(b,room,root,post,"work","",bridge_module.signature,replies.append)
+            return replies[-1]
+        self.assertIn("Übergebener Auftrag · geprüft",status())
+        self.assertIn("!glad work accept",replies[-1])
+        plan["ticket"]="different"
+        self.assertIn("anderen Verlauf",status())
+
     def test_assignment_acceptance(self):
         import assignment
         from bridge import signature
@@ -1509,6 +1547,14 @@ class Test(unittest.TestCase):
         self.assertIn("Begründungen siehe oben",body)
         result["history"]=original
         vote("diff-"+msg+"-0")
+        plan.update(delegated=True,review_base="d"*40,writer="codex:fixture:low")
+        _,handed=send()
+        self.assertIn("Basis `"+"d"*40+"`",wire.get(handed)["message"])
+        self.assertIn("Änderungen der übergebenden Sitzung",wire.get(handed)["message"])
+        self.assertIn(plan["base"],wire.get(handed)["message"])
+        send(elsewhere)
+        self.assertIn("ursprünglichen Thread",wire.out[-1][1])
+        self.assertFalse(actions)
         diff.update(text="+ü\n"*6000,lines=6000)
         before=len(wire.out)
         _,second=send()

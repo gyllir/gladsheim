@@ -307,7 +307,7 @@ esac
         import runpy
         from unittest.mock import patch
         rehearse = runpy.run_path(str(ROOT/"scripts/check-update.py"))["rehearse"]
-        receipt = dict(protocol=22, schema=16, target="test")
+        receipt = dict(protocol=23, schema=16, target="test")
         turn = dict(job="turn", seat="a", state="done", question="test", answer="Keep reply a")
         room = dict(id="room", jobs=[turn], phase="open",
                     remaining=4, question="test", revision=None, deadline=None, paused=True)
@@ -5569,6 +5569,98 @@ esac
         self.assertEqual(self.ok("waiting",self.work_id)["items"],[])
         self.ok(*args,"plan","Try again")
 
+    def test_delegate(self):
+        scratch=self.root/"scratch"
+        scratch.mkdir()
+        self.env.update(TMPDIR=str(scratch),TMP=str(scratch),TEMP=str(scratch))
+        calls=self.launch_fixture_pair()
+        self.ok("source","local","app",str(self.repo))
+        task="Finish the example. The session wrote the first file."
+        args=["delegate",task,"--repo",".","--criteria","handover","--to","codex"]
+        self.assertIn("gladsheim source allow",self.exec(*args).stderr)
+        allow=["source","allow","app","--profile","codex:fixture:low","--profile","claude:fixture:low"]
+        self.ok(*allow,"--profile","codex:other:high")
+        ambiguous=self.exec(*args)
+        for option in ("codex:fixture:low","codex:other:high"):
+            self.assertIn(option,ambiguous.stderr)
+        self.ok(*allow,"--reviewer","claude:fixture:low")
+        self.reject(*args,"--reviewer","codex")
+        self.reject(*args,"--minutes","241")
+        self.reject(*args,"--fixes","4")
+        self.reject("delegate",task,"--repo",".")
+        self.assertEqual(self.ok(*args)["local_edits"],1)
+        args+=["--with-edits","--scope","example","--fixes","0"]
+        earlier=self.repo/"first"
+        earlier.write_text("from the session\n")
+        shown=self.ok(*args)
+        self.assertEqual(shown["plan"]["budget"],2)
+        self.assertEqual(shown["plan"]["review_base"],self.sha)
+        send=[*args,"--approve",shown["code"]]
+        for extra in (["--minutes","10"],["--reviewer","codex"],[]):
+            if not extra:
+                earlier.write_text("edited again")
+            self.assertIn("Preview again",self.exec(*send,*extra).stderr)
+        earlier.write_text("from the session\n")
+        self.ok(*allow,"--reviewer","claude:fixture:low","--unsandboxed-test","--","python3","-c","print('checked')")
+        self.assertIn("Preview again",self.exec(*send).stderr)
+        plain=sp.check_output([BIN,*args],cwd=self.repo,env=self.env,text=True)
+        for part in ("WITHOUT sandbox","python3","first","2 calls","No push or merge"):
+            self.assertIn(part,plain)
+        self.assertFalse(calls.exists())
+        self.assertEqual(self.ok("list"),[])
+        code=self.ok(*args)["code"]
+        send=[*args,"--approve",code]
+        opened=self.ok(*send,"--seconds","0")
+        room=opened["room"]
+        done=self.ok(*send)
+        self.assertEqual((done["state"],done["room"],done["verdict"]),("complete",room,"pass"))
+        self.assertIn("passed",done["tests"])
+        self.assertIn("Installer example checked.",done["finding"])
+        self.assertIn(f"gladsheim work {room} accept {done['revision']} {done['stamp']}",done["next"])
+        self.assertIn(f"gladsheim adopt branch {room}",done["next"])
+        self.assertEqual(self.ok(*send),done)
+        self.assertEqual(len(calls.read_text().splitlines()),2)
+        self.assertEqual(len(self.ok("list")),1)
+        self.assertEqual(self.ok("show",room)["question"],task)
+        self.assertEqual(self.ok("waiting",room)["items"][0]["kind"],"assignment")
+        self.assertEqual(len(self.ok("work",room,"history")),1)
+        status=self.ok("work",room,"status")
+        self.assertIn("+from the session",status["diff"]["text"])
+        self.assertIn("+new text",status["diff"]["text"])
+        ui,step,master=self.open_room("--review",room)
+        step(b"Implementation",b"8")
+        step(b"Review all changes since",b"\x1b")
+        step(b"Implementation",b"q")
+        step(b"Leave active thread?",b"k")
+        self.assertEqual(wait_terminal(ui,master),0)
+        self.ok("work",room,"accept",done["revision"],done["stamp"])
+        self.ok("decide",room,"Keep it",done["finding"])
+        self.assertIn(task,self.ok("export",room))
+        self.assertEqual((self.repo/"example").read_text(),"private change")
+        self.assertEqual(earlier.read_text(),"from the session\n")
+
+    def test_delegate_stdin_and_hold(self):
+        scratch=self.root/"scratch"
+        scratch.mkdir()
+        self.env.update(TMPDIR=str(scratch),TMP=str(scratch),TEMP=str(scratch))
+        self.launch_fixture_pair()
+        self.ok("source","local","app",str(self.repo))
+        self.ok("source","allow","app","--profile","codex:fixture:low","--profile","claude:fixture:low")
+        args=["delegate","-","--repo",".","--criteria","question","--to","codex"]
+        def ask(task,*extra):
+            return sp.run([BIN,"--json",*args,*extra],cwd=self.repo,env=self.env,input=task,
+                          text=True,capture_output=True,timeout=12)
+        shown=json.loads(ask("Finish it").stdout)["data"]
+        approve=["--approve",shown["code"]]
+        self.assertIn("Preview again",ask("Changed task",*approve).stderr)
+        result=ask("Finish it",*approve)
+        self.assertIn("Room",result.stderr)
+        held=json.loads(result.stdout)["data"]
+        self.assertEqual((held["state"],held["verdict"]),("held","question"))
+        self.assertIn("Who may approve",held["message"])
+        self.assertIn("cancel",held["next"])
+        self.assertNotIn(" accept ",held["next"])
+
     def test_auto_review(self):
         import sqlite3
         args=self.implementation("delay")
@@ -8569,7 +8661,9 @@ b="Entwicklung"
         brief=sp.check_output([BIN,"--json","brief",a["job"]],env=self.env,cwd=a["path"])
         self.assertEqual(json.loads(brief)["data"],dict(job=a["job"],question=r["question"],revision=self.sha))
         self.assertEqual(self.ok("skill"),(ROOT/"skills/gladsheim-review/SKILL.md").read_text())
-        self.assertEqual(self.ok("skill","--operations"),(ROOT/"skills/gladsheim-ops/SKILL.md").read_text())
+        operations=self.ok("skill","--operations")
+        self.assertEqual(operations,(ROOT/"skills/gladsheim-ops/SKILL.md").read_text())
+        self.assertIn("gladsheim delegate",operations)
         self.ok("answer",a["job"],"PRIVATE MARKER")
         self.reject("answer",a["job"],"replace")
         self.reject("reveal",i)

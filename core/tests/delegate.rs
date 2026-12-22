@@ -1,0 +1,213 @@
+use anyhow::Result;
+use gladsheim_core::{Action, adopt, apply, open, sources, work, workspace};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(repo)
+        .args([
+            "-c",
+            "user.name=Sample",
+            "-c",
+            "user.email=sample@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().into()
+}
+
+#[test]
+fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let repo = root.join("source");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-q", "-b", "main"]);
+    fs::write(repo.join("old"), "original\n")?;
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "seed"]);
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    fs::write(repo.join("old"), "staged\n")?;
+    git(&repo, &["add", "old"]);
+    fs::write(repo.join("old"), "session\n")?;
+    fs::write(repo.join("new"), "unfinished\n")?;
+    let index = fs::read(repo.join(".git/index"))?;
+    let objects = git(&repo, &["count-objects", "-v"]);
+    let mut db = open(&root.join("state.db"))?;
+    let policy = |db: &Connection, base: &str| sources::work_policy(&root, db, base);
+    let mut req = work::delegate::Request {
+        task: "Finish the example".into(),
+        repo: repo.clone(),
+        with_edits: false,
+        criteria: "Both lines".into(),
+        to: None,
+        reviewer: None,
+        scope: None,
+        minutes: 15,
+        fixes: 1,
+        seconds: 0,
+        approve: None,
+        root: Some(root.clone()),
+    };
+    let run =
+        |db: &mut Connection, req: &work::delegate::Request| work::delegate::run(db, req, policy);
+    assert!(
+        run(&mut db, &req)
+            .unwrap_err()
+            .to_string()
+            .contains("gladsheim source allow")
+    );
+    for op in [
+        sources::Op::Local {
+            name: "example".into(),
+            path: repo.clone(),
+        },
+        sources::Op::Allow {
+            name: "example".into(),
+            profiles: vec!["codex:fixture:low".into(), "claude:fixture:low".into()],
+            reviewer: Some("claude:fixture:low".into()),
+            review_files: vec![],
+            test: vec![],
+            test_minutes: 5,
+            unsandboxed_test: false,
+            test_read: vec![],
+        },
+    ] {
+        sources::run(&root, op, sources::list(&db)?, |a| apply(&mut db, a))?;
+    }
+    // A mirror with the same commit is not the permitted checkout.
+    let (_, mirror) = workspace::prepare(&repo, &head, Some(&root), 1)?;
+    req.repo = mirror[0].path().to_owned();
+    assert!(run(&mut db, &req).is_err());
+    req.repo = repo.clone();
+    let plain = run(&mut db, &req)?;
+    assert_eq!(plain["revision"], head);
+    assert_eq!(plain["local_edits"], 2);
+    req.with_edits = true;
+    let shown = run(&mut db, &req)?;
+    assert_eq!(shown["plan"]["review_base"], head);
+    assert_ne!(shown["revision"], head);
+    assert_eq!(shown["edits"], json!(["A  new", "M  old"]));
+    assert_eq!(git(&repo, &["count-objects", "-v"]), objects);
+    assert_eq!(apply(&mut db, Action::List)?, json!([]));
+    req.approve = Some(shown["code"].as_str().unwrap().into());
+    fs::write(repo.join("new"), "changed\n")?;
+    assert!(run(&mut db, &req).is_err());
+    fs::write(repo.join("new"), "unfinished\n")?;
+    req.fixes = 0;
+    assert!(run(&mut db, &req).is_err());
+    req.fixes = 1;
+    db.execute_batch("CREATE TRIGGER fail_queue BEFORE UPDATE ON work_orders BEGIN SELECT raise(ABORT,'no queue'); END")?;
+    assert!(run(&mut db, &req).is_err());
+    assert_eq!(apply(&mut db, Action::List)?, json!([]));
+    db.execute_batch("DROP TRIGGER fail_queue")?;
+    let sent = run(&mut db, &req)?;
+    assert_eq!(sent["state"], "queued");
+    assert_eq!(sent, run(&mut db, &req)?);
+    // A lost reply is read again even if the session changed a file since.
+    fs::write(repo.join("new"), "later\n")?;
+    assert_eq!(sent, run(&mut db, &req)?);
+    req.task.push('!');
+    assert!(run(&mut db, &req).is_err());
+    req.task.pop();
+    fs::write(repo.join("new"), "unfinished\n")?;
+    let id = sent["room"].as_str().unwrap().to_owned();
+    let view = apply(&mut db, Action::Show { id: id.clone() })?;
+    assert_eq!(view["question"], req.task);
+    assert!(
+        view["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|j| j["state"] == "done" && j["omission"] == "passed")
+    );
+    let order = work::apply(&db, &id, work::Command::Status, None)?;
+    let plan = &order["plan"];
+    let snapshot = plan["base"].as_str().unwrap();
+    let share = |revision: &str| Action::SharePreview {
+        id: id.clone(),
+        catalog: json!({"channel":"test","destination":"test","interactive":true,
+            "scope":"f".repeat(64),"projects":{"example":{"path":repo,"revision":revision}}}),
+        bind_digest: None,
+    };
+    assert!(apply(&mut db, share(&head)).is_err());
+    let card = apply(&mut db, share(snapshot))?;
+    assert_eq!(card["assignment"], plan["ticket"]);
+    assert_eq!(card["pair"], json!([plan["writer"], plan["reviewer"]]));
+    assert!(
+        card["messages"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(&req.task)
+    );
+    let (_, copies) = workspace::prepare(&repo, snapshot, Some(&root), 1)?;
+    let path = copies[0].path();
+    let before = workspace::git_state(path)?;
+    fs::write(path.join("finished"), "writer\n")?;
+    let writer = workspace::commit_worktree(path, snapshot, plan, &before, &|| false)?;
+    let revision = writer["revision"].as_str().unwrap().to_owned();
+    let result = json!({"started":2,"checkout":path,"revision":revision,"reviewed":revision,"history":[writer,
+        {"role":"reviewer","revision":revision,"verdict":"pass","finding":"Both lines checked"}]});
+    db.execute(
+        "UPDATE work_orders SET result=?,state='complete' WHERE review=?",
+        rusqlite::params![result.to_string(), id],
+    )?;
+    let status = work::apply(&db, &id, work::Command::Status, None)?;
+    assert_eq!(status["diff"]["text"], writer["diff"]);
+    for line in ["-original", "+session", "+unfinished", "+writer"] {
+        assert!(writer["diff"].as_str().unwrap().contains(line));
+    }
+    let accept = || work::Command::Accept {
+        revision: revision.clone(),
+        stamp: sent["stamp"].as_str().unwrap().into(),
+    };
+    assert!(work::apply(&db, &id, accept(), None).is_err());
+    let saved = sources::list(&db)?.remove(0);
+    let mut moved = saved.clone();
+    moved.path = mirror[0].path().to_owned();
+    db.execute(
+        "UPDATE sources SET entry=?",
+        [serde_json::to_string(&moved)?],
+    )?;
+    assert!(work::apply_with_policy(&db, &id, accept(), |base| policy(&db, base)).is_err());
+    db.execute(
+        "UPDATE sources SET entry=?",
+        [serde_json::to_string(&saved)?],
+    )?;
+    work::apply_with_policy(&db, &id, accept(), |base| policy(&db, base))?;
+    let branch = |db: &mut Connection, approve| -> Result<Value> {
+        adopt::run(
+            adopt::Op::Branch {
+                id: id.clone(),
+                revision: None,
+                source: None,
+                branch: Some("accepted".into()),
+                onto: None,
+                ticket: None,
+                approve,
+            },
+            sources::list(db)?,
+            |a| apply(db, a),
+        )
+    };
+    let preview = branch(&mut db, None)?;
+    assert_eq!(preview["preview"]["base"], head);
+    branch(
+        &mut db,
+        Some(preview["preview"]["approval"].as_str().unwrap().into()),
+    )?;
+    assert_eq!(git(&repo, &["show", "accepted:new"]), "unfinished");
+    assert_eq!(git(&repo, &["show", "accepted:finished"]), "writer");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
+    assert_eq!(fs::read(repo.join(".git/index"))?, index);
+    assert_eq!(fs::read_to_string(repo.join("old"))?, "session\n");
+    assert_eq!(fs::read_to_string(repo.join("new"))?, "unfinished\n");
+    assert!(!repo.join("finished").exists());
+    Ok(())
+}

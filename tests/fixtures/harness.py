@@ -59,6 +59,13 @@ def review(provider, prompt):
                 assert context["previous_review"]["finding"]=="Missing option"
                 Path("example").write_text("corrected\n")
                 return json.dumps(dict(done="corrected"))
+        if mode=="handover":
+            assert "Another session" in context["handover"]
+            assert "+from the session" in context["earlier_diff"]
+            assert Path("first").read_text()=="from the session\n"
+            if provider=="Claude":
+                assert "+from the session" in context["candidate"]["diff"]
+                assert "-return 3" in context["candidate"]["diff"]
         if mode=="question" and provider=="Claude":
             return json.dumps(dict(verdict="question",finding="Who may approve a permissions change?"))
         if "correct" in mode:
@@ -84,7 +91,7 @@ def review(provider, prompt):
             Path(path).write_text("new text\n")
             return json.dumps(dict(done="wrote "+path))
         assert Path("example").read_text()=="new text\n"
-        assert "+new text" in context["candidate"]["diff"] and context["candidate"]["tests"].startswith(("diff-check passed","passed:"))
+        assert "+new text" in context["candidate"]["diff"] and context["candidate"]["tests"].startswith(("diff-check passed","passed:","passed (unsandboxed):"))
         assert context["candidate"]["revision"]!=context["base"]
         return json.dumps(dict(verdict="pass",finding="Installer example checked."))
 

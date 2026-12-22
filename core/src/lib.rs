@@ -169,6 +169,9 @@ pub enum Action {
         #[command(subcommand)]
         command: work::Command,
     },
+    /// Hand unfinished work to a writer and an independent reviewer.
+    /// Preview first. Repeat with --approve CODE to start and wait.
+    Delegate(work::delegate::Request),
     #[command(skip)]
     Send(Box<send::Submission>),
     #[command(skip)]
@@ -1867,7 +1870,8 @@ fn apply_room(
             trace["history"] = Value::Array(history);
             trace
         }
-        Exchange { .. }
+        Delegate(_)
+        | Exchange { .. }
         | Send(_)
         | ConfirmReview(_)
         | CheckClients { .. }

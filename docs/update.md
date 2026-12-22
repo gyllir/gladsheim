@@ -14,9 +14,13 @@ PATH and `legacy` for a client without this command. All three block.
 
 ## Check the versions before switching
 
-Expect **protocol 22 and schema 16** (`22/16`) from this build. The report
+Expect **protocol 23 and schema 16** (`23/16`) from this build. The report
 describes the binary. Use `gladsheim --json doctor` to inspect the selected
 home's database header. A new home may have no database yet.
+
+Protocol 23 adds `gladsheim delegate`. Update the engine before handing
+over work. Finish active assignments before switching binaries. Keep the
+matching build for review and adoption of a session's snapshot.
 
 Protocol 22 adds `gladsheim add`. Update the engine before sending an
 addition to a running fresh client. The engine must also give the running

@@ -1,0 +1,290 @@
+//! A running session hands its unfinished work to a fresh writer and reviewer.
+use super::*;
+use crate::{Action, Order, approvals, send, sources, workspace};
+use std::path::PathBuf;
+
+#[derive(Debug, clap::Args, Serialize, Deserialize)]
+pub struct Request {
+    /// What you want, what is done and what remains. Use - for stdin.
+    pub task: String,
+    /// Checkout with work permission from gladsheim source allow.
+    #[arg(long)]
+    pub repo: PathBuf,
+    /// Include uncommitted changes. Review everything since HEAD.
+    #[arg(long)]
+    pub with_edits: bool,
+    /// What the reviewer must verify.
+    #[arg(long, value_name = "TEXT")]
+    pub criteria: String,
+    /// Permitted writer. Give a provider or provider:model:effort.
+    #[arg(long)]
+    pub to: Option<String>,
+    /// Permitted provider or provider:model:effort. Defaults to the required reviewer
+    /// or a profile from another provider.
+    #[arg(long)]
+    pub reviewer: Option<String>,
+    /// Limits on what the writer may change.
+    #[arg(long, value_name = "TEXT")]
+    pub scope: Option<String>,
+    /// Assignment deadline in minutes, 1 to 240.
+    #[arg(long, default_value_t = 30)]
+    pub minutes: u32,
+    /// Corrections with a fresh review, 0 to 3. Each pair takes two calls.
+    #[arg(long, default_value_t = 1)]
+    pub fixes: u32,
+    /// Stop waiting after this many seconds. The assignment continues.
+    #[arg(long, default_value_t = 540)]
+    pub seconds: u32,
+    /// Start the exact assignment shown in the preview. Never accept or adopt it.
+    #[arg(long, value_name = "CODE")]
+    pub approve: Option<String>,
+    #[arg(skip)]
+    pub root: Option<PathBuf>,
+}
+
+fn provider(spec: &str) -> &str {
+    spec.split(':').next().unwrap_or_default()
+}
+
+fn profiles(to: Option<&str>, reviewer: Option<&str>, work: &sources::Work) -> Result<[String; 2]> {
+    let pick = |flag: &str, name: Option<&str>, other: Option<&str>| -> Result<String> {
+        let mut choices: Vec<_> = work
+            .profiles
+            .iter()
+            .filter(|p| match name {
+                Some(name) => *p == name || provider(p) == name,
+                None => other.is_none_or(|s| provider(s) != provider(p)),
+            })
+            .cloned()
+            .collect();
+        choices.sort();
+        choices.dedup();
+        if choices.len() == 1 {
+            return Ok(choices.remove(0));
+        }
+        let possible = if choices.is_empty() {
+            &work.profiles
+        } else {
+            &choices
+        };
+        bail!(
+            "Choose one permitted profile with {flag}. Possible profiles: {}",
+            possible.join(", ")
+        )
+    };
+    let required = work.required_reviewer.as_deref();
+    let writer = pick("--to", to, required.or(reviewer))?;
+    let reviewer = match required {
+        Some(spec) => {
+            ensure!(
+                reviewer.is_none_or(|r| r == spec || r == provider(spec)),
+                "The owner requires --reviewer {spec}"
+            );
+            spec.to_owned()
+        }
+        None => pick("--reviewer", reviewer, Some(&writer))?,
+    };
+    Ok([writer, reviewer])
+}
+
+fn redeem(code: &str, binding: &str, check: bool) -> approvals::Op {
+    approvals::Op::Redeem {
+        code: code.into(),
+        scope: "delegate".into(),
+        binding: binding.into(),
+        check,
+        again: false,
+    }
+}
+
+pub fn run(
+    db: &mut Connection,
+    req: &Request,
+    policy: impl Fn(&Connection, &str) -> Result<Option<Value>>,
+) -> Result<Value> {
+    crate::valid(&req.task)?;
+    if let Some(code) = &req.approve {
+        let room: Option<Option<String>> = db
+            .query_row(
+                "SELECT review FROM sent_messages WHERE token=?",
+                [format!("delegate-{code}")],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(room) = room {
+            return status(db, &room.context("This room was deleted")?, &req.task);
+        }
+    }
+    clean(&req.criteria)?;
+    ensure!(
+        (1..=240).contains(&req.minutes) && req.fixes <= 3,
+        "Expected minutes 1–240 and fixes 0–3"
+    );
+    let repo = workspace::repository_root(&req.repo)?;
+    let head = workspace::resolve_commit(&repo, "HEAD")?;
+    let permission = "This checkout needs work permission. Ask the owner to run gladsheim source allow PROJECT --profile provider:model:effort";
+    let allowed = policy(db, &head)?.context(permission)?;
+    ensure!(
+        allowed["source"].is_string(),
+        "A home work policy overrides gladsheim source allow. Delegation needs the checkout's project permission"
+    );
+    let entry = sources::list(db)?
+        .into_iter()
+        .find(|e| e.path == repo && allowed["source"] == e.name)
+        .context(permission)?;
+    let work = entry.work.context(permission)?;
+    ensure!(
+        allowed == work.policy(&entry.name),
+        "The project permission changed"
+    );
+    let [writer, reviewer] = profiles(req.to.as_deref(), req.reviewer.as_deref(), &work)?;
+    let (revision, edits) = if req.with_edits {
+        let (sha, paths) = workspace::snapshot(&repo, false)?;
+        (sha, Some(paths))
+    } else {
+        (head.clone(), None)
+    };
+    let mut plan = draft(&req.task, &json!(revision));
+    plan["task"] = json!(req.task);
+    plan["reference"] = json!("direct");
+    plan["delegated"] = json!(true);
+    plan["writer"] = json!(writer);
+    plan["reviewer"] = json!(reviewer);
+    plan["criteria"] = json!(req.criteria);
+    if let Some(scope) = &req.scope {
+        clean(scope)?;
+        plan["scope"] = json!(scope);
+    }
+    plan["minutes"] = json!(req.minutes);
+    plan["fixes"] = json!(req.fixes);
+    plan["transport"] = json!("native");
+    plan["policy"] = allowed;
+    plan["budget"] = json!(calls(&plan));
+    if revision != head {
+        plan["review_base"] = json!(head);
+    }
+    validate_targets(&plan)?;
+    let mut preview = json!({"sent":false,"repo":repo,"revision":revision,"plan":plan,
+        "summary":summary(&plan),"edits":edits,"local_edits":workspace::local_edits(&repo)?});
+    let binding = digest(&preview)?;
+    let Some(code) = req.approve.as_deref() else {
+        let grant = approvals::apply(
+            db,
+            approvals::Op::Grant {
+                scope: "delegate".into(),
+                binding,
+                ttl: 600,
+                replace: false,
+            },
+        )?;
+        preview["code"] = grant["code"].clone();
+        return Ok(preview);
+    };
+    approvals::apply(db, redeem(code, &binding, true))?;
+    if req.with_edits {
+        ensure!(
+            workspace::snapshot(&repo, true)?.0 == revision,
+            "A file changed"
+        );
+    }
+    ensure!(
+        workspace::resolve_commit(&repo, "HEAD")? == head
+            && policy(db, &head)?.as_ref() == Some(&plan["policy"]),
+        "Project or permission changed"
+    );
+    let message = Action::ProjectChat {
+        setup: None,
+        question: req.task.clone(),
+        repo,
+        revision,
+        base: plan["review_base"].as_str().map(String::from),
+        order: Order::Together,
+        root: req.root.clone(),
+        budget: 20,
+        seconds: 86400,
+    };
+    let receipt = send::Receipt::delegate(code, binding, plan);
+    let opened = crate::apply_inner(db, message, false, Some(receipt), None)?;
+    status(db, text(&opened["id"]), &req.task)
+}
+
+/// The assignment this code started. Files may have changed since, so only the task is compared.
+fn status(db: &Connection, room: &str, task: &str) -> Result<Value> {
+    // A later assignment in the same room does not replace this receipt.
+    let (ticket, state, stamp, result): (String, String, String, String) = db.query_row(
+        "SELECT ticket,state,stamp,result FROM work_orders WHERE review=? ORDER BY rowid LIMIT 1",
+        [room],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    let question: String =
+        db.query_row("SELECT question FROM reviews WHERE id=?", [room], |r| {
+            r.get(0)
+        })?;
+    ensure!(
+        question == task,
+        "This code already started another task in room {room}"
+    );
+    Ok(
+        json!({"sent":true,"room":room,"ticket":ticket,"state":state,"stamp":stamp,
+        "result":serde_json::from_str::<Value>(&result)?}),
+    )
+}
+
+/// Save the room, used code, receipt and approved assignment in one transaction.
+pub(crate) fn queue(
+    db: &Connection,
+    id: &str,
+    code: &str,
+    binding: &str,
+    mut plan: Value,
+) -> Result<()> {
+    approvals::apply(db, redeem(code, binding, false))?;
+    // The opening records the question and supplies the working copies. Nobody owes an answer.
+    db.execute(
+        "INSERT INTO omissions SELECT job,'passed' FROM jobs WHERE review=?",
+        [id],
+    )?;
+    db.execute("UPDATE jobs SET state='done' WHERE review=?", [id])?;
+    plan["room"] = json!(id);
+    plan["ticket"] = json!(crate::fresh());
+    plan["version"] = json!(1);
+    let stamp = digest(&plan)?;
+    db.execute(
+        "INSERT INTO work_orders(ticket,review,state,plan,stamp) VALUES(?,?,'draft',?,?)",
+        params![text(&plan["ticket"]), id, plan.to_string(), stamp],
+    )?;
+    apply(
+        db,
+        id,
+        Command::Approve { stamp },
+        Some(plan["policy"].clone()),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn choose_only_unambiguous_permitted_profiles() -> Result<()> {
+    let a = "codex:small:low";
+    let b = "claude:fixture:high";
+    let c = "codex:large:high";
+    let mut work = sources::Work {
+        profiles: vec![a.into(), b.into(), c.into()],
+        required_reviewer: None,
+        review_files: vec![],
+        test: vec![],
+        test_minutes: 15,
+        test_read: vec![],
+        test_unsandboxed: false,
+    };
+    assert_eq!(profiles(Some(c), None, &work)?, [c, b]);
+    for (writer, reviewer) in [(Some("codex"), None), (Some(b), None), (None, None)] {
+        let message = profiles(writer, reviewer, &work).unwrap_err().to_string();
+        assert!(message.contains(a) && message.contains(c));
+    }
+    assert!(profiles(Some("codex:missing:high"), None, &work).is_err());
+    work.required_reviewer = Some(c.into());
+    assert_eq!(profiles(None, None, &work)?, [b, c]);
+    assert_eq!(profiles(Some("claude"), Some("codex"), &work)?, [b, c]);
+    assert!(profiles(None, Some(a), &work).is_err());
+    Ok(())
+}

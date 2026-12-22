@@ -123,7 +123,7 @@ pub(crate) fn accepted(db: &Connection, room: &str, ticket: Option<&str>) -> Res
         room: room.into(),
         ticket,
         stamp,
-        base: field(&plan["base"])?,
+        base: field(crate::work::review_base(&plan))?,
         revision: field(&result["accepted"])?,
         checkout: field(&result["checkout"])?.into(),
         task: plan["task"].as_str().unwrap_or_default().into(),

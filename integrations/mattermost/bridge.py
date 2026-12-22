@@ -319,6 +319,8 @@ class Bridge:
                 if not self.current_catalog() or self.call("chat-preview",room,"--bind-digest",data["digest"])["digest"]!=data["digest"]:
                     continue
                 self.bind(root,room,stamp,False)
+                if data.get("assignment"):
+                    self.db.execute("INSERT OR REPLACE INTO work_threads VALUES(?,?,?)",(room,root,data["assignment"]))
                 self.link_desktop()
                 status="linked"
             except (Blocked,OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):

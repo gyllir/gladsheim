@@ -182,6 +182,14 @@ channel posts.
 | `!glad repo remove NAME` | Shows whether a copy Gladsheim created will be deleted, then ✅ confirms. A checkout you registered yourself is never changed or deleted. |
 | `!glad repos` | Lists every repository with branch, effective commit and pin. |
 
+A running session can [hand over unfinished work](../../README.md#hand-over-unfinished-work)
+with `gladsheim delegate`. The room stays local until the owner shares it
+with **M**. As for other Git rooms, the channel needs the exact checkout
+and commit. With `--with-edits` this is the snapshot commit. Check the task,
+criteria, scope and recipients in the share preview. In that thread use
+`!glad work` for the assignment. The acceptance card compares the reviewed
+commit with HEAD before the session's edits. It includes those edits too.
+
 The owner can add up to eight `--review-files PATH=PROFILE` rules to
 `gladsheim source allow` on the engine host. For example,
 `--review-files core=codex:gpt-6.3-astra:high` requires that permitted
@@ -780,7 +788,7 @@ It never automatically retries an ambiguous post. Check the thread before
 taking any manual action. This also applies to individual parts of long replies.
 
 [Upgrade the engine, clients and bridge together](../../docs/update.md).
-Check for protocol 22 and engine schema 16 with `gladsheim compatibility`.
+Check for protocol 23 and engine schema 16 with `gladsheim compatibility`.
 Stop the bridge, let outstanding work finish and stop the engine. Preserve
 the engine home and the separate `bridge.db` before restarting. Use matching
 backups for a rollback only before the new engine can start work. Upgrading alone

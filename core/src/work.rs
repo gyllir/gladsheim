@@ -6,6 +6,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+pub mod delegate;
+
+/// A session's snapshot is the writer's starting point. Review includes its edits.
+pub fn review_base(plan: &Value) -> &Value {
+    plan.get("review_base").unwrap_or(&plan["base"])
+}
+
 #[derive(Debug, clap::Subcommand, Serialize, Deserialize)]
 pub enum Command {
     /// Start a draft from the room decision. Use --direct for an independent correction.
@@ -660,6 +667,13 @@ fn choose(plan: &mut Value, reference: &str) -> Result<()> {
     plan["task"] = json!(task);
     Ok(())
 }
+fn draft(instruction: &str, revision: &Value) -> Value {
+    json!({"base":revision,"room_revision":revision,
+        "instruction":instruction,"reference":"","task":"","choices":{},
+        "writer":"","reviewer":"","scope":"ordinary project text files only",
+        "criteria":"","tests":"diff-check","minutes":30,"budget":4,"fixes":1,"transport":"rehearsal"})
+}
+
 fn plan(view: &Value, instruction: String, direct: bool) -> Result<Value> {
     clean(&instruction)?;
     ensure!(
@@ -668,10 +682,12 @@ fn plan(view: &Value, instruction: String, direct: bool) -> Result<Value> {
         "use a revealed Git review"
     );
     let [writer, reviewer] = infer(view, &instruction);
-    let mut result = json!({"ticket":uuid::Uuid::new_v4().to_string(),"room":view["id"],"base":view["revision"],"room_revision":view["revision"],
-        "instruction":instruction,"reference":"","task":"","choices":source(view)?,
-        "writer":writer,"reviewer":reviewer,"scope":"ordinary project text files only",
-        "criteria":"","tests":"diff-check","minutes":30,"budget":4,"fixes":1,"transport":"rehearsal"});
+    let mut result = draft(&instruction, &view["revision"]);
+    result["ticket"] = json!(crate::fresh());
+    result["room"] = view["id"].clone();
+    result["choices"] = source(view)?;
+    result["writer"] = json!(writer);
+    result["reviewer"] = json!(reviewer);
     if direct {
         result["task"] = json!(instruction);
         result["reference"] = json!("direct");
@@ -837,6 +853,11 @@ fn summary(p: &Value) -> String {
         }
         .to_owned(),
     ];
+    if let Some(base) = p["review_base"].as_str() {
+        lines.push(format!(
+            "Review all changes since {base}, including the session's edits."
+        ));
+    }
     let checked = &p["choices"][text(&p["reference"])]["revision"];
     if checked.is_string() {
         lines.push(format!(
@@ -864,8 +885,13 @@ fn summary(p: &Value) -> String {
         if p["base"].is_null() && matches!(k, "base" | "transport") {
             continue;
         }
+        let label = if k == "base" && p["review_base"].is_string() {
+            "snapshot"
+        } else {
+            k
+        };
         lines.push(format!(
-            "{k}  {}",
+            "{label}  {}",
             p[k].as_str()
                 .map(str::to_string)
                 .unwrap_or_else(|| p[k].to_string())
@@ -1100,7 +1126,7 @@ pub fn apply_with_policy(
                 }
                 if data["transport"] == "native" {
                     ensure!(
-                        policy(text(&data["base"]))?.as_ref() == Some(&data["policy"]),
+                        policy(text(review_base(&data)))?.as_ref() == Some(&data["policy"]),
                         "policy or engine changed. Prepare a new draft"
                     );
                     validate_targets(&data)?;
@@ -1164,7 +1190,7 @@ pub fn apply_with_policy(
                     .flatten()
                     .filter(|h| h["role"] == "reviewer")
                     .collect();
-                out.push(json!({"ticket":row.get::<_,String>(0)?,"state":row.get::<_,String>(1)?,"task":p["task"],"base":p["base"],"findings":findings,"accepted":r["accepted"],"adopted":r["adopted"]}));
+                out.push(json!({"ticket":row.get::<_,String>(0)?,"state":row.get::<_,String>(1)?,"task":p["task"],"base":review_base(&p),"findings":findings,"accepted":r["accepted"],"adopted":r["adopted"]}));
             }
             return Ok(json!(out));
         }
@@ -1184,7 +1210,7 @@ pub fn apply_with_policy(
                 "Missing required review on the current reviewed revision"
             );
             ensure!(
-                policy(text(&data["base"]))?.as_ref() == Some(&data["policy"]),
+                policy(text(review_base(&data)))?.as_ref() == Some(&data["policy"]),
                 "policy changed. Review the current authority first"
             );
             verify_state(db, &data, &stamp)?;
@@ -1332,6 +1358,9 @@ pub fn apply_with_policy(
             order["limits"] = json!(limits);
         }
     }
+    if stage == "running" && data["delegated"] == true {
+        order["progress"] = running(db, id)?;
+    }
     // Keep status and cancellation available even if the checkout disappeared.
     if stage == "complete"
         && data["transport"] == "native"
@@ -1339,7 +1368,7 @@ pub fn apply_with_policy(
         && next(&data, &result).is_ok_and(|step| step.is_none())
         && let Ok(diff) = crate::workspace::reviewed_diff(
             std::path::Path::new(text(&result["checkout"])),
-            text(&data["base"]),
+            text(review_base(&data)),
             text(&result["reviewed"]),
         )
     {
@@ -1389,6 +1418,21 @@ pub fn verify_state(db: &Connection, p: &Value, stamp: &str) -> Result<()> {
             && (v["phase"] == "decided" || v["paused"] == false),
         "room, decision or approved scope changed"
     );
+    if p["delegated"] == true {
+        // A source name can be registered again for another checkout of the same commit.
+        let root: String = db.query_row(
+            "SELECT root_key FROM review_sources WHERE review=?",
+            [text(&p["room"])],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            crate::sources::list(db)?
+                .iter()
+                .any(|e| p["policy"]["source"] == e.name
+                    && crate::project::root_key(&e.path) == root),
+            "The permitted checkout changed"
+        );
+    }
     validate_targets(p)
 }
 

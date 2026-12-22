@@ -23,9 +23,25 @@ pub(super) struct Receipt(
     usize,
     Option<launch::Opening>,
     Vec<String>,
+    Option<(String, Value)>,
 );
 impl Receipt {
+    pub(super) fn delegate(code: &str, binding: String, plan: Value) -> Self {
+        Self(
+            format!("delegate-{code}"),
+            binding,
+            None,
+            0,
+            None,
+            vec![],
+            Some((code.to_owned(), plan)),
+        )
+    }
+
     pub(super) fn opening(mut self, db: &Connection, id: &str) -> Result<()> {
+        if let Some((code, plan)) = self.6.take() {
+            work::delegate::queue(db, id, &code, &self.1, plan)?;
+        }
         if let Some(scope) = self.2.take() {
             dispatch::bind(db, id, &scope)?;
         }
@@ -291,6 +307,7 @@ impl Submission {
             count,
             opening,
             self.profiles,
+            None,
         );
         Ok((
             apply_inner(db, self.message, false, Some(receipt), None)?,

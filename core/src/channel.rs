@@ -1,6 +1,7 @@
 //! Build the exact public payload in the engine, from one database snapshot.
 //! Attaching a local conversation requires the same consent as the preview.
 use super::*;
+use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 fn field(v: &Value) -> &str {
     v.as_str().unwrap_or("")
@@ -173,6 +174,17 @@ pub(crate) fn preview(
         jobs.iter().all(|j| j["state"] == "done"),
         "Wait until all replies are complete"
     );
+    // A handover has a question and two approved profiles but no opening answers.
+    let delegated = db
+        .query_row(
+            "SELECT plan FROM work_orders WHERE review=? ORDER BY rowid DESC LIMIT 1",
+            [id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .map(|raw| serde_json::from_str::<Value>(&raw))
+        .transpose()?
+        .filter(|plan| plan["delegated"] == true);
     let mut pair = Vec::new();
     for (i, seat) in seats[..count].iter().enumerate() {
         // A running session holds its seat and answers without a model start:
@@ -184,7 +196,17 @@ pub(crate) fn preview(
         match previous_native(jobs, seat) {
             Some(job) => pair.push(profile_spec(&job["native"])),
             None if held => pair.push(String::new()),
-            None => anyhow::bail!("All participants need a completed model reply"),
+            None => {
+                let profile = delegated
+                    .as_ref()
+                    .and_then(|plan| {
+                        ["writer", "reviewer"]
+                            .get(i)
+                            .and_then(|key| plan[*key].as_str())
+                    })
+                    .context("All participants need a completed model reply")?;
+                pair.push(profile.to_owned());
+            }
         }
     }
     let project = if let Some(rev) = view["material"]["project_revision"].as_str() {
@@ -214,7 +236,18 @@ pub(crate) fn preview(
     };
     let mut messages = Vec::new();
     let mut text = String::new();
-    for (index, body) in published(view)? {
+    let history = if delegated.is_some() && jobs.iter().all(|j| j["answer"].is_null()) {
+        vec![]
+    } else {
+        published(view)?
+    };
+    if let Some(plan) = &delegated {
+        text = format!("Übergebener Auftrag\n{}\n\nKriterien\n{}\n\nUmfang\n{}\n\nMit `!glad work` den Stand prüfen.",
+            field(&plan["task"]), field(&plan["criteria"]), field(&plan["scope"]))
+            .replace('@', "@\u{200b}").replace("![", "! [");
+        messages.push(json!({"job":jobs[0]["job"],"text":text}));
+    }
+    for (index, body) in history {
         let message = format!(
             "Antwort {}\n{}",
             index + 1,
@@ -248,10 +281,17 @@ pub(crate) fn preview(
         })
         .collect::<Vec<_>>()
         .join(" · ");
-    let mut header = format!(
-        "Gladsheim · {topic}\n{roster}\n{} turns left",
-        view["remaining"]
-    );
+    let mut header = if delegated.is_some() {
+        format!(
+            "Gladsheim · Übergabe\n{roster}\n{} Antworten übrig",
+            view["remaining"]
+        )
+    } else {
+        format!(
+            "Gladsheim · {topic}\n{roster}\n{} turns left",
+            view["remaining"]
+        )
+    };
     if let Some(p) = &project {
         header += &format!(" · {} {}", field(&p["name"]), field(&p["revision"]));
     }
@@ -267,6 +307,9 @@ pub(crate) fn preview(
         "destination":channel["destination"],"project":project,"pair":pair,"header":header,
         "messages":messages,"after":jobs.last().context("Missing turn")?["job"],"remaining":view["remaining"],
         "deadline":view["deadline"],"setup":view["setup"]});
+    if let Some(plan) = delegated {
+        data["assignment"] = plan["ticket"].clone();
+    }
     data["digest"] = json!(format!("{:x}", Sha256::digest(serde_json::to_vec(&data)?)));
     if let Some(expected) = bind_digest {
         ensure!(

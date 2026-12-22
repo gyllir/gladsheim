@@ -1,6 +1,6 @@
 ---
 name: gladsheim-ops
-description: Get a second opinion from another agent (Codex, Claude) through Gladsheim while you keep working, or install, configure, diagnose and maintain a local Gladsheim home. Use when the owner says "ask Codex", "get a second opinion", "hol dir eine zweite Meinung" or "frag mal Codex dazu". For assigned reviewer jobs use gladsheim-review instead.
+description: Get a second opinion from another agent (Codex, Claude) through Gladsheim while you keep working, hand over unfinished work to another agent for implementation and review, or install, configure, diagnose and maintain a local Gladsheim home. Use when the owner says "ask Codex", "get a second opinion", "hol dir eine zweite Meinung", "frag mal Codex dazu", "let Codex finish this" or "übergib das an Codex". For assigned reviewer jobs use gladsheim-review instead.
 ---
 
 # Operate a local Gladsheim home
@@ -64,6 +64,27 @@ the code was already used or delivery is uncertain, do not ask again. Look
 for the room with `gladsheim list` and report what you find.
 “This engine starts no models” or a missing engine is the owner's call. Ask
 before you start or restart one. Never run this inside an assigned job.
+
+## Hand over the work
+
+Only when the owner asks, for example “let Codex finish this” or “übergib
+das an Codex”. Never do this inside an assigned job.
+
+1. State the goal, what is done and what remains. Give criteria the reviewer
+   can check. Leave out secrets. Preview the assignment.
+
+   ```sh
+   gladsheim delegate "$TASK" --repo . --with-edits --to codex --criteria "$CRITERIA"
+   ```
+
+2. Show the owner the preview, including files, profiles, test rights and
+   limits. Wait for a yes to this exact plan. Never grant work permission
+   yourself. Do not edit the handed-over files while you wait or during the assignment.
+3. Repeat the same command with `--approve CODE`. After a lost reply repeat
+   it with the same code. A new preview needs a new yes.
+4. Report the room, commit, test, verdict, finding and what you checked
+   yourself. Name anything still open. The owner can inspect the whole diff
+   under **8**. Never accept or adopt without the owner's explicit word.
 
 ## Work through a review
 
