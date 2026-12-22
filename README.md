@@ -1123,7 +1123,7 @@ gladsheim resolve "$NEW_REVIEW" 1 fixed "Covered by the restart test"
 ```
 
 The new review takes over every point that is still open, deferred or a
-confirmed finding, shows both reviewers what changed since the last version
+confirmed finding, shows its reviewers what changed since the last version
 and asks them about each number. Use `revise --point N` to carry only that
 point into the new review. For `fixed`, the reviewed commit must
 descend from the commit where the point was reported. If a rebase makes
@@ -1301,10 +1301,10 @@ can answer the turn. Release a running session's seat before a recheck.
 Changing the assessment or profile invalidates approval. Unchanged
 inputs return zero turns without an approval token.
 
-For a two-person
-Git review, choose **Review at a new revision** to supersede the old
-review. Check the repository and revision before saving. This queues two
-independent opinions on the selected text and question. Prior verdicts
+For a Git
+review, choose **Review at a new revision** to supersede the old
+review. Check the repository and revision before saving. This queues an
+independent opinion from each reviewer on the selected text and question. Prior verdicts
 stay in the record and the point starts open. Press **s** to start queued
 turns on a native engine. The export after **d** shows both assessments.
 

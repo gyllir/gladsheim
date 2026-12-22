@@ -899,11 +899,11 @@ fn enabled(db: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 fn state(db: &Connection, id: &str) -> Result<Value> {
+    use rusqlite::OptionalExtension;
     let mut view=db.query_row("SELECT question,revision,phase,paused,remaining,deadline,decision,evidence FROM reviews WHERE id=?",[id],|r|Ok(json!({
         "isolation":"trusted","id":id,"question":r.get::<_,String>(0)?,"revision":r.get::<_,String>(1)?,"phase":r.get::<_,String>(2)?,"paused":r.get::<_,bool>(3)?,
         "remaining":r.get::<_,i64>(4)?,"deadline":r.get::<_,i64>(5)?,"decision":r.get::<_,Option<String>>(6)?,"evidence":r.get::<_,Option<String>>(7)?
-    })))?;
-    use rusqlite::OptionalExtension;
+    }))).optional()?.context("unknown room")?;
     if let Some((a, b, record)) = db
         .query_row(
             "SELECT a,b,details FROM attribution WHERE review=?",
@@ -1592,9 +1592,15 @@ fn apply_room(
     {
         enabled(db, &previous)?;
         let old = state(db, &previous)?;
+        let labels: Vec<&str> = old["participants"]
+            .as_array()
+            .context("missing participants")?
+            .iter()
+            .filter_map(|p| p["label"].as_str())
+            .collect();
         ensure!(
-            old["phase"] == "open" && old["remaining"].as_i64().unwrap_or(0) >= 2,
-            "need an open review and two remaining turns"
+            old["phase"] == "open" && old["remaining"].as_i64().unwrap_or(0) >= labels.len() as i64,
+            "need an open review and one remaining turn for each reviewer"
         );
         let question = if let Some(n) = point {
             let item = points::find(&old, n)?;
@@ -1609,14 +1615,15 @@ fn apply_room(
             question.unwrap_or_else(|| old["question"].as_str().unwrap().to_string())
         };
         valid(&question)?;
-        let (sha, dirs, source) = workspace::prepare_source(&repo, &revision, root.as_deref(), 2)?;
+        let (sha, dirs, source) =
+            workspace::prepare_source(&repo, &revision, root.as_deref(), labels.len())?;
         ensure!(
             sha != old["revision"] || question != old["question"],
             "no change to question or commit"
         );
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = fresh();
-        ensure!(tx.execute("UPDATE reviews SET phase='superseded' WHERE id=? AND phase='open' AND paused=0 AND deadline>unixepoch() AND remaining>=2 AND NOT EXISTS(SELECT 1 FROM jobs WHERE review=reviews.id AND state!='done')",[&previous])?==1,"finish outstanding work before revising");
+        ensure!(tx.execute("UPDATE reviews SET phase='superseded' WHERE id=? AND phase='open' AND paused=0 AND deadline>unixepoch() AND remaining>=? AND NOT EXISTS(SELECT 1 FROM jobs WHERE review=reviews.id AND state!='done')",params![previous,labels.len() as i64])?==1,"finish outstanding work before revising");
         tx.execute("INSERT INTO reviews(id,question,revision,remaining,deadline) SELECT ?,?,?,remaining,deadline FROM reviews WHERE id=?",params![id,question,sha,previous])?;
         project::remember(&tx, &id, &source)?;
         // What changed since the previous version; the same commit again keeps its base.
@@ -1640,18 +1647,7 @@ fn apply_room(
             "INSERT INTO attribution(review,a,b) SELECT ?,a,b FROM attribution WHERE review=?",
             params![id, previous],
         )?;
-        ensure!(
-            participants::count(&tx, &previous)? == 2,
-            "a revision requires a two-person review"
-        );
-        participants::insert(
-            &tx,
-            &id,
-            &[
-                old["reviewers"]["a"].as_str().unwrap(),
-                old["reviewers"]["b"].as_str().unwrap(),
-            ],
-        )?;
+        participants::insert(&tx, &id, &labels)?;
         if let Some(n) = point {
             points::carry(&tx, &old, &id, n)?;
         } else {

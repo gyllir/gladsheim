@@ -8102,6 +8102,7 @@ b="Entwicklung"
             self.ok("answer",j["job"],"old marker")
         self.ok("reveal",i)
         self.reject("revise",i)
+        self.assertIn("unknown room",self.exec("show","nowhere").stderr)
         sp.run(["git","-c","user.name=Sample","-c","user.email=test@example.invalid",
                 "commit","-qam","updated","--no-gpg-sign"],cwd=self.repo,check=True)
         fresh=self.ok("revise",i)
@@ -8115,6 +8116,22 @@ b="Entwicklung"
         self.reject("decide",i,"stale","proof")
         self.reject("revise",i,"--question","again")
         self.reject("decide",fresh["id"],"stale","proof")
+
+    def test_revision_by_one_reviewer(self):
+        room=self.ok("new","base","--reviewer","only","--budget","2")
+        self.ok("start",room["jobs"][0]["job"])
+        self.ok("answer","--",room["jobs"][0]["job"],"FINDING high example:1\nWrong value.")
+        self.ok("reveal",room["id"])
+        self.ok("resolve",room["id"],"1","confirmed","reproduced")
+        self.commit("repair",example="return 5\n")
+        fresh=self.ok("revise",room["id"])
+        self.assertEqual([j["seat"] for j in fresh["jobs"]],["a"])
+        self.assertEqual(fresh["reviewers"],{"a":"only"})
+        self.ok("start",fresh["jobs"][0]["job"])
+        self.ok("answer","--",fresh["jobs"][0]["job"],"Gone.")
+        self.ok("reveal",fresh["id"])
+        self.ok("resolve",fresh["id"],"1","fixed","covered by a test")
+        self.reject("revise",fresh["id"],"--question","no turn left")
 
     def commit(self,message,**files):
         for name,text in files.items():(self.repo/name).write_text(text)

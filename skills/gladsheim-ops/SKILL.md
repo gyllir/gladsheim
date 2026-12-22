@@ -72,8 +72,8 @@ nobody has settled. Check each one yourself in the code and tell the owner
 which hold. The verdict is the owner's: record it with `gladsheim resolve
 ROOM NUMBER confirmed|rejected|deferred "EVIDENCE"` only on their word. After
 the fix is committed, `gladsheim revise ROOM --revision HEAD` opens the next
-version and takes the unsettled points along; start it with `gladsheim pair`.
-There `resolve … fixed` is possible. Before the owner decides, name what is
+version and takes the unsettled points along; start it with `gladsheim pair`,
+or with `gladsheim run JOB …` for a single reviewer. There `resolve … fixed` is possible. Before the owner decides, name what is
 still unresolved.
 
 ## Report without being asked

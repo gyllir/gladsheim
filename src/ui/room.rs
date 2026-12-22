@@ -766,7 +766,7 @@ pub(super) fn perform(
             if actions[i] == "Review at a new revision" {
                 let Some(v) = form(
                     "Fresh independent review",
-                    "Replaces this review. Both see the selected claim and question. Prior verdicts stay here.",
+                    "Replaces this review. Every reviewer sees the selected claim and question. Prior verdicts stay here.",
                     &[
                         ("Repository", env::current_dir()?.display().to_string()),
                         ("Revision", "HEAD".into()),
