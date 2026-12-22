@@ -797,7 +797,7 @@ class Test(unittest.TestCase):
         self.assertIn("!glad tally 30",full)
         # One command per line. The short help fits a phone screen, the long one a single post.
         self.assertLess(len(short.splitlines()),14)
-        self.assertLess(len(full),6000)
+        self.assertLess(len(full),8000)  # Mattermost accepts 16383 characters.
         self.assertTrue(all(len(line)<140 and line.count("`!glad ")<2 for line in full.splitlines()))
         other=wire.get(wire.post("!glad tally"))
         other["user_id"]="r"*26

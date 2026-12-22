@@ -905,6 +905,9 @@ pub(super) fn perform(
             {
                 actions.push("Recheck only this claim");
             }
+            if view["phase"] == "open" {
+                actions.push("Mark points to ask together");
+            }
             if commands(view, native_enabled)
                 .iter()
                 .any(|(key, _)| *key == 'm')
@@ -912,9 +915,6 @@ pub(super) fn perform(
                 actions.push("Ask the room again");
             }
             actions.push("Review at a new revision");
-            if view["phase"] == "open" {
-                actions.push("Mark points to ask together");
-            }
             let Some(i) = setup::choose(
                 "Point action",
                 actions
