@@ -228,6 +228,7 @@ fn profile(dir: &Path, write: bool) -> Result<()> {
     // would hide a working copy inside it on Linux. The probe checks the result.
     let mut config = String::from(
         r#"default_permissions = "gladsheim"
+project_doc_fallback_filenames = ["CLAUDE.md"]
 [permissions.gladsheim.filesystem]
 ":root" = "deny"
 ":minimal" = "read"

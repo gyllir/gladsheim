@@ -107,9 +107,9 @@ limits. Do not expose this engine to a team or untrusted code.
 
 The worker launches a fresh process for each job and requests read-only
 behavior for reviewers. Claude uses Read, Glob and Grep with strict MCP
-configuration. Configured hooks and external connectors can still have
-side effects in the owner's clients. Disable them in a dedicated test
-profile. Fresh Codex clients skip the owner's MCP configuration and
+configuration and without user, project or local settings, so configured
+hooks do not run. Hooks and connectors can still act in the sessions the
+owner connects. Fresh Codex clients skip the owner's MCP configuration and
 disable apps, plugins and hooks. Unexpected control requests halt the attempt.
 A fresh client stops at the room or assignment
 deadline or after 30 minutes without an event. The separate Claude

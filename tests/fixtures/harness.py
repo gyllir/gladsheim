@@ -298,6 +298,9 @@ if Path(sys.argv[0]).name == "claude":
     tools=sys.argv[sys.argv.index("--tools")+1]
     assert tools in ("Read,Glob,Grep","Read,Edit,Write,Glob,Grep")
     sid=sys.argv[sys.argv.index("--resume" if "--resume" in sys.argv else "--session-id")+1]
+    assert sys.argv[sys.argv.index("--setting-sources")+1]=="", "no owner settings, no hooks from the project"
+    rules=sys.argv[sys.argv.index("--append-system-prompt")+1]
+    assert ("AGENTS.md" in rules)==Path("AGENTS.md").is_file()
     msg=receive()
     assert ("Write" in tools)==msg["message"]["content"].startswith("Gladsheim assignment · writer"), "write access only for the writer"
     model=sys.argv[sys.argv.index("--model")+1]
@@ -364,13 +367,21 @@ else:
     mode=Path(__file__).parent/"sandbox-mode"
     mode=mode.read_text() if mode.exists() else ""
     if private or "sandbox" in sys.argv:
-        import tomllib
         assert sys.argv[1:7] == ["--disable","apps","--disable","plugins","--disable","hooks"]
         home=Path(os.environ["CODEX_HOME"])
         assert home.stat().st_mode & 0o777 == 0o700
         assert not (home/"AGENTS.md").exists()
         assert "OPENAI_API_KEY" not in os.environ and "FIXTURE_SECRET" not in os.environ
-        config=tomllib.loads((home/"config.toml").read_text())
+        # Keys and values are JSON here. The Mac's own Python has no TOML module.
+        config=table={}
+        for line in (home/"config.toml").read_text().splitlines():
+            if line.startswith("["):
+                table=config
+                for part in line.strip("[]").split("."):
+                    table=table.setdefault(part.strip('"'),{})
+            else:
+                key,value=line.rsplit(" = ",1)
+                table[json.loads(key) if key.startswith('"') else key]=json.loads(value)
         assert config["default_permissions"]=="gladsheim" and "sandbox_mode" not in config
         profile=config["permissions"]["gladsheim"]
         assert profile["network"]["enabled"] is False

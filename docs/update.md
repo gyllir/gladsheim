@@ -17,8 +17,9 @@ PATH and `legacy` for a client without this command. All three block.
 Run `gladsheim doctor` as the engine owner. Update Codex if the sandbox
 check fails. Use a ChatGPT file login as described in
 [Codex file access](../README.md#codex-file-access). Fresh clients no longer
-load the owner's `~/.codex/AGENTS.md`, skills or MCP servers. Put project
-instructions in the working copy. When you continue an older session,
+load the owner's `~/.codex/AGENTS.md`, skills or MCP servers. Fresh Claude
+clients no longer load `~/.claude/CLAUDE.md`, user settings or any hooks. Commit
+[project instructions](../README.md#project-instructions) instead. When you continue an older session,
 the engine copies only its matching session file from the owner's
 `CODEX_HOME` (default `~/.codex`) if present. The original stays there.
 

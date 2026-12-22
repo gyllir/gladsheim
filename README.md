@@ -1722,6 +1722,14 @@ Use `wait` to poll for completed answers or `attach` to watch interactively.
 running. Paused, stopped or uncertain reviews return an error. Success
 reports the phase and answer count. Only `reveal` opens the blind round.
 
+### Project instructions
+
+Keep the rules for your agents in the project and commit them. Fresh
+clients read `AGENTS.md` and `CLAUDE.md` from their working copy. Codex
+takes `CLAUDE.md` if there is no `AGENTS.md`. Claude reads both. Neither
+gets the owner's personal instructions, skills or hooks, and hooks from
+the project stay off. Sessions you connect yourself keep their settings.
+
 ### Codex file access
 
 On Linux, macOS and Windows, fresh Codex clients use a private `CODEX_HOME`
