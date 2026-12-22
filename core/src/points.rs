@@ -258,7 +258,7 @@ pub(super) fn find(view: &Value, n: usize) -> Result<&Value> {
 }
 
 /// Asked of every independent reviewer of a commit. Reveal turns each such paragraph into a point.
-pub(super) const FORM: &str = "Write each defect as a paragraph of its own that begins with FINDING, its severity (high, medium or low) and path:line, then says what goes wrong, how you know and what would fix it. Example: FINDING high src/queue.rs:41 A restart drops ... Everything else is ordinary text. Without defects say so.\n";
+pub(super) const FORM: &str = "Write each defect as a paragraph of its own that begins with FINDING, its severity (high, medium or low) and path:line when available, then says what goes wrong, how you know and what would fix it. Example: FINDING high src/queue.rs:41 A restart drops ... Everything else is ordinary text. Without defects say so.\n";
 
 /// The paragraphs of an answer that report a defect, by their number.
 fn findings(answer: &str) -> Vec<(usize, &str)> {

@@ -6264,6 +6264,20 @@ exec """+shlex.quote(shutil.which("git"))+' "$@"\n')
         self.assertEqual(new["changed"],["request"])
         self.assertEqual(take(old,"One"),"approval")
         self.assertIsNone(take(new,"Two"))
+        name="Requirements and rules"
+        pin=offer("preview","Check","--template",name)
+        template=pin["choice"]["template"]
+        self.assertEqual((template["name"],template["a"],template["b"]),(name,"Requirements","Project rules"))
+        config.write_text(text+'[[roles]]\nname="Requirements"\nbrief="Read the ticket."\n')
+        self.assertEqual(take(pin,"Check"),"changed")
+        # A change between approval and launch must also stop the send.
+        guard=name+"="+template["sha256"]
+        self.assertIn("template changed",self.exec("--send-id","changed","--guide",guard,
+                      "new","Check","--template",name).stderr)
+        updated=offer("preview","Check","--template",name)
+        self.assertEqual(take(dict(updated,choice=pin["choice"]),"Check"),"changed")
+        self.assertEqual(take(dict(updated,choice=new["choice"]),"Check"),"approval")
+        self.assertIsNone(take(updated,"Check"))
         config.write_text('[profiles]\na="claude:fixture:low"\n')
         self.reject("offer","preview","--scope","s","--source",json.dumps(spec),"--","Why?")
         self.reject("defaults","--seats","ab")
@@ -6950,7 +6964,8 @@ b="Entwicklung"
             b=Bridge(wire,cfg,self.root/"lost.db",interrupted)
             self.addCleanup(b.db.close)
             for changed in (False,True):
-                root=wire.post("!glad source test Can I install locally?")
+                option='' if changed else '--template "Requirements and rules" '
+                root=wire.post(f"!glad source test {option}Can I install locally?")
                 b.tick()
                 prior=b.one("SELECT room FROM active_threads WHERE root=?",root)
                 wire.post(approve(wire.out[-1][1]),root)
@@ -6969,7 +6984,9 @@ b="Entwicklung"
                 self.assertEqual(self.ok("show",i)["phase"],"blind")
                 wire.post("!glad reveal",root)
                 b.tick()
-                self.assertEqual(self.ok("show",i)["phase"],"open")
+                opened=self.ok("show",i)
+                self.assertEqual(opened["phase"],"open")
+                self.assertEqual([j["role"] for j in opened["jobs"]],["Requirements","Project rules"])
                 self.reject(*attempts[-1])
             self.assertEqual(len(attempts),4)
             self.assertEqual(len(calls.read_text().splitlines()),4)
@@ -8336,6 +8353,31 @@ b="Entwicklung"
         sp.check_call(["git","-c","user.name=Sample","-c","user.email=t@example.invalid","-c","commit.gpgSign=false",
                        "commit","-qm",message,"--",*files],cwd=self.repo)
         return sp.check_output(["git","rev-parse","HEAD"],cwd=self.repo,text=True).strip()
+
+    def test_requirements_and_rules(self):
+        name="Requirements and rules"
+        for labels in (["One"],["One","Two","Three"]):
+            args=[v for label in labels for v in ("--reviewer",label)]
+            self.assertIn("reviewer count",self.exec("new","Check","--template",name,*args).stderr)
+        self.reject("new","Check","--template","Unknown")
+        self.assertEqual(self.ok("list"),[])
+        calls=self.launch_fixture_pair()
+        self.commit("rules",**{"AGENTS.md":"Keep the example short."})
+        room=self.ok("--send-id","review","--profile","claude:fixture:low","--profile","codex:fixture:low",
+                     "new","review-template-fixture","--base",self.sha,"--template",name)
+        i=room["id"]
+        self.ok("wait",i,"--seconds","12")
+        self.assertEqual(len(calls.read_text().splitlines()),2)
+        self.assertNotIn("points",self.ok("show",i))
+        view=self.ok("reveal",i)
+        self.assertEqual([j["role"] for j in view["jobs"]],["Requirements","Project rules"])
+        gap="FINDING medium No specification found. Requirements were not checked."
+        self.assertEqual([p["excerpt"] for p in view["points"]],[gap])
+        self.assertTrue(self.ok("room-setup",i)["guide"])
+        done=self.ok("decide",i,"Wait","Ask for the plan")
+        self.assertEqual(done["record"]["basis"]["unresolved"],[1])
+        self.assertIn("Unresolved when decided · P1",self.ok("why",i))
+        self.assertIn(gap,self.ok("export",i))
 
     def test_review_of_a_change(self):
         # Reviewers get the change itself, their findings become points and stay until they are settled.

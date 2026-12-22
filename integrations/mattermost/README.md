@@ -114,6 +114,20 @@ As in the terminal, the change starts at the last common commit.
 This needs local history. A single commit snapshot has none.
 `!glad project NAME --base BASE QUESTION` opens the same preview.
 
+For two independent checks, send
+`!glad source sample --template "Requirements and rules" Does this meet the plan?`.
+You can add `--base main` before the question. The same options work with
+`!glad project`. Quote template names that contain spaces.
+
+Check the template and both roles on the preview before approving.
+Seat A checks requirements against your question, attached sources and
+specification, issue or plan files. Seat B quotes written project rules
+with their paths. Unwritten design concerns stay ordinary text.
+Use `!glad reveal` to see the findings as numbered points. A missing
+specification or missing written rules get a point too. The decision lists
+unresolved points. If the roles or guide change, use `!glad refresh`
+and approve the new preview.
+
 The equivalent CLI for an ordered Git discussion is
 `gladsheim project-chat --repo PATH --revision SHA --order d20 -- QUESTION`.
 Upgrade the bridge, CLI and engine together before using project discussions.

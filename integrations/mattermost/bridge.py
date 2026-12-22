@@ -598,7 +598,8 @@ class Bridge:
         steps.append("Neues Textgespräch im Kanal mit `!glad chat Frage`. Auch `!glad solo Frage`, `!glad brainstorm Thema` und `!glad groups`.")
         if self.projects:
             steps.append("Über Code sprechen mit `!glad repos`, ✅ und deiner Frage. "
-                         "Unabhängig prüfen mit `!glad source NAME Frage`, nur eine Änderung mit `!glad source NAME --base main Frage`.")
+                         "Unabhängig prüfen mit `!glad source NAME Frage`, nur eine Änderung mit `!glad source NAME --base main Frage`. "
+                         'Anforderungen und Projektregeln getrennt prüfen mit `!glad source NAME --template "Requirements and rules" Frage`.')
         else:
             steps.append("Kein Git-Projekt freigegeben.")
         steps.append("`!glad context` zeigt die Quellen. `!glad help all` zeigt weitere Befehle.")
@@ -1026,6 +1027,7 @@ class Bridge:
                                 "Kein Projekt für Änderungen freigegeben, Aufträge bleiben Probeläufe. "
                                 "Betreiber: `gladsheim source allow NAME --profile ...`. "))
                 hint += "Projekt vorschauen mit `!glad source NAME Frage`, eine Änderung mit `--base main` vor der Frage. Verfügbar: " + ", ".join(self.projects) + ". "
+                hint += 'Anforderungen und Projektregeln getrennt prüfen mit `--template "Requirements and rules"` vor der Frage. '
             else:
                 hint += ("Hier sind Textgespräche und Textreviews verfügbar. Kein Git-Projekt freigegeben. "
                          "Für ein Code-Review muss der Betreiber eine Kopie und einen Commit einrichten. "
@@ -1097,7 +1099,7 @@ class Bridge:
         if op == "project" and question:
             parts = question.split()
             project = self.projects.get(parts[0],{})
-            if parts[1:2] == ["--base"] or (msg == root and "github_snapshot" in project):
+            if parts[1:2] in (["--base"], ["--template"]) or (msg == root and "github_snapshot" in project):
                 op = "source"
         if op in ("link","source","pick","start","refresh","cancel","back"):
             approved=projects.prepare(self,p,root,room,op,question,say,signature)
@@ -1513,7 +1515,11 @@ class Bridge:
         opts.extend(["--launch",json.dumps(label,sort_keys=True)])
         if self.desktop:
             opts.extend(["--channel-origin",self.scope])
+        template = choice.get("template")
+        if template:
+            opts.extend(["--guide", template["name"]+"="+template["sha256"]])
         args=["--send-id","mm-"+ticket["preview"],*opts,*opening,"--repo",path,
+              *(["--template",template["name"]] if template else []),
               *(["--base",pin["base"]] if "base" in pin else []),
               "--revision",pin["revision"],"--budget",str(choice["turns"]),
               "--seconds",str(choice["hours"]*3600),"--",question]

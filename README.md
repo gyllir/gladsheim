@@ -777,7 +777,7 @@ The low-level `new`, `topic` and `chat` CLI commands keep their own flags
 and never start native clients merely because profiles exist.
 
 There is no required setup file. The built-in templates are
-[Architecture, Idea workshop and Challenge a proposal](src/presets.toml).
+[Architecture, Idea workshop, Challenge a proposal and Requirements and rules](src/presets.toml).
 For your own roles, questions and optional defaults, adapt
 [examples/config.toml](examples/config.toml) in your Gladsheim home as
 `config.toml`. This is `$GLADSHEIM_HOME` if set, otherwise
@@ -800,7 +800,8 @@ guide = ["Which assumption should I test with the first user?"]
 ```
 
 Templates combine named roles and up to ten optional questions.
-Use distinct names for custom roles and templates. Reopen the composer
+Use distinct names for your own roles and templates. A `[[roles]]` or
+`[[templates]]` entry with a built-in name replaces that entry. Reopen the composer
 to pick up changes. Existing conversations keep their saved roles and
 questions until you select a new setup. The TUI reads configuration
 from the owner's home only. The CLI continues to accept explicit profiles.
@@ -1119,8 +1120,33 @@ In the terminal write `main..HEAD` as the revision. **F6** shows the resolved
 base and revision. If both commits have the same file tree, Gladsheim
 refuses the empty diff before starting a turn.
 
+To check requirements and project rules separately, press **n**, then
+**F4** and **t**. Choose **Requirements and rules**. After reveal, press
+**h** to discuss unchecked points with the guide. From the CLI use
+
+```sh
+gladsheim new "Does this meet the plan in docs/plan.md?" --repo . --base main --template "Requirements and rules"
+```
+
+`--template NAME` uses the selected project's settings or the home defaults.
+The template must assign one role per seat. This one fits the default pair.
+In Mattermost use [the project preview](integrations/mattermost/README.md)
+with `!glad source NAME --template "Requirements and rules" Question`.
+
+* **A · Requirements** names the specification in your question, attached
+  sources or checkout. Each finding quotes a requirement and says what is
+  missing, wrong or not asked for.
+* **B · Project rules** lists the files read and quotes the written rule
+  and path for each finding. A design concern without a rule stays ordinary
+  text marked “Design judgement”.
+
+If either seat finds no specification or no written rules for its check,
+it reports one medium finding and says what would settle it. Reveal gives
+the gap a point number. A decision lists it while it remains unresolved.
+
 In every independent Git review the reviewers write each defect as a
-paragraph starting with `FINDING high path:line`. Revealing the review turns
+paragraph starting with `FINDING high path:line`. Use high, medium or low.
+Omit the location when none applies. Revealing the review turns
 these paragraphs into [points](#revisit-a-single-claim) with a number, which
 you confirm, reject or defer. Two reviewers can report the same defect; it
 then has two numbers. After the fix:
@@ -1130,7 +1156,8 @@ gladsheim revise "$REVIEW" --revision HEAD
 gladsheim resolve "$NEW_REVIEW" 1 fixed "Covered by the restart test"
 ```
 
-The new review takes over every point that is still open, deferred or a
+The new review keeps the previous roles. Earlier attachments stay behind.
+It takes over every point that is still open, deferred or a
 confirmed finding, shows its reviewers what changed since the last version
 and asks them about each number. Use `revise --point N` to carry only that
 point into the new review. For a finding, the earlier assessment contains

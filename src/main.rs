@@ -1604,6 +1604,7 @@ fn run() -> Result<()> {
                 call(
                     &home,
                     Action::New {
+                        template: None,
                         question,
                         repo,
                         revision,
@@ -2035,6 +2036,31 @@ fn run() -> Result<()> {
                 }
                 _ => {}
             }
+            if let Action::New {
+                repo,
+                reviewer,
+                template,
+                setup,
+                ..
+            } = &mut cmd
+                && let Some(name) = template.take()
+            {
+                let seats = if reviewer.is_empty() {
+                    2
+                } else {
+                    reviewer.len()
+                };
+                let project = settings::project_for(&home, repo)?;
+                let chosen =
+                    presets::Config::load_for(&home, Some(project))?.review(&name, seats)?;
+                if let Some(guide) = args.guide.take() {
+                    ensure!(
+                        guide == format!("{name}={}", rounds::digest(&json!(chosen))?),
+                        "The review template changed. Preview it again."
+                    );
+                }
+                *setup = Some(Box::new(chosen));
+            }
             if !args.role.is_empty() {
                 let Action::Chat {
                     setup,
@@ -2111,7 +2137,7 @@ fn run() -> Result<()> {
             if let Some(guide) = &args.guide {
                 match &mut cmd {
                     Action::Discuss { guide: g, .. } => *g = Some(guide.clone()),
-                    _ => bail!("--guide only applies to discuss"),
+                    _ => bail!("Use --guide with discuss or new --template"),
                 }
             }
             // Continue and linked are their own retry-safe requests: the approval

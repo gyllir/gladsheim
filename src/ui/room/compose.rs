@@ -924,6 +924,7 @@ pub(super) fn write(
                 'n' => {
                     let (revision, base) = setup::ranged(&v[settings + 1]);
                     Action::New {
+                        template: None,
                         question,
                         repo: Path::new(&v[settings])
                             .canonicalize()

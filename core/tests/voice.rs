@@ -708,6 +708,7 @@ fn an_independent_check_gets_the_statement_and_the_bound_commit_only() -> Result
     let view = apply(
         &mut db,
         New {
+            template: None,
             setup: Some(Box::new(setup)),
             question: "Is the claim right?".into(),
             repo,

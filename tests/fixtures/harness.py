@@ -17,6 +17,14 @@ def receive():
 
 
 def review(provider, prompt):
+    if "review-template-fixture" in prompt:
+        assert Path("AGENTS.md").read_text() == "Keep the example short."
+        gap = "FINDING medium No specification found. Requirements were not checked."
+        assert (gap in prompt) == (provider == "Claude")
+        assert ("Design judgement" in prompt) == (provider == "Codex")
+        if provider == "Claude":
+            return gap + "\n\nAsk the owner for the plan."
+        return "Read AGENTS.md.\n\nDesign judgement: consider renaming the example."
     if "independent reviewer the owner commissioned" in prompt and "Verify quote" in prompt:
         assert "--resume" not in sys.argv
         assert "selected-711" in prompt and "other-842" not in prompt

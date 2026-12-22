@@ -116,6 +116,7 @@ fn saved_group_reuses_only_roles_on_a_new_git_review() -> Result<()> {
         }
         let catalog = json!([group]);
         let new = |reviewer| New {
+            template: None,
             setup: None,
             question: "check".into(),
             repo: "new-copy".into(),

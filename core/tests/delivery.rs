@@ -54,6 +54,7 @@ fn fixture() -> Result<(tempfile::TempDir, rusqlite::Connection, String, [String
     let r = apply(
         &mut db,
         New {
+            template: None,
             repo,
             question: "q".into(),
             revision: "HEAD".into(),
@@ -395,6 +396,7 @@ fn recover_only_a_confirmed_private_review() -> Result<()> {
         token: "mm-card".into(),
         mattermost: Some("a".repeat(64)),
         message: New {
+            template: None,
             repo: d.path().join("repo"),
             question: "install".into(),
             revision: sha.clone(),
@@ -669,6 +671,109 @@ fn recheck_a_finding_and_choose_the_assignment_base() -> Result<()> {
         let text = prompt["prompt"].as_str().unwrap();
         assert!(text.contains(original) && !text.contains("unrelated"));
     }
+    Ok(())
+}
+
+#[test]
+fn revised_git_reviews_keep_the_instructions_for_each_seat() -> Result<()> {
+    use gladsheim_core::meeting::{Role, Setup, Source};
+    let (dir, mut db, _, _) = fixture()?;
+    let repo = dir.path().join("repo");
+    let root = Some(dir.path().to_owned());
+    let setup = Setup {
+        a: Some(Role {
+            name: "Requirements".into(),
+            brief: "Quote each requirement.".into(),
+        }),
+        b: Some(Role {
+            name: "Project rules".into(),
+            brief: "Quote each rule.".into(),
+        }),
+        sources: vec![Source {
+            label: "Plan".into(),
+            text: "Old attachment".into(),
+        }],
+        ..Setup::default()
+    };
+    let first = apply(
+        &mut db,
+        New {
+            template: None,
+            setup: Some(Box::new(setup)),
+            repo: repo.clone(),
+            root: root.clone(),
+            question: "Check this change".into(),
+            revision: "HEAD".into(),
+            base: None,
+            budget: 4,
+            seconds: 3600,
+            checkpoints: Mode::Off,
+            reviewer: vec![],
+        },
+    )?;
+    let gap = "FINDING medium No specification found. Requirements were not checked.";
+    let check =
+        |db: &mut rusqlite::Connection, room: &serde_json::Value, original: bool| -> Result<()> {
+            for seat in ["a", "b"] {
+                let turn = apply(
+                    db,
+                    Prompt {
+                        id: room["id"].as_str().unwrap().into(),
+                        seat: seat.into(),
+                    },
+                )?;
+                let prompt = turn["prompt"].as_str().unwrap();
+                assert_eq!(prompt.contains("Quote each requirement."), seat == "a");
+                assert_eq!(prompt.contains("Quote each rule."), seat == "b");
+                assert_eq!(prompt.contains("Old attachment"), original);
+                assert_eq!(prompt.contains(gap), !original);
+                let text = match (original, seat) {
+                    (true, "a") => gap,
+                    (true, _) => "Design judgement · Use a shorter name.",
+                    _ => "P1 remains open.",
+                };
+                apply(
+                    db,
+                    Respond {
+                        job: turn["job"].as_str().unwrap().into(),
+                        text: text.into(),
+                    },
+                )?;
+            }
+            Ok(())
+        };
+    check(&mut db, &first, true)?;
+    let id = first["id"].as_str().unwrap().to_owned();
+    let view = apply(&mut db, Reveal { id: id.clone() })?;
+    assert_eq!(view["unresolved"], serde_json::json!([1]));
+    assert_eq!(view["points"][0]["excerpt"], gap);
+    let next = apply(
+        &mut db,
+        Revise {
+            id,
+            repo,
+            root,
+            point: None,
+            question: Some("Check again".into()),
+            revision: "HEAD".into(),
+        },
+    )?;
+    check(&mut db, &next, false)?;
+    let id = next["id"].as_str().unwrap().to_owned();
+    apply(&mut db, Reveal { id: id.clone() })?;
+    let decision = apply(
+        &mut db,
+        Decide {
+            id,
+            decision: "Wait".into(),
+            evidence: "Ask for the plan".into(),
+            record: Default::default(),
+        },
+    )?;
+    assert_eq!(
+        decision["record"]["basis"]["unresolved"],
+        serde_json::json!([1])
+    );
     Ok(())
 }
 

@@ -196,6 +196,10 @@ pub enum Action {
     },
     /// Create an independent review of a local Git commit.
     New {
+        /// Assign one role per seat and a guide, for example "Requirements and rules" for two seats.
+        #[arg(long, value_name = "NAME")]
+        #[serde(skip)]
+        template: Option<String>,
         #[arg(skip)]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         setup: Option<Box<meeting::Setup>>,
@@ -285,7 +289,7 @@ pub enum Action {
         #[arg(long, default_value_t = 86400)]
         seconds: i64,
     },
-    /// Supersede an open round at the existing deadline and remaining budget.
+    /// Supersede an open round. Keep its roles, deadline and remaining budget.
     Revise {
         id: String,
         /// Send only this point and its question for a fresh independent review.
@@ -1442,6 +1446,7 @@ fn apply_room(
             // Keep the Git material contract. Only the opening sequence differs.
             opening = Some(order);
             New {
+                template: None,
                 question,
                 repo,
                 revision,
@@ -1504,6 +1509,7 @@ fn apply_room(
             source = workspace::topic_source(&brief, root.as_deref())
                 .map_err(|e| capacity::failure(&path, count, &e))?;
             New {
+                template: None,
                 question,
                 repo: source.path().to_owned(),
                 revision: "HEAD".into(),
@@ -1519,6 +1525,7 @@ fn apply_room(
         other => other,
     };
     if let New {
+        template,
         question,
         repo,
         revision,
@@ -1531,6 +1538,7 @@ fn apply_room(
         setup,
     } = cmd
     {
+        ensure!(template.is_none(), "Resolve the review template first");
         valid(&question)?;
         let labels: Vec<&str> = if !names.is_empty() {
             names.iter().map(|s| s.trim()).collect()
@@ -1649,6 +1657,16 @@ fn apply_room(
             params![id, previous],
         )?;
         participants::insert(&tx, &id, &labels)?;
+        // Keep the roles without sharing old attachments or history with a new checkout.
+        let mut setup = meeting::Setup::default();
+        for (slot, role) in setup
+            .roles_mut()
+            .into_iter()
+            .zip(meeting::latest(&tx, &previous)?.roles())
+        {
+            slot.clone_from(role);
+        }
+        meeting::save(&tx, &id, Some(&setup))?;
         if let Some(n) = point {
             points::carry(&tx, &old, &id, n)?;
         } else {

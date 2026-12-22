@@ -38,6 +38,9 @@ pub enum Op {
         /// Compare the pinned revision with this local Git revision.
         #[arg(long)]
         base: Option<String>,
+        /// Preview the roles and guide for a two-seat Git review.
+        #[arg(long, value_name = "NAME")]
+        template: Option<String>,
         /// The pin shown before, to name what changed since.
         #[arg(long)]
         before: Option<String>,
@@ -104,6 +107,19 @@ impl Source {
         };
         presets::Config::load_for(home, Some(project))
     }
+
+    fn choice(&self, home: &Path, template: Option<&str>) -> Result<Value> {
+        let config = self.config(home)?;
+        let mut choice = recipients(&config, "ab")?;
+        if let Some(name) = template {
+            let setup = json!(config.review(name, 2)?);
+            choice["template"] = json!({
+                "name":name, "a":setup["a"]["name"], "b":setup["b"]["name"],
+                "sha256":rounds::digest(&setup)?
+            });
+        }
+        Ok(choice)
+    }
 }
 
 /// Recipients for a source as configured, also before its first download.
@@ -140,13 +156,14 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
             source,
             live,
             base,
+            template,
             before,
             request,
         } => {
             let spec = Source::parse(&source)?;
             let (config, request) = facts(&source, &request)?;
             let mut pin = json!({"config":config,"request":request,
-                "choice":recipients(&spec.config(home)?, "ab")?,
+                "choice":spec.choice(home, template.as_deref())?,
                 "valid":VALID,"renewable":RENEWABLE});
             if let Some(snapshot) = spec.snapshot()? {
                 ensure!(base.is_none(), "A single commit snapshot has no base");
@@ -207,7 +224,8 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
             let same = || -> Result<bool> {
                 Ok(pin["config"] == config
                     && pin["request"] == request
-                    && pin["choice"] == recipients(&spec.config(home)?, "ab")?)
+                    && pin["choice"]
+                        == spec.choice(home, pin["choice"]["template"]["name"].as_str())?)
             };
             if !same().unwrap_or(false) {
                 return Ok(json!({"refused":"changed"}));
@@ -258,6 +276,37 @@ pub fn run(home: &Path, op: Op) -> Result<Value> {
             Ok(selected)
         }
     }
+}
+
+#[test]
+fn approval_covers_role_instructions_without_showing_them() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let repo = dir.path().join("repo");
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&repo)
+            .status()?
+            .success()
+    );
+    let source = Source::parse(&json!({"path":repo,"revision":"tip"}).to_string())?;
+    let config = settings::project_for(dir.path(), &repo)?;
+    let profiles = "[profiles]\na='claude:fixture:low'\nb='codex:fixture:low'\n";
+    std::fs::write(&config, profiles)?;
+    let name = Some("Requirements and rules");
+    let mut pin = json!({"choice":source.choice(dir.path(), name)?});
+    let original = binding(&pin)?;
+    let roles = pin["choice"]["template"].clone();
+    assert_eq!(roles["a"], "Requirements");
+    assert_eq!(roles["b"], "Project rules");
+    std::fs::write(
+        config,
+        format!("{profiles}[[roles]]\nname='Requirements'\nbrief='Private brief'"),
+    )?;
+    pin["choice"] = source.choice(dir.path(), name)?;
+    assert!(!pin.to_string().contains("Private brief"));
+    assert_ne!(original, binding(&pin)?);
+    Ok(())
 }
 
 #[test]

@@ -130,6 +130,9 @@ def proposal(call, pair, args):
     spec, scope = json.loads(value("--source")), value("--scope")
     facts = dict(config=bridge_module.digest(spec), request=bridge_module.digest(request),
                  choice=dict(pair=pair, source="home", turns=12, hours=24))
+    template = value("--template") if args[1] == "preview" else json.loads(value("--pin"))["choice"].get("template", {}).get("name")
+    if template:
+        facts["choice"]["template"] = call("offer-template", template)
     snapshot = "github_snapshot" in spec
     if args[1] == "preview":
         pin = dict(facts, valid=600, renewable=86400, revision=public_head(spec["github"])
@@ -896,6 +899,51 @@ class Test(unittest.TestCase):
         b.tick()
         args, = starts
         self.assertEqual(args[args.index("--base")+1], base)
+        self.assertEqual(args[-1], "What changed?")
+
+    def test_review_template(self):
+        wire = Wire()
+        cfg = dict(desktop=False, projects=dict(sample=dict(path=str(Path.cwd()), revision="b"*40)))
+        starts = []
+        name = "Requirements and rules"
+        digest = "1"*64
+        def local(*args):
+            if args[0] == "offer-template":
+                if args[1] != name:
+                    raise Blocked()
+                return dict(name=name, a="Requirements", b="Project rules", sha256=digest)
+            if args[0] == "offer-commit":
+                return dict(revision="a"*40)
+            if args[0] == "--send-id":
+                starts.append(args)
+            return dict(id="room", phase="blind", jobs=[dict(job="turn",seat="a",state="reserved")])
+        b = Bridge(wire, cfg, ":memory:", local)
+        self.addCleanup(b.db.close)
+        def send(text, root=""):
+            wire.post(text, root)
+            b.tick()
+            return wire.out[-1][1]
+        for bad in ('"Unclosed', 'Unknown', 'Architecture --template Other', ''):
+            self.assertIn("Vorlage", send("!glad source sample --template "+bad))
+        card = send(f'!glad source sample --base main --template "{name}"')
+        self.assertIn("Prüfe diesen Commit.", card)
+        self.assertIn("Vorlage · Requirements and rules", card)
+        root = wire.post(f'!glad project sample --template "{name}" --base main What changed?')
+        b.tick()
+        card = wire.out[-1][1]
+        self.assertIn("Vorlage · Requirements and rules · A Requirements · B Project rules", card)
+        self.assertIn("Frage\n> What changed?", card)
+        digest = "2"*64
+        self.assertIn("geändert", send(approve(card), root))
+        updated = send("!glad refresh", root)
+        self.assertIn("Vorlage", updated)
+        self.assertIn("passt nicht", send(approve(card), root))
+        self.assertFalse(starts)
+        send(approve(updated), root)
+        args, = starts
+        self.assertEqual(args[args.index("--template")+1], name)
+        self.assertEqual(args[args.index("--guide")+1], name+"="+digest)
+        self.assertEqual(args[args.index("--base")+1], "a"*40)
         self.assertEqual(args[-1], "What changed?")
 
     def test_late_approval(self):

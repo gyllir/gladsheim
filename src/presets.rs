@@ -117,7 +117,7 @@ impl Config {
     pub(crate) fn parse(text: &str) -> Result<Self> {
         let mut c: Config = toml::from_str(text)?;
         c.limits.validate()?;
-        let base: Config = toml::from_str(include_str!("presets.toml"))?;
+        let mut base: Config = toml::from_str(include_str!("presets.toml"))?;
         for (f, key) in &c.keys {
             ensure!(
                 matches!(f.as_str(), "F7" | "F8" | "F9" | "F10" | "F11" | "F12")
@@ -125,6 +125,10 @@ impl Config {
                 "choose F7..F12 and a room shortcut"
             );
         }
+        base.roles
+            .retain(|r| !c.roles.iter().any(|own| own.name == r.name));
+        base.templates
+            .retain(|t| !c.templates.iter().any(|own| own.name == t.name));
         c.roles.extend(base.roles);
         c.templates.extend(base.templates);
         for (seat, p) in &c.profiles {
@@ -185,6 +189,16 @@ impl Config {
         }
         Ok(plan)
     }
+    pub fn review(&self, name: &str, seats: usize) -> Result<Setup> {
+        let setup = self.resolve(name)?;
+        let roles = setup.roles();
+        ensure!(
+            roles.into_iter().flatten().count() == seats
+                && roles.iter().take(seats).all(|r| r.is_some()),
+            "Template '{name}' does not fit the reviewer count ({seats}). Choose one role per seat."
+        );
+        Ok(setup)
+    }
     pub fn opening(&self, key: char) -> Result<Setup> {
         let name = match key {
             'g' | 'o' | '3' => &self.defaults.chat,
@@ -232,10 +246,26 @@ mod tests {
             "[profiles]\na='anything'",
             "[defaults]\nchat='missing'",
             "files=['file']",
-            "[[roles]]\nname='Skeptic'\nbrief='duplicate'",
+            "[[roles]]\nname='Skeptic'\nbrief='one'\n[[roles]]\nname='Skeptic'\nbrief='two'",
+            "[[templates]]\nname='Custom'\na='Architect'\n[[templates]]\nname='Custom'\na='Operations'",
         ] {
             assert!(Config::parse(bad).is_err());
         }
+        Ok(())
+    }
+    #[test]
+    fn review_templates_use_the_owners_roles_and_seat_count() -> Result<()> {
+        let name = "Requirements and rules";
+        let config = Config::parse("[[roles]]\nname='Requirements'\nbrief='Read the ticket.'")?;
+        let review = config.review(name, 2)?;
+        assert_eq!(review.a.unwrap().brief, "Read the ticket.");
+        assert_eq!(review.b.unwrap().name, "Project rules");
+        assert!(!review.guide.is_empty());
+        assert!(config.review(name, 1).is_err());
+        assert!(config.review(name, 3).is_err());
+        let custom = Config::parse("[[templates]]\nname='Requirements and rules'\na='Skeptic'")?;
+        assert_eq!(custom.review(name, 1)?.a.unwrap().name, "Skeptic");
+        assert!(custom.review(name, 2).is_err());
         Ok(())
     }
     #[test]
