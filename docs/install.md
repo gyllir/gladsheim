@@ -1,6 +1,6 @@
 # Install Gladsheim
 
-Choose a pilot ZIP or build from source. Try the offline review before
+Choose a pilot ZIP, use Nix or build from source. Try the offline review before
 using a signed-in client. Run examples from the root of the ZIP or checkout.
 
 ## Start from a pilot ZIP
@@ -100,11 +100,39 @@ Run `gladsheim skill --operations` to print it. Saved as
 `~/.claude/skills/gladsheim-ops/SKILL.md` or `~/.codex/skills/gladsheim-ops/SKILL.md`
 it also lets your session [call in a second opinion](second-opinion.md#call-in-a-second-opinion-while-you-work).
 
+## Use Nix
+
+The repository is a flake with the program and a development shell. The
+build is checked on x86-64 Linux. If your Nix refuses flakes, add
+`--extra-experimental-features "nix-command flakes"` after `nix`.
+
+```sh
+nix run github:gyllir/gladsheim -- doctor
+nix profile install github:gyllir/gladsheim
+```
+
+The first command tries Gladsheim without installing it. The second puts
+`gladsheim` on your PATH. Update it with `nix profile upgrade gladsheim`.
+The package holds only the program. Git and, for project tests, Bubblewrap
+come from your system. For the demo and the Mattermost bridge use a checkout.
+
+```sh
+git clone https://github.com/gyllir/gladsheim && cd gladsheim
+nix develop
+```
+
+The shell has Rust, a C compiler, Git and Python 3 for the steps below and
+for `bash scripts/check.sh`. To install the services on a host, follow the
+[Mattermost setup](mattermost/setup.md#install-the-host-files).
+
+A binary from Nix needs its store paths. Garbage collection removes them
+unless a profile or a link made by `nix build` still points there. Copying
+the binary alone does not keep them.
+
 ## Try it offline
 
 Requires a recent stable Rust toolchain, a C compiler for bundled SQLite,
-Git and Python 3 for the example. On NixOS you can enter a development
-shell with `nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#gcc nixpkgs#git nixpkgs#python3`.
+Git and Python 3 for the example. With Nix, enter the [development shell](#use-nix) first.
 
 ```sh
 cargo build --locked

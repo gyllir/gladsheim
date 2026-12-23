@@ -38,7 +38,8 @@ Gladsheim handles turn order and records decisions without a model of its own.
 
 ## Install
 
-[Download a release](docs/install.md#start-from-a-pilot-zip) for Linux, macOS or Windows, or build from source.
+[Download a release](docs/install.md#start-from-a-pilot-zip) for Linux, macOS or Windows,
+[use the Nix flake](docs/install.md#use-nix) or build from source.
 For a source build, use a recent stable Rust toolchain, a C compiler, Git
 and Python 3. From the Gladsheim checkout on Linux or macOS run
 
@@ -178,10 +179,10 @@ and the [limits on access](docs/maintenance.md#trust-and-data) before sharing pr
 Run `bash scripts/check.sh` with Rust, Clippy, rustfmt, a C compiler, Git
 and Python 3 available. The script uses a separate Cargo target directory
 by default. Keep the compiler and Clippy from the same package set.
-On NixOS the complete check runs with
+With Nix the complete check runs with
 
 ```sh
-nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#rustfmt nixpkgs#clippy nixpkgs#gcc nixpkgs#git nixpkgs#python3 -c bash scripts/check.sh
+nix develop -c bash scripts/check.sh
 ```
 
 The optional Atuin check uses temporary configuration and test messages.

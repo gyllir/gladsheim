@@ -231,6 +231,17 @@ os._exit(0)
         executable(root/"sleep", "exit 0")
         executable(root/"cc", "exit 0")
         executable(root/"cargo", "exit 0")
+        # Never the host's Nix. A build there hands over a finished store path.
+        executable(root/"nix", """
+echo "nix ${*: -1}" >> "$HOME/log"
+mkdir -p "$HOME/store/bin"
+cp "$HOME/source/target/release/gladsheim" "$HOME/store/bin/"
+echo "$HOME/store"
+""")
+        executable(root/"nix-store", """
+[[ $1 == --realise && $3 == --add-root ]]
+ln -s "$2" "$4"
+""")
         executable(lib/"gladsheim", "exit 0")
         (source/"target/release").mkdir(parents=True)
         executable(source/"target/release/gladsheim", """
@@ -361,6 +372,11 @@ esac
         self.assertTrue((root/"lib/bridge.py").is_file())
         self.assertIn("copy --json show 123", log)
         self.assertLess(log.index("copy shutdown"), log.index("start gladsheim-engine.service"))
+        # The store path of the live program stays linked beside its backup.
+        head = sp.run(["git", "rev-parse", "HEAD"], cwd=root/"source", text=True, capture_output=True).stdout.strip()
+        self.assertIn(f"nix git+file://{root/'source'}?rev={head}", log)
+        current, = kept - {"by-hand", "4deca046", *old}
+        self.assertEqual((backups/current/"program").resolve(), root/"store")
         for service in ("engine", "mattermost"):
             self.assertIn(f"is-active -q gladsheim-{service}.service", log)
 

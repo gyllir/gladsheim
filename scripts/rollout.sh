@@ -28,10 +28,17 @@ fi
 OUT=$HOME/.local/state/gladsheim-rollouts/$REV-$(date +%Y%m%dT%H%M%S)
 export GLADSHEIM_HOME=$DATA/home
 
-build=(cargo build --release --locked)
-command -v cc >/dev/null || build=(nix shell nixpkgs#gcc -c "${build[@]}")
-"${build[@]}"
-NEW=$ROOT/target/release/gladsheim
+# A Nix build needs its store paths. The link in $OUT below protects them from
+# garbage collection for as long as this rollout's backup is kept.
+STORE=
+if command -v nix >/dev/null; then
+    STORE=$(nix --extra-experimental-features "nix-command flakes" build --no-link \
+        --print-out-paths "git+file://$ROOT?rev=$COMMIT")
+    NEW=$STORE/bin/gladsheim
+else
+    cargo build --release --locked
+    NEW=$ROOT/target/release/gladsheim
+fi
 "$NEW" --version | grep -q "$REV" || { echo "rollout: binary is not $REV" >&2; exit 1; }
 
 # The engine refuses to shut down while an answer is being written.
@@ -51,6 +58,7 @@ trap 'systemctl --user start "$ENGINE" "$BRIDGE"' ERR
 
 umask 077
 mkdir -p "$OUT"
+[ -z "$STORE" ] || nix-store --realise "$STORE" --add-root "$OUT/program" >/dev/null
 mkdir "$OUT/before"
 cp -a "$LIB" "$OUT/before/lib"
 python3 -I - "$DATA" "$OUT/before" <<'PY'

@@ -26,7 +26,14 @@ receives no login copy. See [Codex file access](../reviews.md#codex-file-access)
 
 Run these commands in one shell from the root of an extracted Linux
 pilot ZIP. For a source build, set `binary=./target/debug/gladsheim`
-instead after [building](../install.md#try-it-offline).
+instead after [building](../install.md#try-it-offline). With Nix, run them
+from a checkout and replace the `binary` line with these two. The link
+protects the installed program from garbage collection.
+
+```sh
+nix build --out-link "$HOME/.local/state/gladsheim-program"
+binary="$HOME/.local/state/gladsheim-program/bin/gladsheim"
+```
 
 ```sh
 umask 077
@@ -52,6 +59,26 @@ model twice. Check that the output of `defaults` names both seats.
 If setup finds no usable profiles, check sign-in on this host and repeat
 setup. For an existing config use `configure`. The prompt to open
 `room` after setup is optional. The units start the native engine for you.
+
+The units use their own home, so a plain `gladsheim` in your shell sees
+other rooms. This starter opens the rooms of the services. `~/.local/bin`
+must be on your PATH, also for commands over SSH.
+
+```sh
+mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/gladsheim-room" <<'SH'
+#!/bin/sh
+umask 077
+export GLADSHEIM_HOME="$HOME/.local/share/gladsheim-mattermost/home"
+export GLADSHEIM_WORK="$HOME/.local/share/gladsheim-mattermost/work"
+[ $# -gt 0 ] || set -- room --enable-native
+exec "$HOME/.local/lib/gladsheim-mattermost/gladsheim" "$@"
+SH
+chmod 700 "$HOME/.local/bin/gladsheim-room"
+```
+
+`gladsheim-room` alone opens the terminal room. With arguments it is the
+same as `gladsheim`, for example `ssh HOST gladsheim-room list`.
 
 ## Connect one private channel
 
@@ -133,14 +160,16 @@ run the rollout script. It is only available in the source tree.
 
     scripts/rollout.sh
 
-It builds the checkout, stops the bridge and waits up to 15 minutes for
+It builds the checkout with Nix if the host has it, otherwise with Cargo.
+It stops the bridge and waits up to 15 minutes for
 the engine to become idle. With both units stopped, it saves the programs
 and checks SQLite backups of both databases under
 `~/.local/state/gladsheim-rollouts/`. The new engine opens each room on a
 copy of the backup with native work disabled. If this fails, the previous
 services restart. Otherwise the script installs the new engine and the
 bridge files from the commit. After a successful rollout it keeps the
-newest five of its backups and removes older ones.
+newest five of its backups and removes older ones. For a Nix build, `program`
+beside each backup protects that build from garbage collection.
 
 The engine service can start approved turns immediately. If either service
 fails its checks, keep the new programs and both databases. The bridge
