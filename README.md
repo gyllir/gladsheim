@@ -34,7 +34,7 @@ Gladsheim handles turn order and records decisions without a model of its own.
 
 [Install](#install) · [Try a review](#try-one-disagreement) · [Ask for a second opinion](#ask-for-a-second-opinion)
 · [Choose where to work](#choose-where-to-work) · [Trust and data](#trust-and-data)
-· [Guide](#guide) · [Developer checks](#developer-checks) · [License and credit](#license-and-credit)
+· [Guide](#guide) · [Developer checks](#developer-checks) · [Inspired by](#inspired-by) · [License and credit](#license-and-credit)
 
 ## Install
 
@@ -190,6 +190,23 @@ the signed-in native probe. Run that separately as described in the log.
 
 See the [verification log](docs/development/verification.md) for the native probe and
 [private local packages](docs/install.md#private-local-packages) for the ZIP checks.
+
+## Inspired by
+
+Several ideas in Gladsheim come from other projects. Thank you to their authors.
+
+- [Council](https://github.com/chaseai-yt/council) for calling in another
+  agent from a running session and for reviews that state each finding's
+  evidence and what was covered.
+- [Switch](https://github.com/sandbox-quantum/switch) for agents that share
+  a room and report there without being asked.
+- [claude-threads](https://github.com/anneschuth/claude-threads) for working
+  with agents in a chat thread and reading along while they write.
+- [Matt Pocock's skills](https://github.com/mattpocock/skills) for the
+  glossary format, short decision records and separate reviews of
+  requirements and project rules.
+- [Sandcastle](https://github.com/mattpocock/sandcastle) for running coding
+  agents in a sandbox and sending failed tests back to the writer.
 
 ## License and credit
 
