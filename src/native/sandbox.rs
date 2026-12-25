@@ -1,4 +1,4 @@
-//! Opt-in: one Claude reviewer turn inside a disposable Docker Sandboxes VM.
+//! Chosen per room: every turn runs inside its own disposable Docker Sandboxes VM.
 //! The VM works on its own clone. It sees the assigned checkout read-only and
 //! holds a placeholder instead of the owner's login.
 use super::*;
@@ -11,22 +11,14 @@ pub(super) const RULES: &str = "You work in a disposable virtual machine on your
 const CREATE: Duration = Duration::from_secs(180);
 const SHORT: Duration = Duration::from_secs(30);
 
-/// An unknown value fails, so a typing error never starts a reviewer without a VM.
-pub(super) fn on() -> Result<bool> {
-    match env::var_os("GLADSHEIM_SANDBOX") {
-        None => Ok(false),
-        Some(v) if v == "sbx" => Ok(true),
-        Some(_) => bail!("GLADSHEIM_SANDBOX supports only sbx"),
-    }
-}
+pub(crate) const ERROR: &str =
+    "The virtual machine could not be prepared. Check sbx on the engine host. No prompt sent.";
+pub(crate) const LOGIN: &str =
+    "Sign in to Docker Sandboxes on the engine host, see docs/reviews.md";
 
-pub(super) fn ready(provider: &str) -> Result<()> {
-    ensure!(
-        provider == "claude",
-        "Only Claude reviewers can run in a VM so far. Nothing started, no turn used."
-    );
+pub(crate) fn ready() -> Result<()> {
     run(&["ls", "--quiet"].map(OsStr::new), SHORT)
-        .context("Docker Sandboxes (sbx) is not ready. Nothing started, no turn used.")?;
+        .context("Docker Sandboxes (sbx) is not ready on the engine host. Nothing changed.")?;
     Ok(())
 }
 
@@ -60,16 +52,18 @@ fn run(args: &[&OsStr], limit: Duration) -> Result<String> {
 
 pub(super) struct Vm {
     name: String,
+    provider: String,
     path: PathBuf,
 }
 
 impl Vm {
     /// Start a VM and prove that its clone holds exactly the assigned commit.
-    pub(super) fn create(job: &str, path: &Path, revision: &str) -> Result<Self> {
+    pub(super) fn create(job: &str, provider: &str, path: &Path, revision: &str) -> Result<Self> {
         // Built first: a failed or slow creation is removed as well.
         // ponytail: a killed engine leaves its VM behind, remove these at startup.
         let vm = Self {
             name: format!("gladsheim-{job}"),
+            provider: provider.to_owned(),
             path: path.to_owned(),
         };
         let mut args = ["create", "--clone", "--skills", "off"]
@@ -77,7 +71,7 @@ impl Vm {
             .to_vec();
         args.extend(
             [
-                "--cpus", "4", "--memory", "6g", "--name", &vm.name, "claude",
+                "--cpus", "4", "--memory", "6g", "--name", &vm.name, provider,
             ]
             .map(OsStr::new),
         );
@@ -98,13 +92,18 @@ impl Vm {
         );
         Ok(vm)
     }
+    /// Set by sbx when it creates the VM, before any agent runs there.
+    pub(super) fn codex_subscription(&self) -> bool {
+        let args = ["exec", &self.name, "--", "printenv", "SBX_CRED_OPENAI_MODE"];
+        run(&args.map(OsStr::new), SHORT).is_ok_and(|mode| mode.trim() == "oauth")
+    }
     pub(super) fn command(&self, job: &str) -> Command {
         let mut c = Command::new("sbx");
         c.args(["exec", "--interactive", "--env"])
             .arg(format!("GLADSHEIM_JOB={job}"))
             .arg("--workdir")
             .arg(&self.path)
-            .args([&self.name, "--", "claude"]);
+            .args([&self.name, "--", &self.provider]);
         c
     }
 }

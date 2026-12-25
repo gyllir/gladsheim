@@ -97,7 +97,7 @@ fn turn_login(db: &Connection, job: &str, deadline: i64) -> Result<Value> {
     Ok(current.0)
 }
 
-fn account(p: &mut Process, db: &Connection, job: &str, refresh: bool) -> Result<()> {
+fn hello(p: &mut Process, db: &Connection, job: &str, refresh: bool) -> Result<()> {
     p.rpc(
         db,
         job,
@@ -105,7 +105,11 @@ fn account(p: &mut Process, db: &Connection, job: &str, refresh: bool) -> Result
         "initialize",
         json!({"clientInfo":{"name":"gladsheim","version":"0.1.0"},"capabilities":{"experimentalApi":!refresh}}),
     )?;
-    p.write(json!({"method":"initialized","params":{}}))?;
+    p.write(json!({"method":"initialized","params":{}}))
+}
+
+fn account(p: &mut Process, db: &Connection, job: &str, refresh: bool) -> Result<()> {
+    hello(p, db, job, refresh)?;
     let acct = p.rpc(db, job, 2, "account/read", json!({"refreshToken":refresh}))?;
     if acct["account"]["type"] != "chatgpt" {
         if !refresh {
@@ -470,6 +474,25 @@ pub(super) fn restricted(thread: &Value, run: &Native) -> Result<()> {
     Ok(())
 }
 
+/// Docker Sandboxes defines this provider for a subscription login. The default one
+/// would reach the billed API, which refuses the subscription's token.
+pub(super) const VM_PROVIDER: &str = "sandboxd";
+
+/// Codex sees a placeholder key in the VM, so the VM itself has to name the subscription.
+pub(super) fn start_in_vm(vm: &sandbox::Vm, db: &Connection, job: &str) -> Result<Process> {
+    if !vm.codex_subscription() {
+        delivery::login_required(db, job)?;
+        bail!("owner sign-in required");
+    }
+    let mut cmd = vm.command(job);
+    cmd.args(DISABLE)
+        .args(["-c", r#"project_doc_fallback_filenames=["CLAUDE.md"]"#])
+        .args(["app-server", "--listen", "stdio://"]);
+    let mut p = Process::spawn(&mut cmd)?;
+    hello(&mut p, db, job, false)?;
+    Ok(p)
+}
+
 pub(super) fn start(run: &Native, job: &str) -> Result<Process> {
     let db = &run.db;
     let dir = &run.codex_home;
@@ -689,6 +712,7 @@ mod tests {
                 db: open(&home.join("state.sqlite3"))?,
                 proc: None,
                 vm: None,
+                in_vm: false,
                 session: session.clone(),
                 continuing: i == 2,
                 init_model: None,

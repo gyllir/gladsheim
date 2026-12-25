@@ -236,6 +236,7 @@ with files get one refusal in the thread. The bridge replies in English by defau
 | `!glad next Which assumption would change your answer?` | Use the room order. Chats and brainstorms default to simultaneous replies, reviews to round robin. |
 | `!glad d20 What happens exactly at the boundary?` | Roll for speaking order. The second participant sees the first answer. |
 | `!glad order round-robin`, `!glad order together` or `!glad order d20` | Short forms include `rr`, `rotate` and `dice`. Set the order for every later question to the group, here and in the terminal, until you change it. `!glad order` and `!glad status` show it. `!glad d20 Question` stays a one-off. |
+| `!glad vm on` or `!glad vm off` | Let agents that start from now on run commands and tests in [disposable virtual machines](../reviews.md#run-commands-in-a-virtual-machine). `!glad vm` shows the setting. |
 | `!glad a Check the example` or `!glad b Check the example` | Ask one participant. The reply is shared history. |
 | `!glad add Zero is valid.` | In the thread only. Add to every fresh client currently working in this room. No new turn. |
 | `!glad add B Check Windows too.` | Send the addition only to seat B. A single letter from A to H at the start always names a seat, so don't begin a text for everyone with the word “A”. |

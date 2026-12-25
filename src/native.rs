@@ -14,7 +14,7 @@ use std::{
 };
 
 pub(crate) mod codex;
-mod sandbox;
+pub(crate) mod sandbox;
 
 const POLL: Duration = Duration::from_millis(250);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -441,6 +441,7 @@ struct Native {
     proc: Option<Process>,
     /// Declared after the process: the client ends before its VM is removed.
     vm: Option<sandbox::Vm>,
+    in_vm: bool,
     session: String,
     continuing: bool,
     init_model: Option<String>,
@@ -451,10 +452,6 @@ struct Native {
 /// Read-only sign-in check before any turn is reserved. Sends no prompt.
 pub fn signed_in(provider: &str) -> Result<()> {
     use std::io::{Read, Seek};
-    if sandbox::on()? {
-        // The VM has its own login. start() checks it there before the turn is handed over.
-        return sandbox::ready(provider);
-    }
     if provider == "codex" {
         codex::login().map_err(|e| anyhow::anyhow!("{e} Nothing started, no turn used."))?;
     }
@@ -780,11 +777,16 @@ impl Adapter for Native {
     }
     fn ready(&self, _: &str, _: &str) -> Result<()> {
         validate_profile(&self.provider, &self.model, &self.effort)?;
+        if self.in_vm {
+            // The VM has its own login. start() checks it there before the turn is handed over.
+            return sandbox::ready();
+        }
         signed_in(&self.provider)
     }
     fn start(&mut self, job: &str, revision: &str) -> Result<()> {
-        if sandbox::on()? {
-            let vm = sandbox::Vm::create(job, &self.path, revision);
+        if self.in_vm {
+            delivery::in_vm(&self.db, job)?;
+            let vm = sandbox::Vm::create(job, &self.provider, &self.path, revision);
             self.vm = Some(vm.inspect_err(|_| {
                 let _ = delivery::sandbox_failed(&self.db, job);
             })?);
@@ -870,9 +872,17 @@ impl Adapter for Native {
             }
             self.proc = Some(p);
         } else {
-            let mut p = codex::start(self, job)?;
+            let mut p = match &self.vm {
+                Some(vm) => codex::start_in_vm(vm, &self.db, job)?,
+                None => codex::start(self, job)?,
+            };
             let mut options = json!({"cwd":self.path,"permissions":"gladsheim","runtimeWorkspaceRoots":[self.path],
                 "approvalPolicy":"never","model":self.model,"modelProvider":"openai"});
+            if self.vm.is_some() {
+                // The VM is the boundary here, so Codex adds none of its own.
+                options = json!({"cwd":self.path,"sandbox":"danger-full-access","developerInstructions":sandbox::RULES,
+                    "approvalPolicy":"never","model":self.model,"modelProvider":codex::VM_PROVIDER});
+            }
             let method = if self.continuing {
                 options["threadId"] = json!(self.session);
                 "thread/resume"
@@ -884,14 +894,25 @@ impl Adapter for Native {
                 !self.continuing || thread["thread"]["id"] == self.session,
                 "wrong resumed thread"
             );
-            if codex::restricted(&thread, self).is_err() {
+            if self.vm.is_some() {
+                ensure!(
+                    thread["sandbox"]["type"] == "dangerFullAccess"
+                        && thread["cwd"].as_str().map(Path::new) == Some(&self.path),
+                    "unexpected thread settings"
+                );
+            } else if codex::restricted(&thread, self).is_err() {
                 delivery::sandbox_failed(&self.db, job)?;
                 bail!(codex::PROBE_ERROR);
             }
             ensure!(
                 thread["approvalPolicy"] == "never"
                     && thread["model"] == self.model
-                    && thread["modelProvider"] == "openai",
+                    && thread["modelProvider"]
+                        == if self.vm.is_some() {
+                            codex::VM_PROVIDER
+                        } else {
+                            "openai"
+                        },
                 "unexpected thread settings"
             );
             self.session = thread["thread"]["id"]
@@ -1011,15 +1032,16 @@ pub fn launch_one(
     };
     validate_profile(&provider, &model, &effort)?;
     clients::available(&provider)?;
-    ensure!(
-        continue_from.is_none() || !sandbox::on()?,
-        "A VM is deleted after its turn. Start a fresh client instead of continuing."
-    );
     let (id, seat, question): (String, String, String) = db.query_row(
         "SELECT review,seat,question FROM jobs WHERE job=? AND state='ready'",
         [&job],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
+    let in_vm = delivery::vm(db, &id)?;
+    ensure!(
+        continue_from.is_none() || !in_vm,
+        "A VM is deleted after its turn. Start a fresh client instead of continuing."
+    );
     // Commissioned voices and fresh rechecks never resume or read a notebook.
     let (continue_from, notes) = if gladsheim_core::voice::is(db, &job)?
         || gladsheim_core::recheck::recipient(db, &job)?.is_some()
@@ -1071,6 +1093,7 @@ pub fn launch_one(
         init_model: None,
         proc: None,
         vm: None,
+        in_vm,
         write: false,
     };
     let t = delivery::prepare(db, &job, &adapter)?;
@@ -1079,7 +1102,7 @@ pub fn launch_one(
         delivery::reserve_native(db, &t, &adapter.model, &adapter.effort)?,
         "Turn already reserved or seat held by a running session."
     );
-    if adapter.provider == "codex" {
+    if adapter.provider == "codex" && !in_vm {
         match codex::prepare(home, &id, &seat, &checkout, false) {
             Ok(dir) => adapter.codex_home = dir,
             Err(error) => {
@@ -1469,7 +1492,6 @@ pub fn assignment(
     prompt: String,
     write: bool,
 ) -> Result<String> {
-    ensure!(!sandbox::on()?, "Assignments cannot run in a VM so far.");
     let (provider, model, effort) = parse_profile(profile)?;
     let db = open(&home.join("state.sqlite3"))?;
     let mut runner = Native {
@@ -1491,6 +1513,7 @@ pub fn assignment(
         db,
         proc: None,
         vm: None,
+        in_vm: false,
         session: uuid::Uuid::new_v4().to_string(),
         continuing: false,
         turn: String::new(),
@@ -1558,6 +1581,7 @@ mod tests {
                 db,
                 proc: Some(stream),
                 vm: None,
+                in_vm: false,
                 model: "main".into(),
                 effort: "low".into(),
                 path: dir.path().into(),

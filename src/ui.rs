@@ -1530,7 +1530,11 @@ fn details(
         } else if job["failure"] == "empty" {
             text.push_str("Empty reply. No assessment received.\n");
         } else if job["failure"] == "sandbox" {
-            text.push_str(crate::native::codex::PROBE_ERROR);
+            text.push_str(if job["vm"] == true {
+                crate::native::sandbox::ERROR
+            } else {
+                crate::native::codex::PROBE_ERROR
+            });
             text.push('\n');
         } else if job["failure"] == "timeout" {
             text.push_str("Time limit reached. No assessment received.\n");
@@ -1543,7 +1547,11 @@ fn details(
         if job["login_required"] == true {
             text.push_str(&format!(
                 "Sign-in failed. {} on the engine host. Check delivery before retrying.\n",
-                clients::login(field(&job["native"]["provider"]))
+                if job["vm"] == true {
+                    crate::native::sandbox::LOGIN
+                } else {
+                    clients::login(field(&job["native"]["provider"]))
+                }
             ));
         }
         if job["answer"].is_string() && job["native"]["usage_reported"] == false {

@@ -60,6 +60,8 @@ def manual_groups():
             (t("change-group NAME"), t("preview a new group with the existing history in this thread")),
             (t("d20 Question"), t("roll for order")),
             (t("order round-robin"), t("set the order from now on. Also `together` or `d20`")),
+            ("vm on", t("let the agents run commands and tests in disposable virtual machines")),
+            ("vm off", t("run the agents without a virtual machine again")),
             ("reveal", t("reveal answers together. List 2 to 20 criteria on separate lines for individual verdicts")),
             (t("reveal partial"), t("permanently omit missing answers after confirmation")),
             ("add Text", t("add to running turns. `add B Text` targets only B")),
@@ -1284,11 +1286,11 @@ class Bridge:
         question = words[2].strip() if len(words) > 2 else ""
         op = ALIASES.get(op, op)
         follow_ups = ("next", "d20", "mention", *addressing.SEATS, "link", "source", "context",
-                      "status", "order", "extend", "pause", "resume", "stop", "reveal", "waiting", "why",
+                      "status", "order", "vm", "extend", "pause", "resume", "stop", "reveal", "waiting", "why",
                       "work", "fix", "correct", "guide", "recheck")
         retry_job = None
         readers = not p.get("file_ids") and text.split() == ["!glad", "readers"]
-        control = not plain and op in ("add", "pause", "resume", "stop", "interrupt", "reveal", "unrequest", "step", "order", "extend")
+        control = not plain and op in ("add", "pause", "resume", "stop", "interrupt", "reveal", "unrequest", "step", "order", "vm", "extend")
         short = (plain and msg != root and not deferred
                  and (text.isnumeric() or text.lower() in ("ok", "ja", "yes", "nein", "no", "stop")))
         if not deferred:
@@ -1976,6 +1978,19 @@ class Bridge:
                         ))
                         return
                 say(t("Order · ") + standing(view) + t(". Applies to each group question until changed. `!glad d20 Question` rolls once."))
+                return
+            if op == "vm":
+                if question:
+                    try:
+                        view = self.call("vm", room, question.lower())
+                    except Blocked:
+                        say(t(
+                            "Not changed. Use `!glad vm on` or `!glad vm off` in an open room. `on` needs "
+                            "Docker Sandboxes on the engine host."
+                        ))
+                        return
+                say(t("Agents that start from now on work in disposable virtual machines and may run commands there.")
+                    if view.get("vm") else t("Agents that start from now on work without a virtual machine."))
                 return
             if op == "extend":
                 wanted = re.fullmatch(r"(?:(\d{1,3}))?(?:(?:^|\s+)(\d{1,3})\s*h)?", question)

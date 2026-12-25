@@ -733,19 +733,21 @@ class Pilot(unittest.TestCase):
         self.assertTrue((self.root/"flushed").is_file())
         self.assertEqual(self.ok("show",room["id"])["jobs"][0]["state"],"done")
 
-    def test_reviewer_in_vm(self):
-        calls=self.launch_fixture_pair()
-        self.kill()
+    def fake_vm(self):
+        """Stand-in for sbx that runs the client in place. A real VM is covered by a manual trial."""
         log=self.root/"sbx-calls"
         stub=self.root/"sbx"
-        # Runs the client in place. A real VM is covered by a manual trial.
         stub.write_text(f"""#!/bin/sh
 echo "$*" >> '{log}'
 case "$1" in
 create) test ! -e '{self.root}/no-vm';;
+ls) test ! -e '{self.root}/no-sbx';;
 exec) while [ "$1" != -- ]; do
     case "$1" in --env) export "$2";; --workdir) cd "$2";; esac; shift
   done; shift
+  if [ "$1" = printenv ]; then
+    if [ -e '{self.root}/no-login' ]; then echo none; else echo oauth; fi; exit
+  fi
   if [ "$1" = git ]; then
     if [ "$4" = rev-parse ] && [ -e '{self.root}/other-commit' ]; then echo 0; exit; fi
     exec "$@"
@@ -754,41 +756,89 @@ exec) while [ "$1" != -- ]; do
 esac
 """)
         stub.chmod(0o700)
-        self.env["GLADSHEIM_SANDBOX"]="sbx"
-        self.launch("--enable-native")
-        def ask(key,profile="claude:fixture:low"):
-            return "--send-id",key,"--profile",profile,"chat","Hello","--member","Lead"
-        # What cannot run in a VM is refused, never started without one.
-        out=self.exec(*ask("codex","codex:fixture:low"))
-        self.assertNotEqual(out.returncode,0)
-        self.assertIn("Only Claude reviewers",out.stderr)
-        self.assertEqual(self.ok("list"),[])
-        room=self.ok(*ask("vm"))
-        self.ok("wait",room["id"],"--seconds","8")
-        job,=self.ok("show",room["id"])["jobs"]
-        self.assertEqual(job["state"],"done")
+        return log
+
+    def test_answers_in_vms(self):
+        calls=self.launch_fixture_pair()
+        log=self.fake_vm()
+        room=self.ok("new","Check the boundary")
+        rid=room["id"]
+        profiles=("--a","claude:fixture:low","--b","codex:fixture:low")
+        # Refused while sbx does not answer: the room keeps its setting.
+        (self.root/"no-sbx").touch()
+        self.reject("vm",rid,"on")
+        self.assertNotIn("vm",self.ok("show",rid))
+        (self.root/"no-sbx").unlink()
+        self.assertTrue(self.ok("vm",rid,"on")["vm"])
+        self.ok("pair",rid,*profiles)
+        self.ok("wait",rid,"--seconds","8")
+        jobs=self.ok("show",rid)["jobs"]
+        self.assertEqual([(j["state"],j.get("vm")) for j in jobs],[("done",True)]*2)
         lines=log.read_text().splitlines()
-        self.assertTrue(any(l.startswith("create --clone") for l in lines))
-        self.assertTrue(any(f"GLADSHEIM_JOB={job['job']}" in l and "claude -p" in l for l in lines))
-        for _ in range(50):
-            if log.read_text().splitlines()[-1]==f"rm --force gladsheim-{job['job']}":
-                break
-            time.sleep(.05)
-        else:
-            self.fail("the VM was left behind")
-        # No VM, or a VM with another commit: the client never sees the turn.
-        for flag in ("no-vm","other-commit"):
-            (self.root/flag).touch()
-            room=self.ok(*ask(flag))
-            self.reject("wait",room["id"],"--seconds","8")
-            self.assertEqual(self.ok("show",room["id"])["jobs"][0]["state"],"uncertain")
-            (self.root/flag).unlink()
-        self.assertEqual(len(calls.read_text().splitlines()),1)
-        self.kill()
-        self.env["GLADSHEIM_SANDBOX"]="sbx "
-        self.launch("--enable-native")
-        self.reject(*ask("typing-error"))
-        self.assertEqual(len(calls.read_text().splitlines()),1)
+        for j,client in zip(jobs,("claude -p","codex --disable")):
+            name="gladsheim-"+j["job"]
+            self.assertTrue(any(l.startswith("create --clone") and name in l for l in lines))
+            self.assertTrue(any(f"GLADSHEIM_JOB={j['job']}" in l and client in l for l in lines))
+            for _ in range(50):
+                if f"rm --force {name}" in log.read_text().splitlines():
+                    break
+                time.sleep(.05)
+            else:
+                self.fail("a VM was left behind")
+        # A finished VM has no session to continue.
+        self.ok("reveal",rid)
+        self.ok("challenge",rid,"a","And now?")
+        job=self.ok("prompt",rid,"a")["job"]
+        out=self.exec("run",job,"claude","--model","fixture","--effort","low","--continue-from",jobs[0]["job"])
+        self.assertIn("Start a fresh client",out.stderr)
+        # Switched off, the same room answers as before.
+        self.assertNotIn("vm",self.ok("vm",rid,"off"))
+        before=len(log.read_text().splitlines())
+        self.ok("run",job,"claude","--model","fixture","--effort","low")
+        self.ok("wait",rid,"--seconds","8")
+        self.assertNotIn("vm",self.ok("show",rid)["jobs"][-1])
+        self.assertEqual(len(log.read_text().splitlines()),before)
+        self.assertEqual(len(calls.read_text().splitlines()),3)
+        ui,step,master=self.open_room()
+        step(b"[d] Decide",b"V")
+        step(b"may run commands there")
+        self.assertTrue(self.ok("show",rid)["vm"])
+        # Other rooms never notice.
+        other=self.ok("new","Another change")["id"]
+        self.assertNotIn("vm",self.ok("show",other))
+        self.ok("decide",rid,"Keep","Tests")
+        self.assertIn("2 turns in disposable virtual machines",str(self.ok("export",rid)))
+        self.reject("vm",rid,"on")
+
+    def test_vm_failures_start_nobody(self):
+        calls=self.launch_fixture_pair()
+        self.fake_vm()
+        # No VM, another commit or no subscription: the client never sees the turn.
+        for flag,key in (("no-vm","failure"),("other-commit","failure"),("no-login","login_required")):
+            with self.subTest(flag):
+                (self.root/flag).touch()
+                rid=self.ok("new",flag)["id"]
+                self.ok("vm",rid,"on")
+                self.ok("run",self.ok("prompt",rid,"b")["job"],"codex","--model","fixture","--effort","low")
+                self.reject("wait",rid,"--seconds","8")
+                job=self.ok("show",rid)["jobs"][1]
+                self.assertEqual(job["state"],"uncertain")
+                self.assertTrue(job[key])
+                (self.root/flag).unlink()
+        self.assertFalse(calls.exists())
+
+    def test_second_opinion_in_vm(self):
+        self.launch_fixture_pair()
+        log=self.fake_vm()
+        ask=("second","--client","claude:fixture:low","--repo",str(self.repo),"--vm","--seconds","8","Check it")
+        preview=self.ok(*ask)
+        self.assertTrue(preview["vm"])
+        # The approval covers the VM: without it the same code is worthless.
+        self.reject(*[a for a in ask if a!="--vm"],"--approve",preview["code"])
+        self.assertFalse(log.exists() and "create" in log.read_text())
+        out=self.ok(*ask,"--approve",preview["code"])
+        self.assertIn("Claude",out["answer"])
+        self.assertTrue(self.ok("show",out["room"])["jobs"][1]["vm"])
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_expired_after_login(self):

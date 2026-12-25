@@ -153,6 +153,44 @@ Update Codex if it lacks permission profiles. Set
 The engine refreshes the owner's login if needed before starting Codex.
 It removes the copy without a refresh token when the process ends.
 
+### Run commands in a virtual machine
+
+By default Claude reviewers only read and search files, and Codex runs commands
+without network or write access. Most tests and builds need more. In a virtual
+machine both may run them.
+This needs [Docker Sandboxes](https://docs.docker.com/sandboxes/) (`sbx`) on
+the engine host. Gladsheim works without it, and the choice applies to one room.
+
+```sh
+gladsheim vm "$REVIEW" on
+gladsheim vm "$REVIEW" off
+```
+
+In the room press **Shift+V**, in Mattermost use `!glad vm on`. For a second
+opinion in a new room add `--vm` next to `--repo`. The setting applies to every
+turn that starts from now on.
+
+- Each turn gets its own VM with 4 CPUs and up to 6 GB of memory. Gladsheim
+  checks that its clone holds exactly the reviewed commit and deletes the VM
+  after the answer. Changes made there are lost.
+- The VM can read the reviewer's private checkout, never the original
+  repository, your home or another reviewer's draft.
+- The network follows your `sbx policy`. The `balanced` policy allows sites
+  such as GitHub and package indexes, so a reviewer could send project content
+  there. Block single hosts with `sbx policy deny`.
+- A turn in a VM cannot be [continued](#continue-one-reviewers-session). Start
+  a fresh client, it reads the room's history. Assignments run as before.
+- If the VM does not start, holds another commit or lacks a login, the
+  reviewer never receives the question.
+- An engine that is killed can leave a VM behind. List them with `sbx ls` and
+  remove `gladsheim-…` with `sbx rm`.
+
+Sign in once per provider, separately from the clients on the host. Codex uses
+`sbx secret set openai --oauth`. For Claude start `sbx run claude` in an empty
+folder and enter `/login`. The VMs only hold placeholders. Both clients also
+need their normal login on the engine host, because Gladsheim checks it before
+it opens a turn.
+
 ### Provider limits
 
 Watch the line below each participant for a **provider limit**. A warning

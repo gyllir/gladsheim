@@ -134,6 +134,8 @@ pub(crate) const ROOM_KEYS: &[(&str, &str, &str)] = &[
     ("2", "Change group", "!glad change-group NAME"),
     ("N", "Names", "!glad name B Skeptic"),
     ("O", "Order", "!glad order round-robin"),
+    ("V", "Answer in VMs", "!glad vm on"),
+    ("V", "Answer without VM", "!glad vm off"),
     (";", "Highlights", "!glad highlights"),
     ("=", "Compare revisions", "!glad compare"),
     ("7", "Waiting for me", "!glad inbox"),
@@ -458,6 +460,14 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
         if view["previous"]["id"].is_string() {
             keys.push(('=', "Compare revisions"));
         }
+    }
+    if matches!(phase, "blind" | "open") && view["vm"] == true {
+        keys.push(('V', "Answer without VM"));
+    } else if matches!(phase, "blind" | "open")
+        && native_enabled
+        && crate::settings::installed("sbx")
+    {
+        keys.push(('V', "Answer in VMs"));
     }
     if view["id"].is_string() {
         keys.push(('7', "Waiting for me"));
@@ -1218,6 +1228,27 @@ pub(super) fn perform(
                     reading::order_label(&view)
                 ),
             )));
+        }
+        'V' => {
+            let on = view["vm"] != true;
+            let state = if on {
+                gladsheim_core::Switch::On
+            } else {
+                gladsheim_core::Switch::Off
+            };
+            call(
+                home,
+                Action::Vm {
+                    id: id.clone(),
+                    state,
+                },
+            )?;
+            let note = if on {
+                "Turns that start from now on run in disposable VMs and may run commands there."
+            } else {
+                "Turns that start from now on run without a VM."
+            };
+            return Ok(Some((id, note.into())));
         }
         'p' => Action::Pause { id },
         'u' => Action::Resume { id },

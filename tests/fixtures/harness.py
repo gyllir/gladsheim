@@ -437,7 +437,12 @@ else:
             sys.exit(0 if mode.read_text()=="api-key" else 1)
         print("Logged in using ChatGPT", file=sys.stderr)
         sys.exit()
-    private = "GLADSHEIM_JOB" in os.environ
+    vm = "GLADSHEIM_FIXTURE_VM" in os.environ
+    private = "GLADSHEIM_JOB" in os.environ and not vm
+    if vm:
+        writer=False
+        assert sys.argv[1:7] == ["--disable","apps","--disable","plugins","--disable","hooks"]
+        assert 'project_doc_fallback_filenames=["CLAUDE.md"]' in sys.argv
     mode=Path(__file__).parent/"sandbox-mode"
     mode=mode.read_text() if mode.exists() else ""
     if private or "sandbox" in sys.argv:
@@ -495,6 +500,8 @@ else:
     assert "app-server" in sys.argv
     sid=str(uuid.uuid4())
     for method in ["initialize","initialized","account/read","thread/start","turn/start"]:
+        if vm and method=="account/read":
+            continue  # The VM only knows a placeholder key.
         msg=receive()
         if msg["method"]=="thread/read":
             sid=msg["params"]["threadId"]
@@ -517,7 +524,7 @@ else:
         if method=="initialized":
             continue
         response={}
-        if method=="initialize" and private:
+        if method=="initialize" and (private or vm):
             assert msg["params"]["capabilities"]["experimentalApi"] is True
         if method=="account/read":
             if msg["params"]["refreshToken"]:
@@ -531,7 +538,14 @@ else:
                 send(id=msg["id"],result=dict(account=dict(type="chatgpt")))
                 sys.exit()
             response={"account":{"type":"chatgpt"}}
-        if method=="thread/start":
+        if method=="thread/start" and vm:
+            asked=msg["params"]
+            assert asked["sandbox"]=="danger-full-access" and asked["approvalPolicy"]=="never"
+            assert asked["modelProvider"]=="sandboxd", "the default provider is the billed API"
+            assert "permissions" not in asked and "disposable virtual machine" in asked["developerInstructions"]
+            response=dict(thread={"id":sid},approvalPolicy="never",sandbox={"type":"dangerFullAccess"},
+                          cwd=asked["cwd"],model=asked["model"],modelProvider="sandboxd")
+        elif method=="thread/start":
             assert private
             sessions=home/"sessions/2026/01/01"
             sessions.mkdir(parents=True,exist_ok=True)

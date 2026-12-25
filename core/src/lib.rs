@@ -66,6 +66,12 @@ pub use workspace::{
     git_text, local_edits, repository_root, rescue_status, resolve_commit,
     verify as verify_checkout,
 };
+#[derive(Debug, Clone, Copy, PartialEq, clap::ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Switch {
+    On,
+    Off,
+}
 #[derive(Debug, Clone, Copy, clap::ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -628,6 +634,13 @@ pub enum Action {
     Interrupt {
         id: String,
         after: String,
+    },
+    /// Run this room's answers in disposable virtual machines (Docker Sandboxes), where the agent
+    /// may run commands and tests on its own clone. Applies to every turn that starts from now on.
+    Vm {
+        id: String,
+        #[arg(value_enum)]
+        state: Switch,
     },
     /// Set the order for shared questions that name none, until changed.
     #[command(name = "order")]
@@ -1200,6 +1213,12 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
         {
             item["login_required"] = json!(true);
         }
+        if db
+            .prepare_cached("SELECT 1 FROM events WHERE job=? AND kind='vm'")?
+            .exists([item["job"].as_str()])?
+        {
+            item["vm"] = json!(true);
+        }
         if let Some(reason) = db
             .query_row(
                 "SELECT reason FROM omissions WHERE job=?",
@@ -1284,6 +1303,9 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
     view["purpose"] = json!(discussion::purpose(db, id)?);
     view["exchanges"] = json!(mention::limit(db, id)?);
     discussion::switch_view(db, id, &mut view)?;
+    if delivery::vm(db, id)? {
+        view["vm"] = json!(true);
+    }
     discussion::annotate(db, id, &mut jobs)?;
     let settings = meeting::annotate(db, id, &mut jobs)?;
     if !settings.is_null() {
@@ -1412,9 +1434,16 @@ fn markdown(view: &Value, reader: bool) -> String {
         )
     } else {
         format!(
-            "# Decision {}\n\nRevision {}\n\nIsolation: trusted local account, separate Git clones, no sandbox.\n\n## Question\n\n{}\n## Decision\n\n{}\n## Evidence\n\n{}\n",
+            "# Decision {}\n\nRevision {}\n\nIsolation: trusted local account, separate Git clones, {}.\n\n## Question\n\n{}\n## Decision\n\n{}\n## Evidence\n\n{}\n",
             view["id"].as_str().unwrap(),
             view["revision"].as_str().unwrap(),
+            match view["jobs"]
+                .as_array()
+                .map_or(0, |jobs| jobs.iter().filter(|j| j["vm"] == true).count())
+            {
+                0 => "no sandbox".into(),
+                n => format!("{n} turns in disposable virtual machines"),
+            },
             block(&view["question"]),
             block(&view["decision"]),
             block(&view["evidence"])
@@ -2882,6 +2911,10 @@ fn apply_room(
         }
         SetOrder { id, order } => {
             discussion::switch(&tx, &id, order)?;
+            state(&tx, &id)?
+        }
+        Vm { id, state: to } => {
+            delivery::switch_vm(&tx, &id, to == Switch::On)?;
             state(&tx, &id)?
         }
         Extend { .. } | Exchanges { .. } | Limits { .. } => {

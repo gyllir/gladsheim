@@ -37,6 +37,10 @@ pub struct Request {
     /// Run the permitted project test once before asking. Needs native clients.
     #[arg(long, requires = "repo")]
     test: bool,
+    /// Let the other agent run commands and tests in a disposable virtual machine (Docker Sandboxes).
+    /// For a new room. Change an open room with gladsheim vm.
+    #[arg(long, requires = "repo", conflicts_with = "room")]
+    vm: bool,
     /// Hand over the uncommitted files of --repo as well. The preview names each one.
     #[arg(long, requires = "repo")]
     with_edits: bool,
@@ -413,6 +417,9 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
                 .unwrap()
                 .push(json!([issues, setup.sources]));
         }
+        if req.vm {
+            facts.as_array_mut().unwrap().push(json!("vm"));
+        }
         rounds::digest(&facts)?
     };
     let Some(code) = code else {
@@ -454,6 +461,9 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
             "sources":shown_sources,"view":shown_view,"view_sent":req.challenge,"repo":repo,"revision":revision,"base":base,
             "project_test":test,"edits":edits,"local_edits":repo.as_deref().map(gladsheim_core::local_edits).transpose()?,
             "code":after.zip(stamp).map_or(code.to_owned(), |(a, s)| format!("{code}:{a}:{s}"))});
+        if req.vm {
+            preview["vm"] = json!(true);
+        }
         let known = |key| env::var(key).is_ok_and(|s| !s.trim().is_empty());
         if same_provider(
             &spec,
@@ -543,6 +553,16 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
         })),
     )?;
     let id = opened["id"].as_str().context("missing room")?.to_owned();
+    if req.vm {
+        call(
+            home,
+            Action::Vm {
+                id: id.clone(),
+                state: gladsheim_core::Switch::On,
+            },
+        )
+        .with_context(|| format!("Room {id} is open. No agent started"))?;
+    }
     let show = || call(home, Action::Show { id: id.clone() });
     let job = turn(&opened, "b", after.as_deref())?["job"].clone();
     let job = job.as_str().context("missing job")?;
@@ -598,7 +618,11 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
                 let reason = match turn["failure"].as_str() {
                     Some("empty") => "The client returned an empty answer.",
                     Some("timeout") => "The client timed out.",
+                    Some("sandbox") if turn["vm"] == true => crate::native::sandbox::ERROR,
                     Some("sandbox") => crate::native::codex::PROBE_ERROR,
+                    _ if turn["login_required"] == true && turn["vm"] == true => {
+                        "The client requires sign-in to Docker Sandboxes on the engine host."
+                    }
                     _ if turn["login_required"] == true => "The client requires sign-in.",
                     _ => "It is unknown whether the question arrived.",
                 };
@@ -692,6 +716,12 @@ pub fn text(out: &Value) -> String {
         s("secret_notice").into(),
         format!("\nTo: {}\nQuestion:\n{}\n", s("client"), s("question")),
     ];
+    if out["vm"] == true {
+        lines.push(
+            "The other agent works in a disposable virtual machine and may run commands there."
+                .into(),
+        );
+    }
     if let Some(warning) = out["warning"].as_str() {
         lines.push(warning.into());
     }

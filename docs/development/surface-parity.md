@@ -29,6 +29,7 @@ its old menus.
 | Get independent reviews | **n**, then **r** | `!glad source NAME Question`, approve, then `!glad reveal` in the thread |
 | Continue together | Use **m** for the room order or **w** for one D20 round | Reply in conversation mode or use `!glad next Question` or `!glad d20 Question` |
 | Set the standing order | **Shift+O** cycles together, round robin, D20. First in the action bar and in the **Ctrl+P** list | `!glad order round-robin`, `together` or `d20` |
+| Let agents run commands in a VM | **Shift+V**, offered when the engine host has `sbx` | `!glad vm on` or `!glad vm off` |
 | Ask a specific participant | **@** in a group | `@C Question` or `!glad c Question`. The answer stays shared. |
 | Inspect another answer | **c** to cross-check | `!glad quote C 2.1`, then `!glad ask Question` |
 | Share a local conversation with Mattermost | **Shift+M**, inspect audience and text, Enter to publish | Wait for the linked status and reply in the new thread. The same room keeps its remaining turns. |

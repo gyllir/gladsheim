@@ -11,6 +11,36 @@ pub fn sandbox_failed(db: &Connection, job: &str) -> Result<()> {
     record_problem(db, job, "sandbox_failed")
 }
 
+/// Recorded before the VM starts, so a failure can name the right cause.
+pub fn in_vm(db: &Connection, job: &str) -> Result<()> {
+    record_problem(db, job, "vm")
+}
+
+/// Whether this room's next turns run in a VM. Like the order, the latest event is the setting.
+pub fn vm(db: &Connection, id: &str) -> Result<bool> {
+    use rusqlite::OptionalExtension;
+    let kind: Option<String> = db
+        .query_row(
+            "SELECT kind FROM events WHERE review=? AND kind IN ('vm on','vm off') ORDER BY seq DESC LIMIT 1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(kind.as_deref() == Some("vm on"))
+}
+
+pub(super) fn switch_vm(db: &Connection, id: &str, on: bool) -> Result<()> {
+    ensure!(
+        db.prepare("SELECT 1 FROM reviews WHERE id=? AND phase IN ('blind','open')")?
+            .exists([id])?,
+        "review closed"
+    );
+    if vm(db, id)? != on {
+        event(db, id, if on { "vm on" } else { "vm off" }, None, "owner")?;
+    }
+    Ok(())
+}
+
 pub fn empty_reply(db: &Connection, job: &str) -> Result<()> {
     record_problem(db, job, "empty_reply")
 }

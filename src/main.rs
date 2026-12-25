@@ -1017,6 +1017,14 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 tx.commit()?;
                 return Ok(answer);
             }
+            if let Action::Vm {
+                state: gladsheim_core::Switch::On,
+                ..
+            } = &cmd
+            {
+                ensure!(enable_native, "native execution disabled");
+                native::sandbox::ready()?;
+            }
             if let Action::CheckClients { a, b } = &cmd {
                 ensure!(enable_native, "native execution disabled");
                 clients::required_all([a.as_str(), b.as_str()])?;
