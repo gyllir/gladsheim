@@ -882,6 +882,7 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
     storage::recover_moves(home)?;
     let mut db = open(&home.join("state.sqlite3"))?;
     gladsheim_core::delivery::recover(&mut db)?;
+    native::sandbox::cleanup(&db)?;
     // Queued assignments can start without another client request.
     let enable_native = enable_native && minimum_isolation() == "trusted";
     implementation::start(home, &db, enable_native)?;

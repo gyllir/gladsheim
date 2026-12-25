@@ -14,6 +14,12 @@ b = "codex:gpt-6.3-astra:medium"
 turns = 20
 hours = 24
 
+# Size of each virtual machine in rooms with `gladsheim vm ROOM on`. Two
+# reviewers answer at the same time and need both at once.
+# [vm]
+# cpus = 4
+# memory_gb = 4
+
 # Optional, applies only to new conversations of the named kind.
 [defaults]
 review = "Architecture"

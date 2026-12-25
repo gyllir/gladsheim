@@ -170,7 +170,9 @@ In the room press **Shift+V**, in Mattermost use `!glad vm on`. For a second
 opinion in a new room add `--vm` next to `--repo`. The setting applies to every
 turn that starts from now on.
 
-- Each turn gets its own VM with 4 CPUs and up to 6 GB of memory. Gladsheim
+- Each turn gets its own VM with 4 CPUs and up to 4 GB of memory. Change this
+  with `cpus` and `memory_gb` under `[vm]` in the home's
+  [config.toml](../examples/config.toml). Two reviewers need both at once. Gladsheim
   checks that its clone holds exactly the reviewed commit and deletes the VM
   after the answer. Changes made there are lost.
 - The VM can read the reviewer's private checkout, never the original
@@ -182,8 +184,7 @@ turn that starts from now on.
   a fresh client, it reads the room's history. Assignments run as before.
 - If the VM does not start, holds another commit or lacks a login, the
   reviewer never receives the question.
-- An engine that is killed can leave a VM behind. List them with `sbx ls` and
-  remove `gladsheim-…` with `sbx rm`.
+- An engine that is killed can leave a VM behind. The next start removes it.
 
 Sign in once per provider, separately from the clients on the host. Codex uses
 `sbx secret set openai --oauth`. For Claude start `sbx run claude` in an empty

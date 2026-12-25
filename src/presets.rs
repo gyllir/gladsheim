@@ -16,9 +16,25 @@ pub struct Config {
     limits: gladsheim_core::defaults::Limits,
     /// Folder for downloaded Git sources. Home config only.
     sources: Option<PathBuf>,
+    /// Size of one virtual machine. Home config only.
+    vm: Option<VmSize>,
     #[serde(skip)]
     pub project: bool,
     defaults: Defaults,
+}
+#[derive(Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VmSize {
+    pub cpus: u8,
+    pub memory_gb: u16,
+}
+impl Default for VmSize {
+    fn default() -> Self {
+        Self {
+            cpus: 4,
+            memory_gb: 4,
+        }
+    }
 }
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -62,6 +78,14 @@ impl Template {
     }
 }
 impl Config {
+    pub fn vm_size(home: &Path) -> Result<VmSize> {
+        let size = Self::load_for(home, None)?.vm.unwrap_or_default();
+        ensure!(
+            size.cpus > 0 && size.memory_gb > 0,
+            "[vm] in config.toml needs at least 1 CPU and 1 GB of memory"
+        );
+        Ok(size)
+    }
     pub fn load(home: &Path) -> Result<Self> {
         Self::load_for(home, settings::project_path(home).ok())
     }
@@ -93,6 +117,10 @@ impl Config {
         ensure!(
             !is_project || config.sources.is_none(),
             "sources belongs in the home config.toml, not in project settings"
+        );
+        ensure!(
+            !is_project || config.vm.is_none(),
+            "[vm] belongs in the home config.toml, not in project settings"
         );
         config.project = is_project;
         config.finish()

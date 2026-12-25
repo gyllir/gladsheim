@@ -441,7 +441,8 @@ struct Native {
     proc: Option<Process>,
     /// Declared after the process: the client ends before its VM is removed.
     vm: Option<sandbox::Vm>,
-    in_vm: bool,
+    /// Size of the VM if this room's turns run in one.
+    in_vm: Option<presets::VmSize>,
     session: String,
     continuing: bool,
     init_model: Option<String>,
@@ -777,16 +778,16 @@ impl Adapter for Native {
     }
     fn ready(&self, _: &str, _: &str) -> Result<()> {
         validate_profile(&self.provider, &self.model, &self.effort)?;
-        if self.in_vm {
+        if self.in_vm.is_some() {
             // The VM has its own login. start() checks it there before the turn is handed over.
             return sandbox::ready();
         }
         signed_in(&self.provider)
     }
     fn start(&mut self, job: &str, revision: &str) -> Result<()> {
-        if self.in_vm {
+        if let Some(size) = self.in_vm {
             delivery::in_vm(&self.db, job)?;
-            let vm = sandbox::Vm::create(job, &self.provider, &self.path, revision);
+            let vm = sandbox::Vm::create(job, &self.provider, size, &self.path, revision);
             self.vm = Some(vm.inspect_err(|_| {
                 let _ = delivery::sandbox_failed(&self.db, job);
             })?);
@@ -1037,9 +1038,11 @@ pub fn launch_one(
         [&job],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    let in_vm = delivery::vm(db, &id)?;
+    let in_vm = delivery::vm(db, &id)?
+        .then(|| presets::Config::vm_size(home))
+        .transpose()?;
     ensure!(
-        continue_from.is_none() || !in_vm,
+        continue_from.is_none() || in_vm.is_none(),
         "A VM is deleted after its turn. Start a fresh client instead of continuing."
     );
     // Commissioned voices and fresh rechecks never resume or read a notebook.
@@ -1102,7 +1105,7 @@ pub fn launch_one(
         delivery::reserve_native(db, &t, &adapter.model, &adapter.effort)?,
         "Turn already reserved or seat held by a running session."
     );
-    if adapter.provider == "codex" && !in_vm {
+    if adapter.provider == "codex" && in_vm.is_none() {
         match codex::prepare(home, &id, &seat, &checkout, false) {
             Ok(dir) => adapter.codex_home = dir,
             Err(error) => {
@@ -1513,7 +1516,7 @@ pub fn assignment(
         db,
         proc: None,
         vm: None,
-        in_vm: false,
+        in_vm: None,
         session: uuid::Uuid::new_v4().to_string(),
         continuing: false,
         turn: String::new(),
@@ -1581,7 +1584,7 @@ mod tests {
                 db,
                 proc: Some(stream),
                 vm: None,
-                in_vm: false,
+                in_vm: None,
                 model: "main".into(),
                 effort: "low".into(),
                 path: dir.path().into(),

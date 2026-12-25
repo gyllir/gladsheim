@@ -22,6 +22,29 @@ pub(crate) fn ready() -> Result<()> {
     Ok(())
 }
 
+fn name(job: &str) -> String {
+    format!("gladsheim-{job}")
+}
+
+/// Remove VMs a killed engine left behind. Only turns of this home that ran in one
+/// are touched, so other engines on this host keep theirs.
+pub(crate) fn cleanup(db: &Connection) -> Result<()> {
+    let old = db
+        .prepare("SELECT DISTINCT job FROM events WHERE kind='vm'")?
+        .query_map([], |r| Ok(name(&r.get::<_, String>(0)?)))?
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+    if !old.is_empty() {
+        // sbx can take seconds to answer. New turns have other names and need not wait.
+        thread::spawn(move || {
+            let left = run(&["ls", "--quiet"].map(OsStr::new), SHORT).unwrap_or_default();
+            for vm in left.lines().map(str::trim).filter(|vm| old.contains(*vm)) {
+                let _ = run(&["rm", "--force", vm].map(OsStr::new), SHORT);
+            }
+        });
+    }
+    Ok(())
+}
+
 fn run(args: &[&OsStr], limit: Duration) -> Result<String> {
     let mut out = tempfile::tempfile()?;
     let mut child = Command::new("sbx")
@@ -58,20 +81,26 @@ pub(super) struct Vm {
 
 impl Vm {
     /// Start a VM and prove that its clone holds exactly the assigned commit.
-    pub(super) fn create(job: &str, provider: &str, path: &Path, revision: &str) -> Result<Self> {
+    pub(super) fn create(
+        job: &str,
+        provider: &str,
+        size: presets::VmSize,
+        path: &Path,
+        revision: &str,
+    ) -> Result<Self> {
         // Built first: a failed or slow creation is removed as well.
-        // ponytail: a killed engine leaves its VM behind, remove these at startup.
         let vm = Self {
-            name: format!("gladsheim-{job}"),
+            name: name(job),
             provider: provider.to_owned(),
             path: path.to_owned(),
         };
+        let (cpus, memory) = (size.cpus.to_string(), format!("{}g", size.memory_gb));
         let mut args = ["create", "--clone", "--skills", "off"]
             .map(OsStr::new)
             .to_vec();
         args.extend(
             [
-                "--cpus", "4", "--memory", "6g", "--name", &vm.name, provider,
+                "--cpus", &cpus, "--memory", &memory, "--name", &vm.name, provider,
             ]
             .map(OsStr::new),
         );

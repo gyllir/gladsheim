@@ -741,7 +741,7 @@ class Pilot(unittest.TestCase):
 echo "$*" >> '{log}'
 case "$1" in
 create) test ! -e '{self.root}/no-vm';;
-ls) test ! -e '{self.root}/no-sbx';;
+ls) test ! -e '{self.root}/no-sbx' && cat '{self.root}/vms' 2>/dev/null; test ! -e '{self.root}/no-sbx';;
 exec) while [ "$1" != -- ]; do
     case "$1" in --env) export "$2";; --workdir) cd "$2";; esac; shift
   done; shift
@@ -785,12 +785,31 @@ esac
                 time.sleep(.05)
             else:
                 self.fail("a VM was left behind")
+        # The next engine removes what a killed one left behind, and nothing else.
+        left="gladsheim-"+jobs[0]["job"]
+        (self.root/"vms").write_text(f"mine\ngladsheim-other\n{left}\n")
+        (self.home/"config.toml").write_text("[vm]\ncpus=2\nmemory_gb=3\n")
+        self.kill()
+        self.launch("--enable-native")
+        for _ in range(100):
+            if log.read_text().splitlines().count(f"rm --force {left}")==2:
+                break
+            time.sleep(.05)
+        else:
+            self.fail("the old VM is still there")
+        self.assertNotIn("rm --force mine",log.read_text())
+        self.assertNotIn("rm --force gladsheim-other",log.read_text())
         # A finished VM has no session to continue.
         self.ok("reveal",rid)
         self.ok("challenge",rid,"a","And now?")
         job=self.ok("prompt",rid,"a")["job"]
         out=self.exec("run",job,"claude","--model","fixture","--effort","low","--continue-from",jobs[0]["job"])
         self.assertIn("Start a fresh client",out.stderr)
+        self.ok("run",job,"claude","--model","fixture","--effort","low")
+        self.ok("wait",rid,"--seconds","8")
+        self.assertIn("--cpus 2 --memory 3g --name gladsheim-"+job,log.read_text())
+        self.ok("challenge",rid,"a","Once more?")
+        job=self.ok("prompt",rid,"a")["job"]
         # Switched off, the same room answers as before.
         self.assertNotIn("vm",self.ok("vm",rid,"off"))
         before=len(log.read_text().splitlines())
@@ -798,7 +817,7 @@ esac
         self.ok("wait",rid,"--seconds","8")
         self.assertNotIn("vm",self.ok("show",rid)["jobs"][-1])
         self.assertEqual(len(log.read_text().splitlines()),before)
-        self.assertEqual(len(calls.read_text().splitlines()),3)
+        self.assertEqual(len(calls.read_text().splitlines()),4)
         ui,step,master=self.open_room()
         step(b"[d] Decide",b"V")
         step(b"may run commands there")
@@ -807,7 +826,7 @@ esac
         other=self.ok("new","Another change")["id"]
         self.assertNotIn("vm",self.ok("show",other))
         self.ok("decide",rid,"Keep","Tests")
-        self.assertIn("2 turns in disposable virtual machines",str(self.ok("export",rid)))
+        self.assertIn("3 turns in disposable virtual machines",str(self.ok("export",rid)))
         self.reject("vm",rid,"on")
 
     def test_vm_failures_start_nobody(self):

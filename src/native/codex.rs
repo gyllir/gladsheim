@@ -712,7 +712,7 @@ mod tests {
                 db: open(&home.join("state.sqlite3"))?,
                 proc: None,
                 vm: None,
-                in_vm: false,
+                in_vm: None,
                 session: session.clone(),
                 continuing: i == 2,
                 init_model: None,
