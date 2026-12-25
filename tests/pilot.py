@@ -733,6 +733,63 @@ class Pilot(unittest.TestCase):
         self.assertTrue((self.root/"flushed").is_file())
         self.assertEqual(self.ok("show",room["id"])["jobs"][0]["state"],"done")
 
+    def test_reviewer_in_vm(self):
+        calls=self.launch_fixture_pair()
+        self.kill()
+        log=self.root/"sbx-calls"
+        stub=self.root/"sbx"
+        # Runs the client in place. A real VM is covered by a manual trial.
+        stub.write_text(f"""#!/bin/sh
+echo "$*" >> '{log}'
+case "$1" in
+create) test ! -e '{self.root}/no-vm';;
+exec) while [ "$1" != -- ]; do
+    case "$1" in --env) export "$2";; --workdir) cd "$2";; esac; shift
+  done; shift
+  if [ "$1" = git ]; then
+    if [ "$4" = rev-parse ] && [ -e '{self.root}/other-commit' ]; then echo 0; exit; fi
+    exec "$@"
+  fi
+  GLADSHEIM_FIXTURE_VM=1 exec "$@";;
+esac
+""")
+        stub.chmod(0o700)
+        self.env["GLADSHEIM_SANDBOX"]="sbx"
+        self.launch("--enable-native")
+        def ask(key,profile="claude:fixture:low"):
+            return "--send-id",key,"--profile",profile,"chat","Hello","--member","Lead"
+        # What cannot run in a VM is refused, never started without one.
+        out=self.exec(*ask("codex","codex:fixture:low"))
+        self.assertNotEqual(out.returncode,0)
+        self.assertIn("Only Claude reviewers",out.stderr)
+        self.assertEqual(self.ok("list"),[])
+        room=self.ok(*ask("vm"))
+        self.ok("wait",room["id"],"--seconds","8")
+        job,=self.ok("show",room["id"])["jobs"]
+        self.assertEqual(job["state"],"done")
+        lines=log.read_text().splitlines()
+        self.assertTrue(any(l.startswith("create --clone") for l in lines))
+        self.assertTrue(any(f"GLADSHEIM_JOB={job['job']}" in l and "claude -p" in l for l in lines))
+        for _ in range(50):
+            if log.read_text().splitlines()[-1]==f"rm --force gladsheim-{job['job']}":
+                break
+            time.sleep(.05)
+        else:
+            self.fail("the VM was left behind")
+        # No VM, or a VM with another commit: the client never sees the turn.
+        for flag in ("no-vm","other-commit"):
+            (self.root/flag).touch()
+            room=self.ok(*ask(flag))
+            self.reject("wait",room["id"],"--seconds","8")
+            self.assertEqual(self.ok("show",room["id"])["jobs"][0]["state"],"uncertain")
+            (self.root/flag).unlink()
+        self.assertEqual(len(calls.read_text().splitlines()),1)
+        self.kill()
+        self.env["GLADSHEIM_SANDBOX"]="sbx "
+        self.launch("--enable-native")
+        self.reject(*ask("typing-error"))
+        self.assertEqual(len(calls.read_text().splitlines()),1)
+
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_expired_after_login(self):
         calls=self.launch_fixture_pair()

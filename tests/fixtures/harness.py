@@ -364,11 +364,14 @@ if Path(sys.argv[0]).name == "claude":
              response=dict(models=models,email="secret")))
         sys.exit()
     tools=sys.argv[sys.argv.index("--tools")+1]
-    assert tools in ("Read,Glob,Grep","Read,Edit,Write,Glob,Grep")
+    vm="GLADSHEIM_FIXTURE_VM" in os.environ
+    assert tools in (("Read,Glob,Grep,Bash",) if vm else ("Read,Glob,Grep","Read,Edit,Write,Glob,Grep"))
+    assert ("bypassPermissions" in sys.argv)==vm, "free commands only inside a VM"
     sid=sys.argv[sys.argv.index("--resume" if "--resume" in sys.argv else "--session-id")+1]
     assert sys.argv[sys.argv.index("--setting-sources")+1]=="", "no owner settings, no hooks from the project"
     rules=sys.argv[sys.argv.index("--append-system-prompt")+1]
     assert ("AGENTS.md" in rules)==Path("AGENTS.md").is_file()
+    assert ("disposable virtual machine" in rules)==vm
     msg=receive()
     assert ("Write" in tools)==msg["message"]["content"].startswith("Gladsheim assignment · writer"), "write access only for the writer"
     model=sys.argv[sys.argv.index("--model")+1]

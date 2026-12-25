@@ -14,6 +14,7 @@ use std::{
 };
 
 pub(crate) mod codex;
+mod sandbox;
 
 const POLL: Duration = Duration::from_millis(250);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -438,6 +439,8 @@ struct Native {
     prompt: String,
     db: Connection,
     proc: Option<Process>,
+    /// Declared after the process: the client ends before its VM is removed.
+    vm: Option<sandbox::Vm>,
     session: String,
     continuing: bool,
     init_model: Option<String>,
@@ -448,6 +451,10 @@ struct Native {
 /// Read-only sign-in check before any turn is reserved. Sends no prompt.
 pub fn signed_in(provider: &str) -> Result<()> {
     use std::io::{Read, Seek};
+    if sandbox::on()? {
+        // The VM has its own login. start() checks it there before the turn is handed over.
+        return sandbox::ready(provider);
+    }
     if provider == "codex" {
         codex::login().map_err(|e| anyhow::anyhow!("{e} Nothing started, no turn used."))?;
     }
@@ -536,6 +543,9 @@ fn project_rules(path: &Path) -> String {
 
 impl Native {
     fn command(&self, job: &str) -> Command {
+        if let Some(vm) = &self.vm {
+            return vm.command(job);
+        }
         let mut c = owner_command(&self.provider, &self.path);
         c.env("GLADSHEIM_JOB", job);
         c
@@ -772,7 +782,13 @@ impl Adapter for Native {
         validate_profile(&self.provider, &self.model, &self.effort)?;
         signed_in(&self.provider)
     }
-    fn start(&mut self, job: &str, _: &str) -> Result<()> {
+    fn start(&mut self, job: &str, revision: &str) -> Result<()> {
+        if sandbox::on()? {
+            let vm = sandbox::Vm::create(job, &self.path, revision);
+            self.vm = Some(vm.inspect_err(|_| {
+                let _ = delivery::sandbox_failed(&self.db, job);
+            })?);
+        }
         if self.provider == "claude" {
             let mut cmd = self.command(job);
             let mut check =
@@ -789,6 +805,10 @@ impl Adapter for Native {
             }
             check.finish_document(deadline)?;
             drop(check);
+            let mut rules = project_rules(&self.path);
+            if self.vm.is_some() {
+                rules = format!("{rules}\n{}", sandbox::RULES);
+            }
             let mut p = Process::spawn(cmd.args([
                 "-p",
                 "--verbose",
@@ -803,16 +823,25 @@ impl Adapter for Native {
                 "--setting-sources",
                 "",
                 "--append-system-prompt",
-                &project_rules(&self.path),
+                &rules,
                 "--tools",
                 if self.write {
                     "Read,Edit,Write,Glob,Grep"
+                } else if self.vm.is_some() {
+                    "Read,Glob,Grep,Bash"
                 } else {
                     // Without a search a reviewer only opens files it already knows by name.
                     "Read,Glob,Grep"
                 },
                 "--permission-mode",
-                if self.write { "acceptEdits" } else { "dontAsk" },
+                if self.write {
+                    "acceptEdits"
+                } else if self.vm.is_some() {
+                    // The VM is the boundary here.
+                    "bypassPermissions"
+                } else {
+                    "dontAsk"
+                },
                 "--model",
                 &self.model,
                 "--effort",
@@ -982,6 +1011,10 @@ pub fn launch_one(
     };
     validate_profile(&provider, &model, &effort)?;
     clients::available(&provider)?;
+    ensure!(
+        continue_from.is_none() || !sandbox::on()?,
+        "A VM is deleted after its turn. Start a fresh client instead of continuing."
+    );
     let (id, seat, question): (String, String, String) = db.query_row(
         "SELECT review,seat,question FROM jobs WHERE job=? AND state='ready'",
         [&job],
@@ -1037,6 +1070,7 @@ pub fn launch_one(
         turn: String::new(),
         init_model: None,
         proc: None,
+        vm: None,
         write: false,
     };
     let t = delivery::prepare(db, &job, &adapter)?;
@@ -1435,6 +1469,7 @@ pub fn assignment(
     prompt: String,
     write: bool,
 ) -> Result<String> {
+    ensure!(!sandbox::on()?, "Assignments cannot run in a VM so far.");
     let (provider, model, effort) = parse_profile(profile)?;
     let db = open(&home.join("state.sqlite3"))?;
     let mut runner = Native {
@@ -1455,6 +1490,7 @@ pub fn assignment(
         path: path.to_owned(),
         db,
         proc: None,
+        vm: None,
         session: uuid::Uuid::new_v4().to_string(),
         continuing: false,
         turn: String::new(),
@@ -1521,6 +1557,7 @@ mod tests {
                 session: "s".into(),
                 db,
                 proc: Some(stream),
+                vm: None,
                 model: "main".into(),
                 effort: "low".into(),
                 path: dir.path().into(),

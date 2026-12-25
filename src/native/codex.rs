@@ -688,6 +688,7 @@ mod tests {
                 prompt: format!("{job} private-home-test renewed"),
                 db: open(&home.join("state.sqlite3"))?,
                 proc: None,
+                vm: None,
                 session: session.clone(),
                 continuing: i == 2,
                 init_model: None,
