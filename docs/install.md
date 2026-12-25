@@ -28,7 +28,7 @@ write `shasum -a 256` instead of `sha256sum`.
 
 ```sh
 file=gladsheim-linux-x86_64-musl.zip
-release=https://github.com/gyllir/gladsheim/releases/download/v0.1.0-alpha.1
+release=https://github.com/gyllir/gladsheim/releases/download/v0.1.0-alpha.2
 mkdir -m 700 gladsheim && cd gladsheim
 curl -fLO "$release/$file" -fLO "$release/gladsheim-checksums.txt"
 grep " $file\$" gladsheim-checksums.txt | sha256sum -c && unzip "$file"
@@ -38,7 +38,7 @@ On Windows 11 run in PowerShell
 
 ```powershell
 $file = "gladsheim-windows-x86_64.zip"
-$release = "https://github.com/gyllir/gladsheim/releases/download/v0.1.0-alpha.1"
+$release = "https://github.com/gyllir/gladsheim/releases/download/v0.1.0-alpha.2"
 mkdir gladsheim; cd gladsheim
 curl.exe -fLO "$release/$file" -fLO "$release/gladsheim-checksums.txt"
 (Get-FileHash $file).Hash; Select-String $file gladsheim-checksums.txt
@@ -93,6 +93,8 @@ stay intact. For a manual room use `./gladsheim room` or `.\gladsheim.exe room`.
 The client check reads local login status and model lists. An expired
 session can still fail at the provider. If that happens, sign in again on
 the engine host and check delivery before retrying.
+To let agents run tests, set up [virtual machines](reviews.md#run-commands-in-a-virtual-machine)
+after your first question. This is optional.
 For native clients read [what gets shared](sources.md#limit-what-you-share) first.
 The rest of this guide assumes a source build or a binary on PATH.
 The [operations skill](../skills/gladsheim-ops/SKILL.md) covers setup and recovery.
@@ -234,6 +236,6 @@ uncommitted changes. Scan the file with a tool of your choice, such as
 `grype sbom:sbom.cdx.json` or `trivy sbom sbom.cdx.json`.
 
 The inventory leaves out the Rust standard library, the system C library,
-Python, Git, Bubblewrap and the Claude and Codex clients. The Mattermost
+Python, Git, Bubblewrap, Docker Sandboxes and the Claude and Codex clients. The Mattermost
 bridge uses only the Python standard library. The file lists what went into
 the build. It makes no statement about known vulnerabilities.

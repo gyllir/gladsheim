@@ -142,3 +142,7 @@ _Avoid_: bot, adapter
 **Working copy**:
 The separate checkout a participant reads or changes.
 _Avoid_: workspace, snapshot
+
+**VM**:
+The disposable virtual machine in which a fresh client may run commands for one turn.
+_Avoid_: sandbox (for the VM), container

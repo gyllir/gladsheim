@@ -9,6 +9,7 @@ and [Mattermost and follow-up checks](verification-mattermost.md).
 
 **Contents**
 
+- [Virtual machines](#virtual-machines)
 - [Native provider notices](#native-provider-notices)
 - [Windows launch and console checks](#windows-launch-and-console-checks)
 - [W01 · 2026-12-17 · NixOS x86_64](#w01--2026-12-17--nixos-x86_64)
@@ -32,6 +33,25 @@ and [Mattermost and follow-up checks](verification-mattermost.md).
 - [Local worker lifecycle](#local-worker-lifecycle)
 - [Windows 11 Pro 26H2, build 26300.9457](#windows-11-pro-26h2-build-263009457)
 - [Local transport and Windows 11 Pro 26H2, build 26300.10251](#local-transport-and-windows-11-pro-26h2-build-2630010251)
+
+## Virtual machines
+
+On 25 December 2026 reviewers ran in Docker Sandboxes 0.57.0 with a small
+repository whose tests fail because of a planted bug.
+
+| Check | NixOS x86_64 | macOS 27, Apple silicon |
+|---|---|---|
+| Clone in the VM holds the reviewed commit at the same path | yes | yes |
+| Without a sign-in the question is not handed over and the VM is removed | yes | yes |
+| Claude and Codex answer in one room, run the tests and find the bug | yes, 21 seconds | not tried |
+| After `kill -9` of the engine the next start removes its VM and leaves another one alone | not tried | yes |
+| The clients' own login files are unchanged | yes | yes, Codex only |
+
+The first Codex answer failed. Gladsheim had chosen the provider for billed
+API use, which refuses a subscription. It now requires the one Docker
+Sandboxes sets up for a subscription. Docker does not list NixOS as a
+supported system. Windows was not tried. `tests/pilot.py` covers the same
+paths with a stand-in for `sbx` and needs no VM.
 
 ## Native provider notices
 

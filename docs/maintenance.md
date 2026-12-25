@@ -160,7 +160,9 @@ engine or client to require a minimum. Any value other than `trusted`
 (including `restricted` and `isolated`) blocks new work before cloning
 or launching. This includes opening a follow-up room and starting queued
 assignments. Existing reviews remain available for inspection and stop.
-This local setting assumes a cooperative owner.
+This local setting assumes a cooperative owner. Turns in a [virtual machine](reviews.md#run-commands-in-a-virtual-machine)
+do not change the reported level, because assignments and the engine still
+run under your account.
 
 ## Back up and restore locally
 
@@ -182,7 +184,7 @@ No previous home is overwritten. Verify with show ID before resuming.
 
 ## Update the engine
 
-This build uses protocol 24 and database schema 16. Check the installed
+This build uses protocol 25 and database schema 16. Check the installed
 binary with `gladsheim compatibility`. Follow the
 [upgrade and rollback guide](update.md) before starting a new
 engine. It migrates older

@@ -11,6 +11,9 @@ needs a ChatGPT file login and a working permission profile. Each seat in
 each room and each assignment step has a private Codex home. The bridge
 receives no login copy. See [Codex file access](../reviews.md#codex-file-access).
 
+For `!glad vm on` the engine host also needs `sbx` on the service PATH and a
+sign-in there. See [virtual machines](../reviews.md#run-commands-in-a-virtual-machine).
+
 **Contents**
 
 - [Install the host files](#install-the-host-files)

@@ -31,6 +31,12 @@ under the same account.
   installed Claude and Codex command-line clients with your sign-ins. They
   act with your rights. Gladsheim bounds how many turns a room may take.
   It does not confine what a client does on the machine.
+- **Virtual machines.** In a room with `gladsheim vm ROOM on` each answer
+  runs in its own Docker Sandboxes VM with a clone of the reviewed commit
+  and a placeholder instead of your login. The boundary is the VM and your
+  `sbx` network policy, both provided by Docker. With the `balanced` policy
+  a client can still send project content to allowed sites. Assignments
+  run outside the VM.
 - **Running sessions.** A session that takes a seat with `gladsheim turn`
   brings its own context and tools. Gladsheim records its answers and has
   no control over the session itself.

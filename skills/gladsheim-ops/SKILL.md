@@ -37,7 +37,9 @@ Never start it on your own initiative. You may suggest it once.
    along. If the question is about uncommitted work, add `--with-edits` too
    and read the file list in the preview: nothing private may be on it. For
    a question about a branch add `--base main`, so the other agent sees the diff. Add `--challenge` only if the owner wants your
-   answer attacked. The other agent then reads it.
+   answer attacked. The other agent then reads it. Add `--vm` next to `--repo`
+   only if the owner wants commands or tests run. It needs `sbx` on the engine
+   host. If that is missing, say so and offer the question without it.
 3. Show the owner the question, the recipient and what goes along. Wait for
    a yes to exactly this. Then repeat the same command with `--approve CODE`.
    Set both variables again with identical text if your shell forgot them.

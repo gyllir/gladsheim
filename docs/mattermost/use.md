@@ -547,7 +547,7 @@ It never automatically retries an ambiguous post. Check the thread before
 taking any manual action. This also applies to individual parts of long replies.
 
 [Upgrade the engine, clients and bridge together](../update.md).
-Check for protocol 24 and engine schema 16 with `gladsheim compatibility`.
+Check for protocol 25 and engine schema 16 with `gladsheim compatibility`.
 Stop the bridge, let outstanding work finish and stop the engine. Preserve
 the engine home and the separate `bridge.db` before restarting. Use matching
 backups for a rollback only before the new engine can start work. Upgrading alone

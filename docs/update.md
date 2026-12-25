@@ -25,9 +25,14 @@ the engine copies only its matching session file from the owner's
 
 ## Check the versions before switching
 
-Expect **protocol 24 and schema 16** (`24/16`) from this build. The report
+Expect **protocol 25 and schema 16** (`25/16`) from this build. The report
 describes the binary. Use `gladsheim --json doctor` to inspect the selected
 home's database header. A new home may have no database yet.
+
+Protocol 25 adds `gladsheim vm`. Update the engine before switching a room to
+[virtual machines](reviews.md#run-commands-in-a-virtual-machine). Rooms you do not switch
+run as before. The database stays on schema 16. An older engine ignores the choice and
+starts every turn without a VM.
 
 Protocol 24 lets a check compare two published paragraphs. Update the engine before using `--against`.
 

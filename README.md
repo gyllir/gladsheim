@@ -148,6 +148,10 @@ clients on the engine host. Other people invited to the private channel
 can [read its history](docs/mattermost/setup.md#let-others-read-along).
 Only the owner can direct the agents through the bridge.
 
+Agents may run your project's tests in a [disposable virtual machine](docs/reviews.md#run-commands-in-a-virtual-machine)
+if you switch that on for a room. This needs Docker Sandboxes. Everything
+else works without it.
+
 The OS account is the trust boundary. Keep the home private.
 Gladsheim stores room data in plaintext. Read [what leaves the machine](docs/data.md#what-leaves-the-machine)
 and the [limits on access](docs/maintenance.md#trust-and-data) before sharing project material.
@@ -157,7 +161,7 @@ and the [limits on access](docs/maintenance.md#trust-and-data) before sharing pr
 - [Installation](docs/install.md) covers the pilot ZIP, source builds, offline demo and Windows checks.
 - [Rooms](docs/rooms.md) shows how to start a conversation, use the keys and return to a room.
 - [Sources and notes](docs/sources.md) covers project files, excerpts, context previews and notebook permissions.
-- [Reviews](docs/reviews.md) covers councils, fresh clients, groups, templates and independent Git reviews.
+- [Reviews](docs/reviews.md) covers councils, fresh clients, groups, templates, independent Git reviews and tests in virtual machines.
 - [Moderation](docs/moderation.md) explains Forseti, independent turns, guides and approved rounds.
 - [Points and decisions](docs/decisions.md) covers evidence, verdicts, the tally, reader copies and follow-up rooms.
 - [Second opinions](docs/second-opinion.md) shows how to ask from a running session, hold a seat or hand over work.

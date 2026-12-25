@@ -11,6 +11,7 @@ of questions see [Forseti and guides](moderation.md).
 - [Start two local reviewers](#start-two-local-reviewers)
   - [Project instructions](#project-instructions)
   - [Codex file access](#codex-file-access)
+  - [Run commands in a virtual machine](#run-commands-in-a-virtual-machine)
   - [Provider limits](#provider-limits)
   - [Profiles and concurrent starts](#profiles-and-concurrent-starts)
 - [Reuse roles and models](#reuse-roles-and-models)
@@ -157,41 +158,61 @@ It removes the copy without a refresh token when the process ends.
 
 By default Claude reviewers only read and search files, and Codex runs commands
 without network or write access. Most tests and builds need more. In a virtual
-machine both may run them.
-This needs [Docker Sandboxes](https://docs.docker.com/sandboxes/) (`sbx`) on
-the engine host. Gladsheim works without it, and the choice applies to one room.
-It was tried on Linux and on macOS with Apple silicon, not yet on Windows.
+machine (VM) both may run them. This is optional and chosen per room. It uses
+[Docker Sandboxes](https://docs.docker.com/sandboxes/) (`sbx`) on the engine host.
+
+**Set it up once** as the engine owner.
+
+1. [Install `sbx`](https://docs.docker.com/sandboxes-cli/install/). The page
+   lists the supported systems. Gladsheim was tried with version 0.57.0 on
+   Linux and on macOS with Apple silicon, not yet on Windows. `sbx` must be on
+   the PATH of the engine. Docker Desktop is not needed. To use version 0.57.0
+   without a Docker account run `sbx settings set feature.optional-login true`
+   and `sbx daemon restart`.
+2. Choose the network rules with `sbx policy init balanced`. This allows AI
+   services, package indexes and sites such as GitHub, so a reviewer could
+   send project content there. Block single hosts with `sbx policy deny`.
+3. Sign in for each provider you use. For Codex run
+   `sbx secret set openai --oauth`. For Claude start `sbx run claude` in an
+   empty folder and enter `/login`. The VMs only get placeholders. Keep the
+   normal logins of both clients too. Gladsheim checks them before a turn.
+
+**Switch it on for a room.** Turns that start from then on run in a VM.
 
 ```sh
 gladsheim vm "$REVIEW" on
 gladsheim vm "$REVIEW" off
 ```
 
-In the room press **Shift+V**, in Mattermost use `!glad vm on`. For a second
-opinion in a new room add `--vm` next to `--repo`. The setting applies to every
-turn that starts from now on.
+| Where | How |
+|---|---|
+| Terminal room | **Shift+V**, offered when `sbx` is installed |
+| Mattermost thread | `!glad vm on` or `!glad vm off` |
+| Second opinion in a new room | `gladsheim second --repo . --vm "Question"` |
 
-- Each turn gets its own VM with 4 CPUs and up to 4 GB of memory. Change this
-  with `cpus` and `memory_gb` under `[vm]` in the home's
-  [config.toml](../examples/config.toml). Two reviewers need both at once. Gladsheim
-  checks that its clone holds exactly the reviewed commit and deletes the VM
-  after the answer. Changes made there are lost.
+New rooms start without VMs. A conversation that starts right away therefore
+answers its first question without one.
+
+**What happens in a turn**
+
+- Each turn gets its own VM. Gladsheim checks that its clone holds exactly the
+  reviewed commit and only then hands over the question.
 - The VM can read the reviewer's private checkout, never the original
   repository, your home or another reviewer's draft.
-- The network follows your `sbx policy`. The `balanced` policy allows sites
-  such as GitHub and package indexes, so a reviewer could send project content
-  there. Block single hosts with `sbx policy deny`.
-- A turn in a VM cannot be [continued](#continue-one-reviewers-session). Start
-  a fresh client, it reads the room's history. Assignments run as before.
+- After the answer the VM is deleted, with every change made there. If the
+  engine was killed, its next start removes the VMs it left behind.
 - If the VM does not start, holds another commit or lacks a login, the
-  reviewer never receives the question.
-- An engine that is killed can leave a VM behind. The next start removes it.
+  reviewer never receives the question. Nothing runs without a VM instead.
 
-Sign in once per provider, separately from the clients on the host. Codex uses
-`sbx secret set openai --oauth`. For Claude start `sbx run claude` in an empty
-folder and enter `/login`. The VMs only hold placeholders. Both clients also
-need their normal login on the engine host, because Gladsheim checks it before
-it opens a turn.
+**Limits**
+
+- A turn in a VM cannot be [continued](#continue-one-reviewers-session). Start
+  a fresh client, it reads the room's history.
+- [Assignments](assignments.md) run without a VM.
+- A VM uses 4 CPUs and up to 4 GB of memory. Two reviewers need both at once.
+  Change the size with `cpus` and `memory_gb` under `[vm]` in the
+  [config.toml](../examples/config.toml) of your home.
+- `sbx` starts no VM while a Mac sleeps. Keep the engine host awake.
 
 ### Provider limits
 

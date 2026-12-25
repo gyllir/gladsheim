@@ -505,7 +505,7 @@ fn call(home: &Path, cmd: Action) -> Result<Value> {
 // v1 clients promised to exclude addressed answers. Neither direction
 // of a rolling upgrade should silently change the scope of a send.
 use gladsheim_core::SCHEMA;
-const CURRENT_PROTOCOL: u8 = 24;
+const CURRENT_PROTOCOL: u8 = 25;
 /// The previewed guide a send is bound to.
 fn guide_of(cmd: &Action) -> Option<&str> {
     match cmd {
@@ -563,6 +563,9 @@ fn request_version(cmd: &Action) -> u8 {
         Action::Send(s) => &s.message,
         _ => cmd,
     };
+    if matches!(message, Action::Vm { .. }) {
+        return 25;
+    }
     if matches!(
         message,
         Action::Check { again: true, .. } | Action::Revise { again: true, .. }

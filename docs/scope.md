@@ -45,7 +45,7 @@ spend its turns is a licensing question Gladsheim does not take on.
 | P4 Project management | Link criteria, evidence and a human decision. | A draft is easy to mistake for completed work. Preserve unresolved points in exports. |
 | P5 Organization | Reuse roles and finite guides. | A moderator can suggest a step but has no authority to allocate work. |
 | P6 Knowledge | Preview individual excerpts and approved Markdown publications. | A copied excerpt may become stale or sensitive. Review its source and audience again. |
-| P7 Endpoints | Run as the local user and respect host controls. | Clones share a user account. Require isolation outside this pilot for untrusted inputs. |
+| P7 Endpoints | Run as the local user and respect host controls. | Clones share a user account. A room can run its answers in [virtual machines](reviews.md#run-commands-in-a-virtual-machine). Require isolation outside this pilot for untrusted inputs. |
 | P8 Usage rights | Show recipients and bound turns. Account owners control access. | A working login cannot establish that delegated use is licensed. Do not share sessions. |
 | P9 Judgment | Keep dissent, reasons and evidence visible. | Neither repeated answers nor a majority can approve a decision. |
 
