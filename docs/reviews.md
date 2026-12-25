@@ -160,6 +160,7 @@ without network or write access. Most tests and builds need more. In a virtual
 machine both may run them.
 This needs [Docker Sandboxes](https://docs.docker.com/sandboxes/) (`sbx`) on
 the engine host. Gladsheim works without it, and the choice applies to one room.
+It was tried on Linux and on macOS with Apple silicon, not yet on Windows.
 
 ```sh
 gladsheim vm "$REVIEW" on
