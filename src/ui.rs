@@ -1242,7 +1242,8 @@ fn details(
     } else if let Some(summary) = v["project_test"]["summary"].as_str() {
         rows.extend(wrap(
             &format!(
-                "Project test · {summary}\n{}",
+                "{}\n{}",
+                gladsheim_core::work::test_line(summary),
                 field(&v["project_test"]["output"])
             ),
             width,

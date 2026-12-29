@@ -209,7 +209,9 @@ answers its first question without one.
 
 - A turn in a VM cannot be [continued](#continue-one-reviewers-session). Start
   a fresh client, it reads the room's history.
-- [Assignments](assignments.md) run without a VM.
+- [Assignments](assignments.md) run without a VM. The project test and its
+  setup always run on the engine host, also in a room with VMs. An agent in
+  a VM starts without the installed dependencies.
 - A VM uses 4 CPUs and up to 4 GB of memory. Two reviewers need both at once.
   Change the size with `cpus` and `memory_gb` under `[vm]` in the
   [config.toml](../examples/config.toml) of your home.
@@ -423,6 +425,8 @@ This needs an owner permission with a test. The command
 `gladsheim source allow NAME --profile PROFILE --profile REVIEWER -- COMMAND`
 also grants assignment rights. Check the profiles and test permissions
 before granting it. Only request tests whose output the room may see.
+A [setup command](assignments.md#prepare-a-fresh-checkout) in the same
+permission first installs dependencies in the separate copy.
 
 The diff starts where the work left `main`. Up to 100 kB of it go into the
 prompt, whole files only; the rest is named and can be read in the checkout.

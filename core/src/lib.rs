@@ -1376,7 +1376,11 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
         let test: Value = serde_json::from_str(&test)?;
         view["project_test"] = if test["running"] == true {
             view["deadline"] = Value::Null;
-            json!({"running":true,"summary":"Project test running","command":test["command"],"minutes":test["minutes"]})
+            let mut running = json!({"running":true,"summary":"Project test running","command":test["command"],"minutes":test["minutes"]});
+            if test["setup"].is_array() {
+                running["setup"] = test["setup"].clone();
+            }
+            running
         } else {
             test
         };
@@ -1968,8 +1972,11 @@ fn apply_room(
                 "UPDATE reviews SET deadline=unixepoch('9999-12-31') WHERE id=?",
                 [&id],
             )?;
-            let result = json!({"command":policy["command"],"minutes":policy["test_minutes"],
+            let mut result = json!({"command":policy["command"],"minutes":policy["test_minutes"],
                 "running":true,"stamp":stamp,"seconds":seconds});
+            if policy["setup_command"].is_array() {
+                result["setup"] = policy["setup_command"].clone();
+            }
             tx.execute(
                 "INSERT INTO review_tests VALUES(?,?)",
                 params![id, result.to_string()],

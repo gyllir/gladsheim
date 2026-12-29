@@ -723,7 +723,8 @@ class Bridge:
             return t("Checkpoint {checkpoint} · Project test running · {left}", checkpoint=info["checkpoint"], left=left)
         deadline = time.strftime(t("%Y-%m-%d %H:%M %Z"),time.localtime(info["deadline"]))
         step = {"Test did not finish": t("Test did not finish"),
-                "project test finished": t("project test finished")}.get(info["step"], info["step"])
+                "project test finished": t("project test finished"),
+                "project setup failed": t("project setup failed")}.get(info["step"], info["step"])
         return (t(
             "Checkpoint {checkpoint} · {step} · {phase}",
             checkpoint=info['checkpoint'], step=step, phase=info['phase'],
@@ -2489,6 +2490,8 @@ class Bridge:
             return addressing.safe(test["summary"])
         if test.get("summary", "").startswith("Project test permission"):
             return t("Project test skipped. Approval changed or withdrawn.")
+        if test.get("summary", "").startswith("Project setup"):
+            return assignment.setup_failed(test["summary"])
         if test.get("summary", "").startswith("Test could not run"):
             return t("Project test could not start. Check on the host.")
         removed = t(" · Possible secrets removed") if "Possible secrets removed" in test.get("summary", "") else ""
@@ -2622,6 +2625,8 @@ class Bridge:
                 self.checked(root, msg, stamp)
                 command = addressing.safe(json.dumps(test["command"], ensure_ascii=False))
                 output = "\n".join("> " + addressing.safe(line) for line in test["output"][-2000:].splitlines())
+                if test.get("setup"):
+                    command += t("\nProject setup · {setup}", setup=addressing.safe(json.dumps(test["setup"], ensure_ascii=False)))
                 self.send(root, key, self.test_status(test) + " · " + command + "\n" + output)
             if stage == "test" or test.get("interrupted") and (view.get("paused") or view["phase"] == "stopped"):
                 if stage != "test":

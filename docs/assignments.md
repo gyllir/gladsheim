@@ -8,6 +8,7 @@ separately. For channel commands see [work in a thread](mattermost/projects.md#a
 
 - [Start from a Git review](#start-from-a-git-review)
 - [Enable a local writer and a separate reviewer](#enable-a-local-writer-and-a-separate-reviewer)
+- [Prepare a fresh checkout](#prepare-a-fresh-checkout)
 - [Run the project test](#run-the-project-test)
 - [Follow or pause an assignment](#follow-or-pause-an-assignment)
 - [Correct and review again](#correct-and-review-again)
@@ -133,7 +134,7 @@ test, recipients, base, time and turn budget. One approval covers the
 displayed handovers. Revoking or changing the permission stops subsequent
 starts, and acceptance of an older revision. A pending rehearsal cannot
 become a native run. A `work-policy.json` in the home (fields `profiles`,
-`required_reviewer`, optional `base`, `files`, `test`, `test_minutes`)
+`required_reviewer`, optional `base`, `files`, `setup`, `test`, `test_minutes`)
 still overrides the project permission for every project in that home.
 It accepts the same rules as a list of strings, for example
 `"review_files": ["core=codex:gpt-6.3-astra:high"]`. Changing a rule
@@ -160,6 +161,54 @@ only normalize stay out of the change if their bytes still match the commit.
 
 The diff marks binary files and shows replacement characters for invalid
 UTF-8 in text files. Git keeps the original bytes.
+
+## Prepare a fresh checkout
+
+A private checkout holds only what Git tracks. If the project test needs
+installed dependencies, add a setup command to the same permission:
+
+```sh
+gladsheim source allow app \
+  --profile codex:YOUR_MODEL:high --profile claude:sonnet:high \
+  --test-read ~/.npm/_cacache \
+  --setup "npm ci --offline --cache $HOME/.npm" -- npm test
+```
+
+Separate the arguments with spaces. Quotes inside the command are refused
+and no shell reads it. Put longer steps in a script in the repository. A
+`work-policy.json` takes the arguments as a list in `setup`. Changing the
+command invalidates an approval just like changing the test.
+
+The setup runs before the writer starts and before every project test: on
+the base, on the writer's commit, for red-green and for a review with
+`--test`. Gladsheim removes ignored files before it commits, so the
+writer's checkout is prepared again for the test. This also picks up
+dependencies the writer changed. Reviewers only read and get no setup.
+
+It has the rights and the environment of the [project test](#run-the-project-test)
+and its own run of `--test-minutes`. That decides what works:
+
+- **In the sandbox there is no network.** The setup can only install from a
+  cache that `--test-read` makes readable, as npm does above. The home is
+  hidden, so name the cache directory in the command. The default cache of
+  uv cannot be made readable, so `uv sync` needs `--unsandboxed-test`.
+- **With `--unsandboxed-test`** setup and test both have network and the
+  owner's account. macOS and Windows hosts need this option for both. On
+  Windows name the program with its extension, such as `npm.cmd`.
+- Only files inside the checkout remain for the test. `HOME` and the temp
+  directory are new for each command. A Python that uv downloads there is
+  gone when the test starts.
+
+The setup may only create files that Git ignores, such as `node_modules`
+or `.venv`. If it changes a tracked file, for example a lockfile, or leaves
+other new files, it counts as failed and the message names them. Use a
+command that keeps the lockfile, such as `npm ci` or `uv sync --locked`.
+
+A failed setup is no failed project test and uses no correction. The
+assignment holds and shows the reason and the end of the output under
+**8**. Before a writer starts it costs no call. In a review with `--test`
+the reviewers learn that the setup failed and the review goes on. Pausing
+or stopping ends a running setup. Resume runs it again.
 
 ## Run the project test
 
@@ -198,7 +247,8 @@ known caches is refused if anything inside is hidden (`.env`, `.git`). Without
 `--unsandboxed-test` to `source allow`; then it runs with network and the
 owner's account, still with the minimal environment, and the test summary
 says *unsandboxed*. Ignored files the writer left behind are removed before the
-commit and named in the record (`dropped_ignored`). Build output is
+commit and named in the record (`dropped_ignored`), including what the
+setup created. Build output is
 removed afterwards; a test that changes tracked files
 stops the work, and stopping the work or its deadline ends a running
 test. A failing test on a writer's change sends the command and output

@@ -314,6 +314,7 @@ fn choose_only_unambiguous_permitted_profiles() -> Result<()> {
         profiles: vec![a.into(), b.into(), c.into()],
         required_reviewer: None,
         review_files: vec![],
+        setup: vec![],
         test: vec![],
         test_minutes: 15,
         test_read: vec![],

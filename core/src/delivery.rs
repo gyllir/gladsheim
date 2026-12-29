@@ -209,7 +209,7 @@ pub(super) fn release_review(tx: &rusqlite::Transaction<'_>, id: &str) -> Result
 fn finish_test(
     tx: &rusqlite::Transaction<'_>,
     id: &str,
-    outcome: Option<(bool, String, String)>,
+    outcome: Option<(Option<bool>, String, String)>,
 ) -> Result<()> {
     if !testing(tx, id)? {
         return Ok(());
@@ -222,7 +222,13 @@ fn finish_test(
     )?;
     let mut result =
         if let Some((passed, summary, output)) = outcome.filter(|_| enabled(tx, id).is_ok()) {
-            event(tx, id, "project test finished", None, "engine")?;
+            // Without a verdict the setup failed and the test never started.
+            let step = if passed.is_some() {
+                "project test finished"
+            } else {
+                "project setup failed"
+            };
+            event(tx, id, step, None, "engine")?;
             json!({"passed":passed,"summary":summary,"output":output})
         } else {
             release_review(tx, id)?;
@@ -238,6 +244,9 @@ fn finish_test(
     )?;
     result["command"] = test["command"].clone();
     result["minutes"] = test["minutes"].clone();
+    if test["setup"].is_array() {
+        result["setup"] = test["setup"].clone();
+    }
     tx.execute(
         "UPDATE review_tests SET result=? WHERE review=?",
         params![result.to_string(), id],
@@ -290,27 +299,42 @@ pub fn review_test(
         )?;
         let path = Path::new(&path);
         let stop = || enabled(db, id).is_err();
-        let run = || -> Result<(bool, String, String)> {
+        let run = || -> Result<(Option<bool>, String, String)> {
             let (_, dirs) = workspace::prepare(path, &sha, path.parent(), 1)?;
             let Ok(policy) = sources::test_preview(sources, db, &sha) else {
                 return Ok((
-                    false,
+                    Some(false),
                     "Project test permission withdrawn".into(),
                     String::new(),
                 ));
             };
             if policy["stamp"] != stamp {
                 return Ok((
-                    false,
+                    Some(false),
                     "Project test permission changed".into(),
                     String::new(),
                 ));
             }
             ensure!(!stop(), "Room paused or stopped");
-            workspace::project_test(dirs[0].path(), &policy, &stop)
+            if let Some(mut failed) = workspace::setup(dirs[0].path(), &policy, &stop)? {
+                let mut text = |key: &str| failed[key].take().as_str().map(String::from);
+                return Ok((
+                    None,
+                    text("tests").unwrap_or_default(),
+                    text("test_output").unwrap_or_default(),
+                ));
+            }
+            let (passed, summary, output) =
+                workspace::project_test(dirs[0].path(), &policy, &stop)?;
+            Ok((Some(passed), summary, output))
         };
-        let outcome =
-            run().unwrap_or_else(|e| (false, format!("Test could not run. {e}"), String::new()));
+        let outcome = run().unwrap_or_else(|e| {
+            (
+                Some(false),
+                format!("Test could not run. {e}"),
+                String::new(),
+            )
+        });
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         finish_test(&tx, id, Some(outcome))?;
         tx.commit()?;

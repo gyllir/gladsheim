@@ -79,6 +79,7 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
             profiles: vec!["codex:fixture:low".into(), "claude:fixture:low".into()],
             reviewer: Some("claude:fixture:low".into()),
             review_files: vec![],
+            setup: None,
             test: vec![],
             test_minutes: 5,
             unsandboxed_test: false,

@@ -34,6 +34,8 @@ home's database header. A new home may have no database yet.
 Protocol 26 records the commit made when you [adopt accepted work](assignments.md#take-accepted-work-into-your-repository).
 Restart the engine before adopting. An older engine refuses the record, and the new branch is
 removed again. Branches adopted earlier keep their commit and can still be handed over.
+It also adds the [setup command](assignments.md#prepare-a-fresh-checkout) of a project.
+An older engine refuses a permission with one.
 
 Protocol 25 adds `gladsheim vm`. Update the engine before switching a room to
 [virtual machines](reviews.md#run-commands-in-a-virtual-machine). Rooms you do not switch

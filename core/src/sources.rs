@@ -35,6 +35,10 @@ pub struct Work {
     pub required_reviewer: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub review_files: Vec<String>,
+    /// argv run once in each fresh private checkout before the test or the writer.
+    /// It shares the test's time limit, sandbox and read paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup: Vec<String>,
     /// argv run in the private checkout after each change; empty = diff check only.
     pub test: Vec<String>,
     pub test_minutes: u32,
@@ -63,11 +67,10 @@ impl Work {
             "The required reviewer must be a permitted profile"
         );
         ensure!(
-            self.test.len() <= 32
-                && self
-                    .test
+            [&self.test, &self.setup].iter().all(|argv| argv.len() <= 32
+                && argv
                     .iter()
-                    .all(|a| !a.is_empty() && a.len() <= 1024 && !a.contains('\0'))
+                    .all(|a| !a.is_empty() && a.len() <= 1024 && !a.contains('\0')))
                 && (1..=120).contains(&self.test_minutes)
                 && self.test_read.len() <= 16
                 && self.test_read.iter().all(|p| {
@@ -77,7 +80,7 @@ impl Work {
                             .all(|c| !matches!(c, std::path::Component::ParentDir))
                         && p != std::path::Path::new("/")
                 }),
-            "Give the test as up to 32 arguments and 1–120 minutes"
+            "Give the test and setup as up to 32 arguments each and 1–120 minutes"
         );
         // Refuse home, engine, socket and secret paths when the owner allows the
         // project, not only when the test runs.
@@ -173,6 +176,11 @@ pub enum Op {
         /// Require this permitted profile for changes to a relative file or directory. Repeat up to 8 times.
         #[arg(long, value_name = "PATH=PROFILE")]
         review_files: Vec<String>,
+        /// Prepare each fresh checkout before the test and before implementation, e.g. "npm ci".
+        /// Separate arguments with spaces, without quotes. Same rights and time limit as the test.
+        #[arg(long, value_name = "COMMAND")]
+        setup: Option<String>,
+        /// Time limit for the test, and again for the setup.
         #[arg(long, default_value_t = 15)]
         test_minutes: u32,
         /// Run the test with network and the owner's home (no bubblewrap). It runs model-written code.
@@ -514,17 +522,24 @@ pub fn run(
             profiles,
             reviewer,
             review_files,
+            setup,
             test_minutes,
             unsandboxed_test,
             test_read,
             test,
         } => {
+            let setup = setup.unwrap_or_default();
+            ensure!(
+                !setup.contains(['\'', '"']),
+                "--setup takes arguments separated by spaces, without quotes. Put longer steps in a script in the repository"
+            );
             let old = find(&name)?;
             let mut entry = old.clone();
             let work = Work {
                 profiles,
                 required_reviewer: reviewer,
                 review_files,
+                setup: setup.split_whitespace().map(String::from).collect(),
                 test,
                 test_minutes,
                 test_unsandboxed: unsandboxed_test,
@@ -1597,14 +1612,24 @@ pub fn test_preview(sources: &Path, db: &Connection, revision: &str) -> Result<V
         "{:x}",
         Sha256::digest(serde_json::to_vec(&(revision, &policy))?)
     ));
-    let mut command = policy["test"].clone();
     let mut scan = crate::secrets::Scan::default();
-    for arg in command.as_array_mut().into_iter().flatten() {
-        scan.field("command", arg);
+    let mut shown = |mut command: Value| {
+        for arg in command.as_array_mut().into_iter().flatten() {
+            scan.field("command", arg);
+        }
+        command
+    };
+    policy["command"] = shown(policy["test"].clone());
+    let mut first = String::new();
+    if policy["setup"].is_array() {
+        policy["setup_command"] = shown(policy["setup"].clone());
+        first = format!(
+            "\nProject setup {} · runs first with the same rights and time limit",
+            policy["setup_command"]
+        );
     }
-    policy["command"] = command;
     policy["preview"] = json!(format!(
-        "Project test at {revision} · {} · up to {} min · {}",
+        "Project test at {revision} · {} · up to {} min · {}{first}",
         policy["command"],
         policy["test_minutes"],
         if policy["test_unsandboxed"] == true {
@@ -2753,6 +2778,47 @@ mod tests {
         windows,
         ignore = "fixture passes a Windows path to Git or into a file:// URL"
     )]
+    fn setup_is_part_of_the_approved_test() -> Result<()> {
+        let w = added();
+        let allow = |setup: Option<&str>| {
+            w.run(Op::Allow {
+                name: "g".into(),
+                profiles: vec!["codex:gpt-6.3-astra:high".into()],
+                reviewer: None,
+                review_files: vec![],
+                setup: setup.map(String::from),
+                test_minutes: 5,
+                unsandboxed_test: false,
+                test_read: vec![],
+                test: vec!["npm".into(), "test".into()],
+            })
+        };
+        let head = w.one().head;
+        let preview = || test_preview(&w.home.join("sources"), &w.db, &head);
+        allow(None)?;
+        let plain = preview()?;
+        assert!(plain.get("setup").is_none());
+        assert!(!plain["preview"].as_str().unwrap().contains("setup"));
+        allow(Some("npm  ci --offline"))?;
+        let first = preview()?;
+        assert_eq!(first["setup"], json!(["npm", "ci", "--offline"]));
+        let text = first["preview"].as_str().unwrap();
+        assert!(text.contains(r#"Project setup ["npm","ci","--offline"]"#));
+        allow(Some("npm ci"))?;
+        let second = preview()?;
+        assert!(first["stamp"] != plain["stamp"] && first["stamp"] != second["stamp"]);
+        let refused = allow(Some("sh -c 'npm ci'")).unwrap_err().to_string();
+        assert!(refused.contains("without quotes"));
+        assert!(allow(Some(&"a ".repeat(33))).is_err());
+        assert_eq!(preview()?["stamp"], second["stamp"]);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
     fn switch_keeps_pin_permission_and_earlier_conversations() -> Result<()> {
         let mut w = added();
         let first = w.one().head;
@@ -2767,6 +2833,7 @@ mod tests {
             profiles: vec!["codex:gpt-6.3-astra:high".into()],
             reviewer: None,
             review_files: vec!["core=codex:gpt-6.3-astra:high".into()],
+            setup: None,
             test_minutes: 15,
             unsandboxed_test: false,
             test_read: vec![],

@@ -711,6 +711,11 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             test=json.dumps(policy['test'],ensure_ascii=False), mode=mode,
             duration=t("1 minute") if policy["test_minutes"] == 1 else t("{minutes} minutes", minutes=policy["test_minutes"]),
         ))
+        if policy.get("setup"):
+            revision += addressing.safe(t(
+                "\nProject setup · {setup} · runs first with the same rights and time limit",
+                setup=json.dumps(policy["setup"],ensure_ascii=False),
+            ))
     if template:
         roles = pin["choice"]["template"]
         if value := pin["choice"].get("criteria", roles.get("criteria")):

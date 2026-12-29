@@ -155,6 +155,37 @@ fn one_project_test_in_a_disposable_copy() -> Result<()> {
         assert!(apply(&mut db, Delete { id: id.clone() }).is_err());
         assert_eq!(apply(&mut db, Show { id })?["project_test"], result);
     }
+    // The setup runs first in the same copy. If it fails, there is no test result.
+    // As with .venv, the new directory carries its own .gitignore.
+    let ready = "mkdir deps; echo '*' > deps/.gitignore; touch deps/one";
+    for (setup, passed) in [(ready, json!(true)), ("exit 5", json!(null))] {
+        entry["work"]["setup"] = json!(["sh", "-c", format!("echo prepared; {setup}")]);
+        entry["work"]["test"] = json!(["sh", "-c", "echo tested; test -f deps/one"]);
+        save(&db, &entry)?;
+        let info = test_preview(dir.path(), &db, &sha)?;
+        let view = apply(&mut db, review(info["stamp"].as_str().unwrap().into()))?;
+        assert_eq!(view["project_test"]["setup"], entry["work"]["setup"]);
+        let id = view["id"].as_str().unwrap().to_owned();
+        let job = view["jobs"][0]["job"].as_str().unwrap();
+        let adapter = Fake {
+            calls: 0,
+            fail: false,
+        };
+        let ticket = prepare(&db, job, &adapter)?;
+        reserve_native(&mut db, &ticket, "fixture", "low")?;
+        let evidence = review_test(&mut db, &id, job, dir.path())?.unwrap();
+        let result = apply(&mut db, Show { id })?["project_test"].clone();
+        assert_eq!(result["passed"], passed, "{result}");
+        assert_eq!(result["setup"], entry["work"]["setup"]);
+        if passed.is_null() {
+            assert_eq!(result["output"], "prepared\n");
+            let summary = result["summary"].as_str().unwrap();
+            assert!(summary.starts_with("Project setup did not finish"));
+            assert!(evidence.contains(summary));
+        }
+        release_pending(&mut db, job)?;
+    }
+    entry["work"]["setup"] = json!([]);
     for action in [
         "revoke",
         "restart",

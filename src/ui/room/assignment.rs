@@ -52,9 +52,20 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
             {
                 report.push_str(&format!("\nBase test output\n{output}"));
             }
+            if let Some(output) = order["result"]["setup"]["test_output"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                report.push_str(&format!("\nProject setup output\n{output}"));
+            }
             for record in order["result"]["history"].as_array().into_iter().flatten() {
                 if let Some(output) = record["test_output"].as_str().filter(|s| !s.is_empty()) {
-                    report.push_str(&format!("\nProject test output\n{output}"));
+                    let kind = if record["test_status"] == "setup failed" {
+                        "setup"
+                    } else {
+                        "test"
+                    };
+                    report.push_str(&format!("\nProject {kind} output\n{output}"));
                 }
                 if let Some(output) = record["red_green_output"]
                     .as_str()

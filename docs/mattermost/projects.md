@@ -92,6 +92,9 @@ to run the permitted project test once on the pinned commit. Check the
 command and time limit before approval. This needs native clients. The
 owner must first [grant a project test](../reviews.md#review-a-change).
 
+If the permission has a [setup command](../assignments.md#prepare-a-fresh-checkout),
+the preview shows it too. It runs before the test.
+
 The thread shows **Project test running** while a worker runs the test in
 the assignment test box. It checks permission again before starting.
 The bridge posts the result once, even after a restart. The thread and
@@ -397,6 +400,9 @@ set of reviews against the original base. If the remaining calls cannot
 cover all required reviews, the assignment stops before the first one.
 Use `!glad work` to see each verdict, its reason and the reported coverage.
 The acceptance card also shows coverage. Missing coverage leaves acceptance available.
+
+A setup command runs in each fresh copy before the writer and the test. If
+it fails, the assignment holds and the thread names the setup as the reason.
 
 The worker runs the configured project test on a separate copy of the base
 before the first writer call. The thread flags a test that already fails.

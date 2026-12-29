@@ -1265,8 +1265,14 @@ pub fn writer_result(
     let mut record = assignment_test(dir, plan, stop)?;
     let passed = record["tests_passed"] == true;
     // The test sees .git read-only; a changed state here means something else wrote it.
+    let intact = git_state(dir)? == committed;
+    if record["tests_passed"].is_null() {
+        // The setup ended early. Its reason counts, not what it left behind.
+        ensure!(intact, "{}", record["tests"].as_str().unwrap_or_default());
+        restore(dir, &sha)?;
+    }
     ensure!(
-        git_state(dir)? == committed,
+        intact,
         "Git settings of the checkout changed during the project test. Inspect it before any further Git command"
     );
     ensure!(
@@ -1506,17 +1512,111 @@ pub(crate) fn project_test(
     policy: &serde_json::Value,
     stop: &dyn Fn() -> bool,
 ) -> Result<(bool, String, String)> {
-    let (status, summary, log) = run_test(dir, policy, stop, false)?;
+    let (status, summary, log) = run_command(dir, policy, "test", stop, false)?;
     Ok((status == "passed", summary, log))
 }
 
+/// Run the owner's setup command in a fresh checkout, e.g. to install dependencies.
+/// It has the rights and time limit of the project test and may only leave files Git
+/// ignores, so nothing it creates can reach a commit. Returns None when the checkout is
+/// ready, otherwise a record. A failure here says nothing about the project test.
+pub fn setup(
+    dir: &Path,
+    policy: &serde_json::Value,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<serde_json::Value>> {
+    if policy["setup"].as_array().is_none_or(Vec::is_empty) {
+        return Ok(None);
+    }
+    let status = || {
+        raw_git(
+            dir,
+            &[
+                "status",
+                "--porcelain",
+                "-z",
+                "--no-renames",
+                "--untracked-files=normal",
+            ],
+        )
+    };
+    let (settings, before) = (git_state(dir)?, status()?);
+    let run = || -> Result<(Option<String>, String)> {
+        let (result, summary, output) = run_command(dir, policy, "setup", stop, true)?;
+        // Compare first: with changed settings Git itself could run foreign code.
+        ensure!(
+            git_state(dir)? == settings,
+            "Git settings of the checkout changed"
+        );
+        if result != "passed" {
+            let hint = if policy["test_unsandboxed"] == true || stop() {
+                ""
+            } else {
+                " · The sandbox has no network. Allow a local package cache with --test-read"
+            };
+            return Ok((
+                Some(format!("Project setup did not finish: {summary}{hint}")),
+                output,
+            ));
+        }
+        let after = status()?;
+        let known: Vec<_> = before.split_terminator('\0').collect();
+        let changed: Vec<_> = after
+            .split_terminator('\0')
+            .filter(|line| !known.contains(line))
+            .map(|line| line.get(3..).unwrap_or(line))
+            .collect();
+        if after == before {
+            return Ok((None, output));
+        }
+        let more = if changed.len() > 10 { ", …" } else { "" };
+        Ok((
+            Some(format!(
+                "Project setup changed files that Git does not ignore: {}{more}. Use a command that keeps tracked files, or add generated files to .gitignore",
+                changed[..changed.len().min(10)].join(", ")
+            )),
+            output,
+        ))
+    };
+    let (reason, output) = run().unwrap_or_else(|e| {
+        (
+            Some(format!("Project setup did not finish: {e:#}")),
+            String::new(),
+        )
+    });
+    Ok(reason.map(|reason| {
+        serde_json::json!({"tests":reason,"test_output":output,"tests_passed":null,
+            "test_status":if stop() { "stopped" } else { "setup failed" }})
+    }))
+}
+
+/// Return a checkout Gladsheim owns to its commit after an interrupted setup.
+pub fn restore(dir: &Path, sha: &str) -> Result<()> {
+    for entry in [dir.to_owned(), dir.join(".git")] {
+        ensure!(
+            entry.symlink_metadata()?.file_type().is_dir(),
+            "missing or redirected checkout"
+        );
+    }
+    git(dir, &["reset", "-q", "--hard", sha])?;
+    git(dir, &["clean", "-ffdxq"])?;
+    Ok(())
+}
+
+/// Prepare the checkout, then run the project test in it.
 pub fn assignment_test(
     dir: &Path,
     plan: &serde_json::Value,
     stop: &dyn Fn() -> bool,
 ) -> Result<serde_json::Value> {
+    let tested = plan["policy"]["test"]
+        .as_array()
+        .is_some_and(|t| !t.is_empty());
+    if tested && let Some(record) = setup(dir, &plan["policy"], stop)? {
+        return Ok(record);
+    }
     let follow_up = plan["follow_up"] == true;
-    let (status, tests, output) = match run_test(dir, &plan["policy"], stop, follow_up) {
+    let (status, tests, output) = match run_command(dir, &plan["policy"], "test", stop, follow_up) {
         Err(e) if follow_up => ("unavailable", e.to_string(), String::new()),
         other => other?,
     };
@@ -1525,17 +1625,18 @@ pub fn assignment_test(
     )
 }
 
-/// Run the owner's test argv with a time limit. Returns a summary and the output tail.
-/// The test runs model-written code: by default without network, with the home
-/// directory hidden and only a minimal environment (bubblewrap on Linux).
-fn run_test(
+/// Run the owner's `test` or `setup` argv with a time limit. Returns a summary and the
+/// output tail. Both can run model-written code: by default without network, with the
+/// home directory hidden and only a minimal environment (bubblewrap on Linux).
+fn run_command(
     dir: &Path,
     policy: &serde_json::Value,
+    kind: &str,
     stop: &dyn Fn() -> bool,
     check_start: bool,
 ) -> Result<(&'static str, String, String)> {
     use std::io::Seek;
-    let argv: Vec<&str> = policy["test"]
+    let argv: Vec<&str> = policy[kind]
         .as_array()
         .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
         .unwrap_or_default();
@@ -1553,7 +1654,7 @@ fn run_test(
     let bwrap = if unsandboxed { None } else { which("bwrap") };
     ensure!(
         unsandboxed || (cfg!(target_os = "linux") && bwrap.is_some()),
-        "The project test needs bubblewrap (bwrap) on this host to run without network and home. \
+        "The project {kind} needs bubblewrap (bwrap) on this host to run without network and home. \
          Install it, or let the owner allow an unsandboxed test (source allow ... --unsandboxed-test)"
     );
     // Bubblewrap reports an exit code only after a successful exec.
@@ -1674,7 +1775,7 @@ fn run_test(
     }
     let mut child = cmd
         .spawn()
-        .with_context(|| format!("Project test {program} cannot start on this host"))?;
+        .with_context(|| format!("Project {kind} {program} cannot start on this host"))?;
     drop(cmd);
     // Drain both streams while the test runs. Never write the original output to a log.
     let (send, tail) = std::sync::mpsc::sync_channel(1);
@@ -1698,9 +1799,10 @@ fn run_test(
         }
         if stop() {
             group(&mut child);
-            let reason = "Owner stopped the work or its time ran out during the project test";
+            let reason =
+                format!("Owner stopped the work or its time ran out during the project {kind}");
             ensure!(check_start, "{reason}");
-            return Ok(("stopped", reason.into(), String::new()));
+            return Ok(("stopped", reason, String::new()));
         }
         if std::time::Instant::now() > deadline {
             group(&mut child);
@@ -1716,7 +1818,7 @@ fn run_test(
         .status();
     let (out, mut scan) = tail
         .recv_timeout(std::time::Duration::from_secs(10))
-        .context("Project test output did not close")??;
+        .with_context(|| format!("Project {kind} output did not close"))??;
     let line = scan.redact("command", &argv.join(" "));
     let mode = if bwrap.is_some() {
         ""
@@ -1734,7 +1836,7 @@ fn run_test(
                 if !exited {
                     return Ok((
                         "unavailable",
-                        format!("Project test could not start in the sandbox: {line}"),
+                        format!("Project {kind} could not start in the sandbox: {line}"),
                         out,
                     ));
                 }
@@ -1742,7 +1844,7 @@ fn run_test(
             if s.code().is_none() {
                 (
                     "stopped",
-                    format!("Project test stopped ({s}){mode}: {line}"),
+                    format!("Project {kind} stopped ({s}){mode}: {line}"),
                 )
             } else {
                 ("failed", format!("failed ({s}){mode}: {line}"))
@@ -2357,6 +2459,112 @@ mod tests {
             r["tests"],
             r["test_output"]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_runs_before_the_test_and_stays_out_of_the_commit() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        git(p, &["checkout", "-q", "--detach"])?;
+        std::fs::write(p.join("a.txt"), "two\n")?;
+        // The setup fails on a second run in the same checkout.
+        let mut plan = json!({"base":base,"follow_up":true,"policy":{"test_unsandboxed":true,
+            "setup":["sh","-c","mkdir build && echo dep > build/dep"],
+            "test":["cat","build/dep"]}});
+        let first = commit(p, &base, &plan)?;
+        assert_eq!(first["test_status"], "passed", "{first}");
+        assert_eq!(first["test_output"], "dep\n");
+        assert!(!first["diff"].as_str().unwrap().contains("build"));
+        verify(p, first["revision"].as_str().unwrap())?;
+
+        // A broken setup is no failed test. The test never starts.
+        let fails = |plan: &mut Value, setup: Value, text: &str, prior: &Value| -> Result<Value> {
+            plan["policy"]["setup"] = setup;
+            plan["policy"]["test"] = json!(["touch", "build-ran"]);
+            std::fs::write(p.join("a.txt"), text)?;
+            let record = commit(p, prior["revision"].as_str().unwrap(), plan)?;
+            assert_eq!(record["test_status"], "setup failed", "{record}");
+            assert!(record["tests_passed"].is_null());
+            assert!(!p.join("build-ran").exists());
+            Ok(record)
+        };
+        let broken = fails(
+            &mut plan,
+            json!(["sh", "-c", "echo no registry; exit 7"]),
+            "three\n",
+            &first,
+        )?;
+        let reason = broken["tests"].as_str().unwrap();
+        assert!(reason.starts_with("Project setup did not finish: failed (exit status: 7)"));
+        assert_eq!(broken["test_output"], "no registry\n");
+        assert!(!crate::work::tested(&plan, &broken, &broken["revision"]));
+        let mut plan_rg = plan.clone();
+        plan_rg["red_green"] = json!(true);
+        let mut writer = json!({"revision":broken["revision"],"changed_tests":[{"path":"a.txt"}]});
+        red_green(p, &plan_rg, &mut writer, &|| false, || Ok(()))?;
+        assert_eq!(writer["red_green"], "could not run");
+        let missing = fails(&mut plan, json!(["absent-setup"]), "four\n", &broken)?;
+        assert!(missing["tests"].as_str().unwrap().contains("absent-setup"));
+        // A rewritten tracked file is named and never enters the candidate.
+        let rewrite = json!(["sh", "-c", "echo locked >> a.txt"]);
+        let changed = fails(&mut plan, rewrite, "five\n", &missing)?;
+        assert!(changed["tests"].as_str().unwrap().contains("a.txt"));
+        assert!(!changed["diff"].as_str().unwrap().contains("locked"));
+        verify(p, changed["revision"].as_str().unwrap())?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_may_only_create_ignored_files() -> Result<()> {
+        for (command, named) in [
+            ("echo changed > a.txt", "a.txt"),
+            ("rm a.txt", "a.txt"),
+            (
+                "mkdir node_modules && touch node_modules/x",
+                "node_modules/",
+            ),
+        ] {
+            let (dir, _) = repo();
+            let plan = json!({"follow_up":true,"policy":{"test_unsandboxed":true,
+                "setup":["sh","-c",command],"test":["true"]}});
+            let record = assignment_test(dir.path(), &plan, &|| false)?;
+            assert_eq!(record["test_status"], "setup failed", "{command}");
+            let reason = record["tests"].as_str().unwrap();
+            assert!(
+                reason.starts_with("Project setup changed files") && reason.contains(named),
+                "{reason}"
+            );
+        }
+        let (dir, _) = repo();
+        let plan = json!({"follow_up":true,"policy":{"test_unsandboxed":true,
+            "setup":["git","config","core.pager","x"],"test":["true"]}});
+        let record = assignment_test(dir.path(), &plan, &|| false)?;
+        assert!(record["tests"].as_str().unwrap().contains("Git settings"));
+        // Without a project test only the writer needs the setup.
+        let (dir, _) = repo();
+        let plan = json!({"follow_up":true,"policy":{"setup":["false"],"test":[]}});
+        let record = assignment_test(dir.path(), &plan, &|| false)?;
+        assert_eq!(record["test_status"], "passed", "{record}");
+        Ok(())
+    }
+
+    #[test]
+    fn setup_has_the_rights_of_the_test() -> Result<()> {
+        if which("bwrap").is_none() {
+            return Ok(());
+        }
+        let (dir, _) = repo();
+        let plan = json!({"follow_up":true,"policy":{"test_minutes":1,
+            "setup":["bash","-c","(exec 3<>/dev/tcp/1.1.1.1/53) 2>/dev/null"],"test":["true"]}});
+        let record = assignment_test(dir.path(), &plan, &|| false)?;
+        assert_eq!(record["test_status"], "setup failed");
+        assert!(record["tests"].as_str().unwrap().contains("no network"));
+        // An owner's stop is no broken setup.
+        let record = assignment_test(dir.path(), &plan, &|| true)?;
+        assert_eq!(record["test_status"], "stopped");
+        Ok(())
     }
 
     #[test]

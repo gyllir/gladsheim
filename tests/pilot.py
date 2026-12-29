@@ -4,6 +4,7 @@ import re
 from contextlib import closing
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess as sp
 import sys
@@ -5884,7 +5885,7 @@ esac
         self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='participants'").fetchall())
         db.close()
 
-    def implementation(self,criteria="ok",fixes=0,budget=2,source=None,test=None,red_green=False,point=None,direct=False):
+    def implementation(self,criteria="ok",fixes=0,budget=2,source=None,test=None,red_green=False,point=None,direct=False,setup=None):
         if os.name!="posix":
             self.skipTest("the stand-in clients are Unix scripts")
         import shutil
@@ -5906,6 +5907,8 @@ esac
                 policy["files"].append("test_example")
             if test:
                 policy.update(test=test,test_unsandboxed=True)
+            if setup:
+                policy["setup"]=setup
             self.policy.write_text(json.dumps(policy))
         self.launch("--enable-native")
         if source is not None:
@@ -6368,6 +6371,80 @@ esac
         self.assertTrue(marker.exists())
         self.ok(*args,"cancel",self.stamp)
         self.assertEqual(self.wait_work("cancelled")["started"],0)
+        self.assertFalse((self.root/"calls").exists())
+
+    def setup_assignment(self,setup,criteria="ok",fixes=0,budget=2):
+        """An assignment whose setup and test append their name and directory to a log."""
+        (self.repo/".gitignore").write_text("deps/\n")
+        git=["git","-c","user.name=Sample","-c","user.email=sample@example.invalid","-c","commit.gpgSign=false"]
+        sp.check_call([*git,"add",".gitignore"],cwd=self.repo)
+        sp.check_call([*git,"commit","-qm","ignore","--",".gitignore"],cwd=self.repo)
+        self.sha=sp.check_output(["git","rev-parse","HEAD"],cwd=self.repo,text=True).strip()
+        log=self.root/"runs"
+        note=f"from pathlib import Path; import sys,time; open({str(log)!r},'a').write"
+        args=self.implementation(criteria,fixes,budget,
+            test=["python3","-c",note+"('test '+str(Path.cwd())+'\\n'); assert Path('deps/one').exists()"],
+            setup=["python3","-c",note+"('setup '+str(Path.cwd())+'\\n'); "+setup])
+        return args,log
+
+    def test_assignment_setup(self):
+        make="Path('deps').mkdir(); Path('deps/one').touch()"
+        args,log=self.setup_assignment(make)
+        self.assertIn("Project setup python3 -c",self.ok(*args,"status")["summary"])
+        self.ok(*args,"approve",self.stamp)
+        result=self.wait_work("complete")
+        runs=[line.split(" ",1) for line in log.read_text().splitlines()]
+        self.assertEqual([kind for kind,_ in runs],["setup","test","setup","setup","test"])
+        base,_,writer,again,test=[path for _,path in runs]
+        self.assertNotEqual(base,writer)
+        self.assertEqual({writer,again,test},{result["checkout"]})
+        diff=self.ok(*args,"status")["diff"]
+        self.assertEqual([f["path"] for f in diff["files"]],["example"])
+        self.assertEqual(sp.check_output(["git","status","--porcelain","--ignored"],cwd=result["checkout"]),b"")
+
+    def test_assignment_setup_failure_holds_before_writer(self):
+        args,log=self.setup_assignment("print('no registry'); exit(4)")
+        self.ok(*args,"approve",self.stamp)
+        held=self.wait_work("held")
+        self.assertEqual(held["started"],0)
+        self.assertTrue(held["message"].startswith("Project setup did not finish"),held["message"])
+        self.assertEqual(held["setup"]["test_output"],"no registry\n")
+        self.assertNotIn("base_test",held)
+        self.assertNotIn("test ",log.read_text())
+        self.assertFalse((self.root/"calls").exists())
+
+    def pause_writer_setup(self,run,calls,*options):
+        """Pause during the given run of setup or test, then let it continue."""
+        go,runs=str(self.root/"go"),str(self.root/"runs")
+        args,log=self.setup_assignment(
+            "Path('deps').mkdir(); Path('deps/one').touch(); "
+            f"slow=len(open({runs!r}).readlines())=={run}; "
+            f"[time.sleep(.05) for _ in range(400) if slow and not Path({go!r}).exists()]",*options)
+        self.ok(*args,"approve",self.stamp)
+        for _ in range(240):
+            if log.exists() and len(log.read_text().splitlines())==run:
+                break
+            time.sleep(.04)
+        self.ok(*args,"pause")
+        self.assertEqual(self.wait_work("paused")["started"],calls)
+        Path(go).touch()
+        self.ok(*args,"resume")
+        return self.wait_work("complete")
+
+    def test_pause_during_the_first_writer_setup(self):
+        self.assertEqual(self.pause_writer_setup(3,0)["started"],2)
+
+    def test_pause_during_the_setup_before_a_correction(self):
+        # The writer keeps its checkout. A half-finished setup must leave nothing behind.
+        self.assertEqual(self.pause_writer_setup(6,2,"correct",1,4)["started"],4)
+
+    def test_new_setup_voids_an_approval(self):
+        args=self.implementation(source=["true"])
+        a,b="codex:fixture:low","claude:fixture:low"
+        self.ok("source","allow","proj","--profile",a,"--profile",b,"--reviewer",b,
+                "--setup","npm ci --offline","--","true")
+        self.assertEqual(self.ok("source","list")["sources"][0]["work"]["setup"],["npm","ci","--offline"])
+        self.reject(*args,"approve",self.stamp)
         self.assertFalse((self.root/"calls").exists())
 
     def test_missing_base_test_holds_before_writer(self):

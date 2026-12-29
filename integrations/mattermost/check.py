@@ -2206,6 +2206,54 @@ class Test(unittest.TestCase):
             self.assertIn("Mögliche Zugangsdaten entfernt", results[0])
             self.assertEqual(len(starts), 1)
 
+    def test_project_setup_beside_the_test(self):
+        import assignment
+        failed = ("Project setup did not finish: failed (exit status: 1): npm ci · The sandbox has no network. "
+                  "Allow a local package cache with --test-read")
+        changed = ("Project setup changed files that Git does not ignore: package-lock.json, docs/a.b. "
+                   "Use a command that keeps tracked files, or add generated files to .gitignore")
+        for language, words in (
+                ("de", ("Projektvorbereitung", "läuft vorher", "vor der Umsetzung und vor dem Test", "kein Netzwerk")),
+                ("en", ("Project setup", "runs first", "before implementation and before the test", "no network"))):
+            load(language)
+            self.addCleanup(load, "de")
+            setup, first, both, network = words
+            wire = Wire()
+            result = dict(command=["npm","test"], setup=["npm","ci"], passed=None, output="offline", summary=failed)
+            def local(*args):
+                if args[0] == "project-test":
+                    return dict(test=["npm","test"], setup=["npm","ci"], test_minutes=3, stamp="stamp")
+                return dict(id="room", phase="blind", jobs=[dict(job="turn",seat="a",state="reserved")], project_test=result)
+            b = Bridge(wire, dict(desktop=False, projects=dict(sample=dict(path=str(Path.cwd()),revision="b"*40))), ":memory:", local)
+            self.addCleanup(b.db.close)
+            root = wire.post("Frage")
+            wire.post("!glad source sample --test Sicher?", root)
+            b.tick()
+            card = wire.out[-1][1]
+            self.assertIn(setup, card)
+            self.assertIn('["npm", "ci"]', card)
+            self.assertIn(first, card)
+            wire.post(approve(card), root)
+            b.tick()
+            b.tick()
+            posted, = [text for _, text in wire.out if "> offline" in text]
+            self.assertIn('["npm", "ci"]', posted)
+            self.assertNotIn("nicht bestanden", posted)
+            for said in (posted, assignment.reason(failed)):
+                self.assertIn(setup, said)
+                self.assertIn(network, said)
+            for said in (assignment.reason(changed), Bridge.test_status(dict(summary=changed, passed=None))):
+                self.assertIn("package-lock.json, docs/a.b", said)
+            # The notice carries only the start of the reason.
+            self.assertIn(setup, assignment.reason("Project setup did not finish"))
+            plan = dict(task="Hilfe", scope="Text", criteria="ok", tests="diff-check", base="a"*40, writer="w", reviewer="r",
+                        choices={}, reference="direct", budget=2, minutes=30, fixes=1, policy=dict(setup=["npm","ci"], test=["npm","test"]))
+            text = assignment.assignment_text(dict(plan=plan, missing=[]))
+            self.assertIn("npm ci", text)
+            self.assertIn(both, text)
+            info = dict(checkpoint=1, step="project setup failed", phase="blind", paused=False, remaining=2, deadline=0, revision="abc")
+            self.assertIn(setup.lower(), Bridge.checkpoint(info).lower())
+
     def test_review_template(self):
         wire = Wire()
         cfg = dict(desktop=False, projects=dict(sample=dict(path=str(Path.cwd()), revision="b"*40)))

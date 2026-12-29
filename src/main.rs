@@ -559,6 +559,20 @@ fn opposing_paragraph_requires_protocol_24() {
 }
 
 #[test]
+fn a_project_setup_requires_protocol_26() {
+    let mut entry = json!({"name":"app","managed":false,"path":"/app","head":"a",
+        "work":{"profiles":[],"test":[],"test_minutes":1}});
+    for version in [13, 26] {
+        let cmd = json!({"SourceRecord":{"entry":entry,"kind":"allow","previous":null}});
+        assert_eq!(
+            request_version(&serde_json::from_value(cmd).unwrap()),
+            version
+        );
+        entry["work"]["setup"] = json!(["npm", "ci"]);
+    }
+}
+
+#[test]
 fn recording_the_adopted_commit_requires_protocol_26() {
     let record = json!({"ticket":"t","stamp":"s","revision":"a","commit":"b","source":"app",
         "branch":"topic","onto":null,"state":"current"});
@@ -584,6 +598,11 @@ fn request_version(cmd: &Action) -> u8 {
             ..
         }
     ) {
+        return 26;
+    }
+    // An older engine would run the test without its setup.
+    if matches!(cmd, Action::SourceRecord {entry,..} if entry.work.as_ref().is_some_and(|w| !w.setup.is_empty()))
+    {
         return 26;
     }
     if matches!(message, Action::Vm { .. }) {
@@ -966,8 +985,12 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                     &db,
                     revision,
                 )?;
-                return Ok(json!({"stamp":test["stamp"], "preview":test["preview"],
-                    "test":test["command"], "test_minutes":test["test_minutes"], "test_unsandboxed":test["test_unsandboxed"]}));
+                let mut out = json!({"stamp":test["stamp"], "preview":test["preview"],
+                    "test":test["command"], "test_minutes":test["test_minutes"], "test_unsandboxed":test["test_unsandboxed"]});
+                if test["setup_command"].is_array() {
+                    out["setup"] = test["setup_command"].clone();
+                }
+                return Ok(out);
             }
             let (message, submitted) = match &mut cmd {
                 Action::Send(s) => (&mut s.message, true),

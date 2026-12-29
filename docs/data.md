@@ -100,7 +100,7 @@ flowchart TD
   review --> record[Owner records a decision in the room]
   record -->|Explicit export| files[Markdown record or ADR draft]
   record -->|Separate work approval in native mode| writer[Private writer clone]
-  writer -->|Local commit| test[Project test]
+  writer -->|Local commit| test[Project setup and test]
   test -->|Result and exact revision| check[Separate reviewer copy]
   check --> result[Owner checks the result]
   result -->|Owner accepts exact revision| accepted[Accepted commit]

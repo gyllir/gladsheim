@@ -47,9 +47,9 @@ under the same account.
 - **Room content.** Questions, answers, decisions and notes are stored
   unencrypted in the Gladsheim home. Text from participants and imported
   sources is data. Treat it as untrusted when it asks for actions.
-- **Project tests.** Implementation orders run a project test in a
-  bubblewrap sandbox on Linux. Other systems refuse it unless the owner
-  allows an unsandboxed test.
+- **Project tests.** Implementation orders run a project test and its
+  optional setup command in a bubblewrap sandbox on Linux. Other systems
+  refuse both unless the owner allows an unsandboxed test.
 
 ## Versions and disclosure
 

@@ -127,11 +127,13 @@ impl Scan {
                 hidden.field("choice", choice);
             }
         }
-        if let Some(argv) = plan
-            .pointer_mut("/policy/test")
-            .and_then(Value::as_array_mut)
-        {
-            for arg in argv {
+        for command in ["/policy/setup", "/policy/test"] {
+            for arg in plan
+                .pointer_mut(command)
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
                 self.field("command", arg);
             }
         }

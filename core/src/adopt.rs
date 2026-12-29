@@ -963,6 +963,10 @@ fn evidence(plan: &Value, result: &Value) -> Vec<(String, String)> {
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join(" ");
+            if let Some(setup) = plan["policy"]["setup"].as_array() {
+                let command: Vec<_> = setup.iter().filter_map(Value::as_str).collect();
+                add("Project setup", Some(&command.join(" ")));
+            }
             let status = writer["test_status"]
                 .as_str()
                 .or_else(|| writer["tests"].as_str().and_then(|s| s.split(':').next()));

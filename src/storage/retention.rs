@@ -231,7 +231,7 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
             "DELETE FROM provider_limits WHERE review=?",
             "UPDATE native_runs SET session=NULL,usage=NULL WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "UPDATE work_steps SET path='',session=NULL,usage=NULL WHERE ticket IN (SELECT ticket FROM work_orders WHERE review=?)",
-            "UPDATE work_orders SET result=json_set(json_remove(result,'$.checkout','$.history','$.base_test','$.answer_stamp','$.awaiting_answer'),'$.message','[evidence removed]'),plan=json_remove(plan,'$.policy') WHERE review=?",
+            "UPDATE work_orders SET result=json_set(json_remove(result,'$.checkout','$.history','$.base_test','$.setup','$.answer_stamp','$.awaiting_answer'),'$.message','[evidence removed]'),plan=json_remove(plan,'$.policy') WHERE review=?",
         ]);
     }
     for sql in statements {
@@ -275,7 +275,7 @@ fn review_tests_expire_with_evidence_and_acceptance_reasons_with_decisions() -> 
            INSERT INTO source_previews VALUES('c','r','[]');
            INSERT INTO review_tests VALUES('r','{"output":"test log"}');
            INSERT INTO work_orders(ticket,review,state,plan,stamp,result)
-           VALUES('t','r','accepted','{}','s','{"accepted":"def","acceptance_reason":"covered","base_test":{"test_output":"log"},"history":[{"answer":"ok"}]}');"#,
+           VALUES('t','r','accepted','{}','s','{"accepted":"def","acceptance_reason":"covered","base_test":{"test_output":"log"},"setup":{"test_output":"log"},"history":[{"answer":"ok"}]}');"#,
     )?;
     let reason = || {
         db.query_row(
@@ -290,7 +290,7 @@ fn review_tests_expire_with_evidence_and_acceptance_reasons_with_decisions() -> 
             .exists([])?
     );
     assert!(!db.prepare("SELECT 1 FROM review_tests")?.exists([])?);
-    assert!(!db.prepare("SELECT 1 FROM work_orders WHERE result->'base_test' IS NOT NULL OR result->'history' IS NOT NULL")?.exists([])?);
+    assert!(!db.prepare("SELECT 1 FROM work_orders WHERE result->'base_test' IS NOT NULL OR result->'setup' IS NOT NULL OR result->'history' IS NOT NULL")?.exists([])?);
     assert_eq!(reason()?.as_deref(), Some("covered"));
     scrub(&db, "r", &["decision"])?;
     assert_eq!(reason()?, None);

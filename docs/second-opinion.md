@@ -53,7 +53,7 @@ account and `GLADSHEIM_HOME`.
 | `--repo .` | Hands over a copy of the current commit with its history. Uncommitted changes stay out, and the preview counts them. |
 | `--repo . --with-edits` | Also hands over uncommitted edits, deletions and new files, except those Git ignores. The preview names each file. The preview stores nothing. If a file changes before you approve, preview again. Up to 64 MiB; a nested Git repository has to be ignored first. Your checkout, index and branches stay as they are. The other agent also gets the diff since your last commit. |
 | `--repo . --vm` | Lets the other agent run commands and tests in a [disposable virtual machine](reviews.md#run-commands-in-a-virtual-machine). |
-| `--repo . --test` | Runs the permitted [project test](reviews.md#review-a-change) on that commit before asking. Check the command and time limit in the preview. |
+| `--repo . --test` | Runs the permitted [project test](reviews.md#review-a-change) on that commit before asking, after its [setup](assignments.md#prepare-a-fresh-checkout) if there is one. Check the commands and time limit in the preview. |
 | `--repo . --base main` | Also hands over the diff since the work left that branch or commit. |
 | `--room ROOM` | Asks again in the same room. The other agent reads the room's history and whatever participant B may already read there. |
 

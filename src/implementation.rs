@@ -36,6 +36,7 @@ pub fn policy(home: &Path, db: &Connection, native: bool, base: &str) -> Result<
                 | "profiles"
                 | "required_reviewer"
                 | "review_files"
+                | "setup"
                 | "test"
                 | "test_minutes"
                 | "test_unsandboxed"
@@ -43,12 +44,12 @@ pub fn policy(home: &Path, db: &Connection, native: bool, base: &str) -> Result<
         )) && (p["base"].is_null() || p["base"] == base)
             // A wrongly typed field is an error, never "absent" (H12); so is an explicit null (N20).
             && obj.values().all(|v| !v.is_null())
-            && ["test", "test_read", "files"].iter().all(|k| p[*k].is_null() || p[*k].is_array())
+            && ["setup", "test", "test_read", "files"].iter().all(|k| p[*k].is_null() || p[*k].is_array())
             && (p["test_minutes"].is_null() || p["test_minutes"].is_u64())
-            && p["test"].as_array().is_none_or(|t| t.len() <= 32
+            && ["setup", "test"].iter().all(|k| p[*k].as_array().is_none_or(|t| t.len() <= 32
                 && t.iter().all(|a| a
                     .as_str()
-                    .is_some_and(|a| !a.is_empty() && a.len() <= 1024 && !a.contains('\0'))))
+                    .is_some_and(|a| !a.is_empty() && a.len() <= 1024 && !a.contains('\0')))))
             && (p["test_unsandboxed"].is_null() || p["test_unsandboxed"].is_boolean())
             && p["test_read"].as_array().is_none_or(|r| r.len() <= 16
                 && r.iter()
@@ -85,7 +86,8 @@ pub fn policy(home: &Path, db: &Connection, native: bool, base: &str) -> Result<
 }
 
 pub fn start(home: &Path, db: &Connection, native: bool) -> Result<()> {
-    // No call has started before the base test ends, so it can simply run again.
+    // No call has started before the base test or a setup ends, so both can simply run again.
+    db.execute("UPDATE work_orders SET state='queued',changed=unixepoch(),result=json_set(result,'$.message','Project setup interrupted. It runs again.') WHERE state='running' AND result->>'preparing'=1",[])?;
     db.execute("UPDATE work_orders SET state='queued',changed=unixepoch(),result=json_set(result,'$.message','Base test interrupted. It runs again.') WHERE state='running' AND result->>'started'=0
         AND NOT EXISTS(SELECT 1 FROM work_steps WHERE ticket=work_orders.ticket)",[])?;
     db.execute("UPDATE work_orders SET changed=unixepoch(),state='uncertain',result=json_set(result,'$.message','Start or receipt uncertain. Owner must inspect the retained checkout. No retry.') WHERE state='running'",[])?;
@@ -285,6 +287,9 @@ fn prepare(home: &Path, db: &Connection, p: &Value, stamp: &str, r: &Value) -> R
             strval(&r["revision"])?,
         )
     };
+    if writer && r["started"] != 0 && r["preparing"] == true {
+        workspace::restore(&source, base).context("Cannot clean up after the setup")?;
+    }
     verify_checkout(&source, base)
         .context("Checkout changed. Owner must inspect the previous revision")?;
     let root = home.join("implementations");
@@ -340,8 +345,60 @@ fn needs_base_test(p: &Value, r: &Value) -> bool {
             .is_some_and(|a| !a.is_empty())
 }
 
+/// The owner paused or stopped a base test or setup, or the assignment's time ran out.
+fn interrupted(db: &Connection, ticket: &str) -> bool {
+    db.query_row("SELECT state<>'running' OR coalesce(result->>'pause',0) OR unixepoch()>=result->>'deadline' FROM work_orders WHERE ticket=?",
+        [ticket], |row| row.get(0)).unwrap_or(true)
+}
+
+/// Run the project setup in the writer's checkout. Like the base test it spends no call
+/// and holds no transaction. Returns the stored result once the writer can start.
+fn set_up(
+    home: &Path,
+    db: &mut Connection,
+    p: &Value,
+    stamp: &str,
+    r: &mut Value,
+    raw: &str,
+    path: &Path,
+) -> Result<Option<String>> {
+    let ticket = strval(&p["ticket"])?;
+    // Until the writer starts, `prepare` returns a kept checkout to its commit.
+    r["preparing"] = json!(true);
+    let mut claim = r.clone();
+    claim["message"] = json!("Preparing the writer's checkout.");
+    if db.execute("UPDATE work_orders SET state='running',changed=unixepoch(),result=? WHERE ticket=? AND state='queued' AND result=? AND stamp=?",
+        params![claim.to_string(),ticket,raw,stamp])? != 1 { return Ok(None) }
+    let failed = guard(home, db, p, stamp, r, false)
+        .and_then(|_| workspace::setup(path, &p["policy"], &|| interrupted(db, ticket)))
+        .unwrap_or_else(|e| Some(json!({"test_status":"setup failed","tests":e.to_string()})));
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let pause: bool = tx.query_row(
+        "SELECT coalesce(result->>'pause',0) FROM work_orders WHERE ticket=?",
+        [ticket],
+        |row| row.get(0),
+    )?;
+    let state = match failed {
+        Some(record) if !(pause && record["test_status"] == "stopped") => {
+            r["message"] = record["tests"].clone();
+            r["setup"] = record;
+            r["next"] = json!("owner");
+            "held"
+        }
+        _ if pause => {
+            r["message"] = json!("Project setup paused. Resume to run it again.");
+            "paused"
+        }
+        _ => "queued",
+    };
+    let raw = r.to_string();
+    let n = tx.execute("UPDATE work_orders SET state=?,changed=unixepoch(),result=? WHERE ticket=? AND state='running'",params![state,raw,ticket])?;
+    tx.commit()?;
+    Ok((n == 1 && state == "queued").then_some(raw))
+}
+
 fn tick(home: &Path, db: &mut Connection) -> Result<()> {
-    let Some((ticket,body,stamp,raw))=db.query_row("SELECT ticket,plan,stamp,result FROM work_orders WHERE state='queued' ORDER BY rowid LIMIT 1",[],
+    let Some((ticket,body,stamp,mut raw))=db.query_row("SELECT ticket,plan,stamp,result FROM work_orders WHERE state='queued' ORDER BY rowid LIMIT 1",[],
         |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).optional()? else{return Ok(())};
     let p: Value = serde_json::from_str(&body)?;
     let mut r: Value = serde_json::from_str(&raw)?;
@@ -353,10 +410,7 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
         // Claim the disposable copy without spending a call or holding a transaction.
         if db.execute("UPDATE work_orders SET state='running',changed=unixepoch(),result=json_set(result,'$.message','Testing the base.') WHERE ticket=? AND state='queued' AND result=? AND stamp=?",
             params![ticket,raw,stamp])? != 1 { return Ok(()) }
-        let stop = || {
-            db.query_row("SELECT state<>'running' OR coalesce(result->>'pause',0) OR unixepoch()>=result->>'deadline' FROM work_orders WHERE ticket=?",
-            [&ticket], |row| row.get::<_,bool>(0)).unwrap_or(true)
-        };
+        let stop = || interrupted(db, &ticket);
         let mut test = guard(home, db, &p, &stamp, &r, false)
             .and_then(|_| {
                 ensure!(!stop(), "Base test stopped");
@@ -382,7 +436,13 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
             }
             _ => {
                 r["message"] = test["tests"].clone();
-                r["base_test"] = test;
+                // A setup that failed is no result of the base test.
+                let kind = if test["test_status"] == "setup failed" {
+                    "setup"
+                } else {
+                    "base_test"
+                };
+                r[kind] = test;
                 r["next"] = json!("owner");
                 "held"
             }
@@ -390,6 +450,16 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
         tx.execute("UPDATE work_orders SET state=?,changed=unixepoch(),result=? WHERE ticket=? AND state='running'",params![state,r.to_string(),ticket])?;
         tx.commit()?;
         return Ok(());
+    }
+    if s.role == "writer"
+        && p["policy"]["setup"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+    {
+        let Some(ready) = set_up(home, db, &p, &stamp, &mut r, &raw, &s.path)? else {
+            return Ok(());
+        };
+        raw = ready;
     }
     let message = match prompt(&p, &r, &s.role, &s.path) {
         Ok(message) => message,
@@ -408,6 +478,9 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
     r["started"] = json!(n);
     if s.role == "writer" {
         r["checkout"] = json!(s.path);
+        if let Some(r) = r.as_object_mut() {
+            r.remove("preparing");
+        }
     }
     r["message"] = json!(format!("{} is working on {}", s.profile, s.base));
     if tx.execute("UPDATE work_orders SET changed=unixepoch(),state='running',result=? WHERE ticket=? AND state='queued' AND result=? AND stamp=?",params![r.to_string(),ticket,raw,stamp])?!=1{return Ok(())}
@@ -761,7 +834,8 @@ fn a_crash_during_the_base_test_only_repeats_the_test() -> Result<()> {
     db.execute_batch(
         r#"INSERT INTO reviews(id,question,revision,remaining,deadline) VALUES('r','q','abc',0,0);
            INSERT INTO work_orders(ticket,review,state,plan,stamp,result) VALUES
-           ('before','r','running','{}','s','{"started":0}'),('called','r','running','{}','s','{"started":1}');"#,
+           ('before','r','running','{}','s','{"started":0}'),('called','r','running','{}','s','{"started":1}'),
+           ('setup','r','running','{}','s','{"started":2,"preparing":true}');"#,
     )?;
     start(home.path(), &db, false)?;
     let state = |ticket: &str| {
@@ -774,6 +848,8 @@ fn a_crash_during_the_base_test_only_repeats_the_test() -> Result<()> {
     // This engine starts no clients, so the queued one waits for its owner.
     assert_eq!(state("before")?, "paused");
     assert_eq!(state("called")?, "uncertain");
+    // The setup before a correction called no client either.
+    assert_eq!(state("setup")?, "paused");
     Ok(())
 }
 

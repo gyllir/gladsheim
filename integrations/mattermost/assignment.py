@@ -20,6 +20,17 @@ def base_failed():
     return t("The project test already fails on the base.")
 
 
+def setup_failed(message):
+    """A setup that ended early is no result of the project test."""
+    if message.startswith("Project setup changed"):
+        files=message.partition(": ")[2].partition(". Use a command")[0]
+        return (t("Project setup changed files that Git does not ignore: ")+safe(files)[:500]).rstrip(": ")
+    text=t("Project setup failed. This says nothing about the project test.")
+    if "The sandbox has no network" in message:
+        text+=" "+t("The sandbox has no network.")
+    return text
+
+
 def after_question():
     return t("Then use `!glad work stop` and submit the assignment again. No automatic restart.")
 
@@ -218,6 +229,8 @@ def reason(message):
         return t("Correction queued for red-green.")
     if message.startswith("Project test failed. Correction queued"):
         return t("Project test failed. Correction queued.")
+    if message.startswith(("Project setup did not finish","Project setup changed")):
+        return setup_failed(message)
     if message.startswith(("Project test stopped","stopped after","Owner stopped the work")):
         return t("Project test stopped or timed out.")
     if message.startswith(("Project test ","The project test needs")):
@@ -298,7 +311,14 @@ def assignment_text(order):
     if policy:
         lines.extend([t("Project: {project}", project=policy.get('source','work-policy.json')),
                       t("Files: ")+(", ".join(policy.get("files",[])) or t("project files outside hidden directories")),
-                      t("Project test: ")+(" ".join(policy.get("test",[])) or t("diff check only")),
+                      t("Project test: ")+(" ".join(policy.get("test",[])) or t("diff check only"))])
+        if policy.get("setup"):
+            lines.append(t(
+                "Project setup: {setup} · runs in each fresh checkout before implementation and before the test, "
+                "with the same rights and time limit",
+                setup=" ".join(policy["setup"]),
+            ))
+        lines.extend([
                       t("Test duration: up to {duration}", duration=t("1 minute") if policy.get("test_minutes") == 1
                         else t("{minutes} minutes", minutes=policy.get("test_minutes", 15))),
                       t("Additional read access: ")+(", ".join(policy.get("test_read",[])) or t("none")),

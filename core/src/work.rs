@@ -1016,6 +1016,12 @@ fn summary(p: &Value) -> String {
             },
             p["policy"]["test_minutes"].as_u64().unwrap_or(15)
         ));
+        if let Some(setup) = p["policy"]["setup"].as_array().filter(|s| !s.is_empty()) {
+            lines.push(format!(
+                "Project setup {} · runs in each fresh checkout before the writer and before the test, with the same rights and time limit",
+                setup.iter().map(text).collect::<Vec<_>>().join(" ")
+            ));
+        }
     }
     if text(&p["reference"]).is_empty() {
         for (key, value) in p["choices"].as_object().unwrap() {
@@ -1198,6 +1204,15 @@ pub fn red_green_text(record: &Value) -> String {
     }
 }
 
+/// A setup that ended early speaks for itself. It is no result of the project test.
+pub fn test_line(summary: &str) -> String {
+    if summary.starts_with("Project setup") {
+        summary.into()
+    } else {
+        format!("Project test · {summary}")
+    }
+}
+
 pub fn test_list(tests: &Value) -> String {
     let mut list = String::new();
     for file in tests.as_array().into_iter().flatten() {
@@ -1269,7 +1284,7 @@ pub fn next(plan: &Value, result: &Value) -> Result<Option<Value>> {
         if follow_up
             && matches!(
                 text(&writer["test_status"]),
-                "timeout" | "stopped" | "unavailable"
+                "timeout" | "stopped" | "unavailable" | "setup failed"
             )
         {
             bail!("{}", text(&writer["tests"]));
@@ -2072,7 +2087,7 @@ mod tests {
             assert!(next(&p, &r).is_err());
             p[field] = old;
         }
-        for status in ["timeout", "unavailable", "stopped"] {
+        for status in ["timeout", "unavailable", "stopped", "setup failed"] {
             r["history"][0]["test_status"] = json!(status);
             assert!(next(&p, &r).is_err());
         }

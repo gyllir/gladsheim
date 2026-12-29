@@ -583,7 +583,10 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
         let view = show()?;
         if testing && view["project_test"]["running"] != true {
             if let Some(summary) = view["project_test"]["summary"].as_str() {
-                eprintln!("Project test · {}", crate::clean(summary));
+                eprintln!(
+                    "{}",
+                    crate::clean(&gladsheim_core::work::test_line(summary))
+                );
             }
             testing = false;
         }
