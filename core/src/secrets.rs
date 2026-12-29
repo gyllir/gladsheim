@@ -132,7 +132,7 @@ impl Scan {
     }
 
     /// The owner's test and setup arguments, shown in every state of an assignment.
-    pub(crate) fn commands(&mut self, plan: &mut Value) {
+    pub fn commands(&mut self, plan: &mut Value) {
         for command in ["/policy/setup", "/policy/test"] {
             for arg in plan
                 .pointer_mut(command)

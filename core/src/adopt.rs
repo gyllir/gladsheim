@@ -1035,11 +1035,14 @@ fn private(word: &str, room: &str) -> bool {
     let address = bare
         .split(['/', ':', '=', '@'])
         .any(|p| p == "localhost" || p.parse::<std::net::Ipv4Addr>().is_ok())
-        // `::` alone is a path separator in code, so a digit has to be there too.
+        // `::` alone is a path separator in code, so a digit or a single colon has to be there too.
         || word
             .split(|c: char| !c.is_alphanumeric() && !":._".contains(c))
             .map(|p| p.strip_suffix('.').unwrap_or(p))
-            .any(|p| p.contains(|c: char| c.is_ascii_digit()) && p.parse::<std::net::Ipv6Addr>().is_ok());
+            .any(|p| {
+                (p.contains(|c: char| c.is_ascii_digit()) || p.replace("::", "").contains(':'))
+                    && p.parse::<std::net::Ipv6Addr>().is_ok()
+            });
     local || address || word.contains(room)
 }
 
@@ -2160,6 +2163,7 @@ mod tests {
             "::1,",
             "http://[2001:db8::7]:8080/x",
             "2001:db8::7.",
+            "fdab::dead:beef",
         ] {
             assert_eq!(public_text(path, "room", 72), "[private]", "{path}");
         }

@@ -964,10 +964,9 @@ class Bridge:
                     if entry.get("limits"):
                         text = addressing.limit_text(entry["limits"]) + "\n" + text
                     text = text.replace("@","@\u200b").replace("![","! [")
-                    if report:
-                        # Nobody waits for a report, so it calls the owner. Only this name is live.
-                        text = self.call_owner(text)
-                    for key, part in self.parts(f"desktop-{job}", text):
+                    # Nobody waits for a report, so it calls the owner. Only this name is live.
+                    first = self.call_owner("") if report else ""
+                    for key, part in self.parts(f"desktop-{job}", text, first=first):
                         self.checked(root,root,stamp)
                         status = "uncertain"
                         self.publish_answer(root,room,job,key,part)
@@ -1178,9 +1177,8 @@ class Bridge:
                 line = text.rfind("\n", 0, start)+1
                 if text.startswith("    ", line):
                     before = "    "
-            if not start:
-                before = first + before
-            end = min(len(text), start + room - len(before) - reserve)
+            lead = "" if start else first
+            end = min(len(text), start + room - len(lead) - len(before) - reserve)
             if end <= start:
                 raise Blocked("Post header too long")
             if end < len(text):
@@ -1196,7 +1194,7 @@ class Bridge:
             while index+1 < len(fences) and fences[index+1][0] <= end:
                 index += 1
             # A cut through inline code leaves its mentions and images outside of code.
-            parts.append((start, addressing.safe(before + text[start:end] + fences[index][2])))
+            parts.append((start, lead + addressing.safe(before + text[start:end] + fences[index][2])))
             start = end
         if attempted != [offset for offset, _ in parts[:len(attempted)]]:
             raise Blocked("Post boundaries changed")
@@ -1225,7 +1223,7 @@ class Bridge:
         A post whose delivery stays uncertain counts as told, or its card would stop every tick."""
         try:
             self.send(root, key, text)
-        except (Blocked, OSError):
+        except (Blocked, OSError, ValueError):
             return self.one("SELECT 1 FROM outbox WHERE id=?", key) is not None
         return True
 
@@ -2794,6 +2792,9 @@ class Bridge:
                 view["round"]["reason"], t("Round incomplete. Check locally. No automatic restart."))
             problems = []
             for job in jobs:
+                if job.get("omission") and self.one(
+                        "SELECT 1 FROM outbox WHERE id=?1 UNION SELECT 1 FROM notices WHERE id=?1", "missing-"+job["job"]):
+                    continue  # already told on its own
                 reason = {"sandbox": assignment.codex_sandbox(),
                           "too_large": t("The client output was too large."),
                           "empty": t("The client returned an empty answer."),

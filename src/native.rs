@@ -694,7 +694,7 @@ impl Native {
                 data["threadId"] == self.session && data["turnId"] == self.turn
             };
             if self.provider == "claude" && v["type"] == "stream_event" {
-                *worked |= ours;
+                *worked |= ours && v["event"]["type"] != "ping";
                 if ours {
                     let event = &v["event"];
                     match event["type"].as_str() {

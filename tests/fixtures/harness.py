@@ -389,6 +389,7 @@ if Path(sys.argv[0]).name == "claude":
             send(type="system", subtype="api_retry", session_id=sid, attempt=attempt,
                  max_retries=10, retry_delay_ms=1000, error_status=529, error=error)
         if "then-login" in prompt:
+            send(type="stream_event", session_id=sid, event=dict(type="ping"))
             send(type="assistant", session_id=sid, error="authentication_failed", message="sensitive provider text")
             sys.exit(1)
     if "claude-window-" in prompt:

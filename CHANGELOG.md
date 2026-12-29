@@ -9,6 +9,7 @@
 - You can still accept finished work after confirming another point or recording the room decision.
 - An answer saved before a crash is kept even if the room's time ran out before the restart.
 - The status of a running or finished assignment hides secrets in its test command.
+- After a failed test the writing agent no longer sees secrets in the test command.
 - Withdrawing a project's permission stops an assignment before its next command.
 - Pull request text also hides IPv6 addresses and Windows paths with forward slashes.
 - A long line of code split across two posts no longer turns `@name` into a mention.

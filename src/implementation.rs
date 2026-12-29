@@ -120,6 +120,10 @@ fn strval(v: &Value) -> Result<&str> {
     v.as_str().context("invalid assignment data")
 }
 fn prompt(p: &Value, r: &Value, role: &str, path: &Path) -> Result<String> {
+    // The commands go to a provider. The approved originals stay in the plan.
+    let mut shown = p.clone();
+    gladsheim_core::secrets::Scan::default().commands(&mut shown);
+    let p = &shown;
     let mut context = json!({"task":p["task"],"scope":p["scope"],"files":p["policy"]["files"],
         "criteria":p["criteria"],"base":p["base"],"tests":p["tests"]});
     if p["delegated"] == true {
@@ -780,6 +784,17 @@ fn file_review_prompts_are_independent() -> Result<()> {
             && !first.contains("hidden-profile")
             && !first.contains("biased account")
     );
+    Ok(())
+}
+
+#[test]
+fn a_failed_test_reaches_the_writer_without_its_secrets() -> Result<()> {
+    let token = format!("ghp_{}", "Ab7k".repeat(9));
+    let plan = json!({"policy":{"test":["run", token]}});
+    let result =
+        json!({"history":[{"role":"writer","test_status":"failed","test_output":"broken"}]});
+    let text = prompt(&plan, &result, "writer", Path::new("."))?;
+    assert!(text.contains(r#""command":["run","#) && !text.contains(&token));
     Ok(())
 }
 

@@ -707,6 +707,11 @@ class Test(unittest.TestCase):
         self.assertNotIn("@here", "".join(parts))
         self.assertNotIn("![", "".join(parts))
         self.assertEqual(safe(safe("@all ![x]")), safe("@all ![x]"))
+        # Only the name in front stays live, however long the post.
+        for size in (1, 60):
+            parts = [body for _, body in b.parts(f"call-{size}", "@here " * size, limit=200, first="@owner ")]
+            self.assertEqual("".join(parts).count("@owner "), 1)
+            self.assertNotIn("@here", "".join(parts[1:]))
 
     def test_an_approved_source_starts_without_its_notice(self):
         import sources
@@ -718,7 +723,7 @@ class Test(unittest.TestCase):
         sources.remember(b, post, root, ["remove", "app"])
         wire.votes[post] = now()
         with patch("sources.start") as start, \
-                patch.object(wire, "check_reply", side_effect=OSError("connection lost")):
+                patch.object(wire, "check_reply", side_effect=json.JSONDecodeError("cut off", "", 0)):
             sources.reactions(b)
         start.assert_called_once_with(b, post, root, ["remove", "app"])
 

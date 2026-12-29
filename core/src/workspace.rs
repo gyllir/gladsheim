@@ -1551,8 +1551,11 @@ pub fn setup(
             .filter_map(|line| line.get(3..))
             .map(|name| {
                 let path = dir.join(name);
-                let file = path.symlink_metadata().is_ok_and(|m| m.is_file());
-                (name, file.then(|| std::fs::read(path).ok()))
+                let file = path.symlink_metadata().ok().filter(|m| m.is_file());
+                (
+                    name,
+                    file.map(|m| (m.permissions(), std::fs::read(path).ok())),
+                )
             })
             .collect()
     };
@@ -2619,8 +2622,10 @@ mod tests {
             setup(dir.path(), &policy, &|| false)
         };
         assert!(run("true")?.is_none());
-        let record = run("echo more >> a.txt")?.context("change not noticed")?;
-        assert!(record["tests"].as_str().unwrap().contains("a.txt"));
+        for script in ["echo more >> a.txt", "chmod +x a.txt"] {
+            let record = run(script)?.context("change not noticed")?;
+            assert!(record["tests"].as_str().unwrap().contains("a.txt"));
+        }
         Ok(())
     }
 
