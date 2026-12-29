@@ -103,7 +103,8 @@ network.
 with SQLite. It checks both backups and starts the new engine on a
 temporary copy of the engine backup without `--enable-native`. It opens
 each room and shuts down the test engine before switching programs.
-If this check fails, the previous services restart with their original data.
+If the rollout fails or is interrupted before the new programs are in
+place, the script restarts only the services that were running before.
 
 The engine service can start approved work before it accepts commands.
 If its check fails, the script leaves the bridge stopped. Keep the new

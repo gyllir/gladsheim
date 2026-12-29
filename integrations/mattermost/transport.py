@@ -15,6 +15,11 @@ class Blocked(Exception):
     """The configured audience or the identity cannot be verified."""
 
 
+def transient(error):
+    return (isinstance(error, OSError) or str(error) == "Mattermost response interrupted"
+            or re.fullmatch(r"Mattermost HTTP (408|429|5\d\d)", str(error)) is not None)
+
+
 class InvalidPost(Blocked):
     """The source was changed or removed."""
 

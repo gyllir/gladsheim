@@ -30,8 +30,29 @@ def active_seats(view):
     return [p["seat"] for p in view["participants"]]
 
 
+FENCE = re.compile(r"(?m)^( {0,3})(`{3,}|~{3,})([^\n]*)")
+INLINE = re.compile(r"(?<![\\`])(`+)(?!`).+?(?<!`)\1(?!`)|@|!\[")
+
+
 def safe(text):
-    return text.replace("@", "@\u200b").replace("![", "! [")
+    def escape(match):
+        if match[1]:
+            return match[0]
+        return "@\u200b" if match[0] == "@" else "! ["
+
+    lines = []
+    fence = ""
+    for line in text.splitlines(keepends=True):
+        marker = FENCE.match(line)
+        if marker and fence:
+            if marker[2].startswith(fence) and not marker[3].strip():
+                fence = ""
+        elif marker and (marker[2].startswith("~") or "`" not in marker[3]):
+            fence = marker[2]
+        elif not fence:
+            line = INLINE.sub(escape, line)
+        lines.append(line)
+    return "".join(lines)
 
 
 def criterion_table(text):
@@ -55,7 +76,7 @@ def step_text(step, blind, *, duration=False):
     label = t("Step {steps}", steps=step['steps'])
     if blind or not step.get("last"):
         return label
-    last = safe(step["last"]).replace("`", "'")
+    last = safe(step["last"].replace("`", "'"))
     last = {"Writing":t("Writing"), "Thinking":t("Thinking"), "Editing files":t("Editing files")}.get(last, last)
     if retry := re.fullmatch(r"Provider overloaded, attempt (\d+) of (\d+)", last):
         last = t("Provider overloaded, attempt {attempt} of {total}", attempt=retry[1], total=retry[2])

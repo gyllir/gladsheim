@@ -141,7 +141,8 @@ instead. Deletion waits for active clients, clients with unknown status
 and unresolved deliveries. Cancelled turns do not block deletion. A Mattermost
 thread stays in Mattermost; a later reply there is answered with “This room
 was deleted. Your message was not sent.” and starts nothing. `gladsheim delete ROOM` does the
-same without the confirmation.
+same without the confirmation. Both turn on SQLite's `secure_delete`
+setting before removing the room's data. Backups keep their copies.
 Archiving hides the thread from the default picker and keeps its history.
 It does not stop work. The original question stays intact. Use PgUp/PgDn to page,
 Enter or a click to open, and Esc to return without changing the selection.

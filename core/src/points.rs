@@ -6,11 +6,13 @@ pub fn paragraphs(text: &str) -> Vec<&str> {
     let mut offset = 0;
     let mut start = None;
     for line in text.split_inclusive('\n') {
-        if line.trim().is_empty() {
-            if let Some(i) = start.take() {
-                parts.push(text[i..offset].trim_end_matches(['\n', '\r']));
-            }
-        } else {
+        let blank = line.trim().is_empty();
+        if (blank || finding(line))
+            && let Some(i) = start.take()
+        {
+            parts.push(text[i..offset].trim_end_matches(['\n', '\r']));
+        }
+        if !blank {
             start.get_or_insert(offset);
         }
         offset += line.len();
@@ -732,20 +734,28 @@ fn coverage_only_uses_explicit_lines() {
     );
 }
 
+fn finding(line: &str) -> bool {
+    // Allow Markdown and list numbers before the keyword.
+    let line = line.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let line = line
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .strip_prefix(['.', ')'])
+        .unwrap_or(line);
+    let mut words = line
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty());
+    words.next() == Some("FINDING")
+        && words
+            .next()
+            .is_some_and(|w| ["high", "medium", "low"].contains(&&*w.to_lowercase()))
+}
+
 /// The paragraphs of an answer that report a defect, by their number.
 fn findings(answer: &str) -> Vec<(usize, &str)> {
     paragraphs(answer)
         .into_iter()
         .enumerate()
-        .filter(|(_, text)| {
-            // Models like to add Markdown around a keyword.
-            let words = text.trim_start_matches(|c: char| !c.is_alphanumeric());
-            let mut words = words.split(|c: char| !c.is_alphanumeric());
-            words.next() == Some("FINDING")
-                && words
-                    .find(|w| !w.is_empty())
-                    .is_some_and(|w| ["high", "medium", "low"].contains(&&*w.to_lowercase()))
-        })
+        .filter(|(_, text)| finding(text))
         .map(|(i, text)| (i + 1, text))
         .collect()
 }
@@ -766,6 +776,16 @@ fn missing_source(role: Option<&meeting::Role>, excerpt: &str) -> Option<&'stati
         ) => Some("written project rules"),
         _ => None,
     }
+}
+
+#[test]
+fn adjacent_and_numbered_findings_keep_their_text() {
+    let a = "FINDING high a:1 first\nmore detail";
+    let b = "1. **FINDING medium** b:2 second";
+    let c = "FINDING low c:3 third";
+    let answer = format!("Intro\n{a}\n{b}\n{c}\n\nSee FINDING high elsewhere");
+    assert_eq!(findings(&answer), [(2, a), (3, b), (4, c)]);
+    assert_eq!(paragraphs(&answer)[2], b);
 }
 
 #[test]

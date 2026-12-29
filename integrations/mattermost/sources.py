@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from texts import t
-from transport import Blocked
+from transport import Blocked, InvalidPost, transient
 
 
 def usage():
@@ -379,26 +379,29 @@ def reactions(bridge):
     for post, root, args, created in bridge.db.execute(
             "SELECT post,root,args,created FROM source_previews WHERE NOT consumed").fetchall():
         if now > created + WINDOW:
-            bridge.db.execute("UPDATE source_previews SET consumed=1 WHERE post=?", (post,))
-            bridge.send(root, "source-expired-" + post, t("Preview expired. Nothing changed."))
+            if bridge.tell(root, "source-expired-" + post, t("Preview expired. Nothing changed.")):
+                bridge.db.execute("UPDATE source_previews SET consumed=1 WHERE post=?", (post,))
             continue
-        # R20: an unreadable reaction list skips this card for now; others and the
-        # rest of the tick go on, the card expires as usual.
+        at = None
         try:
-            if bridge.channel.approval(post) is None:
+            at = bridge.channel.approval(post)
+            if at is None:
                 continue
-        except Blocked:
-            continue
-        bridge.db.execute("UPDATE source_previews SET consumed=1 WHERE post=?", (post,))
-        # H10: only the card as posted counts; an edited or foreign card starts nothing.
-        try:
             card = bridge.channel.get(post)
-        except Blocked:
+        except (Blocked, OSError) as error:
+            if transient(error):
+                continue
+            if at is None and not isinstance(error, InvalidPost) and not str(error).startswith("Mattermost HTTP "):
+                bridge.tell(root, "source-retry-" + post,
+                            t("Could not read the check mark. I will try again until the preview expires."))
+                continue
             card = {}
         if card.get("user_id") != bridge.channel.bot or card.get("edit_at") or card.get("root_id") != root:
-            bridge.send(root, "source-edited-" + post,
-                        t("Preview changed or unavailable. Nothing changed. Request a new preview."))
+            if bridge.tell(root, "source-edited-" + post,
+                           t("Preview changed or unavailable. Nothing changed. Request a new preview.")):
+                bridge.db.execute("UPDATE source_previews SET consumed=1 WHERE post=?", (post,))
             continue
+        bridge.db.execute("UPDATE source_previews SET consumed=1 WHERE post=?", (post,))
         args = json.loads(args)
         try:
             bridge.approvals.redeem(args["grant"], args["scope"], json.dumps(args["args"]))

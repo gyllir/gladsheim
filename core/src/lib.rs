@@ -49,12 +49,11 @@ pub use points::{
     MaterialChoice, Verdict, coverage, coverage_text, criterion_prompt, criterion_verdicts,
     paragraphs,
 };
-pub use workspace::{commit_worktree, prepare as prepare_work, write_revision};
+pub use workspace::{commit_worktree, prepare as prepare_work};
 pub mod approvals;
 pub mod capacity;
 pub mod corrections;
 pub mod send;
-pub mod sharing;
 pub mod snapshot;
 pub mod sources;
 pub mod successor;

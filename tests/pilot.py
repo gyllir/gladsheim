@@ -225,6 +225,13 @@ os._exit(0)
             path.write_text("#!/usr/bin/env bash\nset -eu\n"+commands)
             path.chmod(0o700)
 
+        if scenario == "install":
+            executable(root/"mv", """
+if [[ ${*: -1} == "$GLADSHEIM_LIB" && ! -e "$HOME/failed" ]]; then
+    touch "$HOME/failed"
+    exit 1
+fi
+exec """ + shutil.which("mv") + ' "$@"')
         if scenario == "backup":
             (home/"state.sqlite3-wal").unlink()
             (home/"state.sqlite3").write_bytes(b"not a database"*100)
@@ -276,7 +283,17 @@ echo list >> "$HOME/log"
 shift
 echo "$*" >> "$HOME/log"
 case "$1" in
+    stop)
+        if [[ $* == *engine.service* ]]; then
+            case "$CASE" in
+                interrupt) kill -INT "$PPID" ;;
+                terminate) kill -TERM "$PPID" ;;
+                stop|bridge-off) exit 1 ;;
+            esac
+        fi
+        ;;
     is-active)
+        if [[ $CASE == bridge-off && $* == *mattermost.service* ]]; then exit 3; fi
         [[ $CASE != inactive || "$*" != "is-active -q gladsheim-mattermost.service" ]]
         ;;
     start)
@@ -302,8 +319,23 @@ for path in sys.argv[1:]:
         ;;
 esac
 """)
-        result = sp.run(["bash", script], env=env, text=True, capture_output=True, timeout=20)
+        # A test run in the background ignores SIGINT, and Bash cannot trap an ignored signal.
+        result = sp.run(["bash", script], env=env, text=True, capture_output=True, timeout=20,
+                        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
         return result, root, (root/"log").read_text().splitlines()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux user units")
+    def test_rollout_restores_active_units(self):
+        for scenario in ("interrupt", "terminate", "stop", "bridge-off", "install"):
+            with self.subTest(scenario=scenario):
+                result, root, log = self.rollout(scenario)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((root/"lib/bridge.py").exists())
+                self.assertTrue((root/"lib/gladsheim").is_file())
+                expected = "start gladsheim-engine.service"
+                if scenario != "bridge-off":
+                    expected += " gladsheim-mattermost.service"
+                self.assertEqual(log[-1], expected)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux user units")
     def test_rollout_keeps_delivery(self):
@@ -1530,6 +1562,9 @@ esac
         self.assertIn(f"{branch} in proj · commit {commit}, same content as the reviewed commit {revision}",
                       self.ok(*args,"status")["summary"])
         # The same commands on the command line; a stale code changes nothing.
+        ticket=self.ok(*args,"status")["plan"]["ticket"]
+        preview=self.ok("adopt","branch",self.work_id,"--branch","second","--ticket",ticket)
+        self.assertIn("--ticket "+ticket,preview["next"])
         self.reject("adopt","branch",self.work_id,"--branch","second","--approve","0"*12)
         self.assertEqual(git("rev-parse","--verify","-q","refs/heads/second"),"")
         self.assertIn("no remote named origin",self.ok("adopt","handover",self.work_id)["handover"]["missing"][0])

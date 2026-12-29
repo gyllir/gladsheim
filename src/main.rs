@@ -1676,10 +1676,13 @@ fn run() -> Result<()> {
         }
         Cmd::Adopt { op } => {
             let entries = serde_json::from_value(call(&home, Action::SourceList)?)?;
-            print_value(
-                gladsheim_core::adopt::run(op, entries, |a| call(&home, a))?,
-                args.json,
-            )
+            let mut data = gladsheim_core::adopt::run(op, entries, |a| call(&home, a))?;
+            if let (Some(next), Some(ticket)) =
+                (data["next"].as_str(), data["preview"]["ticket"].as_str())
+            {
+                data["next"] = json!(format!("{next} --ticket {ticket}"));
+            }
+            print_value(data, args.json)
         }
         Cmd::GithubSnapshot {
             source,

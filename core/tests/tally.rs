@@ -64,7 +64,10 @@ fn tally_follows_the_original_turn() -> Result<()> {
             .to_string()
             .contains("gone")
     );
+    db.pragma_update(None, "secure_delete", "OFF")?;
     apply(&mut db, Action::Delete { id: "erase".into() })?;
+    let secure: bool = db.pragma_query_value(None, "secure_delete", |r| r.get(0))?;
+    assert!(secure);
     let before = db.total_changes();
     let data = apply(&mut db, all)?;
     assert_eq!(db.total_changes(), before);

@@ -607,6 +607,95 @@ class Language(unittest.TestCase):
 
 
 class Test(unittest.TestCase):
+    def test_code_mentions(self):
+        from addressing import safe
+        for code in ("`@user ![x]`", "``a ` @user``", "```rust\n@user ![x]\n```", "~~~\n@user\n~~~"):
+            self.assertEqual(safe("@all\n"+code+"\n@here ![x]"),
+                             "@\u200ball\n"+code+"\n@\u200bhere ! [x]")
+        self.assertEqual(safe("`unclosed @all"), "`unclosed @\u200ball")
+
+    def test_assignment_card_retry(self):
+        import assignment
+        from bridge import signature
+        wire = Wire()
+        root = wire.post("Task")
+        call = Mock(return_value=dict(state="rehearsed"))
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: call(*args))
+        self.addCleanup(b.db.close)
+        post = wire.get(root)
+        b.db.execute("INSERT INTO rooms VALUES(?,?,?)", (root, "room", signature(post)))
+        assignment.card(b, "room", root, post, signature, "Draft", "stamp")
+        card = "work-"+root
+        wire.votes[card] = now()
+        with patch.object(wire, "approval", side_effect=Blocked("Mattermost HTTP 502")):
+            assignment.reactions(b, signature)
+        self.assertEqual(b.one("SELECT card FROM work_cards"), card)
+        self.assertEqual(len(wire.out), 1)
+        assignment.reactions(b, signature)
+        assignment.reactions(b, signature)
+        call.assert_called_once_with("work", "room", "approve", "stamp")
+        msg = wire.post("New task", root)
+        assignment.card(b, "room", root, wire.get(msg), signature, "Draft", "next")
+        with patch.object(wire, "approval", side_effect=Blocked("Mattermost HTTP 403")):
+            assignment.reactions(b, signature)
+        self.assertIn("Freigabe nicht bestätigt", wire.out[-1][1])
+        self.assertFalse(b.one("SELECT 1 FROM work_cards"))
+        self.assertEqual(call.call_count, 1)
+
+    def test_source_card_retry(self):
+        import sources
+        wire = Wire()
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: None)
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad repo remove app")
+        for status in (502, 403):
+            with self.subTest(status=status), patch("sources.start") as start:
+                post = wire.reply(root, "Preview", str(status))
+                sources.remember(b, post, root, ["remove", "app"])
+                wire.votes[post] = now()
+                method = "get" if status == 502 else "approval"
+                with patch.object(wire, method, side_effect=Blocked(f"Mattermost HTTP {status}")):
+                    sources.reactions(b)
+                start.assert_not_called()
+                sources.reactions(b)
+                sources.reactions(b)
+                if status == 502:
+                    start.assert_called_once_with(b, post, root, ["remove", "app"])
+                else:
+                    start.assert_not_called()
+                    self.assertIn("Nichts geändert", wire.out[-1][1])
+
+    def test_uncertain_card_notice_does_not_stop_the_bridge(self):
+        import assignment
+        import sources
+        from bridge import signature
+        wire = Wire()
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: dict(state="rehearsed"))
+        self.addCleanup(b.db.close)
+        root = wire.post("Task")
+        post = wire.get(root)
+        b.db.execute("INSERT INTO rooms VALUES(?,?,?)", (root, "room", signature(post)))
+        assignment.card(b, "room", root, post, signature, "Draft", "stamp")
+        source = wire.reply(root, "Preview", "source")
+        sources.remember(b, source, root, ["remove", "app"])
+        b.db.execute("UPDATE work_cards SET created=0")
+        b.db.execute("UPDATE source_previews SET created=0")
+        # Nothing was posted yet: both cards stay for the next try.
+        with patch.object(wire, "check_reply", side_effect=Blocked("Mattermost HTTP 502"), create=True):
+            sources.reactions(b)
+            assignment.reactions(b, signature)
+        self.assertTrue(b.one("SELECT 1 FROM work_cards"))
+        self.assertFalse(b.one("SELECT consumed FROM source_previews"))
+        # The post itself failed: nobody knows whether it arrived. Never post twice, never stop here.
+        with patch.object(wire, "reply", side_effect=Blocked("Mattermost HTTP 502")) as reply, \
+                patch.object(wire, "recover", side_effect=Blocked("Delivery uncertain"), create=True):
+            for _ in range(2):
+                sources.reactions(b)
+                assignment.reactions(b, signature)
+            self.assertEqual(reply.call_count, 2)
+        self.assertFalse(b.one("SELECT 1 FROM work_cards"))
+        self.assertTrue(b.one("SELECT consumed FROM source_previews"))
+
     def test_reply_checks_before_outbox(self):
         wire = Wire()
         root = wire.post("Question")
@@ -1005,7 +1094,7 @@ class Test(unittest.TestCase):
 
     def test_inbox_reveal(self):
         wire = Wire()
-        title = "Was\n[jetzt](x) **@all** " + "ü"*70 + "Ende"
+        title = "Was\n[jetzt](x) **@all** `@here` " + "ü"*70 + "Ende"
         item = dict(kind="reveal", room=title, age=20)
         b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: [] if args[0]=="due-rooms" else dict(items=[item]))
         self.addCleanup(b.db.close)
@@ -1017,6 +1106,7 @@ class Test(unittest.TestCase):
         self.assertIn("… · ", text)
         self.assertIn(time.strftime("%Z")+"]("+wire.permalink(root)+")", text)
         self.assertNotIn("@all", text)
+        self.assertNotIn("@here", text)
         self.assertNotIn("Ende", text)
         self.assertIn("Bewertung abgeschlossen", text)
         b.point_card(root, "room", root, stamp)
@@ -4958,6 +5048,7 @@ exec """ + shlex.quote(git) + ' "$@"\n')
                         raise Blocked("reactions unavailable")
                     with mock.object(wire,"approval",broken):
                         b.tick()
+                    self.assertIn("Häkchen", wire.out[-1][1])
                     self.assertEqual(b.one("SELECT consumed FROM source_previews WHERE post=?",card),0)
                     wire.votes[card]=now()
                     done=settle()

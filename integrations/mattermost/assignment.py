@@ -6,7 +6,7 @@ import time
 from addressing import command_words, criterion_table, SEATS, safe, limit_text, model_note, coverage_text, secret_notice, step_text
 import texts
 from texts import t
-from transport import Blocked
+from transport import Blocked, transient
 
 
 def answer():
@@ -205,7 +205,7 @@ def reason(message):
     if message.startswith("Owner decision required"):
         question=message.removeprefix("Owner decision required").lstrip(".: ").removesuffix(
             ". Owner can inspect retained work or cancel and replan.")
-        return t("Question: ")+safe(question)[:500] if question else t("A question is open.")
+        return t("Question: ")+safe(question[:500]) if question else t("A question is open.")
     if message.startswith(("Project permissions changed","Authority expired")):
         return t("Approval no longer valid.")
     if message.startswith("Approved time elapsed"):
@@ -672,9 +672,9 @@ def reactions(b, signature):
         accepting=binding.startswith("accept:")
         try:
             if time.time()>created+600:
-                b.db.execute("DELETE FROM work_cards WHERE room=?",(room,))
-                b.send(root,"expiry-"+card,t("Acceptance expired. Check again with `!glad work accept`.")
-                       if accepting else t("Draft expired. Check again with !glad work."))
+                if b.tell(root,"expiry-"+card,t("Acceptance expired. Check again with `!glad work accept`.")
+                          if accepting else t("Draft expired. Check again with !glad work.")):
+                    b.db.execute("DELETE FROM work_cards WHERE room=?",(room,))
                 continue
             at=b.channel.approval(card)
             if at is None:
@@ -686,6 +686,13 @@ def reactions(b, signature):
                     or p.get("edit_at") or p.get("delete_at") or at<created*1000
                     or b.one("SELECT room FROM active_threads WHERE root=?",root)!=room):
                 raise Blocked("Assignment changed")
+        except (Blocked, OSError) as error:
+            if transient(error):
+                continue
+            if b.tell(root,"held-"+card,t("Approval unconfirmed. Check !glad work.")):
+                b.db.execute("DELETE FROM work_cards WHERE room=?",(room,))
+            continue
+        try:
             # Consume before either engine call. A lost reply must never repeat the action.
             b.db.execute("DELETE FROM work_cards WHERE room=?",(room,))
             b.approvals.redeem(code,"mm:work:"+room,hashlib.sha256(binding.encode()).hexdigest() if binding.count(":")>=3 else binding)
@@ -706,7 +713,6 @@ def reactions(b, signature):
             else:
                 b.send(root, "approved-"+card, body)
         except Blocked:
-            b.db.execute("DELETE FROM work_cards WHERE room=?",(room,))
             try:
                 b.checked(root,msg,stamp)
                 b.send(root,"held-"+card,t("Approval unconfirmed. Check !glad work."))

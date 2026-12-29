@@ -240,7 +240,9 @@ findings-only row. Erasing a room removes its contributions.
 **Alone** counts confirmed findings in rooms with at least two participants.
 Another profile reporting the same file at overlapping or adjacent lines
 rules this out, even if its finding was rejected. **No location** counts
-all findings without an explicit `path:line`. These never count as alone.
+all findings without an explicit location. The tally accepts `path:line`,
+`path:first-last`, `path:line:column` and `path#L41`. Findings without
+a location never count as alone.
 See [usage](#tally-usage) for the other columns.
 
 ## Check reported usage

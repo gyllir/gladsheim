@@ -191,6 +191,11 @@ It checks the URL again when you approve a saved preview. The 15-minute
 timeout for Git operations still applies while a change of readers holds
 channel posts.
 
+If Mattermost temporarily cannot return a check mark or the card it
+belongs to, the bridge checks again until the card expires. This applies
+to repository changes and assignments. The bridge reports a failed check
+or an expired card in the thread.
+
 | Message | Result |
 |---|---|
 | `!glad repo add NAME URL [BRANCH]` | Shows URL, branch, commit, target folder and required free space. Nothing is downloaded yet. React with ✅ on that card within ten minutes to clone. Private repositories use the Git login (SSH key or credential helper) of the account running the engine. |

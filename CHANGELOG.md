@@ -4,6 +4,16 @@
 
 - Adopted work becomes one commit with your Git name and address and a message from the assignment. Change them with `--author` and `--message`, in the form under **8** or with `!glad work adopt | Message`. The preview shows that its content and parent match the reviewed work. Without a Git identity in the checkout nothing is created. Restart the engine after the update (protocol 26). Branches adopted earlier keep their commit. Adopt again under a new branch name to replace it.
 - You can still accept finished work after confirming another point or recording the room decision.
+- The suggested `adopt branch` command includes the assignment ticket.
+- The suggested `source add` command keeps the free space requested with `--reserve-mib`.
+- Numbered and consecutive `FINDING` lines each get a point.
+- The tally recognizes `file.rs#L41` and `file.rs:41:5` as references to line 41.
+- If a rollout fails or is interrupted before installation, it restarts the services that were running.
+- Mattermost retries temporary errors when checking assignment approvals and reports failed checks in the thread.
+- Mattermost retries temporary errors when checking source approvals and tells you when it cannot verify a check mark.
+- Mattermost preserves mentions and image syntax in inline code and fenced code blocks.
+- Deleting a room turns on SQLite's `secure_delete` setting.
+- GitHub pull request snapshots say that they omit review comments.
 - Secret checks catch tokens after escaped newlines and values in `accessToken`, `clientSecret`, `DB_PASS` and `_authToken`.
 - Secret checks skip variable references such as `token = response2_token`.
 - Forseti selects an option named Yes or Ja when you type its name, even if it recommends another option.

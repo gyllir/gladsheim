@@ -370,7 +370,7 @@ def additions(jobs, selected=None):
             )
             if entry["state"] == "too late":
                 if entry.get("text"):
-                    line += " · " + addressing.safe(entry["text"])[:120]
+                    line += " · " + addressing.safe(entry["text"][:120])
                 line += t(" · After the round send it as a question with `!glad next Text`.")
             lines.append(line)
     return "\n".join(lines)
@@ -1084,7 +1084,7 @@ class Bridge:
         room = limit - len(head) - len(t("Part {number} of {total}\n\n", number=len(text), total=len(text)))
         fences = [(0, opening, closing)]
         fence = ""
-        for m in re.finditer(r"(?m)^( {0,3})(`{3,}|~{3,})([^\n]*)", text if block is None else ""):
+        for m in addressing.FENCE.finditer(text if block is None else ""):
             spaces, token, info = m.groups()
             if not fence and len(m[0]) + len(token) + 8 < room:
                 fence = token
@@ -1143,6 +1143,15 @@ class Bridge:
             receipt = self.channel.recover(root, key, text)
         self.db.execute("UPDATE outbox SET receipt=? WHERE id=?", (receipt, key))
         return receipt
+
+    def tell(self, root, key, text):
+        """Send a notice about a card. False if nothing was posted and it can be tried again.
+        A post whose delivery stays uncertain counts as told, or its card would stop every tick."""
+        try:
+            self.send(root, key, text)
+        except (Blocked, OSError):
+            return self.one("SELECT 1 FROM outbox WHERE id=?", key) is not None
+        return True
 
     def publish_answer(self,root,room,job,key,body):
         self.db.execute("INSERT OR IGNORE INTO sent_answers VALUES(?,?,?,?)",(room,root,job,key))
@@ -1238,7 +1247,7 @@ class Bridge:
             material = self.turn_material(choice, j)
             lines.append(f"{icon} **{addressing.name(j)}**{role} · `{profile}`{material} · {label}")
             if partial:
-                tail = addressing.safe(partial[-600:]).replace("`", "'")
+                tail = addressing.safe(partial[-600:].replace("`", "'"))
                 tail = tail.replace("://", ":\u200b//").replace("](", "]\u200b(")
                 lines.append(t("{seat} is writing. Answer unfinished", seat=addressing.name(j)))
                 lines.extend("> ` " + line + " `" for line in tail.splitlines())
@@ -1978,7 +1987,7 @@ class Bridge:
                 try:
                     draft=self.correction(room,root,view)
                     if draft:
-                        details+=t("\nDraft · ")+addressing.safe(draft)[:600]+t("\n!glad next or !glad d20 sends to the group.")
+                        details+=t("\nDraft · ")+addressing.safe(draft[:600])+t("\n!glad next or !glad d20 sends to the group.")
                 except Blocked:
                     details+=t("\nCorrection missing or outdated. Update with !glad correct Text.")
                 revision = (view.get("material") or {}).get("project_revision")
@@ -2875,7 +2884,7 @@ class Bridge:
                     ))
                     continue
                 if item.get("kind") == "forseti":
-                    points.append(f"  Forseti · {age} · " + addressing.safe(item["question"])[:160])
+                    points.append(f"  Forseti · {age} · " + addressing.safe(item["question"][:160]))
                     continue
                 ref = f"P{item['number']}"
                 if item.get("with","me") != "me":
@@ -2893,7 +2902,8 @@ class Bridge:
             title = " ".join(every[0].get("room", "").split())
             if len(title) > 60:
                 title = title[:59] + "…"
-            title = re.sub(r"([\\`*_{}\[\]()<>#+!|~])", r"\\\1", addressing.safe(title))
+            title = re.sub(r"([\\`*_{}\[\]()<>#+!|~])", r"\\\1", title)
+            title = addressing.safe(title)
             lines.append(f"[{title or 'Thread'} · {when}]({link})"
                          + (t(" · {elsewhere} with operations or implementation", elsewhere=elsewhere) if elsewhere else "")
                          + "".join("\n" + p for p in points))
@@ -3230,7 +3240,7 @@ class Bridge:
                     ))
                     continue
                 if item.get("kind") == "forseti":
-                    lines.append(f"Forseti · {age} · `!glad step` · " + addressing.safe(item["question"])[:200])
+                    lines.append(f"Forseti · {age} · `!glad step` · " + addressing.safe(item["question"][:200]))
                     continue
                 n,v = item["number"],item["version"]
                 ref = f"P{n}" if v == 1 else f"P{n}v{v}"

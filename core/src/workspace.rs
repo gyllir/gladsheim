@@ -1192,7 +1192,6 @@ pub fn writer_result(
             "writer supplied no tracked difference"
         );
         check_conflicts(dir, attempt_base)?;
-        // The chosen JSON check runs here too, not only for typed replacements (M01).
         if plan["tests"] == "diff-check+json" {
             let names = raw_git(
                 dir,
@@ -1762,110 +1761,6 @@ fn run_test(
     Ok((outcome, summary, out))
 }
 
-/// Apply a typed replacement in an isolated owner-created checkout. No commands from model output.
-pub fn write_revision(
-    dir: &Path,
-    current: &str,
-    plan: &serde_json::Value,
-    response: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    use serde_json::json;
-    use std::{fs, io::Write};
-    verify(dir, current)?;
-    let paths = plan["policy"]["files"]
-        .as_array()
-        .context("missing allowed files")?;
-    let edits = response["edits"]
-        .as_array()
-        .context("writer did not supply edits")?;
-    ensure!(
-        !edits.is_empty() && edits.len() <= paths.len(),
-        "check requested files with the owner"
-    );
-    let mut files = std::collections::BTreeMap::new();
-    for edit in edits {
-        let name = edit["path"].as_str().context("missing path")?;
-        let body = edit["text"].as_str().context("missing replacement")?;
-        ensure!(
-            paths.contains(&edit["path"])
-                && !name.is_empty()
-                && !name.starts_with('-')
-                && name.split('/').all(|c| !c.is_empty()
-                    && !c.starts_with('.')
-                    && c.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
-                && body.len() <= 128 * 1024
-                && !body.contains('\0')
-                && files.insert(name, body).is_none(),
-            "Does the owner authorize different files? Review the plan before changing scope"
-        );
-        let target = dir.join(name);
-        let parent = target.parent().context("missing parent")?;
-        ensure!(
-            parent.canonicalize()? == parent && parent.is_dir(),
-            "path leaves the checkout or needs a new directory"
-        );
-        if target.try_exists()? {
-            ensure!(target.symlink_metadata()?.is_file(), "only ordinary files");
-            fs::read_to_string(&target).context("expected text")?;
-        }
-        if plan["tests"] == "diff-check+json" && name.ends_with(".json") {
-            serde_json::from_str::<serde_json::Value>(body).context("JSON validation failed")?;
-        }
-    }
-    for (name, body) in files {
-        let target = dir.join(name);
-        let mut tmp = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
-        if target.try_exists()? {
-            tmp.as_file()
-                .set_permissions(target.metadata()?.permissions())?;
-        }
-        tmp.write_all(body.as_bytes())?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(target)?;
-        git(dir, &["add", "--", name])?;
-    }
-    ensure!(
-        !git(dir, &["diff", "--cached", "--name-only"])?.is_empty(),
-        "writer supplied no tracked difference"
-    );
-    check_conflicts(dir, current)?;
-    git(
-        dir,
-        &[
-            "-c",
-            "user.name=Gladsheim local work",
-            "-c",
-            "user.email=local@example.invalid",
-            "commit",
-            "--no-gpg-sign",
-            "-qm",
-            "Proposed change for independent review",
-        ],
-    )?;
-    let sha = resolve_commit(dir, "HEAD")?;
-    verify(dir, &sha)?;
-    let diff = git_bytes(
-        dir,
-        &[
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            plan["base"].as_str().context("base")?,
-            &sha,
-            "--",
-        ],
-    )?;
-    ensure!(
-        !diff.is_empty() && diff.len() <= 128 * 1024,
-        "inspect the local commit. Diff missing or too large for review"
-    );
-    Ok(
-        json!({"role":"writer","revision":sha,"diff":display_patch(&diff).0,"tests":format!("{} passed",plan["tests"].as_str().unwrap_or_default())}),
-    )
-}
-
 // Worktrees, links, sockets and the sandbox are exercised with Unix tools and paths.
 #[cfg(all(test, unix))]
 mod tests {
@@ -1934,17 +1829,13 @@ mod tests {
         std::fs::write(p.join("a.txt"), "one  \r\ntwo\r\n")?;
         let writer = commit(p, &base, &plan)?;
         let sha = writer["revision"].as_str().unwrap();
-        write_revision(
-            p,
-            sha,
-            &plan,
-            &json!({"edits":[{"path":"a.txt","text":"Title\n=======\nx  \ny\n"}]}),
-        )?;
+        std::fs::write(p.join("a.txt"), "Title\n=======\nx  \ny\n")?;
+        commit(p, sha, &plan)?;
         Ok(())
     }
 
     #[test]
-    fn repository_conflict_still_blocks_both_writers() -> Result<()> {
+    fn repository_conflict_still_blocks_changes() -> Result<()> {
         let (dir, base) = repo();
         let p = dir.path();
         let plan = json!({"base":base,"policy":{"test":[],"files":["a.txt"]}});
@@ -1952,15 +1843,9 @@ mod tests {
         std::fs::write(p.join("a.txt"), text)?;
         assert!(commit(p, &base, &plan).is_err());
         git(p, &["restore", "a.txt"])?;
-        assert!(
-            write_revision(
-                p,
-                &base,
-                &plan,
-                &json!({"edits":[{"path":"a.txt","text":text}]})
-            )
-            .is_err()
-        );
+        std::fs::write(p.join("a.txt"), text.replace('\n', "\r\n"))?;
+        let error = commit(p, &base, &plan).unwrap_err();
+        assert!(error.to_string().contains("Unresolved conflict markers"));
         assert_eq!(resolve_commit(p, "HEAD")?, base);
         Ok(())
     }

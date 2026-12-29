@@ -39,7 +39,8 @@ For a public GitHub issue or pull request, press **u** in **F4**. Enter
 Gladsheim uses `curl` to read the public API without signing in. Check the
 snapshot time and the quoted text before attaching it. The snapshot includes
 the title, state, author, body and dated comments in order. A pull request
-also lists changed files and line counts. Use the checkout for the diff.
+also lists changed files and line counts. The snapshot includes conversation
+comments and says that it omits review comments. Use the checkout for the diff.
 Gladsheim reads up to three pages of 100 files and comments each. It cuts
 at a line boundary and reports omissions. Paste private material yourself
 only if you want to share it.

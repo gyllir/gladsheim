@@ -41,20 +41,38 @@ else
 fi
 "$NEW" --version | grep -q "$REV" || { echo "rollout: binary is not $REV" >&2; exit 1; }
 
+active=()
+for unit in "$ENGINE" "$BRIDGE"; do
+    if systemctl --user is-active -q "$unit"; then
+        active+=("$unit")
+    fi
+done
+previous=
+restore() {
+    if [[ -n $previous && -d $previous ]]; then
+        # A signal can arrive just after the new directory was installed.
+        [[ ! -e $LIB ]] || return 0
+        mv "$previous" "$LIB"
+    fi
+    if (( ${#active[@]} )); then
+        systemctl --user start "${active[@]}"
+    fi
+}
+trap restore EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # The engine refuses to shut down while an answer is being written.
 systemctl --user stop "$BRIDGE"
 end=$((SECONDS + WAIT))
 until "$LIB/gladsheim" shutdown >/dev/null 2>&1 || ! systemctl --user is-active -q "$ENGINE"; do
     if [ $SECONDS -ge $end ]; then
-        systemctl --user start "$BRIDGE"
         echo "rollout: engine still busy after ${WAIT}s, nothing changed" >&2
         exit 1
     fi
     sleep 5
 done
 systemctl --user stop "$ENGINE"
-# Nothing is replaced before the backup is complete. If it fails, go on as before.
-trap 'systemctl --user start "$ENGINE" "$BRIDGE"' ERR
 
 umask 077
 mkdir -p "$OUT"
@@ -137,9 +155,11 @@ git ls-tree -z --name-only "$COMMIT:integrations/mattermost" |
         git cat-file blob "$COMMIT:integrations/mattermost/$file" > "$NEXT/$file"
         chmod 644 "$NEXT/$file"
     done
-trap - ERR
-rm -rf "$LIB"
+previous=$NEXT.before
+mv "$LIB" "$previous"
 mv "$NEXT" "$LIB"
+trap - EXIT INT TERM
+rm -rf "$previous"
 
 start_engine() {
     systemctl --user start "$ENGINE" || return 1

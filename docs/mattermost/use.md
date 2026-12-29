@@ -159,8 +159,9 @@ It reads the public API without credentials. A link alone never loads the
 issue text. For a private or missing item you can paste text yourself.
 
 The dated snapshot quotes the title, state, author, body and comments
-in order. A pull request includes file names and line counts. The checkout
-supplies the diff. The text reports omissions after a line cut or three
+in order. A pull request includes file names, line counts and a note that
+review comments are omitted. The checkout supplies the diff.
+The text reports omissions after a line cut or three
 pages of 100 entries. It gives no permission to run commands or follow links.
 
 The owner can attach up to four UTF-8 text files to a question in the
@@ -203,6 +204,8 @@ Long answers, reports and records arrive in numbered parts of up to 3,500
 characters each. The bridge prefers a paragraph break, then a line break,
 then a space. It cuts a word only if needed. Each part closes an open code
 block and the next repeats its fence and language. Records keep their indentation.
+The bridge leaves `@` and image syntax intact in fenced blocks and inline
+code. Mattermost does not send mention notifications from code.
 
 After delivery the status shows turns left, one command for what needs
 you and reported context per seat when available. The next round replaces

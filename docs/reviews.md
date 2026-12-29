@@ -473,6 +473,8 @@ still decide.
 
 In every independent Git review the reviewers write each defect as a
 paragraph starting with `FINDING high path:line`. Use high, medium or low.
+Each new `FINDING` line starts a separate point, even in a numbered list
+or without a blank line before it.
 Omit the location when none applies. Revealing the review turns
 these paragraphs into [points](decisions.md#revisit-a-single-claim) with a number, which
 you confirm, reject or defer. Two reviewers can report the same defect; it

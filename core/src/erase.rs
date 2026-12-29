@@ -48,6 +48,7 @@ pub(super) fn room(tx: &Connection, id: &str) -> Result<Value> {
     let jobs = serde_json::to_string(&jobs)?;
     // References are checked once, at commit: a table this list misses fails the
     // whole deletion instead of leaving half a room behind.
+    tx.pragma_update(None, "secure_delete", "ON")?;
     tx.execute_batch("PRAGMA defer_foreign_keys=ON")?;
     tx.execute("UPDATE sent_messages SET review=NULL WHERE review=?", [id])?;
     tx.execute(

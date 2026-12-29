@@ -432,7 +432,7 @@ pub fn run(
             let plan = plan(dir, &name, &url, branch, reserve_mib)?;
             let Some(code) = approve else {
                 return Ok(json!({"preview":plan,"download":true,
-                    "next":format!("gladsheim source add {name} '{url}' --branch '{}' --approve {}", plan.branch, plan.approval)}));
+                    "next":format!("gladsheim source add {name} '{url}' --branch '{}' --reserve-mib {reserve_mib} --approve {}", plan.branch, plan.approval)}));
             };
             let entry = download(&plan, &code)?;
             // Never leave a marked copy without its entry.
@@ -954,8 +954,13 @@ fn issue_text(
         [],
         |r| r.get(0),
     )?;
-    let mut text = format!(
-        "Snapshot {time}\n{} · {} · {}\n{}\n",
+    let mut text = format!("Snapshot {time}\n");
+    if pull {
+        text += "Review comments are omitted.\n";
+    }
+    writeln!(
+        text,
+        "{} · {} · {}\n{}",
         field("title")?,
         if item["merged"] == true {
             "merged"
@@ -964,7 +969,7 @@ fn issue_text(
         },
         author(&item),
         item["body"].as_str().unwrap_or("")
-    );
+    )?;
     let mut missing = 0;
     let mut files_left = 0;
     let mut comments_left = item["comments"].as_u64().context("Missing comment count")?;
@@ -1684,6 +1689,7 @@ mod tests {
         };
         let s = issue_text("org/tool", true, 3, 65536, get)?;
         assert_eq!(s.label, "org/tool#3");
+        assert!(s.text.contains("Review comments are omitted"));
         assert!(s.text.contains("Crash · merged · writer\nDetails"));
         assert!(s.text.contains("tools/a.rs +4 -1"));
         assert!(!s.text.contains("PRIVATE"));
@@ -1863,6 +1869,7 @@ mod tests {
             approve: None,
         })?;
         assert_eq!(p["preview"]["branch"], "trunk");
+        assert!(p["next"].as_str().unwrap().contains("--reserve-mib 1 "));
         assert_eq!(p["preview"]["revision"], first.as_str());
         assert!(list(&w.db)?.is_empty(), "preview must not record");
         assert!(!w.home.join("sources/g").exists(), "preview must not clone");

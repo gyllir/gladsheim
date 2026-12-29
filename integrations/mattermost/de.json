@@ -1153,6 +1153,7 @@
 "Pinned": "Angeheftet",
 "Unpinned": "Angeheftung gelöst",
 "Added": "Eingetragen",
+"Could not read the check mark. I will try again until the preview expires.": "Ich konnte das Häkchen nicht lesen. Ich versuche es erneut, bis die Vorschau abläuft.",
 "Preview expired. Nothing changed.": "Vorschau abgelaufen. Nichts geändert.",
 "Preview changed or unavailable. Nothing changed. Request a new preview.": "Vorschau geändert oder nicht mehr verfügbar. Nichts geändert. Bitte neu anfordern.",
 "Preview replaced or expired. Nothing changed.": "Diese Vorschau wurde durch eine neuere ersetzt oder ist abgelaufen. Nichts geändert.",

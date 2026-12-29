@@ -95,7 +95,15 @@ pub(super) fn location(excerpt: &str) -> Option<(String, u32, u32)> {
         .next()?
         .trim_start_matches(['*', '`', '(', '['])
         .trim_end_matches(['*', '`', ')', ']', ',', '.', ':']);
-    let (path, lines) = place.rsplit_once(':')?;
+    let (path, lines) = if let Some(anchor) = place.rsplit_once("#L") {
+        anchor
+    } else {
+        let (path, lines) = place.rsplit_once(':')?;
+        // A column after the line does not change the line used for comparison.
+        path.rsplit_once(':')
+            .filter(|(_, line)| line.parse::<u32>().is_ok() && lines.parse::<u32>().is_ok())
+            .unwrap_or((path, lines))
+    };
     let (first, last) = lines.split_once('-').unwrap_or((lines, lines));
     let first = first.parse().ok()?;
     let last = last.parse().ok()?;
@@ -263,6 +271,16 @@ pub(super) fn report(db: &Connection, days: Option<u32>) -> Result<Value> {
         })
         .collect();
     Ok(json!({"days":days,"rows":rows}))
+}
+
+#[test]
+fn line_anchors_and_columns() {
+    for place in ["file.rs#L41", "file.rs:41:5"] {
+        assert_eq!(
+            location(&format!("FINDING low {place} broken")),
+            Some(("file.rs".into(), 41, 41))
+        );
+    }
 }
 
 #[test]
