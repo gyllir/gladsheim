@@ -5853,6 +5853,7 @@ esac
         self.ok("decide",room["id"],"Defer","One answer")
         self.assertIn("No answer (missing)",self.ok("export",room["id"]))
 
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_uncertain_room_pass_key(self):
         room=self.ok("chat","missing","--member","A")
         job=room["jobs"][0]["job"]
@@ -5891,7 +5892,8 @@ esac
         rid=room["id"]
         path=self.ok("prompt",rid,"a")["path"]
         self.kill()
-        shutil.rmtree(path)
+        # Windows refuses to delete the read-only objects of Git.
+        Path(path).rename(self.root/"moved")
         out=self.exec("backup",self.root)
         self.assertNotEqual(out.returncode,0)
         self.assertIn(path,out.stderr)
