@@ -505,7 +505,7 @@ fn call(home: &Path, cmd: Action) -> Result<Value> {
 // v1 clients promised to exclude addressed answers. Neither direction
 // of a rolling upgrade should silently change the scope of a send.
 use gladsheim_core::SCHEMA;
-const CURRENT_PROTOCOL: u8 = 25;
+const CURRENT_PROTOCOL: u8 = 26;
 /// The previewed guide a send is bound to.
 fn guide_of(cmd: &Action) -> Option<&str> {
     match cmd {
@@ -558,11 +558,34 @@ fn opposing_paragraph_requires_protocol_24() {
     }
 }
 
+#[test]
+fn recording_the_adopted_commit_requires_protocol_26() {
+    let record = json!({"ticket":"t","stamp":"s","revision":"a","commit":"b","source":"app",
+        "branch":"topic","onto":null,"state":"current"});
+    for (record, version) in [(record, 26), (Value::Null, 16)] {
+        let cmd = json!({"Adopt":{"id":"room","ticket":"t","record":record}});
+        assert_eq!(
+            request_version(&serde_json::from_value(cmd).unwrap()),
+            version
+        );
+    }
+}
+
 fn request_version(cmd: &Action) -> u8 {
     let message = match cmd {
         Action::Send(s) => &s.message,
         _ => cmd,
     };
+    // An older engine would keep the adoption without its commit.
+    if matches!(
+        message,
+        Action::Adopt {
+            record: Some(_),
+            ..
+        }
+    ) {
+        return 26;
+    }
     if matches!(message, Action::Vm { .. }) {
         return 25;
     }
@@ -726,8 +749,6 @@ fn request_version(cmd: &Action) -> u8 {
     {
         return 6;
     }
-    // ponytail: no protocol of its own. An engine of this protocol without
-    // adoption names the unknown request; bump with the next protocol change.
     // An older engine would accept the send without checking the guide (R18).
     if guide_of(cmd).is_some() || matches!(cmd, Action::Adopt { .. }) {
         return 16;

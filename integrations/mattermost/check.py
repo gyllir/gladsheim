@@ -4347,11 +4347,21 @@ exec """ + shlex.quote(git) + ' "$@"\n')
             post=wire.posts[wire.post("!glad work "+text,root)]
             assignment.request(b,"room",root,post,"work",text,lambda p:"sig",said.append)
             return post["id"]
+        # The owner's commit message goes along unchanged and is part of the approval.
+        note="fix: `x` | keep @all\n\n--approve is no option here"
+        card="adopt-"+send("adopt app topic | "+note)
+        self.assertEqual(asked[-1],("adopt","branch","room","--ticket","t1","--source","app","--branch","topic",
+                                    "--message="+note))
+        self.assertIn("`!glad work adopt app accepted-0123abcd | Nachricht`",wire.cards[card]["message"])
+        self.assertIn("`--author`",wire.cards[card]["message"])
         started=[]
         def react(card):
             wire.votes[card]=now()
             with patch.object(sources,"start",lambda bridge,key,thread,args:started.append(args)):
                 sources.reactions(b)
+        react(card)
+        self.assertEqual(started.pop(),["adopt","branch","room","--ticket","t1","--source","app",
+                                        "--branch","accepted-0123abcd","--message="+note,"--approve","c0de"])
         # Nothing to remember: the core offers checkout and branch name.
         card="adopt-"+send("adopt")
         self.assertEqual(asked[-1],("adopt","branch","room","--ticket","t1"))
@@ -4427,6 +4437,8 @@ exec """ + shlex.quote(git) + ' "$@"\n')
             for part in ("Kein Auftrag gestartet",*parts):
                 self.assertIn(part,said[-1],words)
         refused("adopt --onto=main","gladsheim adopt branch room --onto BRANCH")
+        refused("handover | text","gladsheim adopt handover room --remote NAME")
+        refused("adpot app topic | Fix the parser for good","!glad work adopt [QUELLE [BRANCH]]")
         refused("handover origin","gladsheim adopt handover room --remote NAME")
         refused("adopt app topic extra","!glad work adopt [QUELLE [BRANCH]]")
         for typo in ("adpot","adopts app","Adopt --approve c0de","handovr","hanodver"):
@@ -4465,6 +4477,8 @@ exec """ + shlex.quote(git) + ' "$@"\n')
                 return sp.run(["git","-c","user.name=T","-c","user.email=t@example.invalid","-c","commit.gpgSign=false",
                                *args],cwd=repo,text=True,capture_output=True).stdout.strip()
             git("init","-q")
+            git("config","user.name","Olga")
+            git("config","user.email","olga@example.org")
             (repo/"example").write_text("return 3")
             git("add","example")
             git("commit","-qm","seed")
@@ -4564,7 +4578,9 @@ exec """ + shlex.quote(git) + ' "$@"\n')
                     self.assertIn("Work or target changed since the preview. Preview again",settle())
                     # A newer preview withdraws the older card.
                     old,_=send("!glad work adopt")
-                    new,card=send("!glad work adopt")
+                    new,card=send("!glad work adopt | fix: `example` | keep\n\nAsked by @all")
+                    self.assertIn("message   fix: `example` | keep\n          \n          Asked by @all\n",card)
+                    self.assertIn("author    Olga <olga@example.org>",card)
                     self.assertIn("moved on",git("log","--format=%s","-1"))
                     wire.votes["adopt-"+old]=now()
                     b.tick()
@@ -4577,11 +4593,19 @@ exec """ + shlex.quote(git) + ' "$@"\n')
                     wire.votes["adopt-"+new]=now()
                     done=settle()
                     self.assertIn("Übernommen",done)
-                    self.assertIn("now names the accepted commit "+revision,done)
-                    self.assertEqual(made(),revision)
+                    commit=made()
+                    self.assertIn("now names commit "+commit+" by Olga <olga@example.org>",done)
+                    self.assertIn("reviewed commit "+revision,done)
+                    self.assertEqual(git("show","-s","--format=%an <%ae>|%cn <%ce>|%P|%B",commit),
+                                     "Olga <olga@example.org>|Olga <olga@example.org>|"+base+
+                                     "|fix: `example` | keep\n\nAsked by @all")
+                    # Same content as the reviewed commit in the private checkout.
+                    trees=[sp.check_output(["git","rev-parse",sha+"^{tree}"],cwd=where)
+                           for sha,where in ((commit,repo),(revision,status["result"]["checkout"]))]
+                    self.assertEqual(*trees)
                     self.assertEqual((git("rev-parse","HEAD"),git("status","--porcelain")),before[:2])
                     self.assertEqual(set(git("for-each-ref").splitlines())-set(before[2].splitlines()),
-                                     {revision+" commit\trefs/heads/"+branch})
+                                     {commit+" commit\trefs/heads/"+branch})
                     self.assertEqual((repo/"example").read_text(),"private change")
                     # Used once.
                     count=len(wire.out)

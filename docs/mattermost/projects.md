@@ -430,8 +430,12 @@ After you accept in the thread or terminal, the thread takes two more messages.
 
 | Message | Result |
 |---|---|
-| `!glad work adopt` | Previews a new branch for the accepted commit in your registered checkout. ✅ on that card creates it. No file, other branch or remote changes. With several fitting checkouts name one: `!glad work adopt SOURCE [BRANCH]`. |
+| `!glad work adopt` | Previews a new branch with the accepted work as one commit in your registered checkout. ✅ on that card creates it. No file, other branch or remote changes. With several fitting checkouts name one: `!glad work adopt SOURCE [BRANCH]`. Add `\| Message` for your own commit message. |
 | `!glad work handover` | Shows the push and pull request commands for you to run. The pull request includes criteria, tests, verdicts and coverage, corrections, owner answers and the acceptance reason when available. The bridge runs none of them. |
+
+The commit carries the Git name and address set in that checkout. Choose
+another author on the host with `gladsheim adopt branch ROOM --author "NAME <ADDRESS>"`.
+The card shows author, message and the reviewed commit with the same content.
 
 Previews and commands appear complete and unchanged in a code block. A
 preview too long for one post gets no card: the thread names the host

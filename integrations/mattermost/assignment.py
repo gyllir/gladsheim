@@ -76,7 +76,7 @@ def seats(b, room, order):
 
 def way():
     return t(
-        "In the accepted assignment thread use `!glad work adopt [SOURCE [BRANCH]]` and ✅ to create a "
+        "In the accepted assignment thread use `!glad work adopt [SOURCE [BRANCH]] [| Message]` and ✅ to create a "
         "branch. Then `!glad work handover` shows the push commands."
     )
 
@@ -88,13 +88,14 @@ def verbatim(text):
 
 def handoff(b, room, root, post, question, say):
     """Checks that need no Git: wording, place and phase. Every refusal names the way."""
-    words=question.split()
+    command,_,message=question.partition("|")
+    words=command.split()
     word=b.call("intent","--",question)["git"]
     none=t(" No assignment started. Nothing changed.\n")
     if word=="?":
         say(t("Unknown command.")+none+way()+t(" To start an assignment use a different first word."))
         return
-    if any(w.startswith("-") for w in words) or len(words)>(3 if word=="adopt" else 1):
+    if any(w.startswith("-") for w in words) or len(words)>(3 if word=="adopt" else 1) or (message and word!="adopt"):
         host=(f"`gladsheim adopt branch {room} --onto BRANCH`" if word=="adopt"
               else f"`gladsheim adopt handover {room} --remote NAME`") if room else "`gladsheim adopt --help`"
         say(t("Options and extra words are not accepted here.")+none+way()
@@ -112,10 +113,10 @@ def handoff(b, room, root, post, question, say):
     if order["state"]!="accepted":
         say(t("Accept the assignment first. Status: {state}.", state=order['state'])+none+next_step(order))
         return
-    adoption(b,room,root,post,[word,*words[1:]],ticket,say)
+    adoption(b,room,root,post,[word,*words[1:]],message.strip(),ticket,say)
 
 
-def adoption(b, room, root, post, words, ticket, say):
+def adoption(b, room, root, post, words, message, ticket, say):
     """Accepted work as a branch in the owner's checkout, and the push plan after it.
     The core offers checkout and branch name, previews and checks the approval."""
     import sources
@@ -129,20 +130,24 @@ def adoption(b, room, root, post, words, ticket, say):
         args=["adopt","branch",room,"--ticket",ticket]
         for flag,word in zip(("--source","--branch"),words[1:]):
             args+=[flag,word]
+        text=[f"--message={message}"] if message else []
+        args+=text
         p=b.call(*args)["preview"]
     except Blocked as error:
         say(t("Could not run:")+verbatim(getattr(error,"detail","") or t("Engine unreachable."))+way())
         return
     body,refusal=sources.shown(t("**Adopt accepted commit**"),p["summary"].replace("\nAcceptance reason · ", t("\nAcceptance reason · ")),
-        t("React to this message with ✅ within 10 minutes to create the branch. No push or merge."),
-        f"gladsheim adopt branch {room} --source {p['source']} --branch {p['branch']}")
+        t("React to this message with ✅ within 10 minutes to create the branch. No push or merge.")
+        +t("\nFor another commit message use `!glad work adopt {source} {branch} | Message`. Choose another author on the host "
+           "with `--author`.", source=p["source"], branch=p["branch"]),
+        f"gladsheim adopt branch {room} --source {p['source']} --branch {p['branch']}"+(" --message TEXT" if message else ""))
     if refusal:
         say(refusal)
         return
     card=b.send(root,"adopt-"+post["id"],body)
     # ponytail: no --onto here, another target branch is chosen in the terminal.
     sources.remember(b,card,root,["adopt","branch",room,"--ticket",ticket,"--source",p["source"],
-        "--branch",p["branch"],"--approve",p["approval"]],scope="mm:git:"+root)
+        "--branch",p["branch"],*text,"--approve",p["approval"]],scope="mm:git:"+root)
 
 
 def card(b, room, root, post, signature, body, binding):

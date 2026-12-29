@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Adopted work becomes one commit with your Git name and address and a message from the assignment. Change them with `--author` and `--message`, in the form under **8** or with `!glad work adopt | Message`. The preview shows that its content and parent match the reviewed work. Without a Git identity in the checkout nothing is created. Restart the engine after the update (protocol 26). Branches adopted earlier keep their commit. Adopt again under a new branch name to replace it.
 - You can still accept finished work after confirming another point or recording the room decision.
 - Mattermost retries replies when a connection fails before posting and still avoids duplicate posts.
 - After 40 seconds, Mattermost reports a slow room start in the thread and follows up with the result.

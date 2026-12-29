@@ -27,9 +27,13 @@ the engine copies only its matching session file from the owner's
 
 ## Check the versions before switching
 
-Expect **protocol 25 and schema 16** (`25/16`) from this build. The report
+Expect **protocol 26 and schema 16** (`26/16`) from this build. The report
 describes the binary. Use `gladsheim --json doctor` to inspect the selected
 home's database header. A new home may have no database yet.
+
+Protocol 26 records the commit made when you [adopt accepted work](assignments.md#take-accepted-work-into-your-repository).
+Restart the engine before adopting. An older engine refuses the record, and the new branch is
+removed again. Branches adopted earlier keep their commit and can still be handed over.
 
 Protocol 25 adds `gladsheim vm`. Update the engine before switching a room to
 [virtual machines](reviews.md#run-commands-in-a-virtual-machine). Rooms you do not switch

@@ -187,7 +187,8 @@ fn why(text: &str) -> bool {
 /// a typo there must never become an assignment. `?` names the near miss.
 pub fn git_word(text: &str) -> Option<&'static str> {
     const GIT: [&str; 2] = ["adopt", "handover"];
-    let w: Vec<&str> = text.split_whitespace().collect();
+    // A commit message after `|` does not make the command longer.
+    let w: Vec<&str> = text.split('|').next()?.split_whitespace().collect();
     let first = w.first()?.to_lowercase();
     if let Some(known) = GIT.iter().find(|g| **g == first) {
         return Some(known);
@@ -353,6 +354,7 @@ mod tests {
             ("adopt", Some("adopt")),
             ("Handover origin", Some("handover")),
             ("adpot", Some("?")),
+            ("adpot | fix the parser for good", Some("?")),
             ("adot x", Some("?")),
             ("adoptt", Some("?")),
             ("handovr", Some("?")),

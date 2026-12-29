@@ -403,7 +403,7 @@ esac
         import runpy
         from unittest.mock import patch
         rehearse = runpy.run_path(str(ROOT/"scripts/check-update.py"))["rehearse"]
-        receipt = dict(protocol=25, schema=16, target="test")
+        receipt = dict(protocol=26, schema=16, target="test")
         turn = dict(job="turn", seat="a", state="done", question="test", answer="Keep reply a")
         room = dict(id="room", jobs=[turn], phase="open",
                     remaining=4, question="test", revision=None, deadline=None, paused=True)
@@ -1476,10 +1476,13 @@ esac
         """After acceptance: adopt offers what is known, handover only shows commands."""
         args=self.implementation("correct",1,4)
         self.ok(*args,"approve",self.stamp)
-        revision=self.wait_work("complete")["revision"]
+        result=self.wait_work("complete")
+        revision=result["revision"]
         self.ok(*args,"accept",revision,self.stamp)
         def git(*words):
             return sp.run(["git",*words],cwd=self.repo,text=True,capture_output=True).stdout.strip()
+        git("config","user.name","Olga")
+        git("config","user.email","olga@example.org")
         before=(git("rev-parse","HEAD"),git("for-each-ref"),git("status","--porcelain"))
         branch="accepted-"+revision[:8]
         ui,step,master=self.open_room("--review",self.work_id)
@@ -1491,30 +1494,37 @@ esac
         control(b"handover")
         step(b"Adopt it first",b"\r")
         control(b"adopt")
-        step(branch.encode(),b"\r\r")
+        step(branch.encode(),b"\r"*4)
         step(b"No registered checkout contains",b"\r")
         self.ok("source","local","proj",str(self.repo))
         control(b"adopt")
-        step(branch.encode(),b"\r\r")
+        # The form offers the identity of the checkout and a message from the assignment.
+        step((branch.encode(),b"Olga <olga@example.org>",b"Commit message"),b"\r"*4)
         data=step(b"Read the whole preview",b"\r")
         self.assertIn(revision[:12].encode(),data)
         step(b"Nothing changes",b"\r")
         self.assertEqual(git("rev-parse","--verify","-q","refs/heads/"+branch),"")
         control(b"adopt")
-        step(branch.encode(),b"\r\r")
-        step(b"Read the whole preview",b"\r")
+        # Ctrl-U clears a field: own author, own message with a second line.
+        step(branch.encode(),b"\r\r\x15Ada Example <ada@example.org>\r\x15fix: example\x0eWhy\r")
+        step((b"Read the whole preview",b"Ada Example <ada@example.org>"),b"\r")
         step(b"Nothing changes",b"\x1b[B\r")
-        step(b"now names the accepted commit",b"\r")
+        step((b"now names commit",b"same tree"),b"\r")
         control(b"handover")
         step((b"ran none of them",b"rev-parse refs/heads/"+branch.encode()),b"\r")
         step(b"Nothing was pushed",b"q")
         self.assertEqual(wait_terminal(ui,master),0)
-        self.assertEqual(git("rev-parse","refs/heads/"+branch),revision)
+        commit=git("rev-parse","refs/heads/"+branch)
+        self.assertEqual(git("show","-s","--format=%an <%ae>|%cn <%ce>|%P|%B",commit),
+                         "Ada Example <ada@example.org>|Ada Example <ada@example.org>|"+self.sha+"|fix: example\nWhy")
+        self.assertEqual(git("rev-parse",commit+"^{tree}"),sp.check_output(
+            ["git","rev-parse",revision+"^{tree}"],cwd=result["checkout"],text=True).strip())
         self.assertEqual((git("rev-parse","HEAD"),git("status","--porcelain")),(before[0],before[2]))
         self.assertEqual(set(git("for-each-ref").splitlines())-set(before[1].splitlines()),
-                         {revision+" commit\trefs/heads/"+branch})
+                         {commit+" commit\trefs/heads/"+branch})
         self.assertEqual((self.repo/"example").read_text(),"private change")
-        self.assertIn(branch,self.ok(*args,"status")["summary"])
+        self.assertIn(f"{branch} in proj · commit {commit}, same content as the reviewed commit {revision}",
+                      self.ok(*args,"status")["summary"])
         # The same commands on the command line; a stale code changes nothing.
         self.reject("adopt","branch",self.work_id,"--branch","second","--approve","0"*12)
         self.assertEqual(git("rev-parse","--verify","-q","refs/heads/second"),"")

@@ -1701,6 +1701,12 @@ pub fn apply_with_policy(
                 text(&taken["branch"]),
                 text(&taken["source"])
             ));
+            if let Some(commit) = taken["commit"].as_str() {
+                description.push_str(&format!(
+                    " · commit {commit}, same content as the reviewed commit {}",
+                    text(&taken["revision"])
+                ));
+            }
         }
         for record in result["history"].as_array().into_iter().flatten() {
             if record["role"] == "writer" {

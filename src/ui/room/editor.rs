@@ -123,9 +123,9 @@ pub(super) fn edit_fields(
         let x = usize::from(w).saturating_sub(width + 4) / 2;
         let height = usize::from(h);
         let composing = sending && selected == 0;
-        let criteria = fields
-            .get(selected)
-            .is_some_and(|(key, _)| matches!(*key, "Criteria" | "What must pass?"));
+        let criteria = fields.get(selected).is_some_and(|(key, _)| {
+            matches!(*key, "Criteria" | "What must pass?" | "Commit message")
+        });
         let base = if composing { count + 9 } else { count * 3 + 8 };
         let extra = if composing {
             height.saturating_sub(base).min(5)
@@ -281,7 +281,7 @@ pub(super) fn edit_fields(
             let active = i == selected;
             screen.put(x + 2, row, width, label, if active { ACCENT } else { "" });
             let mut shown = values[i].clone();
-            if matches!(*label, "Criteria" | "What must pass?") {
+            if matches!(*label, "Criteria" | "What must pass?" | "Commit message") {
                 shown = shown.replace('\n', "↵");
             }
             if sending && i == 0 && active {

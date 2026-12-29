@@ -29,6 +29,8 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
     let repo = root.join("source");
     fs::create_dir(&repo)?;
     git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Olga"]);
+    git(&repo, &["config", "user.email", "olga@example.org"]);
     fs::write(repo.join("old"), "original\n")?;
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-qm", "seed"]);
@@ -350,6 +352,8 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
                 source: None,
                 branch: Some("accepted".into()),
                 onto: None,
+                author: None,
+                message: None,
                 ticket: None,
                 approve,
             },
@@ -369,6 +373,15 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
         &mut db,
         Some(preview["preview"]["approval"].as_str().unwrap().into()),
     )?;
+    // The snapshot and the writer's commit become one commit of the owner on HEAD.
+    assert_eq!(
+        git(&repo, &["show", "-s", "--format=%an|%s|%P", "accepted"]),
+        format!("Olga|Finish the example|{head}")
+    );
+    assert_eq!(
+        git(&repo, &["rev-parse", "accepted^{tree}"]),
+        git(path, &["rev-parse", "HEAD^{tree}"])
+    );
     assert_eq!(git(&repo, &["show", "accepted:new"]), "unfinished");
     assert_eq!(git(&repo, &["show", "accepted:finished"]), "writer");
     assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);

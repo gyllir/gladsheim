@@ -150,7 +150,7 @@ def manual_code():
             (t("work accept | Reason"), t("inspect the diff and accept with ✅. Reason optional")),
             ("work answer Text", t("answer in the same thread and continue with one more call")),
             ("work stop", t("decline or end")),
-            ("work adopt", t("adopt accepted work as a branch")),
+            (t("work adopt | Message"), t("adopt accepted work as a branch. Commit message optional")),
         ]),
     ]
 

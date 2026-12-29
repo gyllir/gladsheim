@@ -172,13 +172,9 @@ fn snapshot_with_scan(
         ("core.autocrlf", "--no-type"),
         ("core.eol", "--no-type"),
     ] {
-        let value = Command::new("git")
-            .current_dir(repo)
-            .args(["config", kind, "--get", key])
-            .output()?;
-        let value = String::from_utf8(value.stdout)?;
-        if !value.trim().is_empty() {
-            own.push(format!("{key}={}", value.trim()));
+        let value = owner_config(repo, kind, key)?;
+        if !value.is_empty() {
+            own.push(format!("{key}={value}"));
         }
     }
     let objects = repo.join(git(repo, &["rev-parse", "--git-path", "objects"])?);
@@ -335,6 +331,40 @@ fn local_git(dir: &Path) -> Result<Command> {
             "--no-lazy-fetch",
         ]);
     Ok(cmd)
+}
+/// One value of the owner's own Git settings for a repository, empty if unset.
+/// `local_git` leaves these out.
+pub(crate) fn owner_config(repo: &Path, kind: &str, key: &str) -> Result<String> {
+    let value = Command::new("git")
+        .current_dir(repo)
+        .args(["config", kind, "--get", key])
+        .output()?;
+    Ok(String::from_utf8(value.stdout)?.trim().to_owned())
+}
+/// A commit of `tree` on `parent` by one person at a given time. No reference moves.
+pub(crate) fn commit_tree(
+    dir: &Path,
+    tree: &str,
+    parent: &str,
+    (name, email): (&str, &str),
+    date: &str,
+    message: &str,
+) -> Result<String> {
+    let mut cmd = local_git(dir)?;
+    for who in ["AUTHOR", "COMMITTER"] {
+        cmd.env(format!("GIT_{who}_NAME"), name)
+            .env(format!("GIT_{who}_EMAIL"), email)
+            .env(format!("GIT_{who}_DATE"), date);
+    }
+    let out = cmd
+        .args(["commit-tree", tree, "-p", parent, "-m", message])
+        .output()?;
+    ensure!(
+        out.status.success(),
+        "Git refused the commit: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
 }
 /// Exit code and output of a Git command whose failure is an answer, e.g. a trial merge.
 pub(crate) fn git_code(dir: &Path, args: &[&str]) -> Result<(Option<i32>, String)> {

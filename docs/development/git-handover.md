@@ -24,6 +24,7 @@ gladsheim source switch app next                 # preview with CODE
 gladsheim source switch app next --approve CODE
 gladsheim adopt branch ROOM                      # preview with CODE and the full next command
 gladsheim adopt branch ROOM --source app --branch accepted-1a2b3c4d --approve CODE
+gladsheim adopt branch ROOM --author "Ada Example <ada@example.org>" --message "fix: keep the last line"
 gladsheim adopt handover ROOM
 ```
 
@@ -112,7 +113,7 @@ Limits a surface must not hide:
 
 ## Adopt accepted work as a new branch
 
-`Op::Branch { id, revision, source, branch, onto, ticket, approve }`.
+`Op::Branch { id, revision, source, branch, onto, author, message, ticket, approve }`.
 
 - `id`: the room. `ticket` selects an earlier accepted assignment of it.
   Terminal UI and Mattermost always pass the ticket of the work on screen.
@@ -125,15 +126,29 @@ Limits a surface must not hide:
 - `branch`: the new branch, by default `accepted-` and the first eight
   characters of the commit. `onto`: the branch the work is meant for, by
   default the one checked out in that project.
+- `author`: author and committer as `Name <address>`, by default `user.name`
+  and `user.email` as Git reads them in that project. If one is missing, the
+  preview is refused and names both ways to set it. Neither a guess from the
+  account nor the placeholder of the private checkout enters the project.
+- `message`: by default the first line of the assignment, at most 72
+  characters, with likely secrets, local paths, addresses and the room masked.
+
+The writer's commits in the private checkout carry a placeholder author. The
+branch therefore gets a new commit: tree of the accepted commit, parent
+`base`, the owner's author and message, the date of the accepted commit.
+Several reviewed commits become this one. With the date fixed, the same
+request always yields the same commit ID. The preview builds the commit in a
+throwaway repository and shows its ID, approval copies exactly that commit.
 
 Nobody has to remember a commit or a path: the preview states every value
 the core filled in, and its `next` is the full command with these values and
 the code. `Op::Offer { id, ticket }` returns the same known data without a
-preview (`revision`, `base`, `task`, fitting `sources`, suggested `branch`,
-`adopted`), so a form can show it before the owner decides. The approval
+preview (`revision`, `base`, `task`, fitting `sources` with the `author` set there or
+null, suggested `branch` and `message`, `adopted`), so a form can show it before the owner decides. The approval
 covers the values of the preview, however they were chosen.
 
-The preview holds `revision`, `base`, `source`, `path`, `branch`, `onto`,
+The preview holds `revision` (reviewed), `commit` (new), `tree`, `author`,
+`message`, `base`, `source`, `path`, `branch`, `onto`,
 `tip`, `state`, `behind`, `commits`, `files` with `files_total`,
 `conflicts` with `conflicts_total`, `exists`, `resolve`, `steps`, `summary`
 and `approval`. Lists end after 50 paths; the totals are exact.
@@ -148,6 +163,12 @@ and `approval`. Lists end after 50 paths; the totals are exact.
 
 Guarantees:
 
+- The new commit has the tree of the accepted commit and `base` as its only
+  parent. The core compares both IDs for the preview and again in the project
+  before it creates the branch. Equal tree IDs mean equal content, equal
+  parents mean the same diff the reviewer read. Summary, result, `work status`
+  and the handover name the reviewed commit next to the new one.
+- No commit of the private checkout enters the project.
 - Only the accepted commit of an unchanged assignment is adopted. Another
   commit, a short hash or `HEAD` is refused, in the owner's process and again
   in the engine. A retained checkout that changed after acceptance is refused.
@@ -158,10 +179,12 @@ Guarantees:
   not touched, and none of its hooks run. Nothing is merged or pushed.
 - The trial merge runs in a throwaway repository. The preview writes nothing
   into the project.
-- The code covers assignment, commit, project path, branch, `onto`, its
-  current commit, `state` and the conflicts. If the target moves after the
+- The code covers assignment, reviewed commit, new commit and with it author,
+  message, content and parent, project path, branch, `onto`, its current
+  commit, `state` and the conflicts. A changed Git identity makes the preview
+  invalid. If the target moves after the
   preview, the approval is void.
-- In every state approval creates the same thing: a branch at the accepted
+- In every state approval creates the same thing: a branch at the previewed
   commit. A merged, rebased or resolved commit is a new revision. No earlier
   acceptance covers it; `steps` name the way to a new review.
 - The conflict steps keep the resolution out of the checkout in use: they
@@ -169,15 +192,17 @@ Guarantees:
   `git worktree add`.
 
 Lost engine answer: if the engine is unreachable after the branch exists,
-the branch stays and the error says so. The next preview then shows
-`exists: true` and a first step saying that approval only adds the record.
+the branch stays and the error says so. The next preview with the same author
+and message then shows `exists: true` and a first step saying that approval only adds the record.
 A branch of that name at any other commit is never accepted or moved. If the
 engine answers and refuses the record, the branch made by this call is
 removed again. The copied objects stay unreferenced in the project until its
 own Git cleanup.
 
 The record appears in `work status` ("Adopted as branch …") and under
-`adopted` in `work history`.
+`adopted` in `work history`, with `revision` for the reviewed and `commit` for
+the new commit. A record without `commit` comes from an earlier version, whose
+branch names the reviewed commit itself. It can still be handed over.
 
 ## Prepare push and pull request
 
@@ -186,18 +211,20 @@ no surface shows it as a consequence of an adoption, the owner asks for it.
 Without `source` and `branch` it is the branch adopted last from this work.
 
 The core reads the project's settings and contacts no remote. It refuses if
-the branch was not adopted from this work or no longer names the accepted
+the branch was not adopted from this work or no longer names the adopted
 commit. It returns `handover` with:
 
 - `cwd`: where a person runs the commands.
 - `commands`: each with `purpose`, `argv` and `text`. `text` is the `argv`
   quoted for a POSIX shell; show it for copying and never rebuild it.
-  1. Print the branch commit, to compare with `revision`.
+  1. Print the branch commit, to compare with `commit`.
   2. Read what would be published.
-  3. Push the accepted commit by ID to the named branch with `--force-with-lease=refs/heads/BRANCH:`. It creates the
+  3. Push the adopted commit by ID to the named branch with `--force-with-lease=refs/heads/BRANCH:`. It creates the
      remote branch and is refused if the remote already has a branch of that
      name, also for a fast-forward. Present only if the remote is configured.
   4. `gh pr create`, only for a GitHub remote and a known target branch.
+- `commit` and `revision`: the commit to publish and the reviewed commit with
+  the same content. `summary` and the pull request text name both.
 - `pull_request`: `title`, `body`, `base`, `head` for other forges.
 - `missing`: what is absent, such as an unknown remote.
 - `url`: the remote URL, or null if it contains a password or token.
@@ -214,18 +241,18 @@ They run none of them, in no mode, and offer no button that does.
   that names the version.
 - `Action::Adopt` stays hidden from the command line (`#[command(skip)]`):
   it is the engine side of `gladsheim adopt`. It is part of the
-  trusted-client check. The protocol number stays at 16: an engine of that
-  protocol built before this change refuses the request as unknown. Restart
-  the engine after the update; raise the number with the next protocol
-  change.
+  trusted-client check. Recording an adoption needs protocol 26, because an
+  older engine would drop `commit`. It refuses the record, and the branch made
+  by this call is removed again. Restart the engine after the update.
+- The new commit is not signed, even if the project sets `commit.gpgSign`.
 - In a thread, `!glad work adopt` and `!glad work handover` are always these
   commands and never an assignment text. That also holds with an option, a
   surplus word, one mistyped letter in a short message, another thread or
   work that is not accepted yet: the answer names the right form and starts
   nothing. An assignment that begins with one of the two words needs
   another first word.
-- Mattermost offers no `onto`. Choose another target branch in the terminal
-  or on the command line.
+- Mattermost takes a message after `|` and offers no `onto` or `author`. Choose
+  another target branch or author in the terminal or on the command line.
 - The terminal UI and Mattermost prepare the handover for the remote
   `origin`. Name another with `gladsheim adopt handover ROOM --remote NAME`.
 - Tests, all with local Git fixtures: `sources::tests::switch_*`,

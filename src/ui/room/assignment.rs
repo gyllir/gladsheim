@@ -98,7 +98,7 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
                     "answer TEXT continues with the same profile · stop ends the assignment · Esc back"
                 }
                 "accepted" => {
-                    "adopt names this commit with a new branch in your checkout · handover shows push commands · Esc back"
+                    "adopt puts this work on a new branch in your checkout · handover shows push commands · Esc back"
                 }
                 "complete" => {
                     "accept records approval of this local revision · stop declines · Esc back"
@@ -334,20 +334,24 @@ fn adopt(home: &Path, id: &str, ticket: &str, handover: bool) -> Result<String> 
         .map(|s| (field(&s["name"]).to_string(), field(&s["path"]).to_string()))
         .collect();
     // One fitting checkout needs no question; none is explained by the core.
+    let mut chosen = 0;
     let source = if names.len() > 1 {
         let Some(i) = setup::choose("Adopt   ·   choose your checkout", names.clone())? else {
             return Ok("No change.".into());
         };
+        chosen = i;
         Some(names[i].0.clone())
     } else {
         None
     };
     let Some(v) = form(
-        "Adopt the accepted commit",
-        "A new branch names the commit. Target empty: the branch checked out there.",
+        "Adopt the accepted work",
+        "One new commit with the reviewed content. Target empty: the branch checked out there.",
         &[
             ("New branch", field(&offer["branch"]).into()),
             ("Target branch", String::new()),
+            ("Author", field(&offer["sources"][chosen]["author"]).into()),
+            ("Commit message", field(&offer["message"]).into()),
         ],
     )?
     else {
@@ -360,6 +364,8 @@ fn adopt(home: &Path, id: &str, ticket: &str, handover: bool) -> Result<String> 
         source: source.clone(),
         branch: filled(&v[0]),
         onto: filled(&v[1]),
+        author: filled(&v[2]),
+        message: filled(&v[3]),
         ticket: ticket.clone(),
         approve,
     };
@@ -381,7 +387,11 @@ fn adopt(home: &Path, id: &str, ticket: &str, handover: bool) -> Result<String> 
         .flatten()
         .map(field)
         .collect();
-    setup::read("Adopted", field(&done["message"]), &steps.join("\n"))?;
+    setup::read(
+        "Adopted",
+        "Nothing was merged or pushed.",
+        &format!("{}\n{}", field(&done["message"]), steps.join("\n")),
+    )?;
     Ok(format!(
         "Adopted · branch {} in {}",
         field(&done["branch"]),

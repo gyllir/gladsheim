@@ -138,7 +138,10 @@ room. A terminal follow-up stays local until shared. In Mattermost the
 preview itself is already visible to the channel, even if you cancel.
 
 **Git branches.** [Adopting accepted work](development/git-handover.md) adds a branch
-in a registered local checkout and records the adoption in the engine.
+in a registered local checkout and records the adoption in the engine. The new commit
+carries your Git name and address and the message from the preview. By default that is
+the first line of the assignment, with likely secrets and local paths masked. The
+commits of the private checkout stay there.
 The working files and current branch stay in place. The owner chooses
 whether to push or merge. Check the local branch, any remote copies and
 pull requests separately when retiring a room. Clearing the private

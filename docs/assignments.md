@@ -309,16 +309,29 @@ with the acceptance in the record, `why`, the export and the adoption preview.
 
 ## Take accepted work into your repository
 
-After acceptance, open **8** again and type **adopt**. Gladsheim offers the
-accepted commit, your registered checkout and a branch name, shows a preview
-and creates the branch after you confirm. Your files, your other branches and
-every remote stay as they are. Nothing is merged or pushed.
+After acceptance, open **8** again and type **adopt**. Gladsheim offers your
+registered checkout, a branch name, an author and a commit message, shows a
+preview and creates the branch after you confirm. Your files, your other
+branches and every remote stay as they are. Nothing is merged or pushed.
 
 ```sh
 gladsheim adopt branch "$REVIEW"                    # preview, ends with the next command
 gladsheim adopt branch "$REVIEW" --source app --branch accepted-1a2b3c4d --approve CODE
+gladsheim adopt branch "$REVIEW" --author "Ada Example <ada@example.org>" --message "fix: keep the last line"
 gladsheim adopt handover "$REVIEW"                  # push and pull request commands to run yourself
 ```
+
+The branch gets one new commit. Its author and committer default to
+`user.name` and `user.email` of your checkout, its message to the first line
+of the assignment. The approval code covers both. If the checkout has no Git
+identity, the preview stops and says how to set one.
+
+The preview names the new commit and the reviewed commit. Both have the same
+tree ID, so the content is the same down to the last byte. The parent is the
+commit the reviewed work started from. Corrections during the review do not
+appear as commits of their own. To check it yourself, compare
+`git rev-parse BRANCH^{tree}` with the tree ID in the preview. `gladsheim work
+"$REVIEW" status` keeps naming both commits.
 
 ### Prepare the pull request
 

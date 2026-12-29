@@ -84,7 +84,7 @@ refresh its list.
 | Return to the recorded branch tip | `gladsheim source unpin NAME` | `!glad repo unpin NAME` |
 | Follow another branch | `gladsheim source switch NAME BRANCH` | `!glad repo switch NAME BRANCH` |
 | Preview removal | `gladsheim source remove NAME` | `!glad repo remove NAME` |
-| Adopt accepted work as a branch | `gladsheim adopt branch REVIEW` | `!glad work adopt` in the work thread |
+| Adopt accepted work as a branch | `gladsheim adopt branch REVIEW` | `!glad work adopt` in the work thread, optionally `\| Message` |
 | Show push and pull request commands | `gladsheim adopt handover REVIEW` | `!glad work handover` |
 
 In the terminal, **Manage repositories** offers **Switch branch** for a
@@ -119,11 +119,11 @@ gets that exact revision in a separate checkout. Inspect
 
 The owner accepts work locally and integrates it through the project's
 normal Git process. Gladsheim performs no automatic push or merge into the
-target branch. `adopt` names the accepted commit with a new branch in a
-registered checkout and changes nothing else there. Its preview tries the
+target branch. `adopt` puts the accepted content as one commit of the owner on a
+new branch in a registered checkout and changes nothing else there. Its preview tries the
 merge in a throwaway repository and lists conflicting files with the steps
 to resolve them in a separate worktree. Test and review the resulting
-revision. Earlier acceptance applies only to the commit it names.
+revision. Earlier acceptance applies only to the content of the commit it names.
 [Git handover](git-handover.md) has the full contract.
 
 ## Verification

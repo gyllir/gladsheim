@@ -1,7 +1,8 @@
 //! Take accepted work into a local project. After the owner's `work accept`,
-//! exactly that commit can become a new, named branch of a registered local
-//! checkout: previewed first, then approved on its own. Nothing is checked
-//! out, merged, pushed or overwritten, and no existing branch moves.
+//! exactly the content of that commit can become a new, named branch of a
+//! registered local checkout, as one commit with the owner's author and message:
+//! previewed first, then approved on its own. Nothing is checked out, merged,
+//! pushed or overwritten, and no existing branch moves.
 //! Git work runs in the owner's process. The engine names the accepted commit
 //! and keeps the record. Contract for the surfaces: docs/development/git-handover.md.
 use super::*;
@@ -30,12 +31,24 @@ pub struct Accepted {
 pub struct Record {
     pub ticket: String,
     pub stamp: String,
+    /// The reviewed commit the owner accepted.
     pub revision: String,
+    /// The commit on the branch: the same content with the owner's author and
+    /// message. None if an earlier version put the reviewed commit itself there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
     pub source: String,
     pub branch: String,
     /// Branch the work is meant for, None for a detached checkout.
     pub onto: Option<String>,
     pub state: State,
+}
+
+impl Record {
+    /// What the adopted branch has to name.
+    fn commit(&self) -> &str {
+        self.commit.as_deref().unwrap_or(&self.revision)
+    }
 }
 
 /// How the accepted commit relates to the branch it is meant for.
@@ -52,9 +65,10 @@ pub enum State {
 
 #[derive(clap::Subcommand, Serialize, Deserialize, Clone, Debug)]
 pub enum Op {
-    /// Preview taking the accepted commit into a new branch of a registered local
-    /// checkout. Repeat with --approve CODE to create the branch. Nothing is
-    /// checked out, merged or pushed.
+    /// Preview taking the accepted work into a new branch of a registered local
+    /// checkout, as one commit with your author and message and exactly the reviewed
+    /// content. Repeat with --approve CODE to create the branch. Nothing is checked
+    /// out, merged or pushed.
     Branch {
         /// Room of the accepted assignment.
         id: String,
@@ -71,6 +85,13 @@ pub enum Op {
         /// Branch the work is meant for. Defaults to the one checked out there.
         #[arg(long)]
         onto: Option<String>,
+        /// Author and committer of the commit as "Name <address>". Defaults to
+        /// user.name and user.email of that checkout.
+        #[arg(long)]
+        author: Option<String>,
+        /// Commit message. Defaults to the first line of the assignment.
+        #[arg(long)]
+        message: Option<String>,
         /// An earlier accepted assignment of this room instead of the latest.
         #[arg(long)]
         ticket: Option<String>,
@@ -154,6 +175,11 @@ pub(crate) fn record(db: &Connection, room: &str, rec: &Record) -> Result<()> {
     if let Some(onto) = &rec.onto {
         sources::valid_branch(onto)?;
     }
+    ensure!(
+        rec.commit().len() == rec.revision.len()
+            && rec.commit().bytes().all(|c| c.is_ascii_hexdigit()),
+        "expected one commit"
+    );
     if work.adopted.contains(rec) {
         return Ok(());
     }
@@ -192,6 +218,8 @@ pub fn run(
             source,
             branch,
             onto,
+            author,
+            message,
             ticket,
             approve,
         } => {
@@ -216,11 +244,22 @@ pub fn run(
                     ),
                 },
             };
-            let plan = plan(&work, target, &revision, &branch, onto.as_deref())?;
+            let plan = plan(
+                &work,
+                target,
+                &revision,
+                &branch,
+                onto.as_deref(),
+                author.as_deref(),
+                message.as_deref(),
+            )?;
             let Some(code) = approve else {
-                let onto = onto.map(|o| format!(" --onto {o}")).unwrap_or_default();
+                let given: String = [("onto", onto), ("author", author), ("message", message)]
+                    .into_iter()
+                    .filter_map(|(flag, value)| Some(format!(" --{flag}={}", quote(&value?))))
+                    .collect();
                 let next = format!(
-                    "gladsheim adopt branch {id} --source {} --branch {branch}{onto} --approve {}",
+                    "gladsheim adopt branch {id} --source {} --branch {branch}{given} --approve {}",
                     target.name, plan.approval
                 );
                 return Ok(json!({"preview":plan,"adopt":true,"next":next}));
@@ -236,6 +275,7 @@ pub fn run(
                 ticket: work.ticket.clone(),
                 stamp: work.stamp.clone(),
                 revision: work.revision.clone(),
+                commit: Some(plan.commit.clone()),
                 source: target.name.clone(),
                 branch: branch.clone(),
                 onto: plan.onto.clone(),
@@ -247,11 +287,11 @@ pub fn run(
                 record: Some(rec.clone()),
             }) {
                 // Without an answer the record may or may not be stored. The branch
-                // stays: it names the accepted commit either way, and the next
+                // stays: it holds the accepted work either way, and the next
                 // preview offers to add the missing record.
                 let known = load(&mut store, &id, Some(rec.ticket.clone())).map_err(|_| {
                     anyhow::anyhow!(
-                        "{e:#}. Branch {branch} is in place. Preview and approve once more to complete the record"
+                        "{e:#}. Branch {branch} is in place. Preview and approve once more, with the same author and message, to complete the record"
                     )
                 })?;
                 if !known.adopted.contains(&rec) {
@@ -260,7 +300,7 @@ pub fn run(
                         let full = format!("refs/heads/{branch}");
                         let _ = workspace::git(
                             &target.path,
-                            &["update-ref", "-d", &full, &work.revision],
+                            &["update-ref", "-d", &full, &plan.commit],
                         );
                     }
                     return Err(e);
@@ -268,11 +308,11 @@ pub fn run(
             }
             Ok(
                 json!({"result":"adopted","source":target.name,"path":target.path,
-                "branch":branch,"revision":work.revision,"onto":plan.onto,"state":plan.state,
-                "steps":plan.steps,
+                "branch":branch,"revision":work.revision,"commit":plan.commit,"tree":plan.tree,
+                "onto":plan.onto,"state":plan.state,"steps":plan.steps,
                 "message":format!(
-                    "Branch {branch} in {} now names the accepted commit {}. No file, no other branch and no remote changed.",
-                    target.name, work.revision)}),
+                    "Branch {branch} in {} now names commit {} by {}. Its content is exactly that of the reviewed commit {}: same tree {}, parent {}. No file, no other branch and no remote changed.",
+                    target.name, plan.commit, plan.author, work.revision, plan.tree, plan.base)}),
             )
         }
         Op::Handover {
@@ -300,12 +340,12 @@ pub fn run(
             let work = load(&mut store, &id, ticket)?;
             let sources: Vec<_> = fitting(&work, &entries)
                 .iter()
-                .map(|e| json!({"name":e.name,"path":e.path,"branch":e.branch}))
+                .map(|e| json!({"name":e.name,"path":e.path,"branch":e.branch,"author":identity(&e.path).ok()}))
                 .collect();
             Ok(
                 json!({"room":work.room,"ticket":work.ticket,"revision":work.revision,
                 "base":work.base,"task":work.task,"sources":sources,
-                "branch":suggested(&work),"adopted":work.adopted}),
+                "branch":suggested(&work),"message":suggested_message(&work),"adopted":work.adopted}),
             )
         }
     }
@@ -314,6 +354,73 @@ pub fn run(
 /// Branch name offered when the owner names none.
 fn suggested(work: &Accepted) -> String {
     format!("accepted-{}", &work.revision[..8.min(work.revision.len())])
+}
+
+/// Commit message offered when the owner names none: the first line of the
+/// assignment, at most 72 characters, without what belongs to this host.
+fn suggested_message(work: &Accepted) -> String {
+    let task = crate::secrets::Scan::default().redact("commit message", &work.task);
+    let words = |line: &str| -> Vec<String> {
+        line.split_whitespace()
+            .filter(|w| !w.chars().all(|c| c == '#'))
+            .map(|w| match private(w, &work.room) {
+                true => "[private]".into(),
+                false => w.replace(char::is_control, ""),
+            })
+            .collect()
+    };
+    let line = task
+        .lines()
+        .map(|l| words(l).join(" "))
+        .find(|l| !l.is_empty())
+        .unwrap_or_else(|| "Accepted work".into());
+    if line.chars().count() <= 72 {
+        return line;
+    }
+    let short: String = line.chars().take(71).collect();
+    format!("{}…", &short[..short.rfind(' ').unwrap_or(short.len())])
+}
+
+/// Name and address from "Name <address>".
+fn author(text: &str) -> Result<(String, String)> {
+    let parts = text
+        .trim()
+        .strip_suffix('>')
+        .and_then(|t| t.split_once('<'));
+    parts
+        .map(|(name, mail)| (name.trim().to_owned(), mail.trim().to_owned()))
+        .filter(|(name, mail)| {
+            let plain = |s: &str| {
+                s.contains(char::is_alphanumeric)
+                    && !s.contains(|c: char| c.is_control() || "<>".contains(c))
+            };
+            plain(name) && plain(mail) && !mail.contains(char::is_whitespace)
+        })
+        .context("Name the author as \"Name <address>\"")
+}
+
+/// The identity Git uses in that checkout, as "Name <address>".
+fn identity(dir: &Path) -> Result<String> {
+    let read = |key| workspace::owner_config(dir, "--no-type", key);
+    let text = format!("{} <{}>", read("user.name")?, read("user.email")?);
+    author(&text).map(|_| text).with_context(|| {
+        format!(
+            "Git knows no author in {}. Set it there with git config user.name NAME and git config user.email ADDRESS, or name one with --author \"NAME <ADDRESS>\"",
+            dir.display()
+        )
+    })
+}
+
+/// Tree and parents of a commit, one per line. Equal trees are equal content.
+fn content(dir: &Path, commit: &str) -> Result<String> {
+    workspace::git(
+        dir,
+        &[
+            "rev-parse",
+            &format!("{commit}^{{tree}}"),
+            &format!("{commit}^@"),
+        ],
+    )
 }
 
 /// The owner's registered checkouts that contain the commit the work started from.
@@ -358,7 +465,14 @@ fn check_root(dir: &Path) -> Result<()> {
 pub struct Plan {
     pub room: String,
     pub ticket: String,
+    /// The reviewed commit the owner accepted.
     pub revision: String,
+    /// The commit the branch will name: tree of `revision`, parent `base`.
+    pub commit: String,
+    pub tree: String,
+    /// Author and committer of `commit`, as Git stores them.
+    pub author: String,
+    pub message: String,
     pub base: String,
     pub source: String,
     pub path: PathBuf,
@@ -369,14 +483,14 @@ pub struct Plan {
     pub state: State,
     /// Commits of the target the accepted commit does not contain.
     pub behind: u64,
-    /// Commits the accepted work adds to its base.
+    /// Reviewed commits since the base. They become the one `commit`.
     pub commits: u64,
     /// Up to 50 changed paths; `files_total` counts all of them.
     pub files: Vec<String>,
     pub files_total: usize,
     pub conflicts: Vec<String>,
     pub conflicts_total: usize,
-    /// The branch already names the accepted commit and only its record is
+    /// The branch already names `commit` and only its record is
     /// missing, after an engine answer was lost. Approval then adds the record.
     pub exists: bool,
     /// Free branch name for resolving a conflict in a worktree of its own.
@@ -384,6 +498,9 @@ pub struct Plan {
     pub steps: Vec<String>,
     pub summary: String,
     pub approval: String,
+    /// Holds `commit` until approval copies it into the project.
+    #[serde(skip)]
+    scratch: tempfile::TempDir,
 }
 
 /// Up to 50 paths of a NUL-separated Git listing after `skip` leading fields,
@@ -415,6 +532,8 @@ fn plan(
     revision: &str,
     branch: &str,
     onto: Option<&str>,
+    named_author: Option<&str>,
+    message: Option<&str>,
 ) -> Result<Plan> {
     let (name, dir) = (&target.name, &target.path);
     ensure!(
@@ -429,25 +548,6 @@ fn plan(
     let git = |args: &[&str]| workspace::git(dir, args);
     sources::valid_branch(branch)?;
     git(&["check-ref-format", "--branch", branch]).context("Use a plain branch name")?;
-    let full = format!("refs/heads/{branch}");
-    let existing = git(&["rev-parse", "--verify", "--quiet", &full]).ok();
-    let recorded = work
-        .adopted
-        .iter()
-        .any(|r| r.source == *name && r.branch == branch);
-    // A branch that already names the accepted commit without a record is what an
-    // adoption leaves when the engine's answer was lost: only the record is missing.
-    let exists = existing.as_deref() == Some(revision);
-    ensure!(
-        !(exists && recorded),
-        "Branch {branch} of {name} already holds this accepted commit and is recorded. Nothing to do"
-    );
-    // Also refused: an unborn HEAD on that name, which would change what the checkout shows.
-    ensure!(
-        (existing.is_none() || exists)
-            && git(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(full.as_str()),
-        "Branch {branch} exists in {name}. Choose a new name; an existing branch is never moved"
-    );
     ensure!(
         git(&["cat-file", "-e", &format!("{}^{{commit}}", work.base)]).is_ok(),
         "{name} does not contain {}, the commit this work started from. Fetch or pull in that checkout, or choose the project the work belongs to",
@@ -479,7 +579,56 @@ fn plan(
         commits > 0 && count(format!("{revision}..{}", work.base))? == 0,
         "The accepted commit does not build on its recorded base. Inspect the retained checkout"
     );
-    let behind = count(format!("{revision}..{tip}"))?;
+    // The reviewed content as one commit of the owner. Date and all else are fixed,
+    // so the same request names the same commit in the preview and at approval.
+    let (person, mail) = match named_author {
+        Some(text) => author(text)?,
+        None => author(&identity(dir)?)?,
+    };
+    let message = match message {
+        Some(text) => text.replace("\r\n", "\n").trim().to_owned(),
+        None => suggested_message(work),
+    };
+    ensure!(
+        !message.is_empty() && !message.contains(|c: char| c.is_control() && !"\n\t".contains(c)),
+        "Use a commit message without control characters"
+    );
+    let tree = trial(&["rev-parse", &format!("{revision}^{{tree}}")])?;
+    let date = trial(&["show", "-s", "--format=%cd", "--date=raw", revision])?;
+    let commit = workspace::commit_tree(
+        scratch.path(),
+        &tree,
+        &work.base,
+        (&person, &mail),
+        &date,
+        &message,
+    )?;
+    ensure!(
+        content(scratch.path(), &commit)? == format!("{tree}\n{}", work.base),
+        "The new commit differs from the reviewed one. Nothing was changed"
+    );
+    trial(&["update-ref", "HEAD", &commit])?;
+    // As stored: Git drops some characters at the ends of a name.
+    let author = trial(&["show", "-s", "--format=%an <%ae>", &commit])?;
+
+    let full = format!("refs/heads/{branch}");
+    let existing = git(&["rev-parse", "--verify", "--quiet", &full]).ok();
+    ensure!(
+        !work.adopted.iter().any(|r| r.source == *name
+            && r.branch == branch
+            && existing.as_deref() == Some(r.commit())),
+        "Branch {branch} of {name} already holds this accepted work and is recorded. Nothing to do. For another author or message choose a new branch name"
+    );
+    // A branch that already names this commit without a record is what an
+    // adoption leaves when the engine's answer was lost: only the record is missing.
+    let exists = existing.as_deref() == Some(commit.as_str());
+    // Also refused: an unborn HEAD on that name, which would change what the checkout shows.
+    ensure!(
+        (existing.is_none() || exists)
+            && git(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(full.as_str()),
+        "Branch {branch} exists in {name}. Choose a new name; an existing branch is never moved"
+    );
+    let behind = count(format!("{commit}..{tip}"))?;
     let (state, (conflicts, conflicts_total)) = if behind == 0 {
         (State::Current, (vec![], 0))
     } else {
@@ -492,7 +641,7 @@ fn plan(
                 "--no-messages",
                 "-z",
                 &tip,
-                revision,
+                &commit,
             ],
         )?;
         match code {
@@ -511,7 +660,7 @@ fn plan(
         "--no-renames",
         "-z",
         &work.base,
-        revision,
+        &commit,
         "--",
     ])?;
     let (files, files_total) = listed(&changed, 0);
@@ -536,13 +685,15 @@ fn plan(
         None
     };
     // Bound to the mandate, the commit and the target as shown: any change of
-    // one of them makes this preview invalid.
+    // one of them makes this preview invalid. The commit ID covers author,
+    // message, date, content and parent.
     let approval = sources::digest(&json!([
         "adopt",
         work.room,
         work.ticket,
         work.stamp,
         revision,
+        commit,
         work.base,
         dir,
         branch,
@@ -557,6 +708,10 @@ fn plan(
         room: work.room.clone(),
         ticket: work.ticket.clone(),
         revision: revision.into(),
+        commit,
+        tree,
+        author,
+        message,
         base: work.base.clone(),
         source: name.clone(),
         path: dir.clone(),
@@ -575,14 +730,32 @@ fn plan(
         steps: vec![],
         summary: String::new(),
         approval,
+        scratch,
     };
     plan.steps = steps(&plan);
     plan.summary = [
         format!("Adopt accepted work into {name} ({}).", dir.display()),
-        format!("commit    {revision}"),
-        format!("base      {}", work.base),
+        format!("commit    {}", plan.commit),
         format!(
-            "adds      {commits} commit(s), {files_total} file(s): {}",
+            "author    {}, also committer, dated like the reviewed commit",
+            plan.author
+        ),
+        format!("message   {}", plan.message.replace('\n', "\n          ")),
+        format!(
+            "content   same tree {} as the reviewed commit {revision}",
+            plan.tree
+        ),
+        format!(
+            "parent    {}, where the reviewed work started{}",
+            work.base,
+            if commits > 1 {
+                format!(". Its {commits} commits become one")
+            } else {
+                String::new()
+            }
+        ),
+        format!(
+            "adds      {files_total} file(s): {}",
             named(&plan.files, files_total)
         ),
         format!(
@@ -611,20 +784,21 @@ fn plan(
 /// What approval does and, when the target moved on, the safe way to a
 /// resolved and newly reviewed revision.
 fn steps(p: &Plan) -> Vec<String> {
-    let (name, branch, revision, behind) = (&p.source, &p.branch, &p.revision, p.behind);
+    let (name, branch, commit, behind) = (&p.source, &p.branch, &p.commit, p.behind);
     let onto = p.onto.as_deref().unwrap_or(&p.tip);
     let untouched = format!(
         "No file in the checkout changes, {onto} stays where it is, nothing is merged or pushed."
     );
     let mut steps = vec![if p.exists {
         format!(
-            "Branch {branch} in {name} already names {revision}, left by an adoption whose record was not confirmed. Approval only adds the record. {untouched}"
+            "Branch {branch} in {name} already names {commit}, left by an adoption whose record was not confirmed. Approval only adds the record. {untouched}"
         )
     } else {
-        format!("Approval creates branch {branch} at {revision} in {name}. {untouched}")
+        format!("Approval creates branch {branch} at {commit} in {name}. {untouched}")
     }];
     let again = format!(
-        "Acceptance covers only {revision}. A merged or rebased result is a new revision without approval."
+        "Acceptance covers only the content reviewed as {}. A merged or rebased result is a new revision without approval.",
+        p.revision
     );
     match p.state {
         State::Current => steps.push(format!(
@@ -645,11 +819,11 @@ fn steps(p: &Plan) -> Vec<String> {
             ),
             match &p.resolve {
                 Some(resolve) => format!(
-                    "Resolve in a worktree of its own, so {branch} keeps the accepted commit and your checkout with its local changes stays as it is: in {name} run `git worktree add ../{} -b {resolve} {branch}`, then in that new folder `git merge {onto}`, fix the listed files and commit.",
+                    "Resolve in a worktree of its own, so {branch} keeps the accepted work and your checkout with its local changes stays as it is: in {name} run `git worktree add ../{} -b {resolve} {branch}`, then in that new folder `git merge {onto}`, fix the listed files and commit.",
                     folder(resolve)
                 ),
                 None => format!(
-                    "Resolve in a worktree and branch of its own, so {branch} keeps the accepted commit and your checkout stays as it is. Choose the names yourself: the usual ones are taken."
+                    "Resolve in a worktree and branch of its own, so {branch} keeps the accepted work and your checkout stays as it is. Choose the names yourself: the usual ones are taken."
                 ),
             },
             again,
@@ -702,12 +876,12 @@ fn scratch(target: &Path, checkout: &Path, hex: usize) -> Result<tempfile::TempD
     Ok(dir)
 }
 
-/// Copy the accepted commit into the project and name it. The branch is created
+/// Copy the previewed commit into the project and name it. The branch is created
 /// only if it does not exist; HEAD, index and files of the checkout are not touched.
 fn create(work: &Accepted, target: &Entry, plan: &Plan) -> Result<()> {
     let dir = &target.path;
     check_root(dir)?;
-    let from = workspace::git_source(&work.checkout)?;
+    let from = workspace::git_source(plan.scratch.path())?;
     let refused = || {
         format!(
             "Could not write to {}. Check access to its Git folder. Nothing was changed",
@@ -732,10 +906,12 @@ fn create(work: &Accepted, target: &Entry, plan: &Plan) -> Result<()> {
         ],
     )
     .with_context(refused)?;
-    // Named by the accepted commit itself, whatever the retained HEAD says by now.
-    let commit = format!("{}^{{commit}}", plan.revision);
-    workspace::git(dir, &["cat-file", "-e", &commit])
-        .context("The accepted commit did not arrive. Inspect the retained checkout")?;
+    // Named by the previewed commit itself, and compared once more where it arrived.
+    ensure!(
+        content(dir, &plan.commit).context("The commit did not arrive. Nothing was changed")?
+            == format!("{}\n{}", plan.tree, plan.base),
+        "The new commit differs from the reviewed one. Nothing was changed"
+    );
     let full = format!("refs/heads/{}", plan.branch);
     workspace::git(
         dir,
@@ -746,9 +922,9 @@ fn create(work: &Accepted, target: &Entry, plan: &Plan) -> Result<()> {
             "-m",
             &format!("gladsheim: accepted work {}", work.ticket),
             &full,
-            &plan.revision,
+            &plan.commit,
             // All zeros: create only, never move an existing branch.
-            &"0".repeat(plan.revision.len()),
+            &"0".repeat(plan.commit.len()),
         ],
     )
     .with_context(|| {
@@ -759,8 +935,8 @@ fn create(work: &Accepted, target: &Entry, plan: &Plan) -> Result<()> {
         )
     })?;
     ensure!(
-        workspace::resolve_commit(dir, &full)? == plan.revision,
-        "Branch {} does not name the accepted commit. Inspect {}",
+        workspace::resolve_commit(dir, &full)? == plan.commit,
+        "Branch {} does not name the previewed commit. Inspect {}",
         plan.branch,
         dir.display()
     );
@@ -828,30 +1004,35 @@ fn evidence(plan: &Value, result: &Value) -> Vec<(String, String)> {
     lines
 }
 
+/// A path or address of this host, or the room.
+fn private(word: &str, room: &str) -> bool {
+    let bare = word.trim_matches(|c: char| !c.is_alphanumeric() && !"/~\\".contains(c));
+    let local = [
+        "/home/",
+        "/Users/",
+        "/root/",
+        "/tmp/",
+        "/var/",
+        "/private/",
+        "~/",
+    ]
+    .iter()
+    .any(|p| bare.starts_with(p) || word.contains(&format!("={p}")))
+        || bare.get(1..3) == Some(":\\")
+        || bare.starts_with("\\\\");
+    let address = bare
+        .split(['/', ':', '=', '@'])
+        .any(|p| p == "localhost" || p.parse::<std::net::Ipv4Addr>().is_ok());
+    local || address || word.contains(room)
+}
+
 /// One line for a public pull request. Paths in the project stay readable. Paths of this
 /// host, addresses and the room do not. Markup from a model cannot shape the page.
 fn public_text(s: &str, room: &str, limit: usize) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut size = 0;
     for word in s.split_whitespace() {
-        let bare = word.trim_matches(|c: char| !c.is_alphanumeric() && !"/~\\".contains(c));
-        let local = [
-            "/home/",
-            "/Users/",
-            "/root/",
-            "/tmp/",
-            "/var/",
-            "/private/",
-            "~/",
-        ]
-        .iter()
-        .any(|p| bare.starts_with(p) || word.contains(&format!("={p}")))
-            || bare.get(1..3) == Some(":\\")
-            || bare.starts_with("\\\\");
-        let address = bare
-            .split(['/', ':', '=', '@'])
-            .any(|p| p == "localhost" || p.parse::<std::net::Ipv4Addr>().is_ok());
-        let word = if local || address || word.contains(room) {
+        let word = if private(word, room) {
             "[private]".to_owned()
         } else if word.chars().all(|c| c == '#') {
             continue;
@@ -877,13 +1058,22 @@ fn public_text(s: &str, room: &str, limit: usize) -> String {
 /// Commands a person can check and run to publish an adopted branch.
 fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Result<Value> {
     let (name, dir, branch) = (&target.name, &target.path, rec.branch.as_str());
-    let revision = &work.revision;
+    // What was reviewed, and the commit that carries it on the branch.
+    let (revision, commit) = (&work.revision, rec.commit());
     let at = workspace::resolve_commit(dir, &format!("refs/heads/{branch}"))
         .with_context(|| format!("Branch {branch} is gone from {name}. Adopt it again"))?;
     ensure!(
-        at == *revision,
-        "Branch {branch} moved to {at} since adoption. Acceptance covers only {revision}. Submit the new revision for a review before handing it over"
+        at == commit,
+        "Branch {branch} moved to {at} since adoption. Acceptance covers only {commit}. Submit the new revision for a review before handing it over"
     );
+    let same = if commit == revision {
+        String::new()
+    } else {
+        let tree = workspace::git(dir, &["rev-parse", &format!("{commit}^{{tree}}")])?;
+        format!(
+            "Its content is exactly that of the reviewed commit {revision}: same tree {tree}.\n"
+        )
+    };
     sources::valid_name(remote)?;
     // Read from the checkout's settings only. No remote is contacted.
     let url = workspace::git(dir, &["config", "--get", &format!("remote.{remote}.url")])
@@ -892,10 +1082,10 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
     let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
     let command = |purpose: &str, words: Vec<String>| json!({"purpose":purpose,"text":words.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" "),"argv":words});
     let full = format!("refs/heads/{branch}");
-    let range = format!("{}..{revision}", work.base);
+    let range = format!("{}..{commit}", work.base);
     let mut commands = vec![
         command(
-            &format!("Check: prints {revision}"),
+            &format!("Check: prints {commit}"),
             argv(&["git", "rev-parse", &full]),
         ),
         command(
@@ -918,7 +1108,7 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
         .map(|line| public_text(line, &work.room, 600))
         .collect();
     let mut body = format!(
-        "{}\n\nCommit {revision} on base {}.\nWritten and independently reviewed locally, accepted by the owner.\n",
+        "{}\n\nCommit {commit} on base {}.\n{same}Written and independently reviewed locally, accepted by the owner.\n",
         task.join("\n"),
         work.base
     );
@@ -943,7 +1133,7 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
                     "push",
                     &format!("--force-with-lease={full}:"),
                     remote,
-                    &format!("{revision}:{full}"),
+                    &format!("{commit}:{full}"),
                 ]),
             ));
             let slug = url.as_deref().and_then(sources::github_slug);
@@ -973,7 +1163,7 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
         dir.display()
     );
     // One text for every surface, so each shows the same commands.
-    let mut summary = format!("{note}\nBranch {branch} in {name} at {revision}\n");
+    let mut summary = format!("{note}\nBranch {branch} in {name} at {commit}\n{same}");
     for c in &commands {
         summary.push_str(&format!(
             "\n# {}\n{}\n",
@@ -985,7 +1175,7 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
         summary.push_str(&format!("\n{m}"));
     }
     Ok(json!({"handover":{
-        "source":name,"cwd":dir,"branch":branch,"revision":revision,"base":work.base,
+        "source":name,"cwd":dir,"branch":branch,"revision":revision,"commit":commit,"base":work.base,
         "remote":remote,"summary":summary,"secrets":scan,"secret_notice":scan.notice(),
         // A URL with a password or token is not repeated here.
         "url":url.filter(|u| sources::valid_url(u).is_ok()),
@@ -1073,6 +1263,8 @@ mod tests {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
         sh(&project, &["init", "-q", "-b", "main"]);
+        sh(&project, &["config", "user.name", "Olga"]);
+        sh(&project, &["config", "user.email", "olga@example.org"]);
         commit(&project, "other", "untouched\n");
         let base = commit(&project, "f", "one\n");
         let mut db = crate::open(&root.join("home/state.sqlite3")).unwrap();
@@ -1172,6 +1364,8 @@ mod tests {
                 source: Some("app".into()),
                 branch: Some(branch.into()),
                 onto: None,
+                author: None,
+                message: None,
                 ticket: None,
                 approve: approve.map(str::to_owned),
             })
@@ -1199,6 +1393,24 @@ mod tests {
                 &self.project,
                 &["for-each-ref", "--format=%(refname) %(objectname)"],
             )
+        }
+        /// The commit on an adopted branch: the reviewed content on the reviewed base.
+        fn adopted(&self, branch: &str) -> String {
+            let commit = sh(
+                &self.project,
+                &["rev-parse", &format!("refs/heads/{branch}")],
+            );
+            assert_ne!(commit, self.revision);
+            let tree = |dir: &Path, sha: &str| sh(dir, &["rev-parse", &format!("{sha}^{{tree}}")]);
+            assert_eq!(
+                tree(&self.project, &commit),
+                tree(&self.checkout, &self.revision)
+            );
+            assert_eq!(
+                sh(&self.project, &["show", "-s", "--format=%P", &commit]),
+                self.base
+            );
+            commit
         }
         fn has(&self, sha: &str) -> bool {
             workspace::git(
@@ -1246,6 +1458,7 @@ mod tests {
         let (state, refs) = (w.checkout_state(), w.refs());
 
         let preview = w.branch("topic", None)?["preview"].clone();
+        let commit = preview["commit"].as_str().unwrap().to_owned();
         assert!(
             preview["summary"]
                 .as_str()
@@ -1265,13 +1478,16 @@ mod tests {
             preview["summary"]
                 .as_str()
                 .unwrap()
-                .contains(&format!("creates branch topic at {}", w.revision))
+                .contains(&format!("creates branch topic at {commit}"))
         );
         assert_eq!(
             (w.checkout_state(), w.refs()),
             (state.clone(), refs.clone())
         );
-        assert!(!w.has(&w.revision), "a preview copies nothing");
+        assert!(
+            !w.has(&w.revision) && !w.has(&commit),
+            "a preview copies nothing"
+        );
 
         // Declined or mistyped: nothing happens.
         assert!(fails(w.branch("topic", Some("wrong"))).contains("Preview again"));
@@ -1279,16 +1495,16 @@ mod tests {
             (w.checkout_state(), w.refs()),
             (state.clone(), refs.clone())
         );
-        assert!(!w.has(&w.revision));
+        assert!(!w.has(&w.revision) && !w.has(&commit));
 
         let code = preview["approval"].as_str().unwrap();
         let done = w.branch("topic", Some(code))?;
         assert_eq!(done["result"], "adopted");
-        assert_eq!(sh(&p, &["rev-parse", "refs/heads/topic"]), w.revision);
+        assert_eq!(w.adopted("topic"), commit);
         assert_eq!(w.checkout_state(), state, "HEAD, index and files untouched");
         assert_eq!(
             w.refs(),
-            format!("{refs}\nrefs/heads/topic {}", w.revision),
+            format!("{refs}\nrefs/heads/topic {commit}"),
             "one new branch, nothing else moved"
         );
         assert!(
@@ -1306,6 +1522,7 @@ mod tests {
                 ticket: "ticket-1".into(),
                 stamp: w.stamp.clone(),
                 revision: w.revision.clone(),
+                commit: Some(commit.clone()),
                 source: "app".into(),
                 branch: "topic".into(),
                 onto: Some("main".into()),
@@ -1319,7 +1536,10 @@ mod tests {
             status["summary"]
                 .as_str()
                 .unwrap()
-                .contains("Adopted as branch topic in app")
+                .contains(&format!(
+                    "Adopted as branch topic in app · commit {commit}, same content as the reviewed commit {}",
+                    w.revision
+                ))
         );
         let events: i64 = w.db.query_row(
             "SELECT count(*) FROM events WHERE review=? AND kind='assignment adopted'",
@@ -1335,7 +1555,7 @@ mod tests {
         }
         // Even past the preview, a branch that appeared meanwhile is not moved.
         let target = sources::list(&w.db)?.remove(0);
-        let mut late = plan(&kept, &target, &w.revision, "late", None)?;
+        let mut late = plan(&kept, &target, &w.revision, "late", None, None, None)?;
         late.branch = "main".into();
         assert!(create(&kept, &target, &late).is_err());
         assert_eq!(w.checkout_state(), state);
@@ -1346,6 +1566,204 @@ mod tests {
             [&w.room],
         )?;
         assert_eq!(w.code("second").len(), 12);
+        Ok(())
+    }
+
+    #[test]
+    fn the_adopted_commit_names_the_owner_and_keeps_the_reviewed_content() -> Result<()> {
+        let mut w = world();
+        // A correction round: the reviewed work is two commits of the private checkout.
+        let first = w.revision.clone();
+        w.revision = commit(&w.checkout, "f", "one\ntwo\nthree\n");
+        w.db.execute(
+            "UPDATE work_orders SET result=replace(result,?,?)",
+            [&first, &w.revision],
+        )?;
+        w.accept();
+        let code = w.code("topic");
+        w.branch("topic", Some(&code))?;
+        let show = |format: &str| {
+            sh(
+                &w.project,
+                &[
+                    "show",
+                    "-s",
+                    &format!("--format={format}"),
+                    "refs/heads/topic",
+                ],
+            )
+        };
+        assert_eq!(
+            show("%an <%ae>|%cn <%ce>"),
+            "Olga <olga@example.org>|Olga <olga@example.org>"
+        );
+        assert_eq!(show("%B"), "Add the owner's `$(second)` line");
+        assert_eq!(show("%P"), w.base);
+        assert_eq!(
+            show("%T"),
+            sh(
+                &w.checkout,
+                &["rev-parse", &format!("{}^{{tree}}", w.revision)]
+            )
+        );
+        assert!(
+            !w.has(&w.revision) && !w.has(&first),
+            "no commit of the private checkout enters the project"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn author_and_message_are_the_owners_choice_and_part_of_the_approval() -> Result<()> {
+        let mut w = World::accepted();
+        let p = w.project.clone();
+        let op = |w: &World, author: Option<&str>, message: Option<&str>, approve: Option<&str>| {
+            Op::Branch {
+                id: w.room.clone(),
+                revision: None,
+                source: None,
+                branch: Some("topic".into()),
+                onto: None,
+                author: author.map(str::to_owned),
+                message: message.map(str::to_owned),
+                ticket: None,
+                approve: approve.map(str::to_owned),
+            }
+        };
+        let refs = w.refs();
+        let (ada, note) = (
+            "Ada Example <ada@example.org>",
+            "fix: keep the second line\n\nIt's needed.",
+        );
+        let (own, text) = (Some(ada), Some(note));
+        let request = op(&w, own, text, None);
+        let shown = w.run(request)?;
+        let summary = shown["preview"]["summary"].as_str().unwrap();
+        let tree = sh(
+            &w.checkout,
+            &["rev-parse", &format!("{}^{{tree}}", w.revision)],
+        );
+        for part in [
+            "author    Ada Example <ada@example.org>, also committer",
+            "message   fix: keep the second line\n          \n          It's needed.\n",
+            &format!(
+                "content   same tree {tree} as the reviewed commit {}",
+                w.revision
+            ),
+            &format!("parent    {}, where the reviewed work started\n", w.base),
+        ] {
+            assert!(summary.contains(part), "{part}: {summary}");
+        }
+        let next = shown["next"].as_str().unwrap();
+        assert!(next.contains(
+            r"--author='Ada Example <ada@example.org>' --message='fix: keep the second line"
+        ));
+        let code = shown["preview"]["approval"].as_str();
+
+        // The code covers both. A changed identity of the checkout counts as well.
+        let default = w.code("topic");
+        for (author, message) in [(None, text), (own, None), (own, Some("fix: other"))] {
+            let request = op(&w, author, message, code);
+            assert!(fails(w.run(request)).contains("Preview again"));
+        }
+        sh(&p, &["config", "user.email", "new@example.org"]);
+        assert!(fails(w.branch("topic", Some(&default))).contains("Preview again"));
+        assert_eq!(w.refs(), refs);
+
+        for bad in [
+            "Ada",
+            "<a@b>",
+            "Ada <>",
+            "Ada <a b>",
+            "A\u{1b}da <a@b>",
+            "A <b> <c@d>",
+        ] {
+            let request = op(&w, Some(bad), None, None);
+            assert!(fails(w.run(request)).contains("Name <address>"), "{bad}");
+        }
+        for bad in [" \n", "fix\u{1b}[2J"] {
+            let request = op(&w, None, Some(bad), None);
+            assert!(fails(w.run(request)).contains("commit message"), "{bad}");
+        }
+
+        let request = op(&w, own, text, code);
+        let done = w.run(request)?;
+        let commit = w.adopted("topic");
+        assert_eq!(done["commit"], commit.as_str());
+        let message = done["message"].as_str().unwrap();
+        assert!(message.contains(&commit) && message.contains(&w.revision));
+        assert_eq!(
+            sh(
+                &p,
+                &["show", "-s", "--format=%an <%ae>|%cn <%ce>|%B", "topic"]
+            ),
+            format!("{ada}|{ada}|{note}")
+        );
+        // Another message on the same branch would move it.
+        assert!(fails(w.branch("topic", None)).contains("choose a new branch name"));
+        Ok(())
+    }
+
+    #[test]
+    fn without_a_git_identity_nothing_is_guessed() -> Result<()> {
+        let mut w = World::accepted();
+        // Set but empty: also hides an identity of the account that runs this test.
+        sh(&w.project, &["config", "user.email", ""]);
+        let refs = w.refs();
+        let err = fails(w.branch("topic", None));
+        for part in ["user.email", "--author", w.project.to_str().unwrap()] {
+            assert!(err.contains(part), "{err}");
+        }
+        let offer = w.run(Op::Offer {
+            id: w.room.clone(),
+            ticket: None,
+        })?;
+        assert!(offer["sources"][0]["author"].is_null());
+        assert_eq!(w.refs(), refs);
+        Ok(())
+    }
+
+    #[test]
+    fn a_branch_adopted_by_an_earlier_version_is_still_handed_over() -> Result<()> {
+        let mut w = World::accepted();
+        let from = w.checkout.to_str().unwrap().to_owned();
+        sh(&w.project, &["fetch", "-q", &from, "HEAD:refs/heads/topic"]);
+        let old = json!([{"ticket":"ticket-1","stamp":w.stamp,"revision":w.revision,
+            "source":"app","branch":"topic","onto":"main","state":"current"}]);
+        w.db.execute(
+            "UPDATE work_orders SET result=json_set(result,'$.adopted',json(?))",
+            [old.to_string()],
+        )?;
+        assert!(fails(w.branch("topic", None)).contains("Nothing to do"));
+        let plan = w.run(Op::Handover {
+            id: w.room.clone(),
+            source: None,
+            branch: None,
+            remote: "origin".into(),
+            ticket: None,
+        })?;
+        assert_eq!(plan["handover"]["commit"], w.revision.as_str());
+        assert!(!plan.to_string().contains("same tree"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_suggested_message_is_one_public_line() -> Result<()> {
+        let w = World::accepted();
+        let mut work = accepted(&w.db, &w.room, None)?;
+        for (task, line) in [
+            ("\n## Fix  the parser\nmore", "Fix the parser".into()),
+            (
+                "See /home/me/x and 10.0.0.7:80",
+                "See [private] and [private]".into(),
+            ),
+            (" ", "Accepted work".into()),
+            (&"word ".repeat(20), format!("{}…", ["word"; 14].join(" "))),
+            (&"ä".repeat(80), format!("{}…", "ä".repeat(71))),
+        ] {
+            work.task = task.into();
+            assert_eq!(suggested_message(&work), line);
+        }
         Ok(())
     }
 
@@ -1414,7 +1832,7 @@ mod tests {
         let code = preview["approval"].as_str().unwrap();
         let done = w.branch("topic", Some(code))?;
         assert_eq!(done["state"], "conflict");
-        assert_eq!(sh(&p, &["rev-parse", "refs/heads/topic"]), w.revision);
+        w.adopted("topic");
         assert_eq!(
             sh(&p, &["rev-parse", "HEAD", "refs/heads/main"]),
             format!("{main}\n{main}")
@@ -1450,6 +1868,8 @@ mod tests {
             source: Some("app".into()),
             branch: Some("again".into()),
             onto: None,
+            author: None,
+            message: None,
             ticket: None,
             approve: None,
         }));
@@ -1464,6 +1884,7 @@ mod tests {
                 ticket: "ticket-1".into(),
                 stamp: w.stamp.clone(),
                 revision: resolved.clone(),
+                commit: Some(resolved.clone()),
                 source: "app".into(),
                 branch: "again".into(),
                 onto: None,
@@ -1505,6 +1926,8 @@ mod tests {
                 source: Some(source.into()),
                 branch: Some(branch.into()),
                 onto: onto.map(str::to_owned),
+                author: None,
+                message: None,
                 ticket: None,
                 approve: None,
             }
@@ -1530,6 +1953,8 @@ mod tests {
             source: Some("app".into()),
             branch: Some("topic".into()),
             onto: None,
+            author: None,
+            message: None,
             ticket: Some("another".into()),
             approve: None,
         };
@@ -1629,6 +2054,8 @@ mod tests {
             source: Some("app".into()),
             branch: Some("topic".into()),
             onto: None,
+            author: None,
+            message: None,
             ticket: None,
             approve,
         };
@@ -1663,8 +2090,8 @@ mod tests {
             err.contains("engine gone") && err.contains("approve once more"),
             "{err}"
         );
-        let topic = sh(&w.project, &["rev-parse", "refs/heads/topic"]);
-        assert_eq!((topic, calls), (w.revision.clone(), 3));
+        w.adopted("topic");
+        assert_eq!(calls, 3);
         assert_eq!(w.checkout_state(), state);
         assert!(accepted(&w.db, &w.room, None)?.adopted.is_empty());
         let handover = Op::Handover {
@@ -1721,6 +2148,7 @@ mod tests {
         assert!(fails(handover(&mut w, "topic", "origin")).contains("Adopt it first"));
         let code = w.code("topic");
         w.branch("topic", Some(&code))?;
+        let commit = w.adopted("topic");
         assert!(fails(handover(&mut w, "main", "origin")).contains("Adopt it first"));
 
         // A real remote on disk proves that nothing is sent.
@@ -1750,13 +2178,28 @@ mod tests {
             "Review: pass · claude:sonnet:high",
             "Corrections: 0",
             "Acceptance reason: Tests passed",
+            &format!("Commit {commit} on base {}.", w.base),
+            &format!(
+                "exactly that of the reviewed commit {}: same tree",
+                w.revision
+            ),
         ] {
             assert!(body.contains(part), "{body}");
         }
         assert!(!body.contains("CHECKED") && !body.contains("Project test"));
         assert_eq!(
-            (&plan["revision"], &plan["cwd"], &plan["onto"]),
-            (&json!(w.revision), &json!(p), &json!("main"))
+            (
+                &plan["revision"],
+                &plan["commit"],
+                &plan["cwd"],
+                &plan["onto"]
+            ),
+            (
+                &json!(w.revision),
+                &json!(commit),
+                &json!(p),
+                &json!("main")
+            )
         );
         let commands = plan["commands"].as_array().unwrap();
         assert_eq!(
@@ -1770,7 +2213,7 @@ mod tests {
                 "push",
                 "--force-with-lease=refs/heads/topic:",
                 "origin",
-                format!("{}:refs/heads/topic", w.revision)
+                format!("{commit}:refs/heads/topic")
             ])
         );
         let pr = &commands[3];
@@ -1907,7 +2350,7 @@ mod tests {
         let argv = &disk["commands"][2]["argv"];
         sh(&p, &["update-ref", "refs/heads/topic", &w.base]);
         assert!(push(argv));
-        assert_eq!(sh(&bare, &["rev-parse", "refs/heads/topic"]), w.revision);
+        assert_eq!(sh(&bare, &["rev-parse", "refs/heads/topic"]), commit);
         sh(&bare, &["update-ref", "refs/heads/topic", &w.base]);
         assert!(!push(argv), "not even a fast-forward of an existing branch");
         assert_eq!(sh(&bare, &["rev-parse", "refs/heads/topic"]), w.base);
@@ -1920,7 +2363,7 @@ mod tests {
         let work = accepted(&w.db, &w.room, None)?;
         let entries = sources::list(&w.db)?;
         let target = &entries[0];
-        let plan = plan(&work, target, &work.revision, "topic", None)?;
+        let plan = plan(&work, target, &work.revision, "topic", None, None, None)?;
         fs::rename(w.project.join(".git"), w.root.join(".git"))?;
         assert!(fitting(&work, &entries).is_empty());
         assert!(create(&work, target, &plan).is_err());
@@ -1937,6 +2380,8 @@ mod tests {
             source: None,
             branch: None,
             onto: None,
+            author: None,
+            message: None,
             ticket: None,
             approve: None,
         };
@@ -1949,9 +2394,17 @@ mod tests {
             (
                 &offer["revision"],
                 &offer["branch"],
-                &offer["sources"][0]["name"]
+                &offer["message"],
+                &offer["sources"][0]["name"],
+                &offer["sources"][0]["author"]
             ),
-            (&json!(w.revision), &json!(name), &json!("app"))
+            (
+                &json!(w.revision),
+                &json!(name),
+                &json!("Add the owner's `$(second)` line"),
+                &json!("app"),
+                &json!("Olga <olga@example.org>")
+            )
         );
         // Nothing to remember: the room is enough, and the preview shows the rest.
         let request = bare(&w);
@@ -1965,10 +2418,7 @@ mod tests {
             *approve = preview["approval"].as_str().map(str::to_owned);
         }
         w.run(request)?;
-        assert_eq!(
-            sh(&w.project, &["rev-parse", &format!("refs/heads/{name}")]),
-            w.revision
-        );
+        w.adopted(&name);
         let plan = w.run(Op::Handover {
             id: w.room.clone(),
             source: None,
