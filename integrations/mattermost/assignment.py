@@ -3,7 +3,7 @@ import hashlib
 import re
 import time
 
-from addressing import criterion_table, SEATS, safe, limit_text, model_note, coverage_text, secret_notice, step_text
+from addressing import command_words, criterion_table, SEATS, safe, limit_text, model_note, coverage_text, secret_notice, step_text
 import texts
 from texts import t
 from transport import Blocked
@@ -466,7 +466,8 @@ def request(b, room, root, post, op, question, signature, say, order=None):
     command,_,explanation=question.partition("|")
     accepting=op=="work" and command.strip().lower()=="accept"
     parts=question.split(None,1)
-    answering=op=="work" and parts[:1]==["answer"] and str(post.get("message","")).lstrip().startswith("!glad")
+    explicit = command_words(str(post.get("message","")))[:1] == ["!glad"]
+    answering=op=="work" and parts[:1]==["answer"] and explicit
     if answering and (not room or not post.get("root_id") or len(parts)!=2):
         say(t("Reply in the original thread with `!glad work answer Text`."))
         return
@@ -475,7 +476,7 @@ def request(b, room, root, post, op, question, signature, say, order=None):
         return
     # An explicit `!glad work adopt|handover`, also mistyped or in the wrong phase,
     # is answered here and never becomes an assignment.
-    if op=="work" and not accepting and not answering and str(post.get("message","")).lstrip().startswith("!glad") and b.call("intent","--",question)["git"]:
+    if op=="work" and not accepting and not answering and explicit and b.call("intent","--",question)["git"]:
         handoff(b,room,root,post,question,say)
         return
     proposing = not accepting and not answering and op in ("work","fix") and bool(question) and question not in ("pause","resume","stop")

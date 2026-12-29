@@ -84,8 +84,10 @@ class Wire:
         self.posts[post].update(user_id=self.bot,props={"gladsheim_receipt":key})
         return post
 
-    def reply(self, root, body, key, *, readers=None):
+    def check_reply(self, root, readers=None):
         self.check(readers)
+
+    def reply(self, root, body, key):
         self.cards[key]=dict(id=key,root_id=root,user_id=self.bot,channel_id=self.channel,message=body,create_at=now(),props=dict(gladsheim_receipt=key))
         self.positions[key] = len(self.out)
         self.out.append((root, body))
@@ -244,6 +246,7 @@ def mocked(call, pair):
             failed = view["phase"] not in ("blind", "open") or any(j["state"] == "uncertain" for j in jobs)
             state = "failed" if failed else "finished" if all(j["state"] == "done" for j in jobs) else "running"
             return dict(view, round=dict(state=state, reason="incomplete",waiting=view.get("waiting")))
+        options.pop("on_slow", None)
         reply = dress(call(*args, **options), args[0] == "show")
         return reply
     answer.mocked = True
@@ -604,6 +607,160 @@ class Language(unittest.TestCase):
 
 
 class Test(unittest.TestCase):
+    def test_reply_checks_before_outbox(self):
+        wire = Wire()
+        root = wire.post("Question")
+        channel = Channel.__new__(Channel)
+        channel.channel, channel.owner, channel.bot = wire.channel, wire.owner, wire.bot
+        channel.check = Mock(side_effect=[TimeoutError(), None, None])
+        channel.get = Mock(side_effect=[OSError(), wire.get(root)])
+        b = Bridge(channel, dict(desktop=False), ":memory:", Mock())
+        self.addCleanup(b.db.close)
+        def post(path, body):
+            self.assertEqual(path, "/posts")
+            self.assertTrue(b.one("SELECT 1 FROM outbox WHERE id='answer' AND receipt IS NULL"))
+            return dict(body, user_id=wire.bot, id="a"*26)
+        channel.api = Mock(side_effect=post)
+        for error in (TimeoutError, OSError):
+            self.assertRaises(error, b.send, root, "answer", "Done")
+            self.assertFalse(b.one("SELECT count(*) FROM outbox"))
+        for _ in range(2):
+            self.assertEqual(b.send(root, "answer", "Done"), "a"*26)
+        channel.api.assert_called_once()
+
+    def test_answer_retries_after_failed_check(self):
+        wire = Wire()
+        view = dict(id="room", jobs=[dict(job="first", seat="a", state="done", answer="Only once")])
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: view)
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad chat Question")
+        with patch.object(wire, "check_reply", side_effect=[None, TimeoutError()]):
+            b.tick()
+        self.assertTrue(b.one("SELECT 1 FROM pending"))
+        self.assertEqual(b.publication_status(root, "room", view), "")
+        b.tick()
+        b.tick()
+        self.assertFalse(b.one("SELECT 1 FROM pending"))
+        self.assertEqual(str(wire.out).count("Only once"), 1)
+
+    def test_slow_start(self):
+        wire = Wire()
+        jobs = [dict(job="first", seat="a", state="done", answer="Later result")]
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: dict(id="room", jobs=jobs))
+        self.addCleanup(b.db.close)
+        call = b.call
+        view = call("show", "room")
+        def local(*args, **options):
+            if args[0] != "--send-id":
+                return call(*args, **options)
+            with patch("subprocess.Popen") as launch:
+                process = launch.return_value.__enter__.return_value
+                process.returncode = 0
+                process.communicate.side_effect = [
+                    sp.TimeoutExpired(["gladsheim"], 40), (json.dumps(dict(v=1, data=view)).encode(), b"")]
+                result = engine(*args, **options)
+                launch.assert_called_once()
+                self.assertEqual(process.communicate.call_args_list[0].kwargs["timeout"], 40)
+                self.assertEqual(wire.out[0][0], root)
+                self.assertIn("länger", wire.out[0][1])
+                return result
+        b.call = local
+        root = wire.post("!glad chat Question")
+        b.tick()
+        b.tick()
+        self.assertEqual(str(wire.out).count("Later result"), 1)
+        self.assertTrue(all(thread == root for thread, _ in wire.out))
+
+    def test_start_timeout(self):
+        wire = Wire()
+        starts = []
+        def local(*args):
+            starts.append(args[1])
+            raise sp.TimeoutExpired(["gladsheim", "private"], 40)
+        b = Bridge(wire, dict(desktop=False), ":memory:", local)
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad chat Question")
+        b.tick()
+        b.tick()
+        self.assertEqual(starts, ["mm-"+root])
+        self.assertEqual(wire.out[0][0], root)
+        self.assertIn("Start", wire.out[0][1])
+        self.assertNotIn("private", str(wire.out))
+
+    def test_command_prefix(self):
+        wire = Wire()
+        calls = []
+        def local(*args):
+            calls.append(args)
+            return dict(id="room", jobs=[dict(job="first", seat="a", state="reserved")])
+        b = Bridge(wire, dict(desktop=False, conversation=True), ":memory:", local)
+        self.addCleanup(b.db.close)
+        b.since = 0
+        root = wire.post("!glad chat Question")
+        b.tick()
+        wire.post("!Glad stop", root)
+        wire.post("!GLADd typo")
+        b.tick()
+        self.assertIn(("stop", "room"), calls)
+        self.assertEqual([a[1] for a in calls if a[0]=="--send-id"], ["mm-"+root])
+        wire.members = lambda: {"x"*26}
+        wire.api = lambda path: dict(username="reader")
+        wire.post("!gLaD readers")
+        b.tick()
+        self.assertEqual(wire.readers, wire.members())
+
+    def test_received_command_expires(self):
+        wire = Wire()
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: self.fail(args))
+        self.addCleanup(b.db.close)
+        root = wire.post("Question")
+        msg = wire.post("!glad next Too late", root)
+        wire.allowed = False
+        b.tick()
+        self.assertTrue(b.one("SELECT 1 FROM received WHERE id=?", msg))
+        wire.allowed = True
+        with patch("bridge.now", return_value=now()+121000):
+            b.tick()
+            b.tick()
+        (thread, text), = wire.out
+        self.assertEqual(thread, root)
+        self.assertIn("abgelaufen", text)
+        self.assertIn("nicht ausgeführt", text)
+
+    def test_outage_log(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        wire = Wire()
+        wire.members = lambda: set()
+        wire.recent = Mock(side_effect=[TimeoutError("read timed out"), OSError("down"),
+                                        [], [], [], [], [], [], [], KeyboardInterrupt])
+        refused = Blocked("Check local engine and turn state")
+        refused.detail = "Unsupported protocol"
+        call = Mock(side_effect=[[], sp.TimeoutExpired(["gladsheim","private"],40), Blocked("down"),
+                                 [], [], refused, []])
+        b = bridge_module.Bridge(wire, dict(shared_defaults=True, desktop=False), ":memory:", call)
+        self.addCleanup(b.db.close)
+        b.publish_desktop = lambda: b.call("chat-queue", b.scope)
+        log = StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp)/"config"
+            config.write_text('{"language":"de"}')
+            with patch("sys.argv", ["bridge", str(config), "state", "credential"]), \
+                    patch("bridge.Channel", return_value=wire), patch("bridge.Bridge", return_value=b), \
+                    patch("sources.refresh"), patch("bridge.time.sleep"), redirect_stderr(log):
+                self.assertRaises(KeyboardInterrupt, bridge_module.main)
+        lines = log.getvalue().splitlines()
+        self.assertEqual(len(lines), 6, lines)
+        self.assertIn("Mattermost", lines[0])
+        self.assertIn("read timed out", lines[0])
+        self.assertIn("Mattermost recovered", lines[1])
+        self.assertIn("engine", lines[2].lower())
+        self.assertIn("40", lines[2])
+        self.assertIn("Engine recovered", lines[3])
+        self.assertIn("Unsupported protocol", lines[4])
+        self.assertEqual(lines[5], lines[3])
+        self.assertNotIn("private", log.getvalue())
+
     def test_room_commands(self):
         # Check what the dispatcher handles independently of the spelling suggestions.
         import ast

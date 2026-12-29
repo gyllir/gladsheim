@@ -10,6 +10,13 @@ from transport import Blocked
 SEATS = "abcdefgh"
 
 
+def command_words(text, maxsplit=2):
+    words = text.split(None, maxsplit)
+    if words and words[0].lower() == "!glad":
+        words[0] = "!glad"
+    return words
+
+
 def name(job):
     voice = job.get("voice") or {}
     if voice.get("kind") == "check":

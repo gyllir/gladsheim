@@ -247,8 +247,11 @@ Letting other people ask or steer an agent is outside Gladsheim; see
   [confirm the readers](#let-others-read-along) instead. Preserve the previous state. For a token rotation replace only
   the protected access file, then restart the bridge and verify access.
 - Check `journalctl --user -u gladsheim-mattermost` and the engine view after
-  interruptions. The local bridge.db records incoming IDs and outbound
-  intents. The bridge looks for an exact match when a round notice loses
+  interruptions. When polling fails, the bridge logs which service failed
+  (Mattermost or the engine) and why. It logs recovery once polling succeeds.
+  The local bridge.db records incoming IDs and outbound intents. If the
+  connection fails while checking the audience or thread, the bridge can
+  retry the reply. The bridge looks for an exact match when a round notice loses
   its receipt. It never posts a second copy. A missing notice does not
   block reveal. Check the thread and engine before retrying.
   An interrupted or blocked command may require a new message.
@@ -256,7 +259,9 @@ Letting other people ask or steer an agent is outside Gladsheim; see
 - The bridge reads the backlog in pages, oldest first. It saves its place
   and skips handled posts. If a channel or post check fails before the
   command takes effect, the bridge can retry within two minutes of the post.
-  It checks the original message and room again. For controls such as
+  It checks the original message and room again. If the command expires
+  while waiting, the bridge replies in the thread that it did not run.
+  For controls such as
   `!glad stop` and `!glad pause`, it records the engine's last turn when
   it first sees the command. If the turn is unknown or has changed, send
   the command again. This includes rounds started in the terminal.

@@ -356,7 +356,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         if op!="refresh":
             say(t("Original question edited. Nothing started. Preview the change with !glad refresh."))
             return
-        words=original["message"].strip().split(None, 3)
+        words=addressing.command_words(original["message"].strip(), 3)
         if (original.get("file_ids") or original.get("type") or original.get("props",{}).get("from_webhook")
                 or (not ticket["remote"] and (words[:2] not in (["!glad","source"],["!glad","project"]) or len(words)<3))):
             say(t("Source no longer unique. Propose it again with !glad source NAME Question."))
@@ -388,8 +388,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             return
         request = ""
     elif ticket["remote"]:
-        if text.split(None, 1)[:1] == ["!glad"]:
-            text = re.sub(r"^!glad\s+(?:link\s+)?", "", text, flags=re.I)
+        text = re.sub(r"^!glad\s+(?:link\s+)?", "", text, flags=re.I)
         heard = bridge.call("intent", "--", text)
         names = candidates(heard["links"], bridge.projects)
         request = heard["rest"]

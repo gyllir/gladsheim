@@ -27,7 +27,12 @@ working with one agent in its own session, give that session a seat and
 
 Start with `!glad help` in the channel. This lists the profiles without
 launching a model. By default only commands starting with `!glad` can
-start a turn.
+start a turn. The prefix ignores capitalization. For example, `!Glad stop`
+works just like `!glad stop`.
+
+If opening a room takes more than 40 seconds, the bridge posts a notice
+in the thread. Wait for the result there. If the bridge cannot confirm
+the start, check the engine before trying again.
 
 For a dedicated private channel you can set `"conversation": true` in
 `room.json` and restart the bridge. **Every new ordinary text message

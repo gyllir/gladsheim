@@ -271,12 +271,14 @@ class Channel:
             raise Blocked("Unexpected thread receipt")
         return identifier(post["id"])
 
-    def reply(self, root, text, key, *, readers=None):
+    def check_reply(self, root, readers=None):
         self.check(readers)
         origin = self.get(root)
         if origin.get("root_id") or (origin.get("user_id") != self.owner
                 and not (self.desktop_origin and self.desktop_origin(origin))):
             raise Blocked("Wrong thread")
+
+    def reply(self, root, text, key):
         post = self.api("/posts", dict(channel_id=self.channel, root_id=root, message=text,
                                        props={"gladsheim_receipt": key}))
         if (post.get("channel_id"), post.get("root_id"), post.get("user_id")) != (

@@ -8051,10 +8051,10 @@ b="Entwicklung"
                  url="https://chat.invalid",channel=wire.channel,
                  projects={"test":dict(path=str(self.repo),revision=self.sha)})
         attempts=[]
-        def interrupted(*args):
+        def interrupted(*args, **options):
             if args[0]=="--send-id":
                 attempts.append(args)
-                view=engine(*args)
+                view=engine(*args, **options)
                 self.ok("wait",view["id"],"--seconds","12")
                 raise TimeoutError("start reply lost")
             result=engine(*args)

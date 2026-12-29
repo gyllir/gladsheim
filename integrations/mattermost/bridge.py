@@ -417,15 +417,30 @@ def build():
         return ""
 
 
-def engine(*args, timeout=40, files=None):
+def engine(*args, timeout=40, files=None, on_slow=None):
     env = dict(os.environ)
     env.pop("CREDENTIALS_DIRECTORY", None)
     if args[0] in ("adr", "export", "reading-copy"):
         args = ("--channel-report", *args)
-    process = subprocess.run([os.environ.get("GLADSHEIM_BIN", "gladsheim"), "--json", *args], env=env,
-                             stdin=None if files else subprocess.DEVNULL,
-                             input=json.dumps(files, ensure_ascii=False).encode() if files else None,
-                             capture_output=True, timeout=timeout)
+    command = [os.environ.get("GLADSHEIM_BIN", "gladsheim"), "--json", *args]
+    if on_slow:
+        # Keep the original CLI request alive through its 90-second engine timeout.
+        with subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            try:
+                try:
+                    out, err = child.communicate(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    on_slow()
+                    out, err = child.communicate(timeout=60)
+            except BaseException:
+                child.kill()
+                raise
+            process = subprocess.CompletedProcess(command, child.returncode, out, err)
+    else:
+        process = subprocess.run(command, env=env, stdin=None if files else subprocess.DEVNULL,
+                                 input=json.dumps(files, ensure_ascii=False).encode() if files else None,
+                                 capture_output=True, timeout=timeout)
     if process.returncode:
         try:
             error = json.loads(process.stdout)
@@ -489,13 +504,20 @@ class Approvals:
 
 
 class Bridge:
+    def call(self, *args, **options):
+        try:
+            return self.engine(*args, **options)
+        except (Blocked, OSError, ValueError, subprocess.SubprocessError) as error:
+            error.side = "Engine"
+            raise
+
     def __init__(self, channel, config, state, call=engine):
         self.channel = channel
         self.desktop_home = None
         self.last = {}
         self.addition_posts = {}
         self.work_posts = {}
-        self.call = call
+        self.engine = call
         self.desktop = config.get("desktop", True)
         if not isinstance(self.desktop, bool):
             raise Blocked("Expected a boolean for desktop")
@@ -662,6 +684,7 @@ class Bridge:
                 if status=="uncertain" and root and stamp:
                     try:
                         self.checked(root,root,stamp)
+                        self.channel.check_reply(root)
                         self.channel.reply(root,t("Transfer unconfirmed. Check the history here and in the terminal. No automatic resend."),"desktop-uncertain-"+room)
                     except (Blocked,OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
                         pass
@@ -1106,7 +1129,9 @@ class Bridge:
             ) + body
 
     def send(self, root, key, text):
-        # Record intent before network I/O. Only recover an exact match.
+        if not self.one("SELECT 1 FROM outbox WHERE id=?", key):
+            self.channel.check_reply(root)
+        # Only the POST can leave delivery uncertain.
         if self.db.execute("INSERT OR IGNORE INTO outbox VALUES(?,NULL)", (key,)).rowcount:
             receipt = self.channel.reply(root, text, key)
         else:
@@ -1122,7 +1147,7 @@ class Bridge:
         self.send(root,key,body)
 
     def publication_status(self,root,room,view):
-        rows=self.db.execute("SELECT s.job,o.receipt FROM sent_answers s LEFT JOIN outbox o ON o.id=s.key "
+        rows=self.db.execute("SELECT s.job,o.receipt FROM sent_answers s JOIN outbox o ON o.id=s.key "
                              "WHERE s.root=? AND s.room=?",(root,room)).fetchall()
         if not rows:
             return ""
@@ -1270,9 +1295,10 @@ class Bridge:
                 or p.get("type") or p.get("edit_at") or p.get("delete_at")
                 or p.get("props", {}).get("from_webhook") or (not text and not attached)):
             return
-        plain = text.split()[:1] != ["!glad"]
+        words = addressing.command_words(text)
+        plain = words[:1] != ["!glad"]
         if plain and (not self.conversation or p["create_at"] <= self.since
-                      or text.startswith(("!glad", "/"))):
+                      or text.lower().startswith(("!glad", "/"))):
             return
         msg = identifier(p["id"])
         root = identifier(p.get("root_id") or msg)
@@ -1281,7 +1307,6 @@ class Bridge:
             if self.handled(msg):
                 self.send(root, "notice-"+msg, assignment.local_notice())
             return
-        words = text.split(None, 2)
         op = words[1].lower() if len(words) >= 2 else "help"
         question = words[2].strip() if len(words) > 2 else ""
         op = ALIASES.get(op, op)
@@ -1289,7 +1314,7 @@ class Bridge:
                       "status", "order", "vm", "extend", "pause", "resume", "stop", "reveal", "waiting", "why",
                       "work", "fix", "correct", "guide", "recheck")
         retry_job = None
-        readers = not p.get("file_ids") and text.split() == ["!glad", "readers"]
+        readers = not attached and words == ["!glad", "readers"]
         control = not plain and op in ("add", "pause", "resume", "stop", "interrupt", "reveal", "unrequest", "step", "order", "vm", "extend")
         short = (plain and msg != root and not deferred
                  and (text.isnumeric() or text.lower() in ("ok", "ja", "yes", "nein", "no", "stop")))
@@ -1341,8 +1366,8 @@ class Bridge:
             except (Blocked, OSError, ValueError):
                 print("Reader check failed. Send !glad readers again.", file=sys.stderr)
                 # This one-time notice contains no room data. Check the same audience again.
-                self.channel.reply(root, t("Check failed. Resend `!glad readers`."),
-                                   "notice-"+msg, readers=found)
+                self.channel.check_reply(root, found)
+                self.channel.reply(root, t("Check failed. Resend `!glad readers`."), "notice-"+msg)
                 return
         else:
             self.checked(root, msg, signature(p))
@@ -1358,6 +1383,7 @@ class Bridge:
             if not self.handled(msg):
                 return
             if saved and not -30000 <= now()-p["create_at"] <= 120000:
+                self.send(root, "notice-"+msg, t("Command expired. It was not executed."))
                 return
         if not text:
             self.send(root, "notice-"+msg, t("Send a question with text files. Describe images in words."))
@@ -1426,7 +1452,7 @@ class Bridge:
             room = self.one("SELECT room FROM active_threads WHERE root=?",root)
             assignment.request(self,room,root,p,op,question,signature,say,order)
             return
-        heard = self.call("intent", "--", text if plain else question) if text != "!glad" else {}
+        heard = self.call("intent", "--", text if plain else question) if words != ["!glad"] else {}
         issues = []
         if not plain and op == "issue":
             parts = question.split(None, 1)
@@ -1758,7 +1784,7 @@ class Bridge:
                 say(t("No unchanged request to retry. Start again."))
                 return
             self.checked(root, root, saved[0])
-            words = original["message"].strip().split(None, 2)
+            words = addressing.command_words(original["message"].strip())
             if words[0] == "!glad":
                 op, question = words[1].lower(), words[2].strip()
             else:
@@ -2273,7 +2299,7 @@ class Bridge:
             self.checked(root, root, source_stamp)
             self.db.execute("DELETE FROM preparation WHERE root=?", (root,))
         try:
-            view = self.call(*args)
+            view = self.call(*args) if room else self.open_room(root, msg, args)
         except PreparationFailed as error:
             if room:
                 raise
@@ -2281,6 +2307,9 @@ class Bridge:
             self.db.execute("INSERT OR REPLACE INTO preparation VALUES(?,?,?)",
                             (root, source_stamp, digest(args)))
             say(error.describe() + t("\nAfter correcting, restart in the thread with `!glad retry`."))
+            return
+        except (OSError, ValueError, subprocess.SubprocessError):
+            say(t("Start unconfirmed. Check the engine before trying again."))
             return
         except Blocked as error:
             if getattr(error, "detail", "") == assignment.codex_login():
@@ -2313,6 +2342,14 @@ class Bridge:
             # Whatever was sent, the quote belonged to the state before it.
             self.call("cite","drop","--thread",self.thread(root))
 
+    def open_room(self, root, msg, args):
+        def slow():
+            try:
+                self.send(root, "slow-"+msg, t("Starting the room is taking longer. Please wait."))
+            except (Blocked, OSError, ValueError):
+                print("Could not post the slow start notice.", file=sys.stderr)
+        return self.call(*args, on_slow=slow)
+
     def start_material(self, ticket, original, root, p, say):
         pin = ticket["pin"]
         question = original["message"].strip()[-ticket["length"]:]
@@ -2321,7 +2358,13 @@ class Bridge:
         self.checked(root, ticket["origin"], ticket["stamp"])
         self.checked(root, p["id"], signature(p))
         args[1] = "mm-sources-" + pin["code"]
-        view = self.call(*args)
+        try:
+            view = self.open_room(root, p["id"], args)
+        except (Blocked, OSError, ValueError, subprocess.SubprocessError) as error:
+            login = assignment.codex_login()
+            say(login if getattr(error, "detail", "") == login
+                else t("Start unconfirmed. Check the engine before trying again."))
+            return
         self.bind(root, view["id"], ticket["stamp"], False)
         self.started(p, root, view, ticket["count"], say)
 
@@ -2352,7 +2395,7 @@ class Bridge:
               "--revision",pin["revision"],"--budget",str(choice["turns"]),
               "--seconds",str(choice["hours"]*3600),"--",question]
         try:
-            view=self.call(*args)
+            view=self.open_room(root, p["id"], args)
         except PreparationFailed as error:
             ticket.pop("pin",None)
             ticket.pop("asked",None)
@@ -3488,12 +3531,15 @@ class Bridge:
             try:
                 if p is None:
                     created, stamp = waiting[msg]
-                    if not -30000 <= now()-created <= 120000:
-                        self.handled(msg)
-                        continue
                     p = self.channel.get(msg)
                     if signature(p) != stamp:
                         raise InvalidPost("Changed source")
+                    if not -30000 <= now()-created <= 120000:
+                        root = identifier(p.get("root_id") or msg)
+                        self.checked(root, msg, stamp)
+                        if self.handled(msg):
+                            self.send(root, "notice-"+msg, t("Command expired. It was not executed."))
+                        continue
                 self.incoming(p)
             except InvalidPost:
                 self.handled(msg)
@@ -3512,8 +3558,8 @@ class Bridge:
                 self.db.execute("UPDATE cursor SET ts=?", (before,))
         try:
             self.channel.check()
-        except Blocked:
-            return
+        except Blocked as error:
+            return error
         self.export_desktop()
         projects.reactions(self,signature)
         sources.reactions(self)
@@ -3589,6 +3635,22 @@ def write_catalog(home,bridge,config):
     os.replace(out.name,home/"mattermost.json")
 
 
+def outage_reason(error):
+    # Subprocess exceptions can include the entire private command line.
+    if isinstance(error, subprocess.TimeoutExpired):
+        return f"no response after {error.timeout} seconds"
+    if isinstance(error, subprocess.CalledProcessError):
+        return f"command exited with status {error.returncode}"
+    reason = getattr(error, "detail", "") or str(error)
+    if not reason:
+        if isinstance(error, TimeoutError):
+            return "connection timed out"
+        if isinstance(error, Blocked):
+            return "request refused"
+        return "I/O failed" if isinstance(error, OSError) else "invalid response"
+    return reason.splitlines()[0][:200]
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
@@ -3621,13 +3683,24 @@ def main():
     if os.environ.get("GLADSHEIM_HOME"):
         write_catalog(Path(os.environ["GLADSHEIM_HOME"]),bridge,config)
     print("Private channel connected", flush=True)
+    outages = set()
     while True:
+        delay = 3
         try:
-            bridge.tick()
+            failure = bridge.tick()
         except (Blocked, OSError, ValueError, subprocess.SubprocessError) as error:
-            print("Check bridge and engine status:", type(error).__name__, file=sys.stderr)
-            time.sleep(10)
-        time.sleep(3)
+            failure = error
+            delay += 10
+        if failure:
+            side = getattr(failure, "side", "Mattermost")
+            if side not in outages:
+                print(f"{side} unavailable: {outage_reason(failure)}", file=sys.stderr)
+                outages.add(side)
+        else:
+            for side in outages:
+                print(f"{side} recovered.", file=sys.stderr)
+            outages.clear()
+        time.sleep(delay)
 
 
 if __name__ == "__main__":
