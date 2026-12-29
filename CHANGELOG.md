@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-alpha.3
 
 - After a usage limit, the owner can schedule one more turn with `resume ROOM --at-reset`, `work ROOM resume --at-reset`, the TUI or `!glad resume at reset`. Check the time in status and cancel with `resume ROOM --cancel` or by pausing.
 - `gladsheim source allow NAME --setup "npm ci"` stores a command that prepares each fresh private checkout before the writer and before the project test. It has the rights and time limit of the test, so in the sandbox it has no network. Previews show it in the terminal and in Mattermost.
