@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
-use gladsheim_core::{Action, apply, open};
+use gladsheim_core::{Action, apply, continuation, open};
 use interprocess::local_socket::{ListenerOptions, Name, Stream, prelude::*};
 use serde_json::{Value, json};
 use std::{
@@ -491,6 +491,7 @@ fn check_isolation(cmd: &Action, client: &Value) -> Result<()> {
             | Action::Extend { .. }
             | Action::Limits { .. }
             | Action::Resume { .. }
+            | Action::ResumeWith { .. }
     ) {
         ensure!(
             minimum_isolation() == "trusted" && client == "trusted",
@@ -586,6 +587,9 @@ fn recording_the_adopted_commit_requires_protocol_26() {
 }
 
 fn request_version(cmd: &Action) -> u8 {
+    if continuation::request(cmd).is_some() {
+        return 26;
+    }
     let message = match cmd {
         Action::Send(s) => &s.message,
         _ => cmd,
@@ -810,7 +814,18 @@ fn session_id() -> Option<String> {
         .find_map(|name| env::var(name).ok().filter(|s| !s.is_empty()))
 }
 
-fn request(home: &Path, cmd: Action) -> Result<(Value, bool, bool)> {
+fn request(home: &Path, mut cmd: Action) -> Result<(Value, bool, bool)> {
+    use gladsheim_core::work::Command;
+    if let Action::ResumeWith { id, reset } = &cmd
+        && !reset.requested()
+    {
+        cmd = Action::Resume { id: id.clone() };
+    }
+    if let Action::Work { command, .. } = &mut cmd
+        && matches!(command,Command::ResumeWith(options) if !options.requested())
+    {
+        *command = Command::Resume;
+    }
     let project = if let Some(guide) = guide_of(&cmd) {
         let project = gladsheim_core::project::key(&env::current_dir()?).ok();
         check_guide(home, guide, project.as_deref())?;
@@ -941,11 +956,30 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
         .try_overwrite(true)
         .create_sync()?;
     eprintln!("Gladsheim ready · native opt-in = {enable_native} · {BUILD}");
-    for incoming in listener.incoming() {
-        let mut conn = Timed(
-            incoming?,
-            std::time::Instant::now() + Duration::from_secs(3),
-        );
+    // Block as usual when there are no scheduled starts. While armed, also
+    // wake for the clock when no owner is connected.
+    let mut polling = false;
+    let mut next_check = std::time::Instant::now();
+    loop {
+        if enable_native && std::time::Instant::now() >= next_check {
+            next_check = std::time::Instant::now() + Duration::from_secs(1);
+            let armed = provider_limits::check(home, &mut db);
+            if polling != armed {
+                listener.set_nonblocking(
+                    interprocess::local_socket::ListenerNonblockingMode::from_bool(armed, false),
+                )?;
+                polling = armed;
+            }
+        }
+        let incoming = match listener.accept() {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            result => result?,
+        };
+        next_check = std::time::Instant::now();
+        let mut conn = Timed(incoming, std::time::Instant::now() + Duration::from_secs(3));
         if conn.0.set_nonblocking(true).is_err() {
             continue;
         }
@@ -1051,6 +1085,16 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                         e
                     }
                 });
+            }
+            if let Some((id, assignment, options)) = continuation::request(&cmd) {
+                return continuation::change(
+                    &mut db,
+                    id,
+                    assignment,
+                    options,
+                    enable_native,
+                    |db, base| implementation::policy(home, db, enable_native, base),
+                );
             }
             if let Action::Work { id, mut command } = cmd {
                 if let gladsheim_core::work::Command::Plan {
@@ -2626,6 +2670,7 @@ fn run() -> Result<()> {
                 return print_value(out, args.json);
             }
             if !args.json {
+                eprint!("{}", clean(&provider_limits::scheduled(&data)));
                 provider_limits::report(&data["current_limits"]);
                 provider_limits::report(&data["limits"]);
             }

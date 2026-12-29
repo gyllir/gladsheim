@@ -8,6 +8,7 @@ use uuid::Uuid;
 pub mod answers;
 pub mod channel;
 pub mod cite;
+pub mod continuation;
 pub mod defaults;
 pub mod delivery;
 mod discussion;
@@ -652,8 +653,15 @@ pub enum Action {
     Pause {
         id: String,
     },
+    #[command(skip)]
     Resume {
         id: String,
+    },
+    #[command(name = "resume")]
+    ResumeWith {
+        id: String,
+        #[command(flatten)]
+        reset: continuation::Options,
     },
     Stop {
         id: String,
@@ -980,6 +988,9 @@ pub fn open(path: &Path) -> Result<Connection> {
         CREATE TABLE IF NOT EXISTS turn_failures(
             job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE,
             provider TEXT NOT NULL, host TEXT NOT NULL, reason TEXT NOT NULL, message TEXT);
+        CREATE TABLE IF NOT EXISTS continuations(
+            review TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
+            due INTEGER NOT NULL, details TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS round_profiles(
         job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE, profile TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS point_questions(
@@ -1355,6 +1366,7 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
             job["forseti"] = json!(kind);
         }
     }
+    continuation::annotate(db, id, &mut view)?;
     limits::annotate(db, id, &mut jobs)?;
     let notices = limits::current(&jobs, people.len());
     if !notices.is_empty() {
@@ -2204,6 +2216,7 @@ fn apply_room(
     }
     let mut isolated = None;
     let v = match cmd {
+        ResumeWith { .. } => anyhow::bail!("Use the engine to schedule a continuation"),
         Work { id, command } => work::apply(&tx, &id, command, None)?,
         Adopt { id, ticket, record } => {
             if let Some(rec) = &record {
@@ -3346,6 +3359,12 @@ fn apply_room(
                 _ => unreachable!(),
             };
             event(&tx, id, kind, None, "owner")?;
+            match kind {
+                "pause" | "interrupt" => continuation::cancel(&tx, id, "Room paused")?,
+                "stop" => continuation::cancel(&tx, id, "Room stopped")?,
+                "decision" => continuation::cancel(&tx, id, "Room decided")?,
+                _ => (),
+            }
             if matches!(kind, "interrupt" | "pause" | "stop") {
                 delivery::cancel_unclaimed_test(&tx, id)?;
             }

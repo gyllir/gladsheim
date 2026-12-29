@@ -132,8 +132,8 @@ and use `gladsheim run JOB PROVIDER` with the same model and effort.
 A provider refusal, a failed turn or an empty final reply spends the turn.
 The room marks the answer missing. It shows a shortened, masked provider
 message when available. An approved next seat can continue. A usage limit
-leaves the next seat ready for manual start. Nothing retries the failed
-turn. If the connection ends without a receipt, check
+leaves the next seat ready for manual start. Only the owner can
+[schedule a continuation](#provider-limits). If the connection ends without a receipt, check
 [delivery](maintenance.md#control-and-recovery) first.
 
 ### Project instructions
@@ -238,7 +238,29 @@ time (UTC) in the room, `gladsheim show "$REVIEW"` or `!glad status` in
 its private thread. For a work order, open its status to see the affected
 step. If no reset is reported, check the provider. Inspect uncertain
 delivery with `gladsheim recover JOB` before deciding how to continue.
-The reset does not resend a request or restore a spent room turn.
+By default a reset never resends a request. Spent turns stay spent.
+
+With native execution enabled, the owner can schedule **one attempt** per
+room for 60 seconds after a reported reset. Use
+`gladsheim resume ROOM --at-reset`, press **U** in the room or send
+`!glad resume at reset`.
+For a held assignment use `gladsheim work ROOM resume --at-reset`, enter
+`resume at reset` under **8**, or use the same chat command. Check the
+seat or step, client, model and start time (engine local time and UTC)
+in the reply, `show`, the TUI or `!glad status`. Cancel with
+`gladsheim resume ROOM --cancel`, **U**, `!glad resume cancel` or by pausing.
+
+The same seat gets the same question and profile as a new turn. The rest
+of an approved round can then continue. An assignment resumes the held
+step within its approved budget and deadline. Both use one more turn.
+If the room deadline is too early, use `extend` first. The engine checks
+the budget, deadline and permissions again at start. Stopping or deciding
+the room, a changed commit, profile or question, or an intervening answer
+or pass cancels the request. Check the room for the reason.
+
+After a restart the engine can start up to six hours late. Later it
+cancels the request. A failed start or another refusal ends the attempt.
+Restoring a backup clears scheduled continuations.
 
 Gladsheim uses structured events from native clients. Claude supplies its
 own warning level. For Codex, the room warns from 90% usage per reported
@@ -246,7 +268,8 @@ window and shows full usage at 100%. Five-hour and weekly windows are
 separate. A client can omit these events. A quiet room tells you nothing
 about the remaining account balance. `--json show` keeps notices on the
 individual jobs in `limits` and lists current ones in `current_limits`.
-Both fields are optional.
+Both fields are optional. A scheduled attempt appears in `continuation`.
+After cancellation, `continuation_reason` explains why.
 
 ### Profiles and concurrent starts
 

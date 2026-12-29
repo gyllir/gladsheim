@@ -174,8 +174,14 @@ Distinguish a five-hour window from a weekly or credit limit. A warning
 or full window can accompany a successful answer. A rejected request
 needs attention. If delivery is uncertain, inspect `gladsheim recover JOB`
 before proposing a retry. A missing notice or reset time is unknown.
-Never infer a balance, switch accounts or resend on reset. A reset does
-not refund a room turn.
+Never infer a balance, switch accounts or schedule a continuation for the
+owner. A reset never resends a request unless the owner explicitly used
+`gladsheim resume ROOM --at-reset`, `gladsheim work ROOM resume --at-reset`,
+the TUI or `!glad resume at reset`. A reset never refunds a turn. Check
+`continuation` in `show` for the one attempt 60 seconds after reset.
+It costs one more turn. The owner can pause or use
+`gladsheim resume ROOM --cancel` or `!glad resume cancel`. After a restart the
+engine can start up to six hours late. Restore clears the request.
 
 ## Maintenance
 

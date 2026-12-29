@@ -201,7 +201,8 @@ can prevent a complete backup.
 
 Run gladsheim restore-home DIRECTORY SHA256 PARENT on the same platform.
 Set GLADSHEIM_HOME to the returned new directory, inspect provider settings
-and external paths, then start the engine. Unfinished rooms and queued assignments start paused. Chat deliveries
+and external paths, then start the engine. Unfinished rooms and queued assignments start paused. Restore clears
+scheduled continuations after usage limits. Chat deliveries
 awaiting publication are held. Fresh clients start new sessions in the
 restored home. Verify authority and grant note access again.
 No previous home is overwritten. Verify with show ID before resuming.

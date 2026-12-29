@@ -276,6 +276,9 @@ Closing the TUI leaves the engine running. Open the same room and press
 effect before the next handover. It interrupts a running base test.
 Resume restarts an interrupted base test and keeps the original deadline.
 Stopping cannot recall a remote request.
+If a [usage limit](reviews.md#provider-limits) holds a step, use
+`gladsheim work REVIEW resume --at-reset` for one more call after reset.
+Use `gladsheim work REVIEW resume --cancel` to cancel the scheduled call.
 A missing receipt requires investigation. Inspect the retained checkout
 under `implementations/` using the path in `gladsheim work REVIEW status`.
 Copy it separately when moving a home. A cancelled assignment keeps its

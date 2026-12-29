@@ -213,6 +213,7 @@ pub fn restore(source: &Path, receipt: &str, parent: &Path) -> Result<Value> {
         tx.execute("UPDATE work_steps SET path=?1 WHERE path=?2", args)?;
         tx.execute("UPDATE work_orders SET result=json_set(result,'$.checkout',?1) WHERE json_extract(result,'$.checkout')=?2",args)?;
     }
+    tx.execute("DELETE FROM continuations", [])?;
     let paused=tx.execute("UPDATE work_orders SET state='paused',result=json_set(result,'$.message','Restored. Compare external receipts and reinstall owner policy before resuming.') WHERE state='queued'",[])?;
     let held = tx.execute(
         "UPDATE chat_dispatch SET status='held' WHERE status='queued'",

@@ -1220,6 +1220,9 @@ fn details(
     raw: bool,
 ) {
     let width = screen.width;
+    if v["continuation"]["step"].is_number() || v["continuation_reason"].is_string() {
+        rows.extend(wrap(&provider_limits::scheduled(v), width));
+    }
     if let Some(table) = v["criterion_table"].as_str() {
         rows.extend(wrap(table, width));
     }
@@ -1526,7 +1529,9 @@ fn details(
             });
         }
         text.push_str(&provider_limits::lines(&job["limits"]));
-        if let Some(message) = clients::outcome(job) {
+        if v["continuation"]["job"] == job["job"] && v["continuation"].is_object() {
+            text.push_str(&provider_limits::scheduled(v));
+        } else if let Some(message) = clients::outcome(job) {
             text.push_str(&message);
             text.push('\n');
         } else if provider_limits::refused(job) && job["state"] == "uncertain" {

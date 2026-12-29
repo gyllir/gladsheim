@@ -76,6 +76,8 @@ def manual_groups():
             (t("extend 24h"), t("add 24 hours")),
             ("pause", t("pause the conversation")),
             ("resume", t("resume the conversation")),
+            ("resume at reset", t("schedule one more turn after a usage limit")),
+            ("resume cancel", t("cancel the scheduled continuation")),
             ("pass A", t("record no answer for an uncertain turn after the client ends")),
             ("unrequest", t("withdraw a pending one-off request")),
             ("interrupt", t("cancel only this round")),
@@ -480,6 +482,40 @@ def standing(view):
 # The engine names the reason (`can`), this channel words it.
 
 
+def continuation(view):
+    if reason := view.get("continuation_reason"):
+        return t("Continuation cancelled.") + " " + continuation_problem(reason)
+    item = view["continuation"]
+    who = (t("Step {number}", number=item["step"]) if "step" in item
+           else t("Seat {letter}", letter=item["seat"].upper()))
+    return t("Scheduled · {who} · {profile} · {local} local ({utc} UTC) · one more turn. Cancel with `!glad resume cancel`.",
+             who=who, profile=item["profile"], local=item["local"], utc=item["utc"])
+
+
+def continuation_problem(detail):
+    reasons = {
+        "No current turn": t("No current turn was refused because of a usage limit."),
+        "More than one seat": t("More than one seat reached a usage limit."),
+        "No scheduled continuation": t("No continuation is scheduled."),
+        "No reset time": t("The provider reported no reset time."),
+        "Deadline": t("The deadline is too early. Check `!glad extend`."),
+        "budget": t("Check the remaining turn budget."),
+        "Native execution": t("Native execution is disabled."),
+        "already scheduled": t("A continuation is already scheduled."),
+        "Cancelled by owner": t("Cancelled by owner."),
+        "paused": t("Paused."),
+        "Room stopped": t("Room stopped."),
+        "Room decided": t("Room decided."),
+        "permission changed": t("Work permission changed."),
+        "changed": t("The room, profile or assignment changed."),
+        "answered or passed": t("The turn was answered or passed."),
+        "six hours": t("More than six hours late."),
+        "Could not start": t("The client could not start."),
+    }
+    return next((message for key, message in reasons.items() if key in detail),
+                t("Check the usage limit and continuation with `!glad status`."))
+
+
 def turn_problem(job):
     if start := job.get("not_sent"):
         reason = t("Not sent. No turn used. {client} on {host}.",
@@ -757,6 +793,12 @@ class Bridge:
         step = {"no answer": t("No answer received."), "Test did not finish": t("Test did not finish"),
                 "project test finished": t("project test finished"),
                 "project setup failed": t("project setup failed")}.get(info["step"], info["step"])
+        if step.startswith("continuation dropped: "):
+            step = t("Continuation cancelled.")
+        elif step == "continuation scheduled":
+            step = t("Continuation scheduled.")
+        elif step == "continuation started":
+            step = t("Continuation started.")
         return (t(
             "Checkpoint {checkpoint} · {step} · {phase}",
             checkpoint=info['checkpoint'], step=step, phase=info['phase'],
@@ -2011,6 +2053,22 @@ class Bridge:
             if op == "unrequest":
                 fresh.withdraw(self, p, root, view, busy, say, signature)
                 return
+            if op == "resume" and question in ("at reset", "cancel"):
+                try:
+                    if question == "cancel":
+                        result = self.call("resume", room, "--cancel")
+                    elif any(j.get("status") == "rejected" for j in view.get("current_limits", [])):
+                        result = self.call("resume", room, "--at-reset")
+                    else:
+                        order = self.call("work", room, "status")
+                        if order["state"] == "held" and order["result"].get("limit_job"):
+                            result = self.call("work", room, "resume", "--at-reset")
+                        else:
+                            result = self.call("resume", room, "--at-reset")
+                    say(continuation(result))
+                except Blocked as error:
+                    say(continuation_problem(getattr(error, "detail", "")))
+                return
             if op == "status":
                 details = ""
                 if can["unrequest"] == "ok":
@@ -2030,6 +2088,8 @@ class Bridge:
                     details += "\n" + record
                 if not shown and view.get("current_limits"):
                     details += "\n" + addressing.limit_text(view["current_limits"])
+                if view.get("continuation") or view.get("continuation_reason"):
+                    details += "\n" + continuation(view)
                 for job in view["jobs"]:
                     if reason := turn_problem(job):
                         details += f"\n{addressing.name(job)} · {reason}"

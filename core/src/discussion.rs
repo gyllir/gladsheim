@@ -363,7 +363,7 @@ pub(super) fn prompt(
     let purpose = purpose(db, id)?;
     let first = db
         .query_row(
-            "SELECT first_job FROM round_turns WHERE job=?1",
+            "SELECT CASE WHEN position=0 THEN job ELSE first_job END FROM round_turns WHERE job=?1",
             [job],
             |r| r.get::<_, String>(0),
         )
@@ -475,7 +475,11 @@ pub(super) fn shared_rows(
             (SELECT group_concat(text,char(10)) FROM
                 (SELECT text FROM additions WHERE job=t.job AND state='taken in' ORDER BY seq))
         FROM turns t LEFT JOIN room_replies mention USING(job)
-        WHERE state='done' AND answer IS NOT NULL AND n>=?3 AND seq < (SELECT rowid FROM jobs WHERE job=?2)
+        WHERE state='done' AND answer IS NOT NULL AND n>=?3
+        -- A replacement for a refused speaker was booked after the waiting seats.
+        AND (seq < (SELECT rowid FROM jobs WHERE job=?2) OR EXISTS(
+             SELECT 1 FROM round_turns prior JOIN round_turns current USING(first_job)
+             WHERE prior.job=t.job AND current.job=?2 AND prior.position<current.position))
         AND (?4 IS NULL OR (seq>=?4 AND seat<>(SELECT seat FROM jobs WHERE job=?2)))
         AND EXISTS(SELECT 1 FROM shared_turns WHERE job=t.job) ORDER BY seq",
     )?;

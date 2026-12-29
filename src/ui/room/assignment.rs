@@ -45,7 +45,9 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
     loop {
         let summary = field(&order["summary"]);
         if order["state"] != "draft" {
-            let mut report = provider_limits::lines(&order["limits"]) + summary;
+            let mut report = provider_limits::scheduled(&order)
+                + &provider_limits::lines(&order["limits"])
+                + summary;
             if let Some(output) = order["result"]["base_test"]["test_output"]
                 .as_str()
                 .filter(|s| !s.is_empty())
@@ -105,6 +107,12 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
             }
             let question = order["result"]["answer_stamp"].as_str();
             let hint = match state {
+                "held" if order["continuation"].is_object() => {
+                    "cancel removes the scheduled continuation · Esc back"
+                }
+                "held" if order["result"]["limit_job"].is_string() => {
+                    "resume at reset uses one more turn · stop ends the assignment · Esc back"
+                }
                 "held" if question.is_some() => {
                     "answer TEXT continues with the same profile · stop ends the assignment · Esc back"
                 }
@@ -150,6 +158,14 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
                 },
                 "pause" => Command::Pause,
                 "resume" => Command::Resume,
+                "resume at reset" | "cancel" => {
+                    let cancel = v[0] == "cancel";
+                    let out = work(Command::ResumeWith(continuation::Options {
+                        at_reset: !cancel,
+                        cancel,
+                    }))?;
+                    return Ok(provider_limits::scheduled(&out));
+                }
                 "stop" => Command::Cancel {
                     stamp: field(&order["stamp"]).into(),
                 },

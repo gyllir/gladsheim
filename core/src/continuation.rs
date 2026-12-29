@@ -1,0 +1,433 @@
+//! One owner request per room. Consume it before handing anything to a client.
+use super::*;
+use rusqlite::OptionalExtension;
+
+#[derive(Debug, Default, clap::Args, Serialize, Deserialize)]
+pub struct Options {
+    /// Spend one more turn a minute after the reported usage limit resets.
+    #[arg(long, conflicts_with = "cancel")]
+    pub at_reset: bool,
+    /// Cancel the scheduled continuation.
+    #[arg(long)]
+    pub cancel: bool,
+}
+
+impl Options {
+    pub fn requested(&self) -> bool {
+        self.at_reset || self.cancel
+    }
+}
+
+pub fn request(cmd: &Action) -> Option<(&str, bool, &Options)> {
+    let (id, assignment, options) = match cmd {
+        Action::ResumeWith { id, reset } => (id, false, reset),
+        Action::Work {
+            id,
+            command: work::Command::ResumeWith(options),
+        } => (id, true, options),
+        _ => return None,
+    };
+    options.requested().then_some((id, assignment, options))
+}
+
+pub(super) fn annotate(db: &Connection, id: &str, view: &mut Value) -> Result<()> {
+    if let Some((raw,local,utc))=db.query_row("SELECT details,datetime(due,'unixepoch','localtime'),datetime(due,'unixepoch') FROM continuations WHERE review=?",
+        [id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).optional()? {
+        let mut info:Value=serde_json::from_str(&raw)?;
+        info.as_object_mut().context("Invalid continuation")?.remove("binding");
+        info["local"]=json!(local);
+        info["utc"]=json!(utc);
+        view["continuation"]=info;
+    } else if let Some(kind)=db.query_row("SELECT kind FROM events WHERE review=? AND kind LIKE 'continuation %' ORDER BY seq DESC LIMIT 1",[id],|r|r.get::<_,String>(0)).optional()?
+        && let Some(reason)=kind.strip_prefix("continuation dropped: ") {
+        view["continuation_reason"]=json!(reason);
+    }
+    Ok(())
+}
+
+pub fn dropped(db: &Connection, id: &str, reason: &str) -> Result<()> {
+    event(
+        db,
+        id,
+        &format!("continuation dropped: {reason}"),
+        None,
+        "engine",
+    )
+}
+
+pub(super) fn cancel(db: &Connection, id: &str, reason: &str) -> Result<()> {
+    if db.execute("DELETE FROM continuations WHERE review=?", [id])? != 0 {
+        dropped(db, id, reason)?;
+    }
+    Ok(())
+}
+
+fn target(
+    db: &Connection,
+    id: &str,
+    assignment: bool,
+    policy: impl Fn(&str) -> Result<Option<Value>>,
+) -> Result<(Value, i64)> {
+    let view = state(db, id)?;
+    ensure!(view["paused"] != true, "Room paused");
+    match view["phase"].as_str() {
+        Some("open" | "blind") => (),
+        Some("decided") if assignment => (),
+        Some("decided") => anyhow::bail!("Room decided"),
+        _ => anyhow::bail!("Room stopped"),
+    }
+    let (mut info, profile, deadline, scope) = if assignment {
+        let order = work::apply(db, id, work::Command::Status, None)?;
+        let p = &order["plan"];
+        let r = &order["result"];
+        let job = r["limit_job"]
+            .as_str()
+            .context("No step held by a usage limit")?;
+        ensure!(order["state"] == "held", "Assignment changed");
+        let (role,profile,seq):(String,String,i64)=db.query_row(
+            "SELECT role,profile,seq FROM work_steps WHERE job=? AND ticket=? AND outcome='held' AND seq=?",
+            params![job,p["ticket"].as_str(),r["started"].as_i64()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))
+            .context("Assignment changed")?;
+        ensure!(
+            policy(work::review_base(p).as_str().context("Missing base")?)
+                .ok()
+                .flatten()
+                .as_ref()
+                == Some(&p["policy"]),
+            "Work permission changed"
+        );
+        work::verify_state(db, p, order["stamp"].as_str().context("Missing approval")?)?;
+        let step = work::next(p, r)
+            .context("Assignment budget or step changed")?
+            .context("Assignment finished")?;
+        ensure!(
+            step["profile"] == profile && step["role"] == role && r["next"] == role,
+            "Step or profile changed"
+        );
+        (
+            json!({"job":job,"role":role,"step":seq}),
+            profile,
+            r["deadline"].as_i64(),
+            json!([order["stamp"], r]),
+        )
+    } else {
+        let jobs = view["jobs"].as_array().context("Missing turns")?;
+        let start = limits::round_start(jobs, participants::count(db, id)?);
+        // A later turn on the same seat supersedes its earlier refusal.
+        let mut seen = std::collections::BTreeSet::new();
+        let mut rejected = jobs[start..]
+            .iter()
+            .rev()
+            .filter(|j| seen.insert(j["seat"].as_str()) && j["failure"] == "usage_limit");
+        let j = rejected
+            .next()
+            .context("No current turn rejected by a usage limit")?;
+        ensure!(
+            rejected.next().is_none(),
+            "More than one seat reached a usage limit"
+        );
+        let job = j["job"].as_str().context("Missing job")?;
+        // A blind room hides answers in its view. Check the receipt directly.
+        let (revision, unanswered): (String, bool) = db
+            .query_row(
+                "SELECT input_sha,answer IS NULL FROM jobs JOIN job_inputs USING(job)
+             JOIN deliveries d USING(job) WHERE job=? AND input_sha=d.revision AND d.state='done'",
+                [job],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .context("Commit changed")?;
+        ensure!(
+            unanswered && j["state"] == "done" && j["omission"] == "missing",
+            "Turn answered or passed"
+        );
+        ensure!(
+            view["remaining"].as_i64().is_some_and(|n| n > 0),
+            "No turn budget left. Use extend"
+        );
+        let setup = meeting::latest(db, id)?;
+        let round: Vec<_> = jobs[start..]
+            .iter()
+            .map(|t| json!([t["job"], t["state"], t["question"], t["omission"]]))
+            .collect();
+        let scope = json!([
+            revision,
+            setup,
+            round,
+            view["launch"]["pair"],
+            view["vm"],
+            participants::roster(db, id)?,
+            j["sources"]
+        ]);
+        (
+            json!({"job":job,"seat":j["seat"]}),
+            channel::profile_spec(&j["native"]),
+            view["deadline"].as_i64(),
+            scope,
+        )
+    };
+    let (provider, model, _) = defaults::parse_profile(&profile)?;
+    info["provider"] = json!(provider);
+    info["model"] = json!(model);
+    info["profile"] = json!(profile);
+    info["binding"] = json!(work::digest(&json!([
+        view["revision"],
+        view["question"],
+        view["phase"],
+        scope
+    ]))?);
+    Ok((info, deadline.context("Missing deadline")?))
+}
+
+fn check_time(now: i64, due: i64, deadline: i64) -> Result<()> {
+    ensure!(
+        deadline > due.max(now),
+        "Deadline too early. Use extend before scheduling"
+    );
+    ensure!(now <= due + 6 * 3600, "More than six hours late");
+    Ok(())
+}
+
+pub fn change(
+    db: &mut Connection,
+    id: &str,
+    assignment: bool,
+    options: &Options,
+    native: bool,
+    policy: impl Fn(&Connection, &str) -> Result<Option<Value>>,
+) -> Result<Value> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let armed = tx
+        .prepare("SELECT 1 FROM continuations WHERE review=?")?
+        .exists([id])?;
+    if options.cancel {
+        ensure!(armed, "No scheduled continuation");
+        cancel(&tx, id, "Cancelled by owner")?;
+    } else {
+        ensure!(native && options.at_reset, "Native execution disabled");
+        ensure!(!armed, "Continuation already scheduled");
+        let (info, deadline) = target(&tx, id, assignment, |base| policy(&tx, base))?;
+        let (now, due): (i64, Option<i64>) = tx.query_row(
+            "SELECT unixepoch(),max(resets_at)+60 FROM provider_limits
+             WHERE review=? AND job=? AND status='rejected'",
+            params![id, info["job"].as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let due = due.context("No reset time reported")?;
+        check_time(now, due, deadline)?;
+        tx.execute(
+            "INSERT INTO continuations VALUES(?,?,?)",
+            params![id, due, info.to_string()],
+        )?;
+        event(
+            &tx,
+            id,
+            "continuation scheduled",
+            info["job"].as_str(),
+            "owner",
+        )?;
+    }
+    let mut out = json!({"id":id});
+    annotate(&tx, id, &mut out)?;
+    tx.commit()?;
+    Ok(out)
+}
+
+fn repeat(db: &Connection, old: &str) -> Result<String> {
+    let job = fresh();
+    let args = params![job, old];
+    db.execute("INSERT INTO jobs(job,review,seat,path,question) SELECT ?,review,seat,path,question FROM jobs WHERE job=?",args)?;
+    // Preserve the original audience, material and any recipient restriction.
+    for sql in [
+        "INSERT INTO direct_replies SELECT ? FROM direct_replies WHERE job=?",
+        "INSERT INTO room_replies SELECT ? FROM room_replies WHERE job=?",
+        "INSERT INTO turn_sources SELECT ?,body FROM turn_sources WHERE job=?",
+        "INSERT INTO voices SELECT ?,kind,profile,template,role FROM voices WHERE job=?",
+        "INSERT INTO check_material SELECT ?,kind,sha FROM check_material WHERE job=?",
+        "INSERT INTO counter_statements SELECT ?,source,paragraph,excerpt FROM counter_statements WHERE job=?",
+        "UPDATE points SET check_job=? WHERE check_job=?",
+        "UPDATE reassessments SET job=? WHERE job=?",
+        "UPDATE round_turns SET job=? WHERE job=?",
+        "INSERT INTO chat_dispatch(job) SELECT ? FROM chat_dispatch WHERE job=?",
+    ] {
+        db.execute(sql, args)?;
+    }
+    Ok(job)
+}
+
+/// Validate and consume under the same lock as the new turn or queued step.
+pub fn check(
+    db: &mut Connection,
+    id: &str,
+    policy: impl Fn(&Connection, &str) -> Result<Option<Value>>,
+) -> Result<Option<(String, String)>> {
+    let mut tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some((raw, due, now)) = tx
+        .query_row(
+            "SELECT details,due,unixepoch() FROM continuations WHERE review=?",
+            [id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let saved: Value = serde_json::from_str(&raw)?;
+    let assignment = saved["step"].is_number();
+    let validation =
+        target(&tx, id, assignment, |base| policy(&tx, base)).and_then(|(current, deadline)| {
+            ensure!(saved["profile"] == current["profile"], "Profile changed");
+            ensure!(
+                saved == current,
+                "Question, commit, profile or turn changed"
+            );
+            check_time(now, due, deadline)
+        });
+    let mut launch = None;
+    if let Err(e) = validation {
+        cancel(&tx, id, &e.to_string())?;
+    } else if now >= due {
+        tx.execute("DELETE FROM continuations WHERE review=?", [id])?;
+        let old = saved["job"].as_str().context("Missing turn")?;
+        event(&tx, id, "continuation started", Some(old), "engine")?;
+        // Roll back a failed preparation without restoring the owner's request.
+        let start = (|| -> Result<_> {
+            let step = tx.savepoint()?;
+            let run = if assignment {
+                // Release just this hold into the normal paused handover.
+                ensure!(step.execute("UPDATE work_orders SET state='paused',result=json_remove(result,'$.limit_job')
+                    WHERE review=? AND state='held' AND result->>'limit_job'=?",params![id,old])?==1,"Assignment changed");
+                work::apply(&step, id, work::Command::Resume, None)?;
+                None
+            } else {
+                Some((
+                    repeat(&step, old)?,
+                    saved["profile"].as_str().context("Missing profile")?.into(),
+                ))
+            };
+            step.commit()?;
+            Ok(run)
+        })();
+        match start {
+            Ok(run) => launch = run,
+            Err(e) => dropped(&tx, id, &format!("Could not start: {e}"))?,
+        }
+    }
+    tx.commit()?;
+    Ok(launch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limited() -> Result<Connection> {
+        let db = open(Path::new(":memory:"))?;
+        db.execute_batch("INSERT INTO reviews(id,question,revision,remaining,deadline,phase)
+            VALUES('r','q','v',1,unixepoch()+600,'open');
+            INSERT INTO jobs(job,review,seat,path,question,state) VALUES('j','r','a','','q','done');
+            INSERT INTO participants VALUES('r','a','seat','A','local-owner');
+            INSERT INTO omissions VALUES('j','missing');
+            INSERT INTO deliveries VALUES('j','claude','v','done');
+            INSERT INTO native_runs(job,provider,model,effort) VALUES('j','claude','fixture','low');
+            INSERT INTO turn_failures VALUES('j','claude','here','usage_limit',NULL);
+            INSERT INTO provider_limits VALUES('r','j','claude','seven_day','rejected',unixepoch()+200);")?;
+        Ok(db)
+    }
+
+    fn arm(db: &mut Connection) -> Result<Value> {
+        change(
+            db,
+            "r",
+            false,
+            &Options {
+                at_reset: true,
+                cancel: false,
+            },
+            true,
+            |_, _| Ok(None),
+        )
+    }
+
+    #[test]
+    fn changes_drop_the_continuation_before_start() -> Result<()> {
+        for (sql, reason) in [
+            ("UPDATE reviews SET paused=1", "paused"),
+            ("UPDATE reviews SET phase='stopped'", "stopped"),
+            ("UPDATE reviews SET phase='decided'", "decided"),
+            ("UPDATE reviews SET revision='other'", "Commit"),
+            ("UPDATE native_runs SET model='other'", "Profile"),
+            ("UPDATE reviews SET question='other'", "Question"),
+            ("UPDATE jobs SET question='other'", "Question"),
+            ("UPDATE jobs SET answer='answer'", "answered"),
+            ("UPDATE omissions SET reason='passed'", "passed"),
+            ("UPDATE reviews SET remaining=0", "budget"),
+            ("UPDATE reviews SET deadline=unixepoch()+30", "extend"),
+            (
+                "UPDATE continuations SET due=unixepoch()-21601",
+                "six hours",
+            ),
+        ] {
+            let mut db = limited()?;
+            arm(&mut db)?;
+            db.execute(sql, [])?;
+            assert!(check(&mut db, "r", |_, _| Ok(None))?.is_none());
+            let view = state(&db, "r")?;
+            assert!(view["continuation"].is_null(), "{sql}");
+            assert!(
+                view["continuation_reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains(reason),
+                "{sql}: {}",
+                view["continuation_reason"]
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unpublished_answers_also_cancel_the_request() -> Result<()> {
+        let mut db = limited()?;
+        db.execute("UPDATE reviews SET phase='blind'", [])?;
+        arm(&mut db)?;
+        db.execute("UPDATE jobs SET answer='private'", [])?;
+        check(&mut db, "r", |_, _| Ok(None))?;
+        let view = state(&db, "r")?;
+        assert!(view["continuation"].is_null());
+        assert!(!view.to_string().contains("private"));
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_owner_can_schedule_with_time_and_budget() -> Result<()> {
+        let mut db = limited()?;
+        let cmd = Action::ResumeWith {
+            id: "r".into(),
+            reset: Options {
+                at_reset: true,
+                cancel: false,
+            },
+        };
+        assert!(check_actor(Some("j"), &cmd).is_err());
+        db.execute("UPDATE reviews SET deadline=unixepoch()+230", [])?;
+        assert!(arm(&mut db).unwrap_err().to_string().contains("extend"));
+        db.execute(
+            "UPDATE reviews SET remaining=0,deadline=unixepoch()+600",
+            [],
+        )?;
+        assert!(arm(&mut db).unwrap_err().to_string().contains("budget"));
+        db.execute("UPDATE reviews SET remaining=1", [])?;
+        arm(&mut db)?;
+        assert!(arm(&mut db).is_err());
+        assert!(check(&mut db, "r", |_, _| Ok(None))?.is_none());
+        assert!(state(&db, "r")?["continuation"].is_object());
+        assert!(check_time(21600, 0, 22000).is_ok());
+        Ok(())
+    }
+}

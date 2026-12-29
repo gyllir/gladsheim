@@ -2910,6 +2910,43 @@ class Test(unittest.TestCase):
                                                      "Kontext · A 20 % von 500"])
         self.assertNotIn("Live marker",str(wire.out))
 
+    def test_resume_at_reset(self):
+        from bridge import signature
+        self.addCleanup(load, "de")
+        for language, words in (("de", "ein weiterer Zug"), ("en", "one more turn")):
+            load(language)
+            wire = Wire()
+            room = dict(id="room", jobs=[dict(job="turn", seat="a", state="done")],
+                        current_limits=[dict(provider="claude", window="five_hour", status="rejected")])
+            def local(*args):
+                if args[0] == "correction":
+                    return None
+                if args[0] == "progress":
+                    return dict(remaining=2, deadline=1800000000, checkpoint=1, step="no answer",
+                                phase="open", paused=False, revision="abc")
+                if args == ("resume", "room", "--cancel"):
+                    del room["continuation"]
+                    return dict(continuation_reason="Cancelled by owner")
+                if args[0] == "resume":
+                    self.assertEqual(args, ("resume", "room", "--at-reset"))
+                    room["continuation"] = dict(seat="a", profile="claude:fixture:low", local="15:01", utc="13:01")
+                return room
+            b = Bridge(wire, dict(desktop=False), ":memory:", local)
+            self.addCleanup(b.db.close)
+            root = wire.post("Room")
+            b.bind(root, "room", signature(wire.get(root)), False)
+            for cmd in ("!glad resume at reset", "!glad status"):
+                before = len(wire.out)
+                wire.post(cmd, root)
+                b.tick()
+                body = " ".join(text for _, text in wire.out[before:])
+                for expected in (words, "15:01", "13:01 UTC", "claude:fixture", "!glad resume cancel"):
+                    self.assertIn(expected, body)
+            wire.post("!glad resume cancel", root)
+            b.tick()
+            self.assertNotIn("continuation", room)
+            self.assertIn("abgesagt" if language == "de" else "cancelled", wire.out[-1][1])
+
     def test_status_replacement(self):
         for case in ("clean","refused","author","root","receipt","edited","addition","limit","failed","lost"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:

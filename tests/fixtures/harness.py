@@ -190,6 +190,8 @@ def review(provider, prompt):
         return "  "
     if "large-reply-case" in prompt:
         return "x"*(17_000_000 if "over-line-limit" in prompt else 2_100_000)
+    if "reset-round" in prompt and provider == "Codex":
+        assert "No findings." in prompt
     if "clean-review-case" in prompt:
         return "No findings."
     if "Quoted excerpt" in prompt and "Admin rights required." in prompt and "Reassess this single claim" not in prompt:
@@ -396,7 +398,7 @@ if Path(sys.argv[0]).name == "claude":
         if "claude-window-week" in prompt:
             info.update(rateLimitType="seven_day", status="rejected")
             del info["resetsAt"]
-        if "claude-window-block" in prompt:
+        if "claude-window-block" in prompt and not (Path(os.environ["CALL_LOG"]).parent/"reset").exists():
             info["status"] = "rejected"
         extra = "claude-window-overage" in prompt
         if extra:

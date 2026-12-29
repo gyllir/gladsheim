@@ -46,6 +46,10 @@ pub enum Command {
     /// Pause future handovers. A running provider may still finish.
     Pause,
     /// Resume a paused handover, preserving the original deadline.
+    #[command(name = "resume")]
+    ResumeWith(crate::continuation::Options),
+    // Keep the original wire format for an immediate resume.
+    #[command(skip)]
     Resume,
     /// Answer the current question. The same profile uses one more approved call.
     Answer {
@@ -1329,7 +1333,8 @@ pub fn next(plan: &Value, result: &Value) -> Result<Option<Value>> {
         }
         remaining.drain(..passed);
     }
-    let used = history.len() as u64;
+    // Refusals spend calls without producing a review or a writer revision.
+    let used = history.len() as u64 + result["limited"].as_u64().unwrap_or(0);
     let budget = plan["budget"].as_u64().context("missing budget")?;
     ensure!(
         result["started"] == used && used <= budget,
@@ -1631,6 +1636,9 @@ pub fn apply_with_policy(
             stage = "accepted".into();
             changed = true;
         }
+        Command::Pause if stage == "held" && result["limit_job"].is_string() => {
+            crate::continuation::cancel(db, id, "Assignment paused")?;
+        }
         Command::Pause => {
             ensure!(
                 matches!(stage.as_str(), "queued" | "running"),
@@ -1643,6 +1651,7 @@ pub fn apply_with_policy(
             }
             changed = true;
         }
+        Command::ResumeWith(_) => bail!("Use the engine to schedule a continuation"),
         Command::Resume => {
             ensure!(stage == "paused", "no paused handover");
             stage = "queued".into();
@@ -1812,6 +1821,7 @@ pub fn apply_with_policy(
         description += &format!("\n{t}");
     }
     let mut order = json!({"state":stage,"stamp":stamp,"missing":missing(&data),"summary":description,"plan":data,"result":result});
+    crate::continuation::annotate(db, id, &mut order)?;
     if let Some(table) = table {
         order["criterion_table"] = json!(table);
     }

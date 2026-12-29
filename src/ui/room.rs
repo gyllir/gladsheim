@@ -96,6 +96,8 @@ pub(crate) const ROOM_KEYS: &[(&str, &str, &str)] = &[
     ("x", "Stop thread", "!glad stop"),
     ("x", "Interrupt", "!glad interrupt"),
     ("u", "Resume", "!glad resume"),
+    ("U", "Resume at reset", "!glad resume at reset"),
+    ("U", "Cancel continuation", "!glad resume cancel"),
     ("y", "Reveal incomplete", "!glad reveal partial"),
     ("+", "Add detail", "!glad add Text"),
     ("l", "Extend time", "!glad extend 24h"),
@@ -258,6 +260,17 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
     let mut keys = vec![];
     let count = view["participants"].as_array().map_or(2, Vec::len);
     let phase = field(&view["phase"]);
+    if view["continuation"].is_object() {
+        keys.push(('U', "Cancel continuation"));
+    } else if native_enabled
+        && matches!(phase, "open" | "blind")
+        && view["paused"] == false
+        && view["current_limits"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|n| n["status"] == "rejected"))
+    {
+        keys.push(('U', "Resume at reset"));
+    }
     if phase == "decided" {
         keys.push(('e', "Export Markdown"));
         keys.push(('4', "Reader copy"));
@@ -1254,6 +1267,21 @@ pub(super) fn perform(
         }
         'p' => Action::Pause { id },
         'u' => Action::Resume { id },
+        'U' => {
+            let cancel = view["continuation"].is_object();
+            let reset = continuation::Options {
+                cancel,
+                at_reset: !cancel,
+            };
+            let out = call(
+                home,
+                Action::ResumeWith {
+                    id: id.clone(),
+                    reset,
+                },
+            )?;
+            return Ok(Some((id, provider_limits::scheduled(&out))));
+        }
         'd' => {
             let left: Vec<String> = view["unresolved"]
                 .as_array()

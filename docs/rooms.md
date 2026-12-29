@@ -406,6 +406,8 @@ unfinished room, even after expiry. This never starts a model.
 Limits are 100 remaining turns and 30 days ahead.
 The form saves all limits together. If any value fails, all limits stay as they were.
 **p** pauses new starts and **u** resumes. Work in progress may finish.
+After a [usage limit](reviews.md#provider-limits), **U** schedules one
+more turn at reset or cancels it. Pausing also cancels it.
 
 Press **q** then **k** to keep an active thread and leave. **b** returns to
 the room, **p** pauses and leaves, and **x** stops the thread after you type

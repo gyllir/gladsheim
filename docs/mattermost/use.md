@@ -256,6 +256,7 @@ with files get one refusal in the thread. The bridge replies in English by defau
 | `!glad discard` | Drop the correction without removing the original chat message. |
 | `!glad interrupt` | End outstanding replies in an open discussion and pause. Spent turns stay spent. Remote requests can still finish. |
 | `!glad status` | Inspect the phase, active participants, pause state, turns, draft and gaps in posted answers. |
+| `!glad resume at reset` or `!glad resume cancel` | Schedule or cancel [one more turn](../reviews.md#provider-limits) after a usage limit. Check the time with `!glad status`. |
 | `!glad pause` or `!glad resume` | Control new starts. A running request may finish. Resuming alone sends no question. |
 | `!glad stop` | Close this thread. Calls already sent might keep running. |
 

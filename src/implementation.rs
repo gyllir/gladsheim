@@ -1,6 +1,6 @@
 //! Durable local assignment worker. The engine is the sole scheduler for this home.
 use super::*;
-use gladsheim_core::{prepare_work, verify_checkout, work, workspace};
+use gladsheim_core::{delivery::Failure, prepare_work, verify_checkout, work, workspace};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 /// Owner authority for work on `base`: the permitted project in the engine, or the
@@ -601,6 +601,15 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
                     "held"
                 }
             }
+        }
+        Err(e) if matches!(e.downcast_ref(), Some(Failure::NoAnswer("usage_limit", _))) => {
+            r["limited"] = json!(r["limited"].as_u64().unwrap_or(0) + 1);
+            r["limit_job"] = json!(s.job);
+            if r["revision"].is_null() {
+                r["revision"] = json!(s.base);
+            }
+            r["message"] = json!("Usage limit reached. The call counts.");
+            "held"
         }
         Err(e) => {
             r["message"] = json!(format!(

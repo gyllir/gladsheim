@@ -1,6 +1,8 @@
 """Provider limits in isolated native processes. No accounts or external calls."""
+from contextlib import closing
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -41,6 +43,164 @@ class Limits(pilot.Pilot):
         unsent = marker in ("expired-login-test", "claude-api-retry then-login")
         self.assertEqual(final["remaining"], 2 if unsent else 1)
         return final
+
+    def future_reset(self, room):
+        with closing(sqlite3.connect(self.home / "state.sqlite3")) as db, db:
+            db.execute("UPDATE provider_limits SET resets_at=unixepoch()+120 WHERE review=?", (room,))
+
+    def test_resume_at_reset(self):
+        room = self.single("claude-window-block")["id"]
+        self.future_reset(room)
+        self.ok("resume", room, "--at-reset")
+        armed = self.ok("show", room)["continuation"]
+        self.assertEqual(armed["model"], "fixture")
+        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+        self.ok("resume", room, "--cancel")
+        self.assertIsNone(self.ok("show", room).get("continuation"))
+
+    def due(self, room):
+        with closing(sqlite3.connect(self.home / "state.sqlite3")) as db, db:
+            changed = db.execute("UPDATE continuations SET due=unixepoch()-1 WHERE review=?", (room,))
+            self.assertEqual(changed.rowcount, 1)
+
+    def test_reset_after_restart_continues_approved_round(self):
+        view = self.ok("chat", "clean-review-case claude-window-block reset-round", "--budget", "3")
+        room = view["id"]
+        a, b = view["jobs"]
+        self.ok("run-round", a["job"], b["job"], "claude:fixture:low", "codex:fixture:low")
+        for _ in range(100):
+            if self.ok("show", room)["jobs"][0]["state"] == "done":
+                break
+            time.sleep(.05)
+        self.future_reset(room)
+        armed = self.ok("resume", room, "--at-reset")["continuation"]
+        self.assertEqual(armed["profile"], "claude:fixture:low")
+        self.assertEqual(armed["seat"], "a")
+        with closing(sqlite3.connect(self.home / "state.sqlite3")) as db, db:
+            self.assertEqual(db.execute("SELECT due-resets_at FROM continuations JOIN provider_limits USING(review)").fetchone(), (60,))
+        self.kill()
+        (self.root / "reset").touch()
+        self.due(room)
+        self.launch("--enable-native")
+        final = self.finished(room)
+        old, other, new = final["jobs"]
+        self.assertEqual((old["failure"], old["omission"]), ("usage_limit", "missing"))
+        self.assertEqual((new["question"], new["seat"]), (old["question"], old["seat"]))
+        self.assertEqual((new["answer"], other["answer"]), ("No findings.", "No findings."))
+        self.assertEqual(final["remaining"], 0)
+        self.assertNotIn("continuation", final)
+        self.assertEqual(self.calls.read_text().splitlines(), [old["job"], new["job"], other["job"]])
+
+    def test_reset_second_refusal(self):
+        room = self.single("claude-window-block")["id"]
+        self.future_reset(room)
+        self.ok("resume", room, "--at-reset")
+        self.due(room)
+        for _ in range(100):
+            if len(self.calls.read_text().splitlines()) == 2:
+                break
+            time.sleep(.05)
+        view = self.finished(room)
+        self.assertEqual([j["failure"] for j in view["jobs"]], ["usage_limit"] * 2)
+        self.assertNotIn("continuation", view)
+        self.assertEqual(view["remaining"], 0)
+
+    def test_reset_failed_start(self):
+        room = self.single("claude-window-block")["id"]
+        self.future_reset(room)
+        self.ok("resume", room, "--at-reset")
+        self.kill()
+        self.work.rename(self.root / "unavailable")
+        self.due(room)
+        self.launch("--enable-native")
+        view = self.ok("show", room)
+        self.assertIn("Could not start", view["continuation_reason"])
+        self.assertNotIn("continuation", view)
+        self.assertEqual(view["remaining"], 1)
+        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+
+    def test_pause_cancels_reset(self):
+        room = self.single("claude-window-block")["id"]
+        self.future_reset(room)
+        self.ok("resume", room, "--at-reset")
+        self.assertIn("paused", self.ok("pause", room)["continuation_reason"])
+        self.ok("resume", room)
+        self.assertNotIn("continuation", self.ok("show", room))
+
+    def test_reset_in_terminal(self):
+        room = self.single("claude-window-block")["id"]
+        self.future_reset(room)
+        ui, step, master = self.open_room()
+        step(b"request refused", b"U")
+        step((b"Scheduled", b"claude:fixture:low", b"one more turn"), b"U")
+        step(b"Cancelled by owner", b"q")
+        pilot.wait_terminal(ui, master)
+        self.assertNotIn("continuation", self.ok("show", room))
+
+    def test_assignment_reset_checks_budget(self):
+        args = self.implementation("claude-window-block", budget=2)
+        self.ok(*args, "approve", self.stamp)
+        self.wait_work("held")
+        self.future_reset(self.work_id)
+        self.assertIn("budget", self.exec(*args, "resume", "--at-reset").stderr)
+        self.assertNotIn("continuation", self.ok(*args, "status"))
+
+    def test_assignment_permission_removed(self):
+        args = self.implementation("claude-window-block", budget=3)
+        self.ok(*args, "approve", self.stamp)
+        self.wait_work("held")
+        self.future_reset(self.work_id)
+        self.ok(*args, "resume", "--at-reset")
+        self.kill()
+        self.policy.unlink()
+        self.due(self.work_id)
+        self.launch("--enable-native")
+        view = self.ok("show", self.work_id)
+        self.assertNotIn("continuation", view)
+        self.assertIn("permission changed", view["continuation_reason"])
+        self.assertEqual(self.wait_work("held")["started"], 2)
+
+    def test_assignment_reset(self):
+        args = self.implementation("claude-window-block", budget=3)
+        self.ok(*args, "approve", self.stamp)
+        self.wait_work("held")
+        self.future_reset(self.work_id)
+        info = self.ok(*args, "resume", "--at-reset")["continuation"]
+        self.assertEqual((info["step"], info["profile"]), (2, "claude:fixture:low"))
+        self.assertEqual(self.ok("show", self.work_id)["continuation"], info)
+        (self.root / "reset").touch()
+        self.due(self.work_id)
+        for _ in range(100):
+            if self.ok(*args, "status")["state"] != "held":
+                break
+            time.sleep(.05)
+        self.assertEqual(self.wait_work("complete")["started"], 3)
+        self.assertNotIn("continuation", self.ok(*args, "status"))
+
+    def test_reset_requires_native_and_known_time(self):
+        room = self.single("claude-window-week")["id"]
+        self.assertIn("No reset time", self.exec("resume", room, "--at-reset").stderr)
+        self.future_reset(room)
+        self.ok("resume", room, "--at-reset")
+        self.kill()
+        self.due(room)
+        self.launch()
+        self.assertEqual(len(self.ok("show", room)["jobs"]), 1)
+        self.ok("resume", room, "--cancel")
+        self.assertIn("Native execution disabled", self.exec("resume", room, "--at-reset").stderr)
+        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+
+    def test_restore_clears_reset(self):
+        room = self.single("claude-window-block")["id"]
+        self.future_reset(room)
+        self.ok("resume", room, "--at-reset")
+        self.kill()
+        archive = self.ok("backup", self.root)
+        home = self.ok("restore-home", archive["directory"], archive["sha256"], self.root)["home"]
+        self.env["GLADSHEIM_HOME"] = home
+        self.launch("--enable-native")
+        self.assertNotIn("continuation", self.ok("show", room))
+        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
 
     def test_claude_api_retries_keep_the_turn_running(self):
         job = self.single("claude-api-retry")["jobs"][0]
@@ -123,8 +283,6 @@ class Limits(pilot.Pilot):
         self.assertFalse(any("limits" in j for j in self.ok("show", self.work_id)["jobs"]))
 
     def test_notice_write_failure_does_not_discard_answer(self):
-        from contextlib import closing
-        import sqlite3
         with closing(sqlite3.connect(self.home / "state.sqlite3")) as db, db:
             db.execute("CREATE TRIGGER reject_notice BEFORE INSERT ON provider_limits "
                        "BEGIN SELECT RAISE(FAIL, 'no notice'); END")

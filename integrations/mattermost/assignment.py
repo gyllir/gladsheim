@@ -241,6 +241,8 @@ def reason(message):
         return t("Unresolved conflict markers in the saved worktree.")
     if message.startswith(("Client output line exceeds", "answer exceeds the pilot limit")):
         return t("The client output was too large.")
+    if message.startswith("Usage limit reached"):
+        return t("Usage limit reached.")
     if message.startswith(("Start or receipt uncertain","Client receipt uncertain")):
         return t("Start or answer unconfirmed.")
     if message.startswith(("Missing structured response","Missing independent verdict")):
