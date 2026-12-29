@@ -380,6 +380,10 @@ if Path(sys.argv[0]).name == "claude":
     send(type="user",isReplay=True,uuid=str(uuid.uuid4()),session_id=sid,message=msg["message"])
     record(msg["message"]["content"])
     prompt = msg["message"]["content"]
+    if "claude-api-retry" in prompt:
+        for attempt, error in enumerate(("overloaded", "authentication_failed"), 1):
+            send(type="system", subtype="api_retry", session_id=sid, attempt=attempt,
+                 max_retries=10, retry_delay_ms=1000, error_status=529, error=error)
     if "claude-window-" in prompt:
         info = dict(rateLimitType="five_hour", resetsAt=1797772200,
                     status="allowed_warning", overageStatus="rejected",

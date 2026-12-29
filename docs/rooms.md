@@ -161,10 +161,11 @@ reports. The terminal uses notify-send on Linux, Notification Center on macOS an
 Over SSH it rings the terminal bell instead.
 
 While a started client works, the room shows its current step, such as the
-file it reads or the command it runs, and how long nothing was heard. In a
-blind review only the number of steps and that time appear. The step is a
-sign of life. Gladsheim does not store it; a linked Mattermost thread shows
-it in its status post.
+file it reads or the command it runs, and how long nothing was heard.
+When Claude Code retries after an overload, the turn stays active and the
+step shows the attempt number. In a blind review only the number of steps
+and that time appear. The step is a sign of life. Gladsheim does not store
+it. A linked Mattermost thread shows it in its status post.
 
 In an open room you can read an **Unfinished** answer under the seat as
 Claude or Codex writes. The terminal shows up to six wrapped rows. Press

@@ -1,5 +1,7 @@
 """Look up a saved group or pin a paragraph for one role. No model calls."""
 
+import re
+
 import texts
 from texts import t
 from transport import Blocked
@@ -48,6 +50,8 @@ def step_text(step, blind, *, duration=False):
         return label
     last = safe(step["last"]).replace("`", "'")
     last = {"Writing":t("Writing"), "Thinking":t("Thinking"), "Editing files":t("Editing files")}.get(last, last)
+    if retry := re.fullmatch(r"Provider overloaded, attempt (\d+) of (\d+)", last):
+        last = t("Provider overloaded, attempt {attempt} of {total}", attempt=retry[1], total=retry[2])
     label += f" · `{last}`"
     if duration:
         label += t(" · for {quiet} s", quiet=step['quiet'])

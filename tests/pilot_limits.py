@@ -39,6 +39,12 @@ class Limits(pilot.Pilot):
         self.assertEqual(final["remaining"], 1)
         return final
 
+    def test_claude_api_retries_keep_the_turn_running(self):
+        job = self.single("claude-api-retry")["jobs"][0]
+        self.assertEqual(job["state"], "done")
+        self.assertEqual(job["answer"], "No findings.")
+        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+
     def test_notice_keeps_answer_and_survives_restart(self):
         first = self.single("claude-window-warn")
         self.kill()

@@ -180,7 +180,8 @@ is working. A single status reply shows both profiles and who is waiting.
 In a discussion you can read the first answer while the second participant
 works. In a blind review both can work at once and neither answer appears
 before reveal. A working participant's line names its current step, such as
-the file it reads or the command it runs. A blind review shows only the
+the file it reads or the command it runs. When Claude Code retries after
+an overload, the status shows the attempt number. A blind review shows only the
 number of steps. Status follows the engine on a roughly three-second poll.
 In an open room the status quotes the last 600 characters as the participant
 writes. The quote is unfinished. It can change completely after a tool call.

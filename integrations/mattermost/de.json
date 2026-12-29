@@ -7,6 +7,7 @@
 "Step {steps}": "Schritt {steps}",
 "Writing": "Schreibt",
 "Thinking": "Denkt nach",
+"Provider overloaded, attempt {attempt} of {total}": "Anbieter überlastet, Versuch {attempt} von {total}",
 "Editing files": "Bearbeitet Dateien",
 " · for {quiet} s": " · seit {quiet} s",
 "private key": "privater Schlüssel",

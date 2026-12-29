@@ -10,7 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 from sbom import TRIPLES, sbom
 
 ROOT = Path(__file__).resolve().parents[1]
-ASSETS = ["README.md", "docs/screenshots/conversation.png", "docs/screenshots/review-hidden.png",
+ASSETS = ["README.md", "CHANGELOG.md", "docs/screenshots/conversation.png", "docs/screenshots/review-hidden.png",
           "docs/screenshots/review-revealed.png", "LICENSE", "AUTHORS", "ATTRIBUTION.md", "TRADEMARKS.md", "SECURITY.md",
           "examples/config.toml", "examples/verification.toml",
           "docs/install.md", "docs/rooms.md", "docs/sources.md", "docs/reviews.md",

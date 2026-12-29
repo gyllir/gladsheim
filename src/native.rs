@@ -254,6 +254,20 @@ impl Process {
                     self.until = Instant::now() + IDLE_TIMEOUT;
                     if let Some((session, turn)) = client {
                         let claude = turn.is_empty();
+                        if claude && msg["type"] == "system" && msg["subtype"] == "api_retry" {
+                            if (msg["session_id"].is_null() || msg["session_id"] == session)
+                                && msg["parent_tool_use_id"].is_null()
+                                && (msg["error_status"] == 529 || msg["error"] == "overloaded")
+                                && let Some(attempt) = msg["attempt"].as_u64()
+                                && let Some(max) = msg["max_retries"].as_u64()
+                            {
+                                progress::step(
+                                    job,
+                                    &format!("Provider overloaded, attempt {attempt} of {max}"),
+                                );
+                            }
+                            continue;
+                        }
                         if claude && msg["type"] == "result" {
                             // A late user message could otherwise start a second turn.
                             let _ = self.child.kill();

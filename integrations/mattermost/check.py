@@ -350,6 +350,13 @@ class Language(unittest.TestCase):
         load("de")
         self.assertEqual(texts.t("Step {steps}", steps="{name}"), "Schritt {name}")
 
+    def test_claude_retry_step(self):
+        step = dict(steps=2, last="Provider overloaded, attempt 2 of 10")
+        self.assertIn(step["last"], bridge_module.addressing.step_text(step, False))
+        load("de")
+        self.assertIn("Anbieter überlastet, Versuch 2 von 10", bridge_module.addressing.step_text(step, False))
+        self.assertEqual(bridge_module.addressing.step_text(step, True), "Schritt 2")
+
     def test_scope_and_lost_receipt(self):
         wire = Wire()
         with tempfile.TemporaryDirectory() as tmp:
