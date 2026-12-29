@@ -233,6 +233,8 @@ fn profile(dir: &Path, write: bool) -> Result<()> {
     let mut config = String::from(
         r#"default_permissions = "gladsheim"
 project_doc_fallback_filenames = ["CLAUDE.md"]
+[skills]
+include_instructions = false
 [permissions.gladsheim.filesystem]
 ":root" = "deny"
 ":minimal" = "read"
@@ -538,6 +540,27 @@ pub(super) fn start(run: &Native, job: &str) -> Result<Process> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_profiles_exclude_skill_instructions() -> Result<()> {
+        for write in [false, true] {
+            let temp = tempfile::tempdir()?;
+            let path = temp.path().join("config.toml");
+            let check = || -> Result<()> {
+                profile(temp.path(), write)?;
+                let config: toml::Value = toml::from_str(&fs::read_to_string(&path)?)?;
+                assert_eq!(
+                    config["skills"]["include_instructions"].as_bool(),
+                    Some(false)
+                );
+                Ok(())
+            };
+            check()?;
+            fs::write(&path, "[skills]\ninclude_instructions = true\n")?;
+            check()?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn windows_paths_are_literal_toml_keys() -> Result<()> {

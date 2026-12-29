@@ -36,6 +36,14 @@ Check outstanding deliveries before retrying. Back up the home before an
   remains unknown. Optional `--mode native-atuin` checks a captured user
   prompt against the harness, session, job and commit locally. A match
   cannot establish completion. Recovery never retries.
+- The engine saves a finished native answer in a private file before recording
+  it in the room. It retries a busy database. If the answer is still pending
+  when the engine restarts, it records it once, provided the same job is
+  still waiting and the room is open or blind and within its deadline.
+  Recovery does not send the question to the client again. If recording fails
+  again, the engine starts anyway, names the file in its log and marks the
+  delivery uncertain. The file stays until you settle it with
+  `gladsheim recover JOB --ended` and `gladsheim answer JOB`.
 - On restart the local engine releases a queued turn only if the worker
   never claimed it and no session was recorded. The review stays paused.
   Inspect it before resuming. Claimed turns keep their budget charge.
@@ -173,6 +181,8 @@ The private backup contains the SQLite database, global, project and retention
 configuration, private Codex session history and registered Git checkouts
 including implementation copies and ignored files. Protect it like the source
 and conversation history. External notes and CLI credentials are excluded.
+Backup requires resolved deliveries and excludes temporary answer files.
+If an answer is pending, restart the engine to finish recording it first.
 Missing worktrees, links and special files can prevent a complete backup.
 
 Run gladsheim restore-home DIRECTORY SHA256 PARENT on the same platform.

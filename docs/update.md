@@ -17,7 +17,9 @@ PATH and `legacy` for a client without this command. All three block.
 Run `gladsheim doctor` as the engine owner. Update Codex if the sandbox
 check fails. Use a ChatGPT file login as described in
 [Codex file access](reviews.md#codex-file-access). Fresh clients no longer
-load the owner's `~/.codex/AGENTS.md`, skills or MCP servers. Fresh Claude
+load the owner's `~/.codex/AGENTS.md`, skills or MCP servers. When you
+resume a room, Gladsheim updates its private Codex config to keep skills
+from `~/.agents/skills` out of the prompt. Fresh Claude
 clients no longer load `~/.claude/CLAUDE.md`, user settings or any hooks. Commit
 [project instructions](reviews.md#project-instructions) instead. When you continue an older session,
 the engine copies only its matching session file from the owner's

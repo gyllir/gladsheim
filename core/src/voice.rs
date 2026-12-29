@@ -222,24 +222,58 @@ pub(super) fn moderation_prompt(db: &Connection, job: &str, sha: &str) -> Result
     )))
 }
 
-pub(super) fn commission(
-    db: &Connection,
-    req: &Request,
-) -> Result<(Value, Option<tempfile::TempDir>)> {
-    if !req.preview {
-        // Every surface sends what its preview showed, or nothing.
-        ensure!(req.guard.is_some(), PREVIEW_FIRST);
-        return place(db, req);
-    }
-    // A preview places the real request and takes it back, so it shows what a
-    // send delivers.
-    db.execute_batch("SAVEPOINT voice_preview")?;
-    let shown = place(db, req);
-    db.execute_batch("ROLLBACK TO voice_preview; RELEASE voice_preview")?;
-    shown
+struct Placement {
+    job: String,
+    seat: PathBuf,
+    revision: String,
+    original: bool,
+    brief: String,
 }
 
-fn place(db: &Connection, req: &Request) -> Result<(Value, Option<tempfile::TempDir>)> {
+pub(super) fn commission(
+    db: &mut Connection,
+    req: &Request,
+    receipt: Option<send::Receipt>,
+) -> Result<Value> {
+    ensure!(req.preview || req.guard.is_some(), PREVIEW_FIRST);
+    // The prompt is built from the actual job. Roll it back before preparing
+    // the folder, then place it again to check the guard under the write lock.
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let plan = place(&tx, req)?;
+    tx.rollback()?;
+    let first = match plan {
+        TurnPlan::Preview(shown) => return Ok(shown),
+        TurnPlan::Approved(first) => first,
+    };
+    let (dir, sha) = workspace::prepare_turn(
+        &first.seat,
+        None,
+        first.original.then_some(first.revision.as_str()),
+        &first.brief,
+    )?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let TurnPlan::Approved(current) = place(&tx, req)? else {
+        unreachable!()
+    };
+    ensure!(
+        first.seat == current.seat
+            && first.revision == current.revision
+            && first.original == current.original
+            && first.brief == current.brief,
+        "The room changed since the preview. Preview again."
+    );
+    tx.execute(
+        "UPDATE jobs SET path=? WHERE job=?",
+        params![dir.path().to_str().context("non UTF-8 path")?, current.job],
+    )?;
+    tx.execute(
+        "UPDATE check_material SET sha=? WHERE job=?",
+        params![sha, current.job],
+    )?;
+    publish_turn(tx, &req.id, dir, receipt)
+}
+
+fn place(db: &Connection, req: &Request) -> Result<TurnPlan<Placement>> {
     let id = req.id.as_str();
     enabled(db, id)?;
     let view = state(db, id)?;
@@ -403,7 +437,7 @@ fn place(db: &Connection, req: &Request) -> Result<(Value, Option<tempfile::Temp
             shown["voice"]["repeat_turn"] = json!(n);
             shown["voice"]["warning"] = json!(recheck::warning(n));
         }
-        return Ok((shown, None));
+        return Ok(TurnPlan::Preview(shown));
     }
     if let Some(expected) = &req.guard {
         ensure!(
@@ -411,34 +445,18 @@ fn place(db: &Connection, req: &Request) -> Result<(Value, Option<tempfile::Temp
             "The room changed since the preview. Preview again."
         );
     }
-    // Nothing above touched the disk: a refused request leaves no folder.
     let seat: PathBuf = db.query_row(
         "SELECT path FROM jobs WHERE review=? ORDER BY rowid LIMIT 1",
         [id],
         |r| r.get::<_, String>(0).map(PathBuf::from),
     )?;
-    let root = seat.parent().context("missing workspace root")?;
-    let (dir, sha) = if original {
-        // A clone of its own at the bound commit. What a session changed or
-        // committed in a seat's working copy never reaches it.
-        let (sha, mut dirs) = workspace::prepare(&seat, revision, Some(root), 1)?;
-        ensure!(sha == revision, "bound commit changed");
-        (dirs.pop().context("missing checkout")?, sha)
-    } else {
-        capacity::probe(root, 1)?;
-        let dir = workspace::topic_source(&brief, Some(root))?;
-        let sha = workspace::resolve_commit(dir.path(), "HEAD")?;
-        (dir, sha)
-    };
-    db.execute(
-        "UPDATE jobs SET path=? WHERE job=?",
-        params![dir.path().to_str().context("non UTF-8 path")?, job],
-    )?;
-    db.execute(
-        "UPDATE check_material SET sha=? WHERE job=?",
-        params![sha, job],
-    )?;
-    Ok((state(db, id)?, Some(dir)))
+    Ok(TurnPlan::Approved(Placement {
+        job,
+        seat,
+        revision: revision.to_owned(),
+        original,
+        brief,
+    }))
 }
 
 /// The voice's job under a name of its own, such as forseti1 or check2.

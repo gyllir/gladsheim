@@ -1829,9 +1829,14 @@ pub fn validate_targets(plan: &Value) -> Result<()> {
 }
 fn current_source(view: &Value, plan: &Value) -> Result<bool> {
     let room = plan.get("room_revision").unwrap_or(&plan["base"]);
-    let checked = &plan["choices"][text(&plan["reference"])]["revision"];
+    let reference = text(&plan["reference"]);
+    let approved = &plan["choices"][reference];
+    let checked = &approved["revision"];
+    // A direct task depends on no decision in the room.
+    let unchanged =
+        reference == "direct" || (!approved.is_null() && source(view)?[reference] == *approved);
     Ok(*room == view["revision"]
-        && source(view)? == plan["choices"]
+        && unchanged
         && (plan["base"] == *room || (checked.is_string() && plan["base"] == *checked)))
 }
 

@@ -104,6 +104,7 @@ pub(super) fn folders(db: &Connection, view: &Value) -> Result<()> {
         && let Ok(room) = Uuid::parse_str(id)
         && let Some(home) = db.path().and_then(|p| Path::new(p).parent())
     {
+        answers::remove(home, id)?;
         let root = home.join("codex");
         let path = root.join(room.to_string());
         if root.symlink_metadata().is_ok_and(|m| m.is_dir()) && path.try_exists()? {

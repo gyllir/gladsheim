@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
+pub mod answers;
 pub mod channel;
 pub mod cite;
 pub mod defaults;
@@ -2123,6 +2124,23 @@ fn apply_room(
         event(&tx, &previous, "superseded", None, "owner")?;
         return publish_round(tx, id, question, dirs, None, receipt);
     }
+    match cmd {
+        Recheck(req) => {
+            ensure!(
+                !req.independent || req.approve.is_none() || receipt.is_some(),
+                "Use a send ID and the previewed profile for a fresh client"
+            );
+            return recheck::prepare(db, &req, receipt);
+        }
+        Voice(req) => {
+            ensure!(
+                req.preview || receipt.is_some(),
+                "Send a commissioned voice as one message with a send ID."
+            );
+            return voice::commission(db, &req, receipt);
+        }
+        _ => {}
+    }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match &cmd {
         Hear { id, seat } | Prompt { id, seat } | Report { id, seat, .. } => {
@@ -2583,24 +2601,7 @@ fn apply_room(
             isolated = dir;
             response
         }
-        Recheck(req) => {
-            ensure!(
-                !req.independent || req.approve.is_none() || receipt.is_some(),
-                "Use a send ID and the previewed profile for a fresh client"
-            );
-            let (response, dir) = recheck::prepare(&tx, &req)?;
-            isolated = dir;
-            response
-        }
-        Voice(req) => {
-            ensure!(
-                req.preview || receipt.is_some(),
-                "Send a commissioned voice as one message with a send ID."
-            );
-            let (response, dir) = voice::commission(&tx, &req)?;
-            isolated = dir;
-            response
-        }
+        Recheck(_) | Voice(_) => unreachable!(),
         Pass { job } if voice::is(&tx, &job)? => voice::withdraw(&tx, &job)?,
         Start { job } | Answer { job, .. } | Respond { job, .. }
             if !worker && voice::is(&tx, &job)? =>
@@ -2735,10 +2736,10 @@ fn apply_room(
                         "job must be reserved or uncertain"
                     );
                     if worker {
-                        ensure!(old == "reserved" && tx.query_row(
-                            "SELECT EXISTS(SELECT 1 FROM deliveries JOIN native_runs USING(job) WHERE job=? AND state='started')
-                             AND EXISTS(SELECT 1 FROM reviews WHERE id=?2 AND deadline>unixepoch() AND phase IN ('open','blind'))",
-                            params![job,id], |r| r.get::<_,bool>(0))?, "native turn no longer active");
+                        ensure!(
+                            answers::waiting(&tx, &id, job)?,
+                            "native turn no longer active"
+                        );
                     } else if old == "reserved" {
                         ensure!(
                             !tx.query_row(
@@ -3323,6 +3324,26 @@ fn apply_room(
     }
     erase::folders(db, &v)?;
     Ok(v)
+}
+
+enum TurnPlan<T> {
+    Preview(Value),
+    Approved(T),
+}
+
+fn publish_turn(
+    tx: rusqlite::Transaction<'_>,
+    id: &str,
+    dir: tempfile::TempDir,
+    receipt: Option<send::Receipt>,
+) -> Result<Value> {
+    let view = state(&tx, id)?;
+    if let Some(receipt) = receipt {
+        receipt.save(&tx, id)?;
+    }
+    tx.commit()?;
+    let _ = dir.keep();
+    Ok(view)
 }
 
 fn publish_round(

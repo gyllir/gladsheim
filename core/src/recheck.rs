@@ -281,10 +281,33 @@ pub fn recipient(db: &Connection, job: &str) -> Result<Option<Option<String>>> {
         .optional()?)
 }
 
-pub(super) fn prepare(
-    db: &Connection,
-    req: &Request,
-) -> Result<(Value, Option<tempfile::TempDir>)> {
+#[derive(PartialEq)]
+struct Assessment {
+    path: PathBuf,
+    seat: String,
+    version: u64,
+    body: String,
+    proposed: Value,
+}
+
+fn selected_commit(req: &Request) -> Result<Option<String>> {
+    match (&req.repo, &req.revision) {
+        (Some(repo), Some(rev)) => {
+            ensure!(
+                repo.is_absolute(),
+                "Choose an absolute local repository for a Git review"
+            );
+            Ok(Some(workspace::resolve_commit(
+                &workspace::repository_root(repo)?,
+                rev,
+            )?))
+        }
+        (None, None) => Ok(None),
+        _ => anyhow::bail!("Specify repository and revision together"),
+    }
+}
+
+fn plan(db: &Connection, req: &Request, commit: Option<String>) -> Result<TurnPlan<Assessment>> {
     let id = &req.id;
     enabled(db, id)?;
     let view = state(db, id)?;
@@ -324,7 +347,6 @@ pub(super) fn prepare(
     let path: PathBuf = db.query_row("SELECT path FROM jobs WHERE job=?", [source], |r| {
         r.get::<_, String>(0).map(PathBuf::from)
     })?;
-    let root = path.parent().context("missing workspace root")?;
     let old = basis(p);
     let mut new = old.clone();
     if let Some(q) = &req.question {
@@ -337,19 +359,12 @@ pub(super) fn prepare(
     if let Some(m) = &req.material {
         new["material"] = json!(m);
     }
-    ensure!(
-        req.repo.is_some() == req.revision.is_some(),
-        "Specify repository and revision together"
-    );
-    if let (Some(repo), Some(rev)) = (&req.repo, &req.revision) {
+    if let Some(commit) = commit {
         ensure!(
-            view["purpose"] == "review" && repo.is_absolute(),
+            view["purpose"] == "review",
             "Choose an absolute local repository for a Git review"
         );
-        new["commit"] = json!(workspace::resolve_commit(
-            &workspace::repository_root(repo)?,
-            rev
-        )?);
+        new["commit"] = json!(commit);
     }
     let changes: Vec<_> = ["question", "criterion", "material", "commit"]
         .into_iter()
@@ -374,7 +389,7 @@ pub(super) fn prepare(
     scan.preview(&mut preview);
     if changes.is_empty() {
         ensure!(req.approve.is_none(), "No change to approve");
-        return Ok((preview, None));
+        return Ok(TurnPlan::Preview(preview));
     }
     ensure!(
         view["remaining"].as_u64().unwrap_or_default() > 0,
@@ -423,20 +438,55 @@ pub(super) fn prepare(
         ensure!(*token == hash, "Assessment changed. Preview again.");
     } else {
         preview["approve"] = json!(hash);
-        return Ok((preview, None));
+        return Ok(TurnPlan::Preview(preview));
     }
-    let (kind, sha, dir) = if let Some(commit) = new["commit"].as_str() {
-        let repo = req.repo.as_deref().unwrap_or(&path);
-        let (sha, mut dirs) = workspace::prepare(repo, commit, Some(root), 1)?;
-        ensure!(sha == commit, "Selected commit changed");
-        ("original", sha, dirs.pop().context("missing checkout")?)
-    } else {
-        capacity::probe(root, 1)?;
-        let dir = workspace::topic_source(&body, Some(root))?;
-        let sha = workspace::resolve_commit(dir.path(), "HEAD")?;
-        ("argument", sha, dir)
+    Ok(TurnPlan::Approved(Assessment {
+        path,
+        seat: seat.to_owned(),
+        version,
+        body,
+        proposed: new,
+    }))
+}
+
+pub(super) fn prepare(
+    db: &mut Connection,
+    req: &Request,
+    receipt: Option<send::Receipt>,
+) -> Result<Value> {
+    let id = &req.id;
+    let selected = selected_commit(req)?;
+    let read = db.transaction()?;
+    let first = match plan(&read, req, selected)? {
+        TurnPlan::Preview(preview) => return Ok(preview),
+        TurnPlan::Approved(first) => first,
     };
-    enabled(db, id)?;
+    read.commit()?;
+    let commit = first.proposed["commit"].as_str();
+    let (dir, sha) =
+        workspace::prepare_turn(&first.path, req.repo.as_deref(), commit, &first.body)?;
+    let kind = if commit.is_some() {
+        "original"
+    } else {
+        "argument"
+    };
+
+    // Resolve a moving ref again after the copy, then check the approval
+    // against the current room and that commit in the write transaction.
+    let selected = selected_commit(req)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let db = &tx;
+    let TurnPlan::Approved(current) = plan(db, req, selected)? else {
+        unreachable!()
+    };
+    ensure!(first == current, "Assessment changed. Preview again.");
+    let Assessment {
+        seat,
+        version,
+        body,
+        proposed: mut new,
+        ..
+    } = current;
     let job = fresh();
     let path = dir.path().to_str().context("invalid checkout path")?;
     if let (true, Some(profile)) = (req.independent, &req.client) {
@@ -468,5 +518,5 @@ pub(super) fn prepare(
         Some(&job),
         "owner",
     )?;
-    Ok((state(db, id)?, Some(dir)))
+    publish_turn(tx, id, dir, receipt)
 }

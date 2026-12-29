@@ -884,6 +884,7 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
     native::codex::cleanup(home)?;
     storage::recover_moves(home)?;
     let mut db = open(&home.join("state.sqlite3"))?;
+    gladsheim_core::answers::recover(home, &mut db)?;
     gladsheim_core::delivery::recover(&mut db)?;
     native::sandbox::cleanup(&db)?;
     // Queued assignments can start without another client request.

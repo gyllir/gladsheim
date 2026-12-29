@@ -475,6 +475,9 @@ impl Request {
         }
         tx.commit()
             .context("check .expire- directories and database before retrying")?;
+        if expired.contains(&"conversation") {
+            gladsheim_core::answers::remove(home, id)?;
+        }
         if let Some(path) = codex {
             fs::remove_dir_all(&path)
                 .with_context(|| format!("database cleared. Inspect {}", path.display()))?;

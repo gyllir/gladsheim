@@ -51,8 +51,11 @@ instruction with **+** in the terminal or use `!glad fix` in the thread.
 If several decisions apply, choose only the reference, e.g. `reference p2`.
 A point reference records the assessment version and a fingerprint of its
 question, criterion, additional text and commit. The assignment includes the
-claim, criterion and evidence. Additional text stays in the room. A new
-assessment invalidates the draft. If the point and room commits differ,
+claim, criterion and evidence. Additional text stays in the room. The selected
+point must stay confirmed and unchanged through acceptance. Confirming another
+point or recording the room decision does not block the assignment. A direct
+task depends on no point or decision.
+If the point and room commits differ,
 the preview shows both. Choose a full commit as the base before approval.
 The point commit needs a clean working copy in this room.
 Use `gladsheim work REVIEW set base SHA` or `!glad adjust base SHA`.

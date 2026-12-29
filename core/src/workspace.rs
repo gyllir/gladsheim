@@ -580,6 +580,25 @@ pub fn resolve_commit(repo: &Path, revision: &str) -> Result<String> {
     Ok(sha)
 }
 
+pub(super) fn prepare_turn(
+    seat: &Path,
+    repo: Option<&Path>,
+    commit: Option<&str>,
+    brief: &str,
+) -> Result<(TempDir, String)> {
+    let root = seat.parent().context("missing workspace root")?;
+    if let Some(commit) = commit {
+        let (sha, mut dirs) = prepare(repo.unwrap_or(seat), commit, Some(root), 1)?;
+        ensure!(sha == commit, "Selected commit changed");
+        Ok((dirs.pop().context("missing checkout")?, sha))
+    } else {
+        capacity::probe(root, 1)?;
+        let dir = topic_source(brief, Some(root))?;
+        let sha = resolve_commit(dir.path(), "HEAD")?;
+        Ok((dir, sha))
+    }
+}
+
 pub fn prepare(
     repo: &Path,
     revision: &str,

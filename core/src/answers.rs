@@ -1,0 +1,134 @@
+//! Keep a finished native reply until its delivery commits. The file is
+//! independent of SQLite so a busy writer cannot prevent saving the text.
+use super::*;
+use std::{fs, io::Write};
+
+pub struct Answer {
+    path: PathBuf,
+    room: String,
+    job: String,
+}
+
+pub(super) fn waiting(db: &Connection, room: &str, job: &str) -> Result<bool> {
+    Ok(db
+        .prepare(
+            "SELECT 1 FROM jobs j JOIN reviews ON j.review=id
+         JOIN deliveries d USING(job) JOIN native_runs USING(job)
+         WHERE j.job=? AND j.review=? AND j.state='reserved' AND d.state='started'
+         AND deadline>unixepoch() AND phase IN ('open','blind')",
+        )?
+        .exists(params![job, room])?)
+}
+
+impl Answer {
+    pub fn report(&self, error: &anyhow::Error) {
+        eprintln!("Answer kept in {}: {error}", self.path.display());
+    }
+
+    pub fn store(home: &Path, room: &str, job: &str, text: &str) -> Result<Self> {
+        valid(text)?;
+        let room = Uuid::parse_str(room)?.to_string();
+        let job = Uuid::parse_str(job)?.to_string();
+        let path = home.join(format!("answer-{room}-{job}.txt"));
+        let mut file = tempfile::NamedTempFile::new_in(home)?;
+        file.write_all(text.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(&path)?;
+        #[cfg(unix)]
+        fs::File::open(home)?.sync_all()?;
+        Ok(Self { path, room, job })
+    }
+
+    pub fn book(&self, db: &mut Connection) -> Result<Option<Value>> {
+        let attempt = |db: &mut Connection| -> Result<Option<Value>> {
+            if !waiting(db, &self.room, &self.job)? {
+                return Ok(None);
+            }
+            let text = fs::read_to_string(&self.path)?;
+            complete_native(db, self.job.clone(), text).map(Some)
+        };
+        let mut result = attempt(db);
+        for _ in 0..10 {
+            if !result
+                .as_ref()
+                .is_err_and(|e| e.downcast_ref().is_some_and(locked))
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            result = attempt(db);
+        }
+        // Stop or withdrawal can win between the read and the write lock.
+        if result.is_err() && !waiting(db, &self.room, &self.job)? {
+            result = Ok(None);
+        }
+        let reply = result?;
+        // Keep the text while the owner still has to settle this delivery.
+        if reply.is_none()
+            && db
+                .prepare("SELECT 1 FROM jobs WHERE job=? AND state='uncertain'")?
+                .exists([&self.job])?
+        {
+            return Ok(None);
+        }
+        fs::remove_file(&self.path)?;
+        Ok(reply)
+    }
+}
+
+pub fn locked(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+fn stored(home: &Path) -> Result<Vec<Answer>> {
+    let mut answers = Vec::new();
+    for entry in fs::read_dir(home)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((room, job)) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix("answer-"))
+            .and_then(|s| s.strip_suffix(".txt"))
+            .and_then(|s| s.split_at_checked(36))
+        else {
+            continue;
+        };
+        let Some(job) = job.strip_prefix('-') else {
+            continue;
+        };
+        if Uuid::parse_str(room).is_ok()
+            && Uuid::parse_str(job).is_ok()
+            && entry.file_type()?.is_file()
+        {
+            answers.push(Answer {
+                path: entry.path(),
+                room: room.to_owned(),
+                job: job.to_owned(),
+            });
+        }
+    }
+    Ok(answers)
+}
+
+/// Run under the engine lock before delivery recovery marks interrupted jobs uncertain.
+pub fn recover(home: &Path, db: &mut Connection) -> Result<()> {
+    for answer in stored(home)? {
+        // One answer that cannot be booked must not keep the engine from starting.
+        if let Err(error) = answer.book(db) {
+            answer.report(&error);
+        }
+    }
+    Ok(())
+}
+
+pub fn remove(home: &Path, room: &str) -> Result<()> {
+    for answer in stored(home)? {
+        if answer.room == room {
+            fs::remove_file(answer.path)?;
+        }
+    }
+    Ok(())
+}

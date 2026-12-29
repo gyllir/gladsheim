@@ -136,7 +136,8 @@ the project stay off. Sessions you connect yourself keep their settings.
 
 On Linux, macOS and Windows, fresh Codex clients use a private `CODEX_HOME`
 per room and seat or per assignment step. They skip the owner's
-`~/.codex/AGENTS.md`, skills and MCP servers. Apps, plugins and hooks are off.
+`~/.codex/AGENTS.md` and MCP servers. The prompt omits personal skills,
+including those in `~/.agents/skills`. Apps, plugins and hooks are off.
 Running sessions keep their own settings.
 
 Codex tools can read the working copy and system folders. On macOS these

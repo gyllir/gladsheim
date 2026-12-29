@@ -2,6 +2,7 @@
 //! A single explicitly requested turn, with no automatic provider fallback.
 use super::*;
 use gladsheim_core::{
+    answers,
     delivery::{self, Adapter},
     limits, progress,
 };
@@ -587,14 +588,20 @@ impl Native {
         let mut compacted = false;
         let mut counts = json!({});
         let save = |counts: &Value| -> Result<()> {
-            self.db.execute(
+            let result = self.db.execute(
                 if job.starts_with("impl-") {
                     "UPDATE work_steps SET usage=? WHERE job=?"
                 } else {
                     "UPDATE native_runs SET usage=? WHERE job=?"
                 },
                 params![counts.to_string(), job],
-            )?;
+            );
+            // A busy usage counter must not discard the client's answer.
+            if let Err(error) = result
+                && (job.starts_with("impl-") || !answers::locked(&error))
+            {
+                return Err(error.into());
+            }
             Ok(())
         };
         loop {
@@ -1189,8 +1196,13 @@ pub fn launch_one(
             let text = adapter.finish(&job)?;
             drop(adapter.proc.take());
             let text = knowledge::exchange::submit(&home, &worker, &job, &checkout, &text)?;
-            let answer = gladsheim_core::complete_native(&mut worker, job.clone(), text)?;
-            start_asked(&home, &mut worker, &answer);
+            let saved = answers::Answer::store(&home, &id, &job, &text)?;
+            match saved.book(&mut worker) {
+                Ok(Some(answer)) => start_asked(&home, &mut worker, &answer),
+                Ok(None) => bail!("native turn no longer active"),
+                // Leave the reservation intact for startup recovery.
+                Err(error) => saved.report(&error),
+            }
             Ok(())
         })();
         if result.is_err() {

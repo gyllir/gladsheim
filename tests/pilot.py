@@ -3489,6 +3489,155 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
             self.ok("resolve",i,str(n),"confirmed",label+" report")
         return i
 
+    def held_answer(self, calls):
+        room=self.ok("chat","hold-first","--member","Reviewer")
+        job=room["jobs"][0]["job"]
+        self.ok("run",job,"claude","--model","fixture","--effort","low")
+        for _ in range(100):
+            if calls.exists() and job in calls.read_text():
+                return room["id"],job
+            time.sleep(.02)
+        self.fail("client did not start")
+
+    def test_changed_room_during_clone(self):
+        i=self.platforms()
+        git=shutil.which("git")
+        wrapper=self.root/"git"
+        wrapper.write_text(f"""#!/usr/bin/env python3
+import os, sqlite3, sys
+if "fetch" in sys.argv:
+    with sqlite3.connect({str(self.home/"state.sqlite3")!r},timeout=1) as db:
+        db.execute("UPDATE reviews SET revision='changed' WHERE id=?",("{i}",))
+os.execv({git!r},sys.argv)
+""")
+        wrapper.chmod(0o700)
+        calls=self.launch_fixture_pair()
+        folders=set(self.work.iterdir())
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+            for kind in ("voice","recheck"):
+                if kind=="voice":
+                    cmd=["voice",i,"--checkout","--client","claude:fixture:low"]
+                    guard=self.ok(*cmd,"moderation")["voice"]["guard"]
+                    self.reject("--send-id","changed",*cmd,"--guard",guard,"moderation")
+                else:
+                    cmd=["recheck",i,"2","--criterion","Windows"]
+                    self.reject(*cmd,"--approve",self.ok(*cmd)["approve"])
+                with db:
+                    self.assertEqual(db.execute("SELECT revision FROM reviews WHERE id=?",(i,)).fetchone()[0],"changed")
+                    db.execute("UPDATE reviews SET revision=? WHERE id=?",(self.sha,i))
+                self.assertEqual(set(self.work.iterdir()),folders)
+                self.assertEqual(len(self.ok("show",i)["jobs"]),4)
+                self.assertFalse(calls.exists())
+
+    def test_answer_during_slow_clone(self):
+        git=shutil.which("git")
+        wrapper=self.root/"git"
+        wrapper.write_text(f"""#!/bin/sh
+case " $* " in
+    *" fetch "*)
+        if test -f "{self.root}/delay-fetch"; then
+            touch "{self.root}/release-first"
+            sleep 4.5
+            touch "{self.root}/fetched"
+        fi ;;
+esac
+exec "{git}" "$@"
+""")
+        wrapper.chmod(0o700)
+        calls=self.launch_fixture_pair()
+        i=self.platforms()
+        cmd=["recheck",i,"2","--criterion","Windows"]
+        approval=self.ok(*cmd)["approve"]
+        _,job=self.held_answer(calls)
+        (self.root/"delay-fetch").touch()
+        with ThreadPoolExecutor() as pool, closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+            clone=pool.submit(self.ok,*cmd,"--approve",approval)
+            for _ in range(250):
+                answer=db.execute("SELECT answer FROM jobs WHERE job=?",(job,)).fetchone()[0]
+                if answer or (self.root/"fetched").exists():
+                    break
+                time.sleep(.02)
+            self.assertTrue((self.root/"release-first").exists())
+            self.assertEqual(answer,"Claude fixture")
+            self.assertFalse((self.root/"fetched").exists())
+            clone.result()
+
+    def test_busy_native_answer(self):
+        calls=self.launch_fixture_pair()
+        i,job=self.held_answer(calls)
+        pending=self.home/f"answer-{i}-{job}.txt"
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            (self.root/"release-first").touch()
+            for _ in range(250):
+                if pending.exists():
+                    break
+                time.sleep(.02)
+            self.assertTrue(pending.exists())
+            time.sleep(3.3)
+        self.ok("wait",i,"--seconds","6")
+        self.assertEqual(self.ok("show",i)["jobs"][0]["answer"],"Claude fixture")
+        self.assertFalse(pending.exists())
+
+    def test_stored_native_answer(self):
+        calls=self.launch_fixture_pair()
+        room=self.ok("chat","Save my answer","--member","Reviewer")
+        i,job=room["id"],room["jobs"][0]["job"]
+        pending=self.home/f"answer-{i}-{job}.txt"
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+            db.execute("""CREATE TRIGGER refuse_answer BEFORE UPDATE OF answer ON jobs
+                WHEN NEW.answer IS NOT NULL BEGIN SELECT RAISE(ABORT,'cannot book'); END""")
+            self.ok("run",job,"claude","--model","fixture","--effort","low")
+            for _ in range(150):
+                if pending.exists() or db.execute("SELECT state FROM jobs WHERE job=?",(job,)).fetchone()[0]=="uncertain":
+                    break
+                time.sleep(.02)
+            self.assertTrue(pending.exists())
+            self.assertEqual(pending.stat().st_mode & 0o777,0o600)
+            self.assertEqual(pending.read_text(),"Claude fixture")
+            self.kill()
+            db.execute("DROP TRIGGER refuse_answer")
+            self.launch()
+            self.assertFalse(pending.exists())
+            self.kill()
+            # A crash after commit can leave a file for an already closed job.
+            pending.write_text("late answer")
+            self.launch()
+            self.assertFalse(pending.exists())
+            self.assertEqual(db.execute("SELECT answer FROM jobs WHERE job=?",(job,)).fetchone()[0],"Claude fixture")
+            self.assertEqual(db.execute("SELECT count(*) FROM events WHERE job=? AND kind='done'",(job,)).fetchone()[0],1)
+            self.assertEqual(calls.read_text().splitlines(),[job])
+            pending.write_text("stale copy")
+            self.ok("delete",i)
+            self.assertFalse(pending.exists())
+
+    def test_unbookable_answer_does_not_block_the_engine(self):
+        self.launch_fixture_pair()
+        room=self.ok("chat","Save my answer","--member","Reviewer")
+        i,job=room["id"],room["jobs"][0]["job"]
+        pending=self.home/f"answer-{i}-{job}.txt"
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+            db.execute("""CREATE TRIGGER refuse_answer BEFORE UPDATE OF answer ON jobs
+                WHEN NEW.answer IS NOT NULL BEGIN SELECT RAISE(ABORT,'cannot book'); END""")
+            self.ok("run",job,"claude","--model","fixture","--effort","low")
+            for _ in range(250):
+                if pending.exists():
+                    break
+                time.sleep(.02)
+            self.kill()
+            for _ in range(2):
+                self.launch()
+                self.assertEqual(pending.read_text(),"Claude fixture")
+                self.assertEqual(self.ok("show",i)["jobs"][0]["state"],"uncertain")
+                self.kill()
+            db.execute("DROP TRIGGER refuse_answer")
+            self.launch()
+            self.ok("recover",job,"--ended")
+            self.ok("answer",job,pending.read_text())
+            self.kill()
+            self.launch()
+            self.assertFalse(pending.exists())
+
     def test_recheck_delivery(self):
         calls=self.launch_fixture_pair()
         i=self.platforms()
@@ -5574,8 +5723,12 @@ esac
         self.assertTrue(self.ok("trace",job)["session"])
         self.ok("shutdown")
         self.engine.wait(timeout=5)
+        pending=self.home/f"answer-{i}-{job}.txt"
+        pending.write_text("stale answer")
         archive=self.ok("backup",self.root)
+        self.assertFalse((Path(archive["directory"])/pending.name).exists())
         self.env["GLADSHEIM_HOME"]=self.ok("restore-home",archive["directory"],archive["sha256"],self.root)["home"]
+        self.assertFalse((Path(self.env["GLADSHEIM_HOME"])/pending.name).exists())
         self.launch("--enable-native")
         self.ok("resume",i)
         next_job=self.ok("challenge",i,"a","Next","--shared-context")["jobs"][-1]["job"]
@@ -5668,7 +5821,7 @@ esac
         self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='participants'").fetchall())
         db.close()
 
-    def implementation(self,criteria="ok",fixes=0,budget=2,source=None,test=None,red_green=False):
+    def implementation(self,criteria="ok",fixes=0,budget=2,source=None,test=None,red_green=False,point=None,direct=False):
         if os.name!="posix":
             self.skipTest("the stand-in clients are Unix scripts")
         import shutil
@@ -5695,9 +5848,11 @@ esac
         if source is not None:
             self.ok("source","local","proj",str(self.repo))
             self.ok("source","allow","proj","--profile",a,"--profile",b,"--reviewer",b,"--",*source)
-        i=self.decided_note("Install help")
+        i=self.platforms() if point else self.decided_note("Install help")
         args=["work",i]
-        self.ok(*args,"plan","Codex implement, Claude review",*(["--red-green"] if red_green else []))
+        self.ok(*args,"plan","Codex implement, Claude review",*(["--red-green"] if red_green else []),*(["--direct"] if direct else []))
+        if point and not direct:
+            self.ok(*args,"set","reference",point)
         for key,value in [("writer",a),("reviewer",b),("criteria",criteria),("budget",str(budget)),("fixes",str(fixes))]:
             draft=self.ok(*args,"set",key,value)
         self.assertEqual(draft["plan"]["transport"],"native")
@@ -5742,6 +5897,8 @@ esac
         private=self.home/"codex"/rid/"a"
         private.mkdir(parents=True)
         (private/"history").write_text("private")
+        pending=self.home/f"answer-{rid}-{job}.txt"
+        pending.write_text("answer-S7")
         policy=self.home/"retention.toml"
         policy.write_text("conversation_day=0")
         self.reject(*cmd)
@@ -5756,6 +5913,7 @@ esac
         self.assertIn("DELETE  conversation",page)
         self.assertIn("private Codex",page)
         self.assertTrue(private.exists())
+        self.assertTrue(pending.exists())
         self.assertIn("KEEP    decision",page)
         self.assertIn("365 days",page)
         self.assertIn("no expiry",page)
@@ -5775,6 +5933,7 @@ esac
         token=self.ok(*cmd)["approve"]
         self.ok(*cmd,"--approve",token)
         self.assertFalse(private.exists())
+        self.assertFalse(pending.exists())
         path=self.home/"state.sqlite3"
         for text in [b"conversation-R6",b"answer-S7",b"correction-W3",b"addition-Z5",b"role-J7"]:
             self.assertNotIn(text,path.read_bytes())
@@ -6434,6 +6593,43 @@ esac
         self.ok("source","revoke","proj")
         self.reject(*args,"accept",r["revision"],self.stamp)
         self.reject("--json","source","allow","proj","--profile","nonsense","--","true")
+
+    def finished_point_work(self,**kw):
+        args=self.implementation(point="p1",**kw)
+        self.ok(*args,"approve",self.stamp)
+        result=self.wait_work("complete")
+        return [*args,"accept",result["revision"],self.stamp]
+
+    def test_point_work_accept_after_another_confirmation(self):
+        accept=self.finished_point_work()
+        i=self.work_id
+        source=self.ok("show",i)["jobs"][0]["job"]
+        job=self.ok("check",i,source,"b","Check usage")["jobs"][-1]["job"]
+        self.ok("start",job)
+        self.ok("answer",job,"Usage checked")
+        self.ok("resolve",i,"3","confirmed","Usage report")
+        self.assertEqual(self.ok(*accept)["state"],"accepted")
+
+    def test_point_work_accept_after_decision(self):
+        accept=self.finished_point_work()
+        self.ok("decide",self.work_id,"Document installation","Checked")
+        self.assertEqual(self.ok(*accept)["state"],"accepted")
+
+    def test_direct_work_accept_after_decisions(self):
+        accept=self.finished_point_work(direct=True)
+        self.ok("decide",self.work_id,"Document installation","Checked")
+        self.assertEqual(self.ok(*accept)["state"],"accepted")
+
+    def test_point_work_accept_requires_the_same_confirmed_point(self):
+        accept=self.finished_point_work()
+        cmd=["recheck",self.work_id,"1","--criterion","Windows"]
+        view=self.ok(*cmd,"--approve",self.ok(*cmd)["approve"])
+        job=view["jobs"][-1]["job"]
+        self.ok("start",job)
+        self.ok("answer",job,"Windows checked")
+        self.assertIn("room, decision or approved scope changed",self.exec(*accept).stderr)
+        self.ok("resolve",self.work_id,"1","confirmed","Windows report")
+        self.assertIn("room, decision or approved scope changed",self.exec(*accept).stderr)
 
     def test_work_queued(self):
         args=self.implementation()
