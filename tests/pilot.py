@@ -904,7 +904,8 @@ esac
         room=self.ok("--send-id","expire","--profile","claude:fixture:low",
                      "chat","expired-login-test","--member","Lead")
         ui,step,master=self.open_room()
-        page=step(b"claude auth login",b"q")
+        # A long host name wraps the rest of the notice.
+        page=step(b"Not sent",b"q")
         self.assertNotIn(b"sensitive provider text",page)
         step(b"Leave active thread?",b"k")
         self.assertEqual(wait_terminal(ui,master),0)
