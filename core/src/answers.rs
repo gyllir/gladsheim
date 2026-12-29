@@ -65,10 +65,11 @@ impl Answer {
             result = Ok(None);
         }
         let reply = result?;
-        // Keep the text while the owner still has to settle this delivery.
+        // Keep the text while the owner still has to settle this delivery. After a
+        // restart past the deadline the turn is still reserved until recovery runs.
         if reply.is_none()
             && db
-                .prepare("SELECT 1 FROM jobs WHERE job=? AND state='uncertain'")?
+                .prepare("SELECT 1 FROM jobs WHERE job=? AND state IN ('reserved','uncertain')")?
                 .exists([&self.job])?
         {
             return Ok(None);

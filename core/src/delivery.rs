@@ -41,10 +41,6 @@ pub(super) fn switch_vm(db: &Connection, id: &str, on: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn empty_reply(db: &Connection, job: &str) -> Result<()> {
-    record_problem(db, job, "empty_reply")
-}
-
 pub fn too_large(db: &Connection, job: &str) -> Result<()> {
     record_problem(db, job, "too_large")
 }
@@ -154,6 +150,7 @@ fn reserve_inner(db: &mut Connection, t: &Ticket, profile: Option<(&str, &str)>)
     }
     workspace::verify(Path::new(&path), &t.revision)?;
     ensure!(tx.execute("UPDATE reviews SET remaining=remaining-1 WHERE id=? AND remaining>0 AND deadline>unixepoch()",[&id])?==1,"no remaining budget or time");
+    tx.execute("DELETE FROM turn_failures WHERE job=?", [&t.job])?;
     tx.execute("DELETE FROM round_profiles WHERE job=?", [&t.job])?;
     tx.execute("UPDATE jobs SET state='queued' WHERE job=?", [&t.job])?;
     tx.execute(
@@ -171,12 +168,90 @@ fn reserve_inner(db: &mut Connection, t: &Ticket, profile: Option<(&str, &str)>)
     Ok(true)
 }
 
+pub(super) fn ended(db: &Connection, job: &str) -> Result<()> {
+    ensure!(
+        !db.prepare("SELECT 1 FROM local_workers WHERE job=? AND status!='finished'")?
+            .exists([job])?,
+        "Wait for the client to end. For an unknown client, verify it ended and run gladsheim recover {job} --ended."
+    );
+    Ok(())
+}
+
+pub(super) fn advance(tx: &Connection, job: &str) -> Result<()> {
+    tx.execute("UPDATE jobs SET state='ready' WHERE state='waiting' AND job=(SELECT n.job FROM round_turns t JOIN round_turns n ON t.first_job=n.first_job AND n.position=t.position+1 WHERE t.job=?)",[job])?;
+    Ok(())
+}
+
 fn release(tx: &rusqlite::Transaction<'_>, id: &str, job: &str) -> Result<()> {
     tx.execute("DELETE FROM native_runs WHERE job=?", [job])?;
     tx.execute("DELETE FROM deliveries WHERE job=?", [job])?;
     tx.execute("UPDATE jobs SET state='ready' WHERE job=?", [job])?;
     tx.execute("UPDATE reviews SET remaining=remaining+1 WHERE id=?", [id])?;
     event(tx, id, "released_before_start", Some(job), "engine")?;
+    Ok(())
+}
+
+/// A definite client outcome. Other errors still require delivery recovery.
+#[derive(Debug)]
+pub enum Failure {
+    NotSent,
+    NoAnswer(&'static str, Option<String>),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotSent => "Prompt not sent",
+            Self::NoAnswer(..) => "No answer received",
+        })
+    }
+}
+
+/// Called after the client exits. A stop or withdrawal can win the race.
+pub fn failed(db: &mut Connection, job: &str, failure: &Failure) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (id, provider): (String, String) = tx.query_row(
+        "SELECT review,provider FROM jobs JOIN native_runs USING(job) JOIN deliveries d USING(job)
+         WHERE job=? AND jobs.state='reserved' AND d.state IN ('claimed','started')",
+        [job],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let (reason, message) = match failure {
+        Failure::NotSent => {
+            let reason:String = tx.query_row(
+                "SELECT coalesce((SELECT kind FROM events WHERE job=?1 AND kind IN ('login_required','sandbox_failed')
+                 AND seq>(SELECT max(seq) FROM events WHERE job=?1 AND kind='claimed') ORDER BY seq DESC LIMIT 1),'start')",
+                [job], |r| r.get(0))?;
+            tx.execute("DELETE FROM local_workers WHERE job=?", [job])?;
+            release(&tx, &id, job)?;
+            (
+                if reason == "sandbox_failed" {
+                    "sandbox".into()
+                } else {
+                    reason
+                },
+                None,
+            )
+        }
+        Failure::NoAnswer(reason, text) => {
+            tx.execute(
+                "UPDATE local_workers SET status='finished' WHERE job=?",
+                [job],
+            )?;
+            tx.execute("UPDATE jobs SET state='done' WHERE job=?", [job])?;
+            tx.execute("UPDATE deliveries SET state='done' WHERE job=?", [job])?;
+            tx.execute("INSERT INTO omissions VALUES(?,'missing')", [job])?;
+            advance(&tx, job)?;
+            event(&tx, &id, "no answer", Some(job), "adapter")?;
+            ((*reason).to_owned(), text.as_deref())
+        }
+    };
+    tx.execute(
+        "INSERT INTO turn_failures VALUES(?,?,?,?,?)",
+        params![job, provider, capacity::hostname(), reason, message],
+    )?;
+    queue::withdraw(&tx, &id)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -301,20 +376,17 @@ pub fn review_test(
         let stop = || enabled(db, id).is_err();
         let run = || -> Result<(Option<bool>, String, String)> {
             let (_, dirs) = workspace::prepare(path, &sha, path.parent(), 1)?;
-            let Ok(policy) = sources::test_preview(sources, db, &sha) else {
-                return Ok((
-                    Some(false),
-                    "Project test permission withdrawn".into(),
-                    String::new(),
-                ));
+            // Asked before each command: the owner can withdraw it during a long setup.
+            let approved = || match sources::test_preview(sources, db, &sha) {
+                Ok(policy) if policy["stamp"] == stamp => Ok(policy),
+                Ok(_) => Err("Project test permission changed"),
+                Err(_) => Err("Project test permission withdrawn"),
             };
-            if policy["stamp"] != stamp {
-                return Ok((
-                    Some(false),
-                    "Project test permission changed".into(),
-                    String::new(),
-                ));
-            }
+            let refused = |why: &str| Ok((Some(false), why.to_owned(), String::new()));
+            let policy = match approved() {
+                Ok(policy) => policy,
+                Err(why) => return refused(why),
+            };
             ensure!(!stop(), "Room paused or stopped");
             if let Some(mut failed) = workspace::setup(dirs[0].path(), &policy, &stop)? {
                 let mut text = |key: &str| failed[key].take().as_str().map(String::from);
@@ -323,6 +395,9 @@ pub fn review_test(
                     text("tests").unwrap_or_default(),
                     text("test_output").unwrap_or_default(),
                 ));
+            }
+            if let Err(why) = approved() {
+                return refused(why);
             }
             let (passed, summary, output) =
                 workspace::project_test(dirs[0].path(), &policy, &stop)?;
@@ -419,7 +494,11 @@ pub fn dispatch(db: &mut Connection, job: &str, adapter: &mut impl Adapter) -> R
     event(&tx, &id, "claimed", Some(job), "adapter")?;
     tx.commit()?;
 
-    let acknowledged = adapter.start(job, &revision).is_ok();
+    let acknowledged = match adapter.start(job, &revision) {
+        Ok(()) => true,
+        Err(e) if e.is::<Failure>() => return Err(e),
+        Err(_) => false,
+    };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let next = if acknowledged { "started" } else { "uncertain" };
     let changed = tx.execute(

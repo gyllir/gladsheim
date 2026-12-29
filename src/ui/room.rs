@@ -91,6 +91,7 @@ pub(crate) const ROOM_KEYS: &[(&str, &str, &str)] = &[
     ("e", "Export Markdown", "!glad export"),
     ("4", "Reader copy", "!glad export reader"),
     ("k", "Withdraw request", "!glad unrequest"),
+    ("k", "No answer received", "!glad pass A"),
     ("k", "Pass turn", "Manual turns are local"),
     ("x", "Stop thread", "!glad stop"),
     ("x", "Interrupt", "!glad interrupt"),
@@ -271,6 +272,8 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
                     .any(|j| j["state"] == "uncertain" && j["voice"].is_object())
             }) {
                 keys.push(('k', "Withdraw request"));
+            } else {
+                keys.push(('k', "No answer received"));
             }
             keys.push(('x', "Stop thread"));
         } else if view["paused"] == true {
@@ -1065,9 +1068,8 @@ pub(super) fn perform(
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|j| {
-                    j["state"] == "ready" || j["state"] == "uncertain" && j["voice"].is_object()
-                })
+                .filter(|j| j["state"] == "ready" || j["state"] == "uncertain")
+                .min_by_key(|j| (j["state"] != "uncertain", !j["voice"].is_object()))
                 .context("No pending turn")?;
             call(
                 home,

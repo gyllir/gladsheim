@@ -121,8 +121,20 @@ gladsheim reveal "$REVIEW"
 
 Use `wait` to poll for completed answers or `attach` to watch interactively.
 `wait --seconds 0` checks once. A timeout ends polling and leaves jobs
-running. Paused, stopped or uncertain reviews return an error. Success
-reports the phase and answer count. Only `reveal` opens the blind round.
+running. Paused, stopped or uncertain reviews return an error. So do
+unsent requests and client failures in the current round. Success reports
+the phase and counts only answers. Only `reveal` opens the blind round.
+
+If a client or VM fails before sending, or the client needs a new login,
+the turn stays ready and costs nothing. Fix the cause on the named host
+and use `gladsheim run JOB PROVIDER` with the same model and effort.
+
+A provider refusal, a failed turn or an empty final reply spends the turn.
+The room marks the answer missing. It shows a shortened, masked provider
+message when available. An approved next seat can continue. A usage limit
+leaves the next seat ready for manual start. Nothing retries the failed
+turn. If the connection ends without a receipt, check
+[delivery](maintenance.md#control-and-recovery) first.
 
 ### Project instructions
 

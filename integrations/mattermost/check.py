@@ -696,6 +696,32 @@ class Test(unittest.TestCase):
         self.assertFalse(b.one("SELECT 1 FROM work_cards"))
         self.assertTrue(b.one("SELECT consumed FROM source_previews"))
 
+    def test_a_cut_through_inline_code_keeps_mentions_harmless(self):
+        from addressing import safe
+        b = Bridge(Wire(), dict(desktop=False), ":memory:", Mock())
+        self.addCleanup(b.db.close)
+        text = "`" + "word " * 60 + "@here ![x](y) " + "word " * 60 + "`"
+        self.assertEqual(safe(text), text)
+        parts = [body for _, body in b.parts("cut", safe(text), limit=400)]
+        self.assertGreater(len(parts), 1)
+        self.assertNotIn("@here", "".join(parts))
+        self.assertNotIn("![", "".join(parts))
+        self.assertEqual(safe(safe("@all ![x]")), safe("@all ![x]"))
+
+    def test_an_approved_source_starts_without_its_notice(self):
+        import sources
+        wire = Wire()
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args: None)
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad repo remove app")
+        post = wire.reply(root, "Preview", "preview")
+        sources.remember(b, post, root, ["remove", "app"])
+        wire.votes[post] = now()
+        with patch("sources.start") as start, \
+                patch.object(wire, "check_reply", side_effect=OSError("connection lost")):
+            sources.reactions(b)
+        start.assert_called_once_with(b, post, root, ["remove", "app"])
+
     def test_reply_checks_before_outbox(self):
         wire = Wire()
         root = wire.post("Question")

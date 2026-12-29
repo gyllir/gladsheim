@@ -168,6 +168,15 @@ pub(super) fn guidance(view: &Value, native: bool) -> (&'static str, &'static st
             "Partial review",
             "Wait or press y to review available answers and mark unstarted ones missing.",
         ),
+        'k' if view["jobs"]
+            .as_array()
+            .is_some_and(|js| js.iter().any(|j| j["state"] == "uncertain")) =>
+        {
+            (
+                "Delivery uncertain",
+                "Check delivery first. Press k to record no answer. The booked turn still counts.",
+            )
+        }
         'k' => (
             "Next participant",
             "Press k to pass the unstarted turn without spending a turn, or start it when ready.",

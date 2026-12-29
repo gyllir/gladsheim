@@ -248,9 +248,9 @@ pub(super) fn annotate(db: &Connection, room: &str, jobs: &mut [Value]) -> Resul
 
 /// Keep historical warnings on their own turns. Waiting and channel status
 /// concern the latest round, plus any unresolved delivery.
-pub(super) fn current(jobs: &[Value], seats: usize) -> Vec<Value> {
+pub fn round_start(jobs: &[Value], seats: usize) -> usize {
     // The opening answers form one group, including simultaneous turns.
-    let first = if jobs.len() <= seats {
+    if jobs.len() <= seats {
         0
     } else {
         jobs.iter()
@@ -260,7 +260,11 @@ pub(super) fn current(jobs: &[Value], seats: usize) -> Vec<Value> {
             })
             .filter(|&i| i >= seats)
             .unwrap_or(0)
-    };
+    }
+}
+
+pub(super) fn current(jobs: &[Value], seats: usize) -> Vec<Value> {
+    let first = round_start(jobs, seats);
     let mut out = vec![];
     for (index, job) in jobs.iter().enumerate() {
         if index < first && job["state"] != "uncertain" {

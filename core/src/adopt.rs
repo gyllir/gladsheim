@@ -1027,11 +1027,19 @@ fn private(word: &str, room: &str) -> bool {
     let local = bare
         .split(['=', '(', '"', '\'', '`'])
         .any(|part| prefixes.iter().any(|p| part.starts_with(p)))
-        || bare.get(1..3) == Some(":\\")
+        || bare.split(['=', '(', '"', '\'', '`']).any(|part| {
+            part.starts_with(|c: char| c.is_ascii_alphabetic())
+                && matches!(part.get(1..3), Some(":\\" | ":/"))
+        })
         || bare.starts_with("\\\\");
     let address = bare
         .split(['/', ':', '=', '@'])
-        .any(|p| p == "localhost" || p.parse::<std::net::Ipv4Addr>().is_ok());
+        .any(|p| p == "localhost" || p.parse::<std::net::Ipv4Addr>().is_ok())
+        // `::` alone is a path separator in code, so a digit has to be there too.
+        || word
+            .split(|c: char| !c.is_alphanumeric() && !":._".contains(c))
+            .map(|p| p.strip_suffix('.').unwrap_or(p))
+            .any(|p| p.contains(|c: char| c.is_ascii_digit()) && p.parse::<std::net::Ipv6Addr>().is_ok());
     local || address || word.contains(room)
 }
 
@@ -2145,8 +2153,25 @@ mod tests {
             "/var/app",
             r#"dir="/var/lib/app""#,
             "[log](file:///var/log/app)",
+            r"C:\Users\Alice\private",
+            "C:/Users/Alice/private",
+            r#"dir="d:/work""#,
+            "fe80::1%eth0",
+            "::1,",
+            "http://[2001:db8::7]:8080/x",
+            "2001:db8::7.",
         ] {
             assert_eq!(public_text(path, "room", 72), "[private]", "{path}");
+        }
+        for word in [
+            "std::fs",
+            "mod2::add",
+            "a::b",
+            "12:30:45",
+            "src/a.rs:12:3",
+            "https://example.com/x",
+        ] {
+            assert_eq!(public_text(word, "room", 72), word);
         }
     }
 

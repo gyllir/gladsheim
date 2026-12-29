@@ -31,7 +31,7 @@ def active_seats(view):
 
 
 FENCE = re.compile(r"(?m)^( {0,3})(`{3,}|~{3,})([^\n]*)")
-INLINE = re.compile(r"(?<![\\`])(`+)(?!`).+?(?<!`)\1(?!`)|@|!\[")
+INLINE = re.compile(r"(?<![\\`])(`+)(?!`).+?(?<!`)\1(?!`)|@(?!\u200b)|!\[")
 
 
 def safe(text):

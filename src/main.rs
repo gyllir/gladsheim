@@ -2136,13 +2136,38 @@ fn run() -> Result<()> {
                 }
                 ensure!(
                     !jobs.iter().any(|j| j["state"] == "uncertain"),
-                    "uncertain delivery, inspect with gladsheim recover"
+                    "uncertain delivery, inspect with gladsheim recover JOB and use gladsheim pass JOB if no answer arrived"
                 );
+                let first = gladsheim_core::limits::round_start(
+                    jobs,
+                    view["participants"].as_array().map_or(0, Vec::len),
+                );
+                for (i, job) in jobs.iter().enumerate() {
+                    if (job["not_sent"].is_object()
+                        || i >= first
+                            && (job["failure"].is_string() || job["login_required"] == true))
+                        && let Some(message) = clients::outcome(job)
+                    {
+                        let error = if job["not_sent"].is_object() {
+                            "not_sent"
+                        } else {
+                            "no_answer"
+                        };
+                        if args.json {
+                            println!(
+                                "{}",
+                                json!({"v":1,"error":error,"job":job["job"],"message":message,"limits":alerts})
+                            );
+                        }
+                        provider_limits::report(alerts);
+                        bail!("{message}")
+                    }
+                }
                 ensure!(view["paused"] == false, "review paused");
                 if !jobs.is_empty() && jobs.iter().all(|j| j["state"] == "done") {
+                    let answers = jobs.iter().filter(|j| j["omission"].is_null()).count();
                     if args.json {
-                        let mut data =
-                            json!({"id":id,"phase":view["phase"],"completed":jobs.len()});
+                        let mut data = json!({"id":id,"phase":view["phase"],"completed":answers});
                         if alerts.is_array() {
                             data["limits"] = alerts.clone();
                         }
@@ -2151,7 +2176,7 @@ fn run() -> Result<()> {
                         provider_limits::report(alerts);
                         println!(
                             "{} answers complete ({})",
-                            jobs.len(),
+                            answers,
                             view["phase"].as_str().unwrap_or_default()
                         );
                     }

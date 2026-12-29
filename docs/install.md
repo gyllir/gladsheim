@@ -92,7 +92,7 @@ sign in from another terminal and press **F7** again. Your saved defaults
 stay intact. For a manual room use `./gladsheim room` or `.\gladsheim.exe room`.
 The client check reads local login status and model lists. An expired
 session can still fail at the provider. If that happens, sign in again on
-the engine host and check delivery before retrying.
+the named engine host. The turn stays ready and costs nothing. Start it again after signing in.
 To let agents run tests, set up [virtual machines](reviews.md#run-commands-in-a-virtual-machine)
 after your first question. This is optional.
 For native clients read [what gets shared](sources.md#limit-what-you-share) first.

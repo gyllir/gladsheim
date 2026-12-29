@@ -104,9 +104,12 @@ pub(super) fn round(view: &Value, wanted: &[String], now: i64) -> Result<Value> 
     );
     let finished = round.iter().all(|j| j["state"] == "done");
     let failed = !matches!(view["phase"].as_str(), Some("blind" | "open"))
-        || round
-            .iter()
-            .any(|j| j["state"] == "uncertain" || j["omission"].is_string())
+        || round.iter().any(|j| {
+            j["state"] == "uncertain"
+                || j["not_sent"].is_object()
+                || j["omission"].is_string()
+                    && !matches!(j["failure"].as_str(), Some("provider" | "empty"))
+        })
         || (!finished
             && view["project_test"]["running"] != true
             && view["deadline"].as_i64().unwrap_or(0) <= now);

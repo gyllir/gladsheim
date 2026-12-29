@@ -21,7 +21,8 @@ pub fn required_all<'a>(specs: impl IntoIterator<Item = &'a str>) -> Result<()> 
 pub fn available(provider: &str) -> Result<()> {
     ensure!(
         settings::installed(provider),
-        "{provider} is unavailable. Install the CLI on the engine host or choose another profile."
+        "{provider} is unavailable. Install the CLI on the engine host {} or choose another profile.",
+        gladsheim_core::capacity::hostname()
     );
     Ok(())
 }
@@ -134,4 +135,38 @@ pub fn report(home: &Path, report: &mut Value) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Owner-facing diagnostics only. Never include these in an agent's answer.
+pub fn outcome(job: &Value) -> Option<String> {
+    if let Some(provider) = job["not_sent"]["provider"].as_str() {
+        let host = job["not_sent"]["host"].as_str()?;
+        let reason = match job["failure"].as_str() {
+            Some("sandbox") if job["vm"] == true => native::sandbox::ERROR,
+            Some("sandbox") => native::codex::PROBE_ERROR,
+            _ if job["login_required"] == true && job["vm"] == true => native::sandbox::LOGIN,
+            _ if job["login_required"] == true => login(provider),
+            _ => "Client could not start.",
+        };
+        return Some(format!(
+            "Not sent · {provider} on {host}. {}. No turn used.",
+            reason.trim_end_matches('.')
+        ));
+    }
+    if job["omission"] != "missing" {
+        return None;
+    }
+    let reason = match job["failure"].as_str() {
+        Some("usage_limit") => "Usage limit. No automatic retry.".into(),
+        Some("empty") => "The client returned an empty answer.".into(),
+        _ if job["login_required"] == true && job["vm"] == true => native::sandbox::LOGIN.into(),
+        _ if job["login_required"] == true => {
+            login(job["native"]["provider"].as_str().unwrap_or_default()).into()
+        }
+        _ => job["provider_message"]
+            .as_str()
+            .map(|text| format!("Provider: {text}"))
+            .unwrap_or_default(),
+    };
+    Some(format!("No answer received. {reason}"))
 }

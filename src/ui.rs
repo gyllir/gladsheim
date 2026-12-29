@@ -1526,7 +1526,10 @@ fn details(
             });
         }
         text.push_str(&provider_limits::lines(&job["limits"]));
-        if provider_limits::refused(job) && job["state"] == "uncertain" {
+        if let Some(message) = clients::outcome(job) {
+            text.push_str(&message);
+            text.push('\n');
+        } else if provider_limits::refused(job) && job["state"] == "uncertain" {
             text.push_str("No automatic retry. Check delivery before continuing.\n");
         } else if job["failure"] == "too_large" {
             text.push_str("Client output too large. No assessment received.\n");
@@ -1547,7 +1550,7 @@ fn details(
         {
             text.push_str("No verified reply. Check the client before retrying.\n");
         }
-        if job["login_required"] == true {
+        if job["login_required"] == true && clients::outcome(job).is_none() {
             text.push_str(&format!(
                 "Sign-in failed. {} on the engine host. Check delivery before retrying.\n",
                 if job["vm"] == true {

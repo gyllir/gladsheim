@@ -1844,6 +1844,9 @@ pub fn apply_with_policy(
     if stage == "draft" {
         order["seat_profiles"] = json!(seat_profiles(&state(db, id)?));
         crate::secrets::Scan::default().assignment_preview(&mut order);
+    } else {
+        crate::secrets::Scan::default().commands(&mut order["plan"]);
+        crate::secrets::Scan::default().field("summary", &mut order["summary"]);
     }
     Ok(order)
 }

@@ -386,6 +386,9 @@ if Path(sys.argv[0]).name == "claude":
         for attempt, error in enumerate(("overloaded", "authentication_failed"), 1):
             send(type="system", subtype="api_retry", session_id=sid, attempt=attempt,
                  max_retries=10, retry_delay_ms=1000, error_status=529, error=error)
+        if "then-login" in prompt:
+            send(type="assistant", session_id=sid, error="authentication_failed", message="sensitive provider text")
+            sys.exit(1)
     if "claude-window-" in prompt:
         info = dict(rateLimitType="five_hour", resetsAt=1797772200,
                     status="allowed_warning", overageStatus="rejected",
@@ -405,11 +408,15 @@ if Path(sys.argv[0]).name == "claude":
             send(type="assistant", error="rate_limit", session_id=sid,
                  api_error_params=dict(rate_limit_info=info), message="private-provider-text")
             sys.exit(1)
-    if "expired-login-test" in msg["message"]["content"]:
+    if "expired-login-test" in prompt and not (Path(os.environ["CALL_LOG"]).parent/"renewed").exists():
         send(type="assistant", error="authentication_failed", message="sensitive provider text")
         sys.exit(1)
     use=lambda name,**about:dict(type="assistant",session_id=sid,message=dict(content=[dict(type="tool_use",name=name,input=about)]))
     steps(prompt,use("Grep",pattern="budget"),use("Read",file_path=os.getcwd()+"/src/a.rs"))
+    if "login-expires-midway" in prompt:
+        send(**use("Grep",pattern="budget"))
+        send(type="assistant", session_id=sid, error="authentication_failed", message="sensitive provider text")
+        sys.exit(1)
     if "large-tool-case" in prompt:
         send(type="user",session_id=sid,message={"content":[{"type":"tool_result","content":"x"*3_000_000}]})
     send(type="user",session_id=sid if "issue-test" in msg["message"]["content"] else "foreign",
@@ -589,6 +596,9 @@ else:
                 replacement.replace(file)
                 os.environ["CALL_LOG"]=str(home/"calls")
             record(prompt)
+            if "reject-at-start" in prompt:
+                send(id=msg["id"],error=dict(code=-1,message="Request refused"))
+                sys.exit()
             if "hold-ack" in prompt:
                 for _ in range(150):
                     if (Path(os.environ["CALL_LOG"]).parent/"release-ack").exists():
@@ -634,6 +644,19 @@ else:
         window = dict(usedPercent=100, windowDurationMins=10080, resetsAt=1798246800)
         send(method="account/rateLimits/updated", params=dict(rateLimits=dict(
             secondary=window, credits=dict(balance="private-balance"))))
+    if "codex-refusal" in prompt:
+        notice = "This content was flagged for possible cybersecurity risk. token=" + "Ab7k"*9 + " " + "x"*600
+        error = dict(message=notice, codexErrorInfo="contentPolicyViolation")
+        if "error-item" in prompt:
+            send(method="item/completed", params=dict(**base, item=dict(type="error", error=error)))
+        elif "error-event" in prompt:
+            send(method="error", params=dict(**base, willRetry=False, error=error))
+        elif "normal-end" in prompt:
+            send(method="item/completed", params=dict(**base, item=dict(type="agentMessage",text=notice)))
+            send(method="turn/completed", params=dict(threadId=sid,turn=dict(id="turn",status="completed")))
+        else:
+            send(method="turn/completed", params=dict(threadId=sid,turn=dict(id="turn",status="failed",error=error)))
+        sys.exit()
     if "codex-window-block" in prompt or "codex-unknown-limit" in prompt:
         send(method="turn/completed", params=dict(threadId=sid, turn=dict(
             id="turn", status="failed", error=dict(codexErrorInfo="usageLimitExceeded",

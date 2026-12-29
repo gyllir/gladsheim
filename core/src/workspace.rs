@@ -975,7 +975,7 @@ pub fn red_green(
     plan: &serde_json::Value,
     record: &mut serde_json::Value,
     stop: &dyn Fn() -> bool,
-    permitted: impl FnOnce() -> Result<()>,
+    permitted: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     use serde_json::json;
     let Some(tests) = record["changed_tests"].as_array().filter(|a| !a.is_empty()) else {
@@ -1016,7 +1016,7 @@ pub fn red_green(
         );
         ensure!(!stop(), "Red-green stopped");
         permitted()?;
-        assignment_test(copy, plan, stop)
+        assignment_test(copy, plan, stop, permitted)
     };
     let test = match run() {
         Ok(test) => test,
@@ -1114,16 +1114,18 @@ pub fn commit_worktree(
     before: &str,
     stop: &dyn Fn() -> bool,
 ) -> Result<serde_json::Value> {
-    writer_result(dir, base, plan, before, stop, None, base)
+    writer_result(dir, base, plan, before, stop, &|| Ok(()), None, base)
 }
 
 /// Save partial edits under the same file rules. Only a finished attempt goes to the test.
+#[allow(clippy::too_many_arguments)]
 pub fn writer_result(
     dir: &Path,
     base: &str,
     plan: &serde_json::Value,
     before: &str,
     stop: &dyn Fn() -> bool,
+    permitted: &dyn Fn() -> Result<()>,
     question: Option<&str>,
     attempt_base: &str,
 ) -> Result<serde_json::Value> {
@@ -1262,7 +1264,7 @@ pub fn writer_result(
     }
     // Our own commit moves a detached HEAD: compare against the state right before the test.
     let committed = git_state(dir)?;
-    let mut record = assignment_test(dir, plan, stop)?;
+    let mut record = assignment_test(dir, plan, stop, permitted)?;
     let passed = record["tests_passed"] == true;
     // The test sees .git read-only; a changed state here means something else wrote it.
     let intact = git_state(dir)? == committed;
@@ -1541,6 +1543,20 @@ pub fn setup(
         )
     };
     let (settings, before) = (git_state(dir)?, status()?);
+    // Git can list a file as changed from the start, e.g. for its line endings.
+    // Its status then stays the same whatever the setup writes.
+    let listed = || -> Vec<_> {
+        before
+            .split_terminator('\0')
+            .filter_map(|line| line.get(3..))
+            .map(|name| {
+                let path = dir.join(name);
+                let file = path.symlink_metadata().is_ok_and(|m| m.is_file());
+                (name, file.then(|| std::fs::read(path).ok()))
+            })
+            .collect()
+    };
+    let contents = listed();
     let run = || -> Result<(Option<String>, String)> {
         let (result, summary, output) = run_command(dir, policy, "setup", stop, true)?;
         // Compare first: with changed settings Git itself could run foreign code.
@@ -1561,12 +1577,17 @@ pub fn setup(
         }
         let after = status()?;
         let known: Vec<_> = before.split_terminator('\0').collect();
-        let changed: Vec<_> = after
+        let mut changed: Vec<_> = after
             .split_terminator('\0')
             .filter(|line| !known.contains(line))
             .map(|line| line.get(3..).unwrap_or(line))
             .collect();
-        if after == before {
+        for (old, new) in contents.iter().zip(listed()) {
+            if *old != new && !changed.contains(&old.0) {
+                changed.push(old.0);
+            }
+        }
+        if after == before && changed.is_empty() {
             return Ok((None, output));
         }
         let more = if changed.len() > 10 { ", …" } else { "" };
@@ -1598,22 +1619,41 @@ pub fn restore(dir: &Path, sha: &str) -> Result<()> {
             "missing or redirected checkout"
         );
     }
+    // Another commit means another checkout or someone's own work. Never clean that.
+    ensure!(
+        git(dir, &["rev-parse", "HEAD"])? == sha,
+        "The checkout is at another commit"
+    );
     git(dir, &["reset", "-q", "--hard", sha])?;
     git(dir, &["clean", "-ffdxq"])?;
     Ok(())
 }
 
-/// Prepare the checkout, then run the project test in it.
+/// Prepare the checkout, then run the project test in it. The owner can withdraw the
+/// permission while the setup runs, so `permitted` is asked before each command.
 pub fn assignment_test(
     dir: &Path,
     plan: &serde_json::Value,
     stop: &dyn Fn() -> bool,
+    permitted: &dyn Fn() -> Result<()>,
 ) -> Result<serde_json::Value> {
     let tested = plan["policy"]["test"]
         .as_array()
         .is_some_and(|t| !t.is_empty());
-    if tested && let Some(record) = setup(dir, &plan["policy"], stop)? {
-        return Ok(record);
+    if tested {
+        let refused = |e: anyhow::Error| {
+            serde_json::json!({"tests":format!("{e:#}"),"test_output":"","tests_passed":null,
+                "test_status":"stopped"})
+        };
+        if let Err(e) = permitted() {
+            return Ok(refused(e));
+        }
+        if let Some(record) = setup(dir, &plan["policy"], stop)? {
+            return Ok(record);
+        }
+        if let Err(e) = permitted() {
+            return Ok(refused(e));
+        }
     }
     let follow_up = plan["follow_up"] == true;
     let (status, tests, output) = match run_command(dir, &plan["policy"], "test", stop, follow_up) {
@@ -2311,7 +2351,7 @@ mod tests {
             "policy":{"test_unsandboxed":true,"test":["sh","-c","cat a.txt test_a && cmp a.txt test_a"]}});
         let mut writer = commit(p, &base, &plan)?;
         assert_eq!(writer["tests_passed"], true);
-        red_green(p, &plan, &mut writer, &|| false, || Ok(()))?;
+        red_green(p, &plan, &mut writer, &|| false, &|| Ok(()))?;
         assert_eq!(writer["red_green"], "proven", "{writer}");
         assert!(
             writer["red_green_output"]
@@ -2321,15 +2361,15 @@ mod tests {
         );
         verify(p, writer["revision"].as_str().unwrap())?;
         plan["policy"]["test"] = json!(["sh", "-c", "test -f test_a"]);
-        red_green(p, &plan, &mut writer, &|| false, || Ok(()))?;
+        red_green(p, &plan, &mut writer, &|| false, &|| Ok(()))?;
         assert_eq!(writer["red_green"], "not proven");
-        red_green(p, &plan, &mut writer, &|| false, || {
+        red_green(p, &plan, &mut writer, &|| false, &|| {
             bail!("permission changed")
         })?;
         assert_eq!(writer["red_green"], "could not run");
         assert_eq!(writer["red_green_test"], "permission changed");
         plan["policy"]["test"] = json!(["absent-project-test"]);
-        red_green(p, &plan, &mut writer, &|| false, || Ok(()))?;
+        red_green(p, &plan, &mut writer, &|| false, &|| Ok(()))?;
         assert_eq!(writer["red_green"], "could not run");
         Ok(())
     }
@@ -2502,7 +2542,7 @@ mod tests {
         let mut plan_rg = plan.clone();
         plan_rg["red_green"] = json!(true);
         let mut writer = json!({"revision":broken["revision"],"changed_tests":[{"path":"a.txt"}]});
-        red_green(p, &plan_rg, &mut writer, &|| false, || Ok(()))?;
+        red_green(p, &plan_rg, &mut writer, &|| false, &|| Ok(()))?;
         assert_eq!(writer["red_green"], "could not run");
         let missing = fails(&mut plan, json!(["absent-setup"]), "four\n", &broken)?;
         assert!(missing["tests"].as_str().unwrap().contains("absent-setup"));
@@ -2529,7 +2569,7 @@ mod tests {
             let (dir, _) = repo();
             let plan = json!({"follow_up":true,"policy":{"test_unsandboxed":true,
                 "setup":["sh","-c",command],"test":["true"]}});
-            let record = assignment_test(dir.path(), &plan, &|| false)?;
+            let record = assignment_test(dir.path(), &plan, &|| false, &|| Ok(()))?;
             assert_eq!(record["test_status"], "setup failed", "{command}");
             let reason = record["tests"].as_str().unwrap();
             assert!(
@@ -2540,13 +2580,71 @@ mod tests {
         let (dir, _) = repo();
         let plan = json!({"follow_up":true,"policy":{"test_unsandboxed":true,
             "setup":["git","config","core.pager","x"],"test":["true"]}});
-        let record = assignment_test(dir.path(), &plan, &|| false)?;
+        let record = assignment_test(dir.path(), &plan, &|| false, &|| Ok(()))?;
         assert!(record["tests"].as_str().unwrap().contains("Git settings"));
         // Without a project test only the writer needs the setup.
         let (dir, _) = repo();
         let plan = json!({"follow_up":true,"policy":{"setup":["false"],"test":[]}});
-        let record = assignment_test(dir.path(), &plan, &|| false)?;
+        let record = assignment_test(dir.path(), &plan, &|| false, &|| Ok(()))?;
         assert_eq!(record["test_status"], "passed", "{record}");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_permission_withdrawn_during_the_setup_stops_the_test() -> Result<()> {
+        let (dir, _) = repo();
+        let mark = tempfile::tempdir()?;
+        let ran = |name: &str| mark.path().join(name);
+        let plan = json!({"follow_up":true,"policy":{"test_unsandboxed":true,
+            "setup":["touch",ran("setup")],"test":["touch",ran("test")]}});
+        let record = assignment_test(dir.path(), &plan, &|| false, &|| {
+            ensure!(!ran("setup").exists(), "Project permissions changed");
+            Ok(())
+        })?;
+        assert!(ran("setup").exists() && !ran("test").exists());
+        assert_eq!(record["test_status"], "stopped");
+        assert_eq!(record["tests"], "Project permissions changed");
+        assert!(record["tests_passed"].is_null());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_cannot_change_a_file_git_already_lists() -> Result<()> {
+        let (dir, _) = repo();
+        std::fs::write(dir.path().join("a.txt"), "listed\n")?;
+        let run = |script: &str| {
+            let policy = json!({"test_unsandboxed":true,"setup":["sh","-c",script]});
+            setup(dir.path(), &policy, &|| false)
+        };
+        assert!(run("true")?.is_none());
+        let record = run("echo more >> a.txt")?.context("change not noticed")?;
+        assert!(record["tests"].as_str().unwrap().contains("a.txt"));
+        Ok(())
+    }
+
+    #[test]
+    fn restore_refuses_another_commit() -> Result<()> {
+        let (dir, base) = repo();
+        let path = dir.path();
+        git(
+            path,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "own",
+            ],
+        )?;
+        std::fs::write(path.join("notes"), "keep")?;
+        assert!(restore(path, &base).is_err());
+        assert!(path.join("notes").exists());
         Ok(())
     }
 
@@ -2558,11 +2656,11 @@ mod tests {
         let (dir, _) = repo();
         let plan = json!({"follow_up":true,"policy":{"test_minutes":1,
             "setup":["bash","-c","(exec 3<>/dev/tcp/1.1.1.1/53) 2>/dev/null"],"test":["true"]}});
-        let record = assignment_test(dir.path(), &plan, &|| false)?;
+        let record = assignment_test(dir.path(), &plan, &|| false, &|| Ok(()))?;
         assert_eq!(record["test_status"], "setup failed");
         assert!(record["tests"].as_str().unwrap().contains("no network"));
         // An owner's stop is no broken setup.
-        let record = assignment_test(dir.path(), &plan, &|| true)?;
+        let record = assignment_test(dir.path(), &plan, &|| true, &|| Ok(()))?;
         assert_eq!(record["test_status"], "stopped");
         Ok(())
     }
@@ -2714,6 +2812,7 @@ mod tests {
                 &plan,
                 &git_state(path)?,
                 &|| false,
+                &|| Ok(()),
                 Some("Which value?"),
                 &base,
             )
@@ -2729,7 +2828,18 @@ mod tests {
         assert!(partial.get("tests").is_none());
         assert!(partial.get("diff").is_none());
         verify(path, sha)?;
-        let finish = || writer_result(path, sha, &plan, &git_state(path)?, &|| false, None, &base);
+        let finish = || {
+            writer_result(
+                path,
+                sha,
+                &plan,
+                &git_state(path)?,
+                &|| false,
+                &|| Ok(()),
+                None,
+                &base,
+            )
+        };
         assert!(finish().is_err());
         std::fs::write(path.join("a.json"), "{}\n")?;
         let writer = finish()?;
@@ -2744,7 +2854,8 @@ mod tests {
         let check = |command: &str, stopped: bool, sandbox: bool| {
             let plan =
                 json!({"follow_up":true,"policy":{"test":[command],"test_unsandboxed":!sandbox}});
-            assignment_test(dir.path(), &plan, &|| stopped).unwrap()["test_status"].clone()
+            assignment_test(dir.path(), &plan, &|| stopped, &|| Ok(())).unwrap()["test_status"]
+                .clone()
         };
         assert_eq!(check("false", false, false), "failed");
         assert_eq!(check("missing-test-program", false, false), "unavailable");
@@ -2752,7 +2863,7 @@ mod tests {
         let plan =
             json!({"follow_up":true,"policy":{"test":["sleep","5"],"test_unsandboxed":true}});
         assert_eq!(
-            assignment_test(dir.path(), &plan, &|| true)?["test_status"],
+            assignment_test(dir.path(), &plan, &|| true, &|| Ok(()))?["test_status"],
             "stopped"
         );
         Ok(())

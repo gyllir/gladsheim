@@ -872,13 +872,16 @@ esac
         for flag,key in (("no-vm","failure"),("other-commit","failure"),("no-login","login_required")):
             with self.subTest(flag):
                 (self.root/flag).touch()
-                rid=self.ok("new",flag)["id"]
+                room=self.ok("new",flag)
+                rid=room["id"]
                 self.ok("vm",rid,"on")
                 self.ok("run",self.ok("prompt",rid,"b")["job"],"codex","--model","fixture","--effort","low")
                 self.reject("wait",rid,"--seconds","8")
                 job=self.ok("show",rid)["jobs"][1]
-                self.assertEqual(job["state"],"uncertain")
-                self.assertTrue(job[key])
+                self.assertEqual(job["state"],"ready")
+                self.assertEqual(job[key],True if flag=="no-login" else "sandbox")
+                self.assertEqual(job["not_sent"],dict(provider="codex",host=os.uname().nodename))
+                self.assertEqual(self.ok("show",rid)["remaining"],room["remaining"])
                 (self.root/flag).unlink()
         self.assertFalse(calls.exists())
 
@@ -907,10 +910,20 @@ esac
         self.assertEqual(wait_terminal(ui,master),0)
         view=self.ok("show",room["id"])
         job,=view["jobs"]
-        self.assertEqual(job["state"],"uncertain")
+        self.assertEqual(job["state"],"ready")
+        self.assertEqual(job["not_sent"],dict(provider="claude",host=os.uname().nodename))
+        self.assertEqual(view["remaining"],room["remaining"])
+        self.assertFalse(view["paused"])
         self.assertTrue(job["login_required"])
         self.assertNotIn("sensitive provider text",str(view))
         self.assertEqual(len(calls.read_text().splitlines()),1)
+        (self.root/"renewed").touch()
+        self.ok("run",job["job"],"claude","--model","fixture","--effort","low")
+        self.ok("wait",room["id"],"--seconds","5")
+        final=self.ok("show",room["id"])
+        self.assertEqual(final["remaining"],view["remaining"]-1)
+        self.assertNotIn("login_required",final["jobs"][0])
+        self.assertNotIn("not_sent",final["jobs"][0])
 
     @unittest.skipUnless(os.name=="posix", "uses executable stand-ins")
     def test_codex_private_home(self):
@@ -2050,6 +2063,10 @@ esac
                 self.assertEqual(calls.read_text().splitlines().count(job),1)
                 if not status:
                     self.assertEqual(end["answer"],"No findings.")
+                elif status=="empty":
+                    self.assertFalse(v["paused"])
+                    self.assertEqual((end["state"],end["omission"]),("done","missing"))
+                    self.reject("run",job,provider,*flags)
                 else:
                     self.assertTrue(v["paused"])
                     self.assertEqual(end["state"],"uncertain")
@@ -2947,7 +2964,7 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         extra=path/"extra"
         extra.touch()
         pair=["pair",i,"--a","claude:fixture:low","--b","codex:fixture:low"]
-        self.assertIn("changed worktree",self.exec(*pair).stderr)
+        self.assertIn('checkout differs from HEAD at "extra"',self.exec(*pair).stderr)
         extra.unlink()
         self.assertFalse(calls.exists())
         self.ok(*pair)
@@ -3661,6 +3678,19 @@ exec "{git}" "$@"
             self.assertEqual(pending.read_text(),"Claude fixture")
             self.kill()
             db.execute("DROP TRIGGER refuse_answer")
+            # Past the deadline the answer cannot be booked. The owner still gets its text.
+            deadline=db.execute("SELECT deadline FROM reviews WHERE id=?",(i,)).fetchone()[0]
+            db.execute("UPDATE reviews SET deadline=1 WHERE id=?",(i,))
+            db.commit()
+            state=db.execute("SELECT state FROM jobs WHERE job=?",(job,)).fetchone()[0]
+            self.assertEqual(state,"reserved")
+            self.launch()
+            self.assertEqual(pending.read_text(),"Claude fixture")
+            self.kill()
+            db.execute("UPDATE jobs SET state='reserved' WHERE job=?",(job,))
+            db.execute("UPDATE deliveries SET state='started' WHERE job=?",(job,))
+            db.execute("UPDATE reviews SET deadline=?,paused=0 WHERE id=?",(deadline,i))
+            db.commit()
             self.launch()
             self.assertFalse(pending.exists())
             self.kill()
@@ -5801,6 +5831,84 @@ esac
         self.ok(*start)
         self.ok("wait",i,"--seconds","6")
 
+    def test_uncertain_pass(self):
+        room=self.ok("chat","missing","--budget","3")
+        a,b=[j["job"] for j in room["jobs"]]
+        self.ok("start",a)
+        self.ok("lost",a)
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+            for status in ("active","unknown","finished"):
+                with db:
+                    db.execute("INSERT OR REPLACE INTO local_workers VALUES(?,?)",(a,status))
+                if status!="finished":
+                    self.reject("pass",a)
+        self.ok("pass",a)
+        view=self.ok("show",room["id"])
+        first,second=view["jobs"]
+        self.assertEqual((first["state"],first["omission"],first.get("answer")),("done","missing",None))
+        self.assertEqual((view["remaining"],second["state"]),(2,"ready"))
+        self.reject("answer",a,"late")
+        self.ok("resume",room["id"])
+        self.ok("reply",b,"Only answer")
+        self.ok("decide",room["id"],"Defer","One answer")
+        self.assertIn("No answer (missing)",self.ok("export",room["id"]))
+
+    def test_uncertain_room_pass_key(self):
+        room=self.ok("chat","missing","--member","A")
+        job=room["jobs"][0]["job"]
+        self.ok("start",job)
+        self.ok("lost",job)
+        ui,step,master=self.open_room()
+        step(b"No answer received",b"k")
+        step(b"Missing",b"q")
+        self.assertEqual(self.ok("show",room["id"])["jobs"][0]["omission"],"missing")
+
+    def test_backup_uncertain(self):
+        room=self.ok("new","lost")
+        rid=room["id"]
+        job=room["jobs"][0]["job"]
+        self.ok("start",job)
+        self.ok("lost",job)
+        self.kill()
+        for cmd in (("backup",self.root),("retention",rid)):
+            out=self.exec(*cmd)
+            self.assertNotEqual(out.returncode,0)
+            self.assertIn(rid,out.stderr)
+            self.assertIn("pass "+job,out.stderr)
+        self.launch()
+        self.ok("stop",rid)
+        self.kill()
+        self.ok("retention",rid)
+        archive=self.ok("backup",self.root)
+        home=self.ok("restore-home",archive["directory"],archive["sha256"],self.root)["home"]
+        self.env["GLADSHEIM_HOME"]=home
+        self.launch()
+        view=self.ok("show",rid)
+        self.assertEqual((view["phase"],view["jobs"][0]["state"]),("stopped","uncertain"))
+
+    def test_backup_missing_checkout(self):
+        room=self.ok("new","gone")
+        rid=room["id"]
+        path=self.ok("prompt",rid,"a")["path"]
+        self.kill()
+        shutil.rmtree(path)
+        out=self.exec("backup",self.root)
+        self.assertNotEqual(out.returncode,0)
+        self.assertIn(path,out.stderr)
+        self.assertIn(rid,out.stderr)
+        self.launch()
+        self.ok("stop",rid)
+        self.kill()
+        archive=self.ok("backup",self.root)
+        self.assertEqual(archive["missing"],[dict(room=rid,path=path)])
+        self.assertEqual(archive["workspaces"],1)
+        home=self.ok("restore-home",archive["directory"],archive["sha256"],self.root)["home"]
+        self.env["GLADSHEIM_HOME"]=home
+        self.launch()
+        self.assertEqual(self.ok("show",rid)["phase"],"stopped")
+        self.kill()
+        self.assertEqual(self.ok("backup",self.root)["workspaces"],1)
+
     def test_restore_home(self):
         v=self.ok("new","test discussion")
         i=v["id"]
@@ -6486,7 +6594,7 @@ esac
         args=self.implementation()
         self.ok(*args,"cancel",self.stamp)
         policy=json.loads(self.policy.read_text())
-        policy.update(test=["python3","-c","print('broken'); exit(3)"],test_unsandboxed=True)
+        policy.update(test=["python3","-c","print('broken'); exit(3)","ghp_"+"Ab7k"*9],test_unsandboxed=True)
         self.policy.write_text(json.dumps(policy))
         self.ok(*args,"plan","Install help")
         for field,value in zip(("writer","reviewer","criteria"),[*policy["profiles"],"ok"]):
@@ -6499,6 +6607,10 @@ esac
         writer,=result["history"]
         self.assertFalse(writer["tests_passed"])
         self.assertIn("broken",writer["test_output"])
+        # The status after the approval hides a token in the command like the draft did.
+        shown=json.dumps(self.ok(*args,"status"))
+        self.assertIn("print('broken')",shown)
+        self.assertNotIn("Ab7k"*9,shown)
         item,=self.ok("waiting",self.work_id)["items"]
         self.assertEqual((item["kind"],item["status"]),("assignment","held"))
         self.assertGreaterEqual(item["age"],0)

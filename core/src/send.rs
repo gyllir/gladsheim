@@ -107,14 +107,17 @@ pub fn approve_round(db: &Connection, id: &str, profiles: &[String]) -> Result<(
     Ok(())
 }
 
-/// After a restart, find any answer committed before the next reservation.
+/// Continue an approved round after an answer or a definite client failure.
+/// A usage limit leaves the next seat ready for a manual start.
 pub fn ready_round(db: &Connection, after: Option<&str>) -> Result<Vec<(String, String)>> {
     Ok(db.prepare(
         "SELECT j.job,profile FROM round_profiles JOIN jobs j USING(job)
          JOIN round_turns n USING(job) JOIN round_turns t ON t.first_job=n.first_job AND t.position+1=n.position
          JOIN jobs prev ON prev.job=t.job JOIN participants p ON p.review=j.review AND p.seat=j.seat
          JOIN reviews r ON j.review=r.id
-         WHERE (?1 IS NULL OR t.job=?1) AND prev.answer IS NOT NULL AND j.state='ready'
+         WHERE (?1 IS NULL OR t.job=?1) AND (prev.answer IS NOT NULL OR EXISTS(
+             SELECT 1 FROM turn_failures f WHERE f.job=prev.job AND prev.state='done' AND f.reason IN ('provider','empty')))
+         AND j.state='ready'
          AND p.owner NOT LIKE 'session:%' AND r.phase='open' AND r.paused=0
          AND r.remaining>0 AND r.deadline>unixepoch()")?
         .query_map([after],|r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?

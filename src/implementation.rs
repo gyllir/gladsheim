@@ -287,11 +287,6 @@ fn prepare(home: &Path, db: &Connection, p: &Value, stamp: &str, r: &Value) -> R
             strval(&r["revision"])?,
         )
     };
-    if writer && r["started"] != 0 && r["preparing"] == true {
-        workspace::restore(&source, base).context("Cannot clean up after the setup")?;
-    }
-    verify_checkout(&source, base)
-        .context("Checkout changed. Owner must inspect the previous revision")?;
     let root = home.join("implementations");
     fs::create_dir_all(&root)?;
     let root = root.canonicalize()?;
@@ -308,6 +303,14 @@ fn prepare(home: &Path, db: &Connection, p: &Value, stamp: &str, r: &Value) -> R
         let own:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM work_steps WHERE ticket=? AND role='writer' AND path=? AND seq=1)",
             params![strval(&p["ticket"])?,source.to_str()],|r|r.get(0))?;
         ensure!(own, "writer checkout changed");
+        // Only a checkout that is certainly this assignment's own may be cleaned.
+        if r["preparing"] == true {
+            workspace::restore(&source, base).context("Cannot clean up after the setup")?;
+        }
+    }
+    verify_checkout(&source, base)
+        .context("Checkout changed. Owner must inspect the previous revision")?;
+    if writer && r["started"] != 0 {
         return Ok(Step {
             ticket: strval(&p["ticket"])?.to_owned(),
             role: role.to_owned(),
@@ -343,6 +346,15 @@ fn needs_base_test(p: &Value, r: &Value) -> bool {
         && p["policy"]["test"]
             .as_array()
             .is_some_and(|a| !a.is_empty())
+}
+
+/// The owner can change or withdraw the project's permission at any time.
+fn still_allowed(home: &Path, db: &Connection, p: &Value) -> Result<()> {
+    ensure!(
+        policy(home, db, true, strval(work::review_base(p))?)?.as_ref() == Some(&p["policy"]),
+        "Project permissions changed"
+    );
+    Ok(())
 }
 
 /// The owner paused or stopped a base test or setup, or the assignment's time ran out.
@@ -414,7 +426,7 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
         let mut test = guard(home, db, &p, &stamp, &r, false)
             .and_then(|_| {
                 ensure!(!stop(), "Base test stopped");
-                workspace::assignment_test(&s.path, &p, &stop)
+                workspace::assignment_test(&s.path, &p, &stop, &|| still_allowed(home, db, &p))
             })
             .unwrap_or_else(|e| json!({"test_status":"stopped","tests":e.to_string()}));
         test["revision"] = p["base"].clone();
@@ -701,17 +713,13 @@ fn process(
             p,
             before,
             &stop,
+            &|| still_allowed(home, db, p),
             reply["question"].as_str(),
             attempt_base,
         )?;
         if p["red_green"] == true && record["tests_passed"] == true {
-            workspace::red_green(&s.path, p, &mut record, &stop, || {
-                ensure!(
-                    policy(home, db, true, strval(work::review_base(p))?)?.as_ref()
-                        == Some(&p["policy"]),
-                    "Project permissions changed"
-                );
-                Ok(())
+            workspace::red_green(&s.path, p, &mut record, &stop, &|| {
+                still_allowed(home, db, p)
             })?;
         }
         if reply["done"].is_string() {

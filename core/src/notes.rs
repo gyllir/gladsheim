@@ -30,7 +30,7 @@ pub(super) fn automatic(db: &Connection, id: &str, kind: &str) -> Result<()> {
     {
         let v = state(db, id)?;
         let summary = json!({"at":kind,"phase":v["phase"],"basis":v["basis"],"remaining":v["remaining"],"commit":v["revision"],
-          "completed":v["jobs"].as_array().unwrap().iter().filter(|j|j["state"]=="done").count()});
+          "completed":v["jobs"].as_array().unwrap().iter().filter(|j|j["state"]=="done" && j["omission"].is_null()).count()});
         add(db, id, None, "status", &summary.to_string())?;
     }
     Ok(())

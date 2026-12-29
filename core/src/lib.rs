@@ -658,7 +658,7 @@ pub enum Action {
     Stop {
         id: String,
     },
-    /// Skip a ready turn or withdraw an uncertain recheck after its fresh client ended.
+    /// Skip a ready turn or record no answer after an uncertain turn ends.
     /// No client starts.
     Pass {
         job: String,
@@ -977,6 +977,9 @@ pub fn open(path: &Path) -> Result<Connection> {
             job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE, body TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS review_tests(
         review TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE, result TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS turn_failures(
+            job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE,
+            provider TEXT NOT NULL, host TEXT NOT NULL, reason TEXT NOT NULL, message TEXT);
         CREATE TABLE IF NOT EXISTS round_profiles(
         job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE, profile TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS point_questions(
@@ -1204,9 +1207,36 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
                 item["progress"] = seen;
             }
         }
+        if let Some((provider, host, reason, message)) = db
+            .query_row(
+                "SELECT provider,host,reason,message FROM turn_failures WHERE job=?",
+                [item["job"].as_str()],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+        {
+            if item["state"] == "ready" {
+                item["not_sent"] = json!({"provider":provider,"host":host});
+            }
+            if reason == "login_required" {
+                item["login_required"] = json!(true);
+            } else {
+                item["failure"] = json!(reason);
+            }
+            if let Some(message) = message {
+                item["provider_message"] = json!(message);
+            }
+        }
         if item["state"] == "uncertain"
             && db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM events WHERE job=? AND kind='login_required')",
+                "SELECT EXISTS(SELECT 1 FROM events WHERE job=?1 AND kind='login_required' AND seq>(SELECT coalesce(max(seq),0) FROM events WHERE job=?1 AND kind='reserved'))",
                 [item["job"].as_str()],
                 |r| r.get::<_, bool>(0),
             )?
@@ -1231,7 +1261,7 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
         }
         if item["state"] == "uncertain" {
             let problem:Option<String>=db.query_row(
-                "SELECT kind FROM events WHERE job=? AND kind IN ('empty_reply','too_large','timed_out','sandbox_failed') ORDER BY seq DESC LIMIT 1",
+                "SELECT kind FROM events WHERE job=?1 AND seq>(SELECT coalesce(max(seq),0) FROM events WHERE job=?1 AND kind='reserved') AND kind IN ('empty_reply','too_large','timed_out','sandbox_failed') ORDER BY seq DESC LIMIT 1",
                 [item["job"].as_str()], |r|r.get(0)).optional()?;
             if let Some(problem) = problem {
                 item["failure"] = json!(match problem.as_str() {
@@ -2684,6 +2714,7 @@ fn apply_room(
             if old == "ready" && matches!(action, Start { .. } | Respond { .. }) {
                 enabled(&tx, &id)?;
                 delivery::available(&tx, job)?;
+                tx.execute("DELETE FROM turn_failures WHERE job=?", [job])?;
                 workspace::verify(Path::new(&path), &rev)?;
                 ensure!(
                     tx.execute(
@@ -2698,19 +2729,26 @@ fn apply_room(
                 }
             }
             let mut answer = None;
+            let mut withdrawn = false;
             let next = match &action {
                 Pass { .. } => {
-                    if old == "uncertain" {
+                    let reason = if old == "uncertain" {
                         ensure!(
-                            recheck::recipient(&tx, job)?.flatten().is_some()
-                                && tx.prepare("SELECT 1 FROM local_workers WHERE job=? AND status='finished'")?.exists([job])?,
-                            "Only an uncertain recheck whose fresh client has ended can pass."
+                            tx.prepare(
+                                "SELECT 1 FROM reviews WHERE id=? AND phase IN ('open','blind')"
+                            )?
+                            .exists([&id])?,
+                            "review closed"
                         );
+                        delivery::ended(&tx, job)?;
+                        withdrawn = recheck::recipient(&tx, job)?.flatten().is_some();
+                        if withdrawn { "passed" } else { "missing" }
                     } else {
                         enabled(&tx, &id)?;
                         ensure!(old == "ready", "Only a ready turn can pass.");
-                    }
-                    tx.execute("INSERT INTO omissions VALUES(?,'passed')", [job])?;
+                        "passed"
+                    };
+                    tx.execute("INSERT INTO omissions VALUES(?,?)", params![job, reason])?;
                     queue::withdraw(&tx, &id)?;
                     "done"
                 }
@@ -2757,13 +2795,7 @@ fn apply_room(
                             "native turn still active"
                         );
                     } else {
-                        ensure!(
-                            !tx.prepare(
-                                "SELECT 1 FROM local_workers WHERE job=? AND status!='finished'"
-                            )?
-                            .exists([job])?,
-                            "Wait for the client to end. For an unknown client, verify it ended and run gladsheim recover {job} --ended."
-                        );
+                        delivery::ended(&tx, job)?;
                     }
                     answer = Some(text);
                     "done"
@@ -2775,10 +2807,9 @@ fn apply_room(
                 params![next, answer, job],
             )?;
             if next == "done" {
-                tx.execute("UPDATE jobs SET state='ready' WHERE state='waiting' AND job=(SELECT n.job FROM round_turns t JOIN round_turns n ON t.first_job=n.first_job AND n.position=t.position+1 WHERE t.job=?)",[job])?;
+                delivery::advance(&tx, job)?;
             }
-            let withdrawn = old == "uncertain" && matches!(action, Pass { .. });
-            let delivery_state = if withdrawn {
+            let delivery_state = if old == "uncertain" && matches!(action, Pass { .. }) {
                 "cancelled"
             } else if next == "done" && old == "uncertain" {
                 "manual_recovery"
@@ -2790,6 +2821,9 @@ fn apply_room(
                 params![delivery_state, job],
             )?;
             let mut result = json!({"job":job,"state":next,"new":true});
+            if old == "uncertain" && matches!(action, Pass { .. }) && !withdrawn {
+                result["omission"] = json!("missing");
+            }
             if withdrawn {
                 result["automatic_retry"] = json!(false);
                 event(
@@ -3067,7 +3101,7 @@ fn apply_room(
                     )?;
                     ensure!(
                         !unresolved,
-                        "Resolve the uncertain turn with a verified answer. For a fresh client recheck, use pass after the client ends."
+                        "Record a verified answer or use pass after the client ends."
                     );
                     tx.execute("UPDATE reviews SET paused=0 WHERE id=?", [id])?;
                     "resume"

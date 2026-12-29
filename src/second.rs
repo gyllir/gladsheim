@@ -602,6 +602,10 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
             );
         }
         let mut out = json!({"sent":true,"room":id,"job":job,"client":spec,"state":turn["state"]});
+        if let Some(reason) = crate::clients::outcome(turn) {
+            provider_limits::report(&view["current_limits"]);
+            bail!("{reason} See gladsheim show {id}")
+        }
         match turn["state"].as_str() {
             Some("done") if turn["answer"].is_string() => {
                 out["answer"] = turn["answer"].clone();

@@ -302,6 +302,13 @@ the terminal. The bridge can recover a lost acknowledgement by matching
 one unedited post in the same thread. It never silently reposts a missing
 answer. This check covers answers tracked since this bridge upgrade.
 
+For uncertain delivery, check the client first. If seat A received no
+answer and its client has ended, use `!glad pass A`, then `!glad resume`.
+The turn stays charged. A definite refusal is marked missing automatically.
+The thread and `!glad status` show the provider's message when available.
+An unsent turn stays ready at no cost. For a login failure, sign in on the
+named host and start that turn again from the terminal.
+
 Check `!glad defaults` before starting and `!glad status` in the thread.
 With shared defaults a new room starts with 20 turns and 24 hours unless
 configured otherwise. Legacy profile pairs in `room.json` use 12 turns and

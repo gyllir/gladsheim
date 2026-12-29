@@ -6,6 +6,17 @@
 - A failed setup holds the assignment with its own reason and output and never counts as a failed project test. A setup that changes files Git does not ignore, such as a lockfile, is refused with their names.
 - Adopted work becomes one commit with your Git name and address and a message from the assignment. Change them with `--author` and `--message`, in the form under **8** or with `!glad work adopt | Message`. The preview shows that its content and parent match the reviewed work. Without a Git identity in the checkout nothing is created. Restart the engine after the update (protocol 26). Branches adopted earlier keep their commit. Adopt again under a new branch name to replace it.
 - You can still accept finished work after confirming another point or recording the room decision.
+- An answer saved before a crash is kept even if the room's time ran out before the restart.
+- The status of a running or finished assignment hides secrets in its test command.
+- Withdrawing a project's permission stops an assignment before its next command.
+- Pull request text also hides IPv6 addresses and Windows paths with forward slashes.
+- A long line of code split across two posts no longer turns `@name` into a mention.
+- Use `pass JOB`, **k** or `!glad pass A` to record a missing answer after an uncertain turn ends.
+- Backup and retention allow uncertain turns in closed rooms and explain how to resolve them in active rooms.
+- Backup lists missing working copies of closed rooms and names the room and path when an active copy is missing.
+- If a client or VM fails before sending, the same turn stays ready at no cost.
+- Login failures name the client and host and keep the turn budget.
+- Provider errors, refusals and empty replies use one turn and leave a missing answer. The room shows masked provider messages.
 - The suggested `adopt branch` command includes the assignment ticket.
 - The suggested `source add` command keeps the free space requested with `--reserve-mib`.
 - Numbered and consecutive `FINDING` lines each get a point.

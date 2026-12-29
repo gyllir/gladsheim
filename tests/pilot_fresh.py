@@ -52,12 +52,12 @@ class Fresh(pilot.Pilot):
         self.assertEqual(view["mattermost"], self.bridge.scope)
         return root, view
 
-    def unchanged_seats(self, before, count):
+    def unchanged_seats(self, before, count, booked=None):
         after = self.ok("show", before["id"])
         self.assertEqual([p["owner"] for p in before["participants"]],
                          [p["owner"] for p in after["participants"]])
         self.assertTrue(all(p["session"] for p in after["participants"]))
-        self.assertEqual(before["remaining"] - after["remaining"], count)
+        self.assertEqual(before["remaining"] - after["remaining"], count if booked is None else booked)
         self.assertEqual(len(after["jobs"]), len(before["jobs"]) + count)
         return after["jobs"][-1]
 
@@ -65,10 +65,12 @@ class Fresh(pilot.Pilot):
         root, view = self.channel()
         self.post("!glad quote A 1.1", root)
         _, out = self.post("!glad fresh expired-login-test", root)
-        self.assertIn("!glad unrequest", out)
-        self.assertIn("P1 bleibt offen", self.post("!glad unrequest", root)[1])
+        self.assertIn("Nicht gesendet", out)
+        out = self.post("!glad unrequest", root)[1]
+        self.assertIn("P1 bleibt offen", out)
+        self.assertIn("Keine Antwort berechnet", out)
         self.assertIn("Prüfung zurückgezogen", self.post("!glad waiting", root)[1])
-        self.assertEqual(self.unchanged_seats(view, 1)["omission"], "missing")
+        self.assertEqual(self.unchanged_seats(view, 1, booked=0)["omission"], "passed")
         self.assertEqual(len(self.calls.read_text().splitlines()), 3)
 
     def test_solo_independent(self):
@@ -104,7 +106,8 @@ class Fresh(pilot.Pilot):
     def test_tui_withdraw_failed_check(self):
         root, view = self.channel()
         self.post("!glad quote A 1.1", root)
-        self.post("!glad fresh expired-login-test", root)
+        # Output beyond the line limit leaves the turn uncertain.
+        self.post("!glad fresh large-reply-case over-line-limit", root)
         _, step, _ = self.open_room()
         step(b"Withdraw request", b"k")
         step(b"Withdrawn")

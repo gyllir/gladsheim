@@ -76,6 +76,7 @@ def manual_groups():
             (t("extend 24h"), t("add 24 hours")),
             ("pause", t("pause the conversation")),
             ("resume", t("resume the conversation")),
+            ("pass A", t("record no answer for an uncertain turn after the client ends")),
             ("unrequest", t("withdraw a pending one-off request")),
             ("interrupt", t("cancel only this round")),
             ("stop", t("end the conversation")),
@@ -452,7 +453,12 @@ def engine(*args, timeout=40, files=None, on_slow=None):
             raise PreparationFailed(error["workspace_problem"])
         error = Blocked("Check local engine and turn state")
         error.detail = process.stderr.decode(errors="replace").strip().removeprefix("Error: ")[:500]
+        login = re.search(r"(claude|codex) is not signed in with the owner's subscription on ([\w.-]+)\. ", error.detail)
+        if login:
+            error.login = t("Not sent. No turn used. {client} on {host}.", client=login[1], host=login[2]) + " " + t("Sign in again.")
         if "Codex needs a ChatGPT login in auth.json" in error.detail:
+            if host := re.search(r" Host ([\w.-]+)\. Nothing started", error.detail):
+                error.login = assignment.codex_login() + " · " + host[1]
             error.detail = assignment.codex_login()
         raise error
     reply = json.loads(process.stdout)
@@ -472,6 +478,32 @@ def standing(view):
 
 
 # The engine names the reason (`can`), this channel words it.
+
+
+def turn_problem(job):
+    if start := job.get("not_sent"):
+        reason = t("Not sent. No turn used. {client} on {host}.",
+                   client=start["provider"], host=addressing.safe(start["host"]))
+        if job.get("login_required"):
+            return reason + " " + (t("Sign in to Docker Sandboxes.") if job.get("vm") else t("Sign in again."))
+        if job.get("failure") == "sandbox":
+            return reason + " " + (t("The VM could not start.") if job.get("vm") else assignment.codex_sandbox())
+        return reason + " " + t("The client could not start.")
+    if job.get("omission") == "missing":
+        reason = t("No answer received.")
+        if job.get("provider_message"):
+            reason += " " + t("Provider: {message}", message=addressing.safe(job["provider_message"]))
+        if job.get("login_required"):
+            reason += " " + (t("Sign in to Docker Sandboxes.") if job.get("vm") else t("Sign in again."))
+        if job.get("failure") == "empty":
+            reason += " " + t("The client returned an empty answer.")
+        if job.get("failure") == "usage_limit" and not job.get("limits"):
+            reason += " " + t("Usage limit reached.")
+        return reason
+    if job["state"] == "uncertain" and not job.get("voice"):
+        return t("Check delivery. If no answer arrived, use `!glad pass {seat}` after the client ends.",
+                 seat=job["seat"].upper())
+    return ""
 
 
 def refused():
@@ -722,7 +754,7 @@ class Bridge:
         if info.get("testing"):
             return t("Checkpoint {checkpoint} · Project test running · {left}", checkpoint=info["checkpoint"], left=left)
         deadline = time.strftime(t("%Y-%m-%d %H:%M %Z"),time.localtime(info["deadline"]))
-        step = {"Test did not finish": t("Test did not finish"),
+        step = {"no answer": t("No answer received."), "Test did not finish": t("Test did not finish"),
                 "project test finished": t("project test finished"),
                 "project setup failed": t("project setup failed")}.get(info["step"], info["step"])
         return (t(
@@ -1121,7 +1153,8 @@ class Bridge:
                         break
             while index+1 < len(fences) and fences[index+1][0] <= end:
                 index += 1
-            parts.append((start, before + text[start:end] + fences[index][2]))
+            # A cut through inline code leaves its mentions and images outside of code.
+            parts.append((start, addressing.safe(before + text[start:end] + fences[index][2])))
             start = end
         if attempted != [offset for offset, _ in parts[:len(attempted)]]:
             raise Blocked("Post boundaries changed")
@@ -1225,6 +1258,8 @@ class Bridge:
             partial = None
             if state == "done" and not j.get("omission"):
                 label = t("✓ done")
+            elif j.get("omission") == "missing":
+                label = t("No answer received.")
             elif end:
                 label = end
             elif j.get("native", {}).get("state") == "started":
@@ -1327,7 +1362,7 @@ class Bridge:
                       "work", "fix", "correct", "guide", "recheck")
         retry_job = None
         readers = not attached and words == ["!glad", "readers"]
-        control = not plain and op in ("add", "pause", "resume", "stop", "interrupt", "reveal", "unrequest", "step", "order", "vm", "extend")
+        control = not plain and op in ("add", "pause", "resume", "stop", "interrupt", "reveal", "unrequest", "pass", "step", "order", "vm", "extend")
         short = (plain and msg != root and not deferred
                  and (text.isnumeric() or text.lower() in ("ok", "ja", "yes", "nein", "no", "stop")))
         if not deferred:
@@ -1959,6 +1994,20 @@ class Bridge:
                     "pause. Your draft stays unsent."
                 ))
                 return
+            if op == "pass":
+                seats = [j for j in view["jobs"] if j["state"] == "uncertain" and not j.get("voice")
+                         and (not question or j["seat"] == question.lower())]
+                if len(seats) != 1 or can["edit"] != "ok":
+                    say(t("Choose one uncertain turn with `!glad pass A`. Check `!glad status`."))
+                    return
+                self.checked(root, msg, signature(p))
+                try:
+                    self.call("pass", seats[0]["job"])
+                except Blocked:
+                    say(t("Check locally that the client has ended before recording a missing answer."))
+                    return
+                say(t("No answer received.") + " " + t("The booked turn still counts.") + " `!glad resume`")
+                return
             if op == "unrequest":
                 fresh.withdraw(self, p, root, view, busy, say, signature)
                 return
@@ -1981,6 +2030,9 @@ class Bridge:
                     details += "\n" + record
                 if not shown and view.get("current_limits"):
                     details += "\n" + addressing.limit_text(view["current_limits"])
+                for job in view["jobs"]:
+                    if reason := turn_problem(job):
+                        details += f"\n{addressing.name(job)} · {reason}"
                 checkpoint = self.checkpoint(self.call("progress",room))
                 if (test := view.get("project_test")) and not test.get("running"):
                     details += "\n" + self.test_status(test)
@@ -2092,7 +2144,11 @@ class Bridge:
                     return
                 self.checked(root, msg, signature(p))
                 view = self.call("reveal", room)
-                self.track(p, root, view["jobs"], "publish")
+                answers = [j for j in view["jobs"] if not j.get("omission")]
+                if answers:
+                    self.track(p, root, answers, "publish")
+                else:
+                    say(t("No answer received."))
                 missing=[f"P{point['number']} · {point_question(point)}" for point in view.get("points",[]) if point.get("missing_source")]
                 if missing:
                     self.send(root,"missing-"+msg,"\n".join(missing))
@@ -2324,6 +2380,9 @@ class Bridge:
             say(t("Start unconfirmed. Check the engine before trying again."))
             return
         except Blocked as error:
+            if getattr(error, "login", ""):
+                say(error.login)
+                return
             if getattr(error, "detail", "") == assignment.codex_login():
                 say(assignment.codex_login())
                 return
@@ -2416,6 +2475,9 @@ class Bridge:
             say(error.describe()+t("\nCheck again with !glad refresh."))
             return
         except (Blocked,OSError,ValueError,subprocess.SubprocessError) as error:
+            if getattr(error, "login", ""):
+                say(error.login)
+                return
             if getattr(error, "detail", "") == assignment.codex_login():
                 say(assignment.codex_login())
                 return
@@ -2639,9 +2701,16 @@ class Bridge:
         failed = view["round"]["state"] == "failed"
         finished = view["round"]["state"] == "finished"
         status, origin = self.room_status(root, msg, stamp, ids)
-        ready = [j for j in jobs if j["state"] == "done"]
+        ready = [j for j in jobs if j["state"] == "done" and not j.get("omission")]
         protected = any(j.get("limits") or j.get("additions") or j.get("failure") or j.get("stop_worker")
                         or j.get("login_required") or j.get("tool_issue") for j in jobs)
+        if not failed:
+            for job in jobs:
+                # Sent apart from the answers, so a notice that hangs cannot hold them back.
+                if job.get("omission") and (reason := turn_problem(job)):
+                    self.db.execute("""INSERT OR IGNORE INTO notices(id,root,msg,stamp,body)
+                        SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS(SELECT 1 FROM outbox WHERE id=?1)""",
+                        ("missing-"+job["job"], root, msg, stamp, f"{addressing.name(job)} · {reason}"))
         if failed:
             self.update(status, root, origin, *self.activity(choice, jobs, stage, end=t("cancelled")))
         elif stage == "blind" and not finished:
@@ -2671,6 +2740,10 @@ class Bridge:
                           "timeout": t("The client stopped responding.")}.get(job.get("failure"))
                 if not reason and job.get("login_required"):
                     reason = t("The client needs a new login.")
+                if job.get("not_sent") or job.get("omission"):
+                    reason = turn_problem(job)
+                elif job["state"] == "uncertain" and not job.get("voice"):
+                    reason = " ".join(filter(None, (reason, turn_problem(job))))
                 if reason:
                     problems.append(f"{addressing.name(job)} · {reason}")
             if problems:

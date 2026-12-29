@@ -413,7 +413,8 @@ def reactions(bridge):
         if args[0] == "add" and not REMOTE.fullmatch(args[2]):
             bridge.send(root, "source-local-" + post, remote_only())
             continue
-        bridge.send(root, "source-started-" + post,
+        # The approval is used up. A notice that fails must not lose the operation.
+        bridge.tell(root, "source-started-" + post,
                     t("Downloading. You can keep using the channel. Results will appear here.")
                     if args[0] == "add" else started().get(args[0], t("Removing source.")))
         start(bridge, post, root, args)

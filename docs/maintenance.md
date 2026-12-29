@@ -63,7 +63,12 @@ Check outstanding deliveries before retrying. Back up the home before an
   a manual recovery. For an unknown client, confirm its end with
   `recover JOB --ended` before entering an answer. Resume explicitly or
   stop the review.
-  `stop REVIEW` closes the review. The engine checks for a stop before
+- If no answer arrived, use `gladsheim pass JOB` after the client ends.
+  In the terminal room press **k**. In the Mattermost thread use
+  `!glad pass A` for seat A. An uncertain turn stays charged and is
+  marked missing. It supplies no opinion or agreement. Resume the room
+  explicitly. A ready turn can still be skipped for free.
+- `stop REVIEW` closes the review. The engine checks for a stop before
   completing the request to the client. If Codex confirms a start late,
   the engine asks it to interrupt that turn. It attempts to terminate
   the process group on Unix and the direct child on Windows. Detached
@@ -184,9 +189,15 @@ The private backup contains the SQLite database, global, project and retention
 configuration, private Codex session history and registered Git checkouts
 including implementation copies and ignored files. Protect it like the source
 and conversation history. External notes and CLI credentials are excluded.
-Backup requires resolved deliveries and excludes temporary answer files.
+Backup and retention require idle workers. In open and blind rooms, resolve
+uncertain turns first. Closed rooms may keep uncertain turns.
+Backup excludes temporary answer files.
 If an answer is pending, restart the engine to finish recording it first.
-Missing worktrees, links and special files can prevent a complete backup.
+A missing working copy in an open or blind room stops the backup and
+reports the room and path. For a closed room, the backup lists the room
+and path under `missing`. The restored room keeps its history without that
+copy. Implementation checkouts are still required. Links and special files
+can prevent a complete backup.
 
 Run gladsheim restore-home DIRECTORY SHA256 PARENT on the same platform.
 Set GLADSHEIM_HOME to the returned new directory, inspect provider settings

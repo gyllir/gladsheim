@@ -3,7 +3,7 @@ use super::*;
 pub mod rescue;
 pub mod retention;
 use gladsheim_core::snapshot::archive_tree;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 fn owner() -> Result<()> {
     ensure!(
@@ -58,7 +58,12 @@ fn validate(db: &Connection) -> Result<()> {
         status == "ok" && !db.prepare("PRAGMA foreign_key_check")?.exists([])?,
         "database failed validation"
     );
-    ensure!(!db.prepare("SELECT 1 FROM jobs WHERE state IN ('uncertain','reserved','queued') UNION ALL SELECT 1 FROM local_workers WHERE status!='finished'")?.exists([])?,"resolve outstanding work first");
+    if let Some((room,job)) = db.query_row(
+        "SELECT review,job FROM jobs JOIN reviews ON review=id WHERE state='uncertain' AND phase IN ('open','blind') LIMIT 1",
+        [], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()? {
+        bail!("Room {room} has an uncertain turn. Check gladsheim recover {job}. If no answer arrived, use gladsheim pass {job} after the client ends.");
+    }
+    ensure!(!db.prepare("SELECT 1 FROM jobs WHERE state IN ('reserved','queued') UNION ALL SELECT 1 FROM local_workers WHERE status!='finished'")?.exists([])?,"resolve outstanding work first");
     Ok(())
 }
 pub fn backup(home: &Path, parent: &Path) -> Result<Value> {
@@ -72,7 +77,33 @@ pub fn backup(home: &Path, parent: &Path) -> Result<Value> {
     validate(&db)?;
     let busy: i64 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
     ensure!(busy == 0, "database busy");
-    let dirs = paths(&db)?;
+    let mut missing = vec![];
+    let mut dirs = vec![];
+    for dir in paths(&db)? {
+        match Path::new(&dir).symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let mut rooms = db.prepare(
+                    "SELECT DISTINCT review,phase FROM jobs JOIN reviews ON review=id WHERE path=?",
+                )?;
+                let mut rows = rooms.query([&dir])?;
+                while let Some(row) = rows.next()? {
+                    let room: String = row.get(0)?;
+                    ensure!(
+                        matches!(
+                            row.get::<_, String>(1)?.as_str(),
+                            "decided" | "superseded" | "stopped"
+                        ),
+                        "Room {room} is missing working copy {dir}"
+                    );
+                    missing.push(json!({"room":room,"path":dir}));
+                }
+            }
+            result => {
+                result?;
+                dirs.push(dir);
+            }
+        }
+    }
     let implementations = steps(&db)?;
     drop(db);
     let tmp = fresh(parent)?;
@@ -87,6 +118,16 @@ pub fn backup(home: &Path, parent: &Path) -> Result<Value> {
         {
             ensure!(item.file_type()?.is_file(), "expected regular state files");
             fs::copy(item.path(), tmp.path().join(filename))?;
+        }
+    }
+    if !missing.is_empty() {
+        // Detach only in the copy so restore uses the same workspace numbers.
+        let copy = Connection::open(tmp.path().join("state.sqlite3"))?;
+        for entry in &missing {
+            copy.execute(
+                "UPDATE jobs SET path='' WHERE path=?",
+                [entry["path"].as_str()],
+            )?;
         }
     }
     // Only session history belongs in the backup. A crashed client can
@@ -126,7 +167,7 @@ pub fn backup(home: &Path, parent: &Path) -> Result<Value> {
     }
     let digest = archive_tree(tmp.path(), None)?;
     Ok(
-        json!({"directory":tmp.keep(),"sha256":digest,"workspaces":dirs.len(),"implementations":implementations.len()}),
+        json!({"directory":tmp.keep(),"sha256":digest,"missing":missing,"workspaces":dirs.len(),"implementations":implementations.len()}),
     )
 }
 pub fn restore(source: &Path, receipt: &str, parent: &Path) -> Result<Value> {

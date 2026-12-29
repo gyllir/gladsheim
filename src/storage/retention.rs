@@ -188,6 +188,7 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
             "UPDATE participants SET label=upper(seat) WHERE review=?",
             "UPDATE attribution SET a='A',b='B' WHERE review=?",
             "UPDATE notes SET body='[removed]' WHERE review=?",
+            "DELETE FROM turn_failures WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             // An unsent correction draft is conversation text too (M09).
             "DELETE FROM corrections WHERE room=?",
             "DELETE FROM additions WHERE job IN (SELECT job FROM jobs WHERE review=?)",

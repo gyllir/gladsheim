@@ -3,7 +3,7 @@
 use super::*;
 use gladsheim_core::{
     answers,
-    delivery::{self, Adapter},
+    delivery::{self, Adapter, Failure},
     limits, progress,
 };
 use rusqlite::{Connection, params};
@@ -184,6 +184,16 @@ impl Process {
     /// Keep the last write of the JSON line under the same lock as stop.
     /// A large request can fill the pipe. Leave it incomplete while it drains.
     fn handoff(&mut self, db: &Connection, job: &str, value: Value) -> Result<()> {
+        self.send_prompt(db, job, value, &mut false)
+    }
+
+    fn send_prompt(
+        &mut self,
+        db: &Connection,
+        job: &str,
+        value: Value,
+        sent: &mut bool,
+    ) -> Result<()> {
         let input = self.input.as_ref().context("closed stdin")?;
         let mut line = format!("{value}\n");
         if line.len() > 4096 {
@@ -203,6 +213,8 @@ impl Process {
             rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
         self.active(&tx, job)?;
         input.try_send((line, true))?;
+        // From here on a lost write receipt cannot prove the prompt was not sent.
+        *sent = true;
         if self.written.recv_timeout(Duration::from_secs(1)).is_err() {
             let _ = self.child.kill();
             bail!("client did not read the turn");
@@ -314,11 +326,29 @@ impl Process {
                     } else if msg["method"] == "account/rateLimits/updated" {
                         let _ = limits::codex(db, job, "", "", &msg);
                     }
-                    if msg["error"] == "authentication_failed" || msg["error"]["code"] == 401 {
-                        delivery::login_required(db, job)?;
-                        bail!("client authentication failed");
+                    if let Some((session, "")) = client
+                        && (msg["session_id"].is_null() || msg["session_id"] == session)
+                        && msg["parent_tool_use_id"].is_null()
+                        && matches!(msg["type"].as_str(), Some("assistant" | "result"))
+                        && (!msg["error"].is_null() || msg["is_error"] == true)
+                    {
+                        let error = &msg["error"];
+                        let text = msg["result"]
+                            .as_str()
+                            .or_else(|| msg["message"]["content"][0]["text"].as_str())
+                            .or_else(|| msg["message"].as_str())
+                            .or_else(|| msg["errors"][0].as_str());
+                        return Err(provider_error(db, job, error, text));
                     }
-                    ensure!(msg.get("error").is_none(), "native error");
+                    if client.is_none()
+                        && !msg["error"].is_null()
+                        && (msg["id"] == 4
+                            || msg["error"]["code"] == 401
+                            || msg["error"] == "authentication_failed")
+                    {
+                        return Err(provider_error(db, job, &msg["error"], None));
+                    }
+                    ensure!(msg["error"].is_null(), "native error");
                     ensure!(
                         !(msg.get("method").is_some() && msg.get("id").is_some())
                             && msg["type"] != "control_request",
@@ -458,6 +488,31 @@ fn record_tool_issue(db: &Connection, job: &str) -> Result<()> {
     Ok(())
 }
 
+fn provider_error(db: &Connection, job: &str, error: &Value, text: Option<&str>) -> anyhow::Error {
+    let info = &error["codexErrorInfo"];
+    if error == "authentication_failed"
+        || error["code"] == 401
+        || info == "unauthorized"
+        || info["httpConnectionFailed"]["httpStatusCode"] == 401
+    {
+        let _ = delivery::login_required(db, job);
+        return anyhow::Error::msg(Failure::NotSent);
+    }
+    // Limits have their own structured notice. Never copy account details.
+    if error == "rate_limit" || info == "usageLimitExceeded" {
+        return anyhow::Error::msg(Failure::NoAnswer("usage_limit", None));
+    }
+    let message = text.or_else(|| error["message"].as_str()).map(|s| {
+        gladsheim_core::secrets::Scan::default()
+            .redact("provider", s)
+            .replace(char::is_control, " ")
+            .chars()
+            .take(400)
+            .collect()
+    });
+    anyhow::Error::msg(Failure::NoAnswer("provider", message))
+}
+
 struct Native {
     codex_home: PathBuf,
     provider: String,
@@ -482,7 +537,12 @@ struct Native {
 pub fn signed_in(provider: &str) -> Result<()> {
     use std::io::{Read, Seek};
     if provider == "codex" {
-        codex::login().map_err(|e| anyhow::anyhow!("{e} Nothing started, no turn used."))?;
+        codex::login().map_err(|e| {
+            anyhow::anyhow!(
+                "{e} Host {}. Nothing started, no turn used.",
+                gladsheim_core::capacity::hostname()
+            )
+        })?;
     }
     let work = tempfile::tempdir()?;
     let mut cmd = owner_command(provider, work.path());
@@ -588,11 +648,19 @@ impl Native {
         Ok(())
     }
     fn finish(&mut self, job: &str) -> Result<String> {
-        let answer = self.follow(job);
+        let mut worked = false;
+        let answer = self.follow(job, &mut worked).map_err(|e| {
+            // The sign-in can expire during the work. Then the provider has read the prompt.
+            if matches!(e.downcast_ref(), Some(Failure::NotSent)) && worked {
+                anyhow::Error::msg(Failure::NoAnswer("login_required", None))
+            } else {
+                e
+            }
+        });
         progress::end(job);
         answer
     }
-    fn follow(&mut self, job: &str) -> Result<String> {
+    fn follow(&mut self, job: &str, worked: &mut bool) -> Result<String> {
         let p = self.proc.as_mut().context("no native process")?;
         let mut answer = String::new();
         // The model on each reply. The summary may also count helper calls.
@@ -626,6 +694,7 @@ impl Native {
                 data["threadId"] == self.session && data["turnId"] == self.turn
             };
             if self.provider == "claude" && v["type"] == "stream_event" {
+                *worked |= ours;
                 if ours {
                     let event = &v["event"];
                     match event["type"].as_str() {
@@ -649,6 +718,7 @@ impl Native {
                 continue;
             }
             if self.provider == "codex" && v["method"] == "item/agentMessage/delta" {
+                *worked |= ours;
                 if ours
                     && let Some(item) = data["itemId"].as_str().filter(|s| !s.is_empty())
                     && let Some(text) = data["delta"].as_str()
@@ -665,6 +735,7 @@ impl Native {
                 progress::partial(job, item, "", true);
             }
             if ours && let Some(step) = activity(&v, &self.path) {
+                *worked = true;
                 progress::step(job, &step);
             }
             if self.provider == "claude" {
@@ -734,8 +805,7 @@ impl Native {
                     save(&counts)?;
                     let text = v["result"].as_str().context("no Claude answer")?;
                     if text.trim().is_empty() {
-                        delivery::empty_reply(&self.db, job)?;
-                        bail!("empty answer");
+                        return Err(anyhow::Error::msg(Failure::NoAnswer("empty", None)));
                     }
                     return Ok(text.to_owned());
                 }
@@ -748,10 +818,20 @@ impl Native {
                 continue;
             }
             if v["method"] == "turn/completed" && data["turn"]["id"] == self.turn {
-                ensure!(data["turn"]["status"] == "completed", "turn incomplete");
+                let turn = &data["turn"];
+                if turn["status"] == "failed" || turn["error"].is_object() {
+                    return Err(provider_error(&self.db, job, &turn["error"], None));
+                }
+                ensure!(turn["status"] == "completed", "turn incomplete");
+                // Codex can complete normally with the provider notice as the final message.
+                if answer
+                    .trim_start()
+                    .starts_with("This content was flagged for possible cybersecurity risk")
+                {
+                    return Err(provider_error(&self.db, job, &Value::Null, Some(&answer)));
+                }
                 if answer.trim().is_empty() {
-                    delivery::empty_reply(&self.db, job)?;
-                    bail!("empty answer");
+                    return Err(anyhow::Error::msg(Failure::NoAnswer("empty", None)));
                 }
                 // Let the server flush the session on EOF. Drop still owns
                 // the process group and bounds a client that won't exit.
@@ -769,6 +849,20 @@ impl Native {
             }
             if data["turnId"] != self.turn {
                 continue;
+            }
+            if v["method"] == "error" && data["willRetry"] == false {
+                return Err(provider_error(&self.db, job, &data["error"], None));
+            }
+            if v["method"] == "item/completed"
+                && matches!(data["item"]["type"].as_str(), Some("error" | "refusal"))
+            {
+                let item = &data["item"];
+                return Err(provider_error(
+                    &self.db,
+                    job,
+                    &item["error"],
+                    item["message"].as_str().or_else(|| item["text"].as_str()),
+                ));
             }
             if v["method"] == "hook/completed"
                 && matches!(
@@ -819,6 +913,16 @@ impl Adapter for Native {
         signed_in(&self.provider)
     }
     fn start(&mut self, job: &str, revision: &str) -> Result<()> {
+        let mut sent = false;
+        match self.begin(job, revision, &mut sent) {
+            Err(e) if !sent && !job.starts_with("impl-") => Err(e.context(Failure::NotSent)),
+            result => result,
+        }
+    }
+}
+
+impl Native {
+    fn begin(&mut self, job: &str, revision: &str, sent: &mut bool) -> Result<()> {
         if let Some(size) = self.in_vm {
             delivery::in_vm(&self.db, job)?;
             let vm = sandbox::Vm::create(job, &self.provider, size, &self.path, revision);
@@ -891,10 +995,11 @@ impl Adapter for Native {
                 &self.session,
             ]))?;
             self.record(job)?;
-            p.handoff(
+            p.send_prompt(
                 &self.db,
                 job,
                 json!({"type":"user","message":{"role":"user","content":self.prompt}}),
+                sent,
             )?;
             loop {
                 let v = p.next(&self.db, job, Some((&self.session, "")))?;
@@ -955,8 +1060,8 @@ impl Adapter for Native {
                 .context("no thread id")?
                 .to_owned();
             self.record(job)?;
-            p.handoff(&self.db, job, json!({"id":4,"method":"turn/start",
-                "params":{"threadId":self.session,"effort":self.effort,"input":[{"type":"text","text":self.prompt}]}}))?;
+            p.send_prompt(&self.db, job, json!({"id":4,"method":"turn/start",
+                "params":{"threadId":self.session,"effort":self.effort,"input":[{"type":"text","text":self.prompt}]}}),sent)?;
             self.turn = p.turn_id(&self.db, job, &self.session)?;
             self.proc = Some(p);
         }
@@ -1094,7 +1199,7 @@ pub fn launch_one(
              JOIN native_runs n ON n.job=prior.job JOIN deliveries d ON d.job=prior.job
              WHERE current.job=? AND r.phase='open' AND prior.job=? AND prior.path=current.path
              AND NOT EXISTS(SELECT 1 FROM check_material WHERE job IN (current.job,prior.job))
-             AND prior.state='done' AND d.state='done' AND d.revision=r.revision
+             AND prior.state='done' AND prior.answer IS NOT NULL AND d.state='done' AND d.revision=r.revision
              AND n.provider=? AND n.model=? AND n.effort=?
              AND prior.rowid=(SELECT max(j.rowid) FROM jobs j WHERE j.review=r.id AND j.seat=current.seat AND j.rowid<current.rowid)
              AND NOT EXISTS(SELECT 1 FROM room_settings s WHERE s.review=r.id AND s.offset>=(SELECT count(*) FROM jobs k WHERE k.review=r.id AND k.rowid<=prior.rowid))
@@ -1201,11 +1306,16 @@ pub fn launch_one(
             return;
         }
         let result = (|| -> Result<()> {
-            ensure!(state? == "started", "no start");
-            // A refused first start must leave the pair available for retry.
-            if let Some(profiles) = pair {
+            // The client can reject the prompt in the reply to turn/start.
+            if let Some(profiles) = pair
+                && (matches!(state.as_deref(), Ok("started"))
+                    || state.as_ref().is_err_and(|e| {
+                        matches!(e.downcast_ref::<Failure>(), Some(Failure::NoAnswer(..)))
+                    }))
+            {
                 gladsheim_core::send::approve_round(&worker, &id, &profiles)?;
             }
+            ensure!(state? == "started", "no start");
             let text = adapter.finish(&job)?;
             drop(adapter.proc.take());
             let text = knowledge::exchange::submit(&home, &worker, &job, &checkout, &text)?;
@@ -1222,7 +1332,7 @@ pub fn launch_one(
             }
             Ok(())
         })();
-        if result.is_err() {
+        if let Err(error) = result {
             if let Some(p) = &mut adapter.proc
                 && !adapter.turn.is_empty()
                 && p.active(&adapter.db, &job).is_err()
@@ -1230,6 +1340,14 @@ pub fn launch_one(
                 p.interrupt(&adapter.session, &adapter.turn);
             }
             drop(adapter);
+            if let Some(failure) = error.downcast_ref::<Failure>()
+                && delivery::failed(&mut worker, &job, failure).is_ok()
+            {
+                if matches!(failure, Failure::NoAnswer(..)) {
+                    let _ = continue_round(&home, &mut worker, Some(&job), None);
+                }
+                return;
+            }
             let _ = gladsheim_core::lost_native(&mut worker, job.clone());
             let _ = worker.execute(
                 "UPDATE local_workers SET status='finished' WHERE job=? AND status='active'",
@@ -1637,7 +1755,7 @@ mod tests {
                 init_model: None,
                 write: false,
             };
-            assert_eq!(runner.follow("j")?, "Done");
+            assert_eq!(runner.follow("j", &mut false)?, "Done");
             let show = Action::Show { id: "r".into() };
             let room = apply(&mut runner.db, show)?;
             assert_eq!(room["jobs"][0]["progress"]["partial"], "ä".repeat(4000));

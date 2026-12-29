@@ -215,7 +215,7 @@ pub fn previous_native<'a>(jobs: &'a [Value], seat: &str) -> Option<&'a Value> {
     jobs.iter()
         .rev()
         .find(|j| j["seat"] == seat && j["state"] == "done")
-        .filter(|j| j["native"]["state"] == "done")
+        .filter(|j| j["native"]["state"] == "done" && j["omission"].is_null())
 }
 
 pub fn profile_spec(native: &Value) -> String {
