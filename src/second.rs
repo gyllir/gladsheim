@@ -616,6 +616,7 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
             Some("uncertain") => {
                 provider_limits::report(&view["current_limits"]);
                 let reason = match turn["failure"].as_str() {
+                    Some("too_large") => "The client output was too large.",
                     Some("empty") => "The client returned an empty answer.",
                     Some("timeout") => "The client timed out.",
                     Some("sandbox") if turn["vm"] == true => crate::native::sandbox::ERROR,

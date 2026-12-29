@@ -1058,7 +1058,7 @@ fn event(db: &Connection, id: &str, kind: &str, job: Option<&str>, actor: &str) 
 }
 fn valid(text: &str) -> Result<()> {
     ensure!(
-        !text.trim().is_empty() && text.len() <= 65536,
+        !text.trim().is_empty() && text.len() <= answers::MAX_BYTES,
         "expected 1..65536 bytes of text"
     );
     Ok(())
@@ -1232,11 +1232,12 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
         }
         if item["state"] == "uncertain" {
             let problem:Option<String>=db.query_row(
-                "SELECT kind FROM events WHERE job=? AND kind IN ('empty_reply','timed_out','sandbox_failed') ORDER BY seq DESC LIMIT 1",
+                "SELECT kind FROM events WHERE job=? AND kind IN ('empty_reply','too_large','timed_out','sandbox_failed') ORDER BY seq DESC LIMIT 1",
                 [item["job"].as_str()], |r|r.get(0)).optional()?;
             if let Some(problem) = problem {
                 item["failure"] = json!(match problem.as_str() {
                     "empty_reply" => "empty",
+                    "too_large" => "too_large",
                     "sandbox_failed" => "sandbox",
                     _ => "timeout",
                 });

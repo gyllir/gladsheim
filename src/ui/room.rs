@@ -1270,7 +1270,7 @@ pub(super) fn perform(
                     }
                 })
                 .collect();
-            let hint = if left.is_empty() {
+            let mut hint = if left.is_empty() {
                 "This closes the thread. Include the reason or a reference.".to_owned()
             } else {
                 format!(
@@ -1294,27 +1294,46 @@ pub(super) fn perform(
             if !coverage.is_empty() {
                 setup::read("Review coverage before deciding", &hint, &coverage)?;
             }
-            let Some(v) = form(
-                "Record human decision",
-                &hint,
-                &[
-                    ("Decision", empty()),
-                    ("Reason or evidence", empty()),
-                    ("Remaining objection (optional)", empty()),
-                    ("Revisit YYYY-MM-DD (optional)", empty()),
-                ],
-            )?
-            else {
-                return Ok(None);
-            };
-            let record = serde_json::from_value(
-                json!({"revisit":(!v[3].is_empty()).then_some(&v[3]),"objection":(!v[2].trim().is_empty()).then_some(&v[2])}),
-            )?;
-            Action::Decide {
-                id,
-                decision: v[0].clone(),
-                evidence: v[1].clone(),
-                record,
+            let mut fields = [
+                ("Decision", empty()),
+                ("Reason or evidence", empty()),
+                ("Remaining objection (optional)", empty()),
+                ("Revisit YYYY-MM-DD (optional)", empty()),
+            ];
+            let mut selected = 0;
+            loop {
+                let Some(v) = edit_fields(
+                    "Record human decision",
+                    &hint,
+                    &fields,
+                    Submit::Save(selected),
+                )?
+                else {
+                    return Ok(None);
+                };
+                let record = serde_json::from_value(
+                    json!({"revisit":(!v[3].is_empty()).then_some(&v[3]),"objection":(!v[2].trim().is_empty()).then_some(&v[2])}),
+                )?;
+                let action = Action::Decide {
+                    id: id.clone(),
+                    decision: v[0].clone(),
+                    evidence: v[1].clone(),
+                    record,
+                };
+                match call(home, action) {
+                    Ok(_) => return Ok(Some((id, String::new()))),
+                    Err(err) => hint = err.to_string(),
+                }
+                selected = if hint == gladsheim_core::inbox::INVALID_DATE {
+                    3
+                } else if v[0].trim().is_empty() {
+                    0
+                } else {
+                    1
+                };
+                for ((_, value), input) in fields.iter_mut().zip(v) {
+                    *value = input;
+                }
             }
         }
         'e' | 'y' | '4' => {

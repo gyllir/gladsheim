@@ -484,6 +484,11 @@ pub fn visibility_question(phrase: &str) -> bool {
 /// Questions and sentences without a model name are not.
 pub fn intent(phrase: &str) -> bool {
     let w = words(phrase);
+    if w.windows(2)
+        .any(|p| p == ["kein", "auftrag"] || p == ["no", "assignment"])
+    {
+        return false;
+    }
     let question = phrase.contains('?')
         || w.first().is_some_and(|f| {
             [
@@ -559,6 +564,19 @@ pub fn intent(phrase: &str) -> bool {
             // "Ich teste Claude", "we tested Codex": the speaker acts, no assignment.
             // "implementiert gern", "prefers to review": a preference, no assignment.
             if ["ich", "wir", "i", "we"].contains(&first.as_str())
+                // "fix the bug that does not save": describes the bug, does not refuse the work.
+                || clause
+                    .iter()
+                    .take_while(|x| {
+                        !["that", "which", "where", "because", "if", "so"].contains(&x.as_str())
+                    })
+                    .any(|x| {
+                        matches!(
+                            x.as_str(),
+                            "not" | "never" | "nicht" | "kein" | "keine" | "keinen"
+                        )
+                    })
+                || clause.windows(2).any(|p| p == ["don", "t"])
                 || clause.iter().any(|x| {
                     ["gern", "gerne", "lieber", "likes", "prefers", "enjoys"].contains(&x.as_str())
                 })
@@ -656,10 +674,10 @@ fn seat_profiles(view: &Value) -> std::collections::BTreeMap<String, String> {
         .collect()
 }
 fn profile(view: &Value, input: &str) -> Result<String> {
-    let seat = input.to_ascii_lowercase();
-    if crate::participants::SEATS.contains(&seat.as_str()) {
+    let name = input.to_lowercase();
+    if crate::participants::SEATS.contains(&name.as_str()) {
         return seat_profiles(view)
-            .remove(&seat)
+            .remove(&name)
             .context("choose a seat with a completed native reply");
     }
     if input.contains(':') {
@@ -668,9 +686,8 @@ fn profile(view: &Value, input: &str) -> Result<String> {
     }
     let options: Vec<_> = named(view)
         .into_iter()
-        .filter(|(seat, label, p)| {
-            !p.is_empty()
-                && (seat == input || label == input || p.starts_with(&format!("{input}:")))
+        .filter(|(_, label, p)| {
+            !p.is_empty() && (label == &name || p.starts_with(&format!("{name}:")))
         })
         .collect();
     if let [choice] = options.as_slice() {
@@ -2117,6 +2134,32 @@ mod tests {
         assert_eq!(waiting["items"][0]["kind"], "assignment");
         assert!(waiting["items"][0]["age"].as_i64().unwrap() >= 30);
         Ok(())
+    }
+
+    #[test]
+    fn negated_requests_are_not_assignments() {
+        for phrase in [
+            "Codex do not implement this, Claude review it.",
+            "Codex don't fix this, Claude review it.",
+            "Codex implementiere das nicht, Claude prüft.",
+            "Kein Auftrag: Codex implementiert, Claude prüft.",
+        ] {
+            assert!(!intent(phrase), "{phrase}");
+        }
+        for phrase in [
+            "Codex fix the bug that does not save files, Claude review it.",
+            "Codex implementiert den Parser, aber ändert die Tests nicht, Claude prüft.",
+            "Codex implement the parser and do not touch the tests, Claude review it.",
+        ] {
+            assert!(intent(phrase), "{phrase}");
+        }
+    }
+
+    #[test]
+    fn assignment_profile_by_label() {
+        let view = json!({"participants":[{"seat":"a","label":"TeamLead"}],
+            "jobs":[{"seat":"a","native":{"provider":"codex","model":"ModelA","effort":"high","state":"done"}}]});
+        assert_eq!(profile(&view, "TeamLead").unwrap(), "codex:ModelA:high");
     }
 
     #[test]

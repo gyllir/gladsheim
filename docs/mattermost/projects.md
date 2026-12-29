@@ -210,6 +210,12 @@ separate clones. Register an existing checkout on the host with
 `gladsheim source local NAME PATH`. Use the same engine home as the bridge.
 Projects declared in `room.json` remain read-only in the picker.
 
+`source add` checks the downloaded copy before registration. `source local`
+checks HEAD in a temporary copy and leaves your edits alone. Git may report
+an unchanged CRLF file as modified because of line ending rules. Gladsheim
+accepts that case. If the checkout differs for another reason, the error
+names the file so you can check its rules in `.gitattributes`.
+
 Keep credentials out of URLs. For private repositories the service user
 needs Git access in its service environment, including access to the SSH
 agent if used. Clones and updates run in the background with a 15-minute

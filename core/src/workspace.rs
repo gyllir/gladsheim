@@ -372,6 +372,9 @@ pub(crate) fn git_code(dir: &Path, args: &[&str]) -> Result<(Option<i32>, String
     Ok((out.status.code(), String::from_utf8(out.stdout)?))
 }
 fn raw_git(dir: &Path, args: &[&str]) -> Result<String> {
+    Ok(String::from_utf8(git_bytes(dir, args)?)?)
+}
+fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = local_git(dir)?.args(args).output()?;
     if !out.status.success() {
         let msg = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
@@ -397,7 +400,7 @@ fn raw_git(dir: &Path, args: &[&str]) -> Result<String> {
         }
         anyhow::bail!("git {} failed", args[0])
     }
-    Ok(String::from_utf8(out.stdout)?)
+    Ok(out.stdout)
 }
 /// Inspect a trusted, idle checkout without refreshing its index.
 pub fn rescue_status(path: &Path) -> Result<serde_json::Value> {
@@ -437,19 +440,48 @@ pub fn verify(path: &Path, sha: &str) -> Result<()> {
         git(path, &["rev-parse", "HEAD"])? == sha
             && git(path, &["ls-files", "-v"])?
                 .lines()
-                .all(|line| line.starts_with("H "))
-            && git(
-                path,
-                &[
-                    "status",
-                    "--porcelain",
-                    "--ignored",
-                    "--untracked-files=all"
-                ]
-            )?
-            .is_empty(),
+                .all(|line| line.starts_with("H ")),
         "changed worktree or revision"
     );
+    check_status(path, false)
+}
+
+// Git can report a freshly checked out CRLF blob as modified because adding it
+// would normalize it. Require the actual file to match the committed bytes too.
+fn normalization(dir: &Path, name: &str) -> Result<bool> {
+    let (code, _) = git_code(
+        dir,
+        &[
+            "--literal-pathspecs",
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-cr-at-eol",
+            "--quiet",
+            "HEAD",
+            "--",
+            name,
+        ],
+    )?;
+    Ok(code == Some(0)
+        && dir.join(name).symlink_metadata()?.is_file()
+        && git(dir, &["hash-object", "--no-filters", "--", name])?
+            == git(dir, &["rev-parse", "--verify", &format!("HEAD:{name}")])?)
+}
+
+pub(crate) fn check_status(dir: &Path, tracked_only: bool) -> Result<()> {
+    let mut args = vec!["status", "--porcelain", "-z", "--no-renames"];
+    if tracked_only {
+        args.push("--untracked-files=no");
+    } else {
+        args.extend(["--ignored", "--untracked-files=all"]);
+    }
+    for entry in raw_git(dir, &args)?.split_terminator('\0') {
+        let name = entry.get(3..).context("Invalid Git status")?;
+        if !entry.starts_with(" M ") || !normalization(dir, name)? {
+            return Err(capacity::ChangedFile(name.into()).into());
+        }
+    }
     Ok(())
 }
 /// Where the work under review began: the last commit it shares with `base`.
@@ -496,6 +528,32 @@ impl Scan {
         self.diff(&changes(repo, &fork, sha, 100_000)?, &Default::default());
         Ok(fork)
     }
+}
+
+// Only the patch is for display. Keep paths and object IDs exact.
+fn display_patch(bytes: &[u8]) -> (std::borrow::Cow<'_, str>, Vec<usize>) {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return (text.into(), Vec::new());
+    }
+    let mut text = String::new();
+    let mut non_utf8 = Vec::new();
+    let mut files = 0;
+    let mut header = None;
+    for line in bytes.split_inclusive(|&b| b == b'\n') {
+        if line.starts_with(b"diff --git ") {
+            header = Some(text.len());
+            files += 1;
+        }
+        let line = String::from_utf8_lossy(line);
+        if matches!(line, std::borrow::Cow::Owned(_))
+            && let Some(start) = header.take()
+        {
+            non_utf8.push(files - 1);
+            text.insert_str(start + "diff --git ".len(), "[non-UTF-8] ");
+        }
+        text.push_str(&line);
+    }
+    (text.into(), non_utf8)
 }
 
 fn change_text(
@@ -554,7 +612,7 @@ fn change_text(
         line.clear();
         let done = (&mut patch).take(16384).read_until(b'\n', &mut line)? == 0;
         if done || start && line.starts_with(b"diff --git ") {
-            let bytes = String::from_utf8_lossy(&file);
+            let (bytes, _) = display_patch(&file);
             let body = bytes.trim_start_matches("diff --git ").trim_end();
             if file.len() > limit + 16 || body.len() > room {
                 left_out += 1;
@@ -823,7 +881,7 @@ pub(crate) fn reviewed_diff(dir: &Path, base: &str, reviewed: &str) -> Result<se
         dir.symlink_metadata()?.is_dir() && dir.join(".git").symlink_metadata()?.is_dir(),
         "missing or redirected checkout"
     );
-    let output = raw_git(
+    let output = git_bytes(
         dir,
         &[
             "-c",
@@ -843,7 +901,11 @@ pub(crate) fn reviewed_diff(dir: &Path, base: &str, reviewed: &str) -> Result<se
             "--",
         ],
     )?;
-    let (stats, patch) = output.split_once("\0\0").unwrap_or(("", ""));
+    let (stats, patch) = match output.windows(2).position(|w| w == b"\0\0") {
+        Some(i) => (std::str::from_utf8(&output[..i])?, &output[i + 2..]),
+        None => ("", &[][..]),
+    };
+    let (patch, non_utf8) = display_patch(patch);
     let mut files = Vec::new();
     let mut tests = Vec::new();
     let mut changes = patch.split("\ndiff --git ");
@@ -877,6 +939,11 @@ pub(crate) fn reviewed_diff(dir: &Path, base: &str, reviewed: &str) -> Result<se
             });
         tests
             .push(json!({"path":path,"status":status,"added":added,"removed":removed,"skip":skip}));
+    }
+    for i in non_utf8 {
+        files
+            .get_mut(i)
+            .context("Missing file in Git line counts")?["non_utf8"] = json!(true);
     }
     let mut diff = json!({"files":files,"lines":patch.lines().count(),"text":patch});
     if !tests.is_empty() {
@@ -990,6 +1057,53 @@ pub(crate) fn required_reviews(
     Ok(crate::work::reviewers(plan, Some(&names)))
 }
 
+// A line of equals signs alone can be a heading. Look for an added conflict block.
+fn check_conflicts(dir: &Path, base: &str) -> Result<()> {
+    let patch = git_bytes(
+        dir,
+        &[
+            "diff",
+            "--cached",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-renames",
+            "--unified=0",
+            base,
+            "--",
+        ],
+    )?;
+    let mut width = 0;
+    let mut middle = false;
+    for line in patch.split(|&b| b == b'\n') {
+        if line.starts_with(b"diff --git ") {
+            width = 0;
+        }
+        let Some(line) = line.strip_prefix(b"+") else {
+            continue;
+        };
+        let Some(&mark @ (b'<' | b'=' | b'>')) = line.first() else {
+            continue;
+        };
+        let n = line.iter().take_while(|&&b| b == mark).count();
+        if n < 7 || line.get(n).is_some_and(|b| !b.is_ascii_whitespace()) {
+            continue;
+        }
+        match mark {
+            b'<' => {
+                width = n;
+                middle = false;
+            }
+            b'=' if n == width => middle = true,
+            b'>' if n == width && middle => {
+                bail!("Unresolved conflict markers in the saved worktree")
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Commit what the writer changed in its private checkout, then run the owner's project test.
 /// Nothing from model output is executed by Gladsheim itself; the test is the owner's argv,
 /// run in a sandbox unless the owner explicitly allowed otherwise.
@@ -1042,7 +1156,7 @@ pub fn writer_result(
     git(dir, &["add", "-A", "--", "."])?;
     let checked = (|| -> Result<bool> {
         let raw = raw_git(dir, &["diff", "--cached", "--raw", "-z", "--no-renames"])?;
-        let edited = !raw.is_empty();
+        let mut edited = false;
         let files = plan["policy"]["files"].as_array();
         let mut fields = raw.split('\0').filter(|f| !f.is_empty());
         while let Some(meta) = fields.next() {
@@ -1052,6 +1166,14 @@ pub fn writer_result(
                 !matches!(new_mode, "120000" | "160000"),
                 "{name}: links and submodules need the owner's decision"
             );
+            if meta.ends_with(" M") && normalization(dir, name)? {
+                git(
+                    dir,
+                    &["--literal-pathspecs", "restore", "--staged", "--", name],
+                )?;
+                continue;
+            }
+            edited = true;
             let allowed = match files {
                 // Instruction files stay excluded even when listed (H12).
                 Some(list) => list.iter().any(|f| f == name) && !instruction_file(name),
@@ -1069,8 +1191,7 @@ pub fn writer_result(
             edited || base != attempt_base,
             "writer supplied no tracked difference"
         );
-        git(dir, &["diff", "--cached", "--check", attempt_base])
-            .context("diff-check failed. Inspect the saved worktree")?;
+        check_conflicts(dir, attempt_base)?;
         // The chosen JSON check runs here too, not only for typed replacements (M01).
         if plan["tests"] == "diff-check+json" {
             let names = raw_git(
@@ -1150,8 +1271,7 @@ pub fn writer_result(
         "Git settings of the checkout changed during the project test. Inspect it before any further Git command"
     );
     ensure!(
-        git(dir, &["status", "--porcelain", "--untracked-files=no"])?.is_empty()
-            && git(dir, &["rev-parse", "HEAD"])? == sha,
+        check_status(dir, true).is_ok() && git(dir, &["rev-parse", "HEAD"])? == sha,
         "The project test changed tracked files. Inspect the retained checkout"
     );
     // Build output is not part of the revision. Leave the checkout as committed.
@@ -1709,8 +1829,7 @@ pub fn write_revision(
         !git(dir, &["diff", "--cached", "--name-only"])?.is_empty(),
         "writer supplied no tracked difference"
     );
-    git(dir, &["diff", "--cached", "--check"])
-        .context("diff-check failed. Inspect the saved worktree")?;
+    check_conflicts(dir, current)?;
     git(
         dir,
         &[
@@ -1726,7 +1845,7 @@ pub fn write_revision(
     )?;
     let sha = resolve_commit(dir, "HEAD")?;
     verify(dir, &sha)?;
-    let diff = raw_git(
+    let diff = git_bytes(
         dir,
         &[
             "diff",
@@ -1743,7 +1862,7 @@ pub fn write_revision(
         "inspect the local commit. Diff missing or too large for review"
     );
     Ok(
-        json!({"role":"writer","revision":sha,"diff":diff,"tests":format!("{} passed",plan["tests"].as_str().unwrap_or_default())}),
+        json!({"role":"writer","revision":sha,"diff":display_patch(&diff).0,"tests":format!("{} passed",plan["tests"].as_str().unwrap_or_default())}),
     )
 }
 
@@ -1780,6 +1899,118 @@ mod tests {
     fn commit(p: &Path, base: &str, plan: &Value) -> Result<Value> {
         let state = git_state(p)?;
         commit_worktree(p, base, plan, &state, &|| false)
+    }
+
+    #[test]
+    fn repository_non_utf8_diff_preserves_blobs() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        std::fs::write(p.join("a.txt"), b"caf\xe9\n")?;
+        std::fs::write(p.join("b.bin"), b"\0\xff")?;
+        let plan = json!({"base":base,"policy":{"test":[],"files":["a.txt","b.bin"]}});
+        let writer = commit(p, &base, &plan)?;
+        let diff = writer["diff"].as_str().unwrap();
+        assert!(diff.contains("non-UTF-8") && diff.contains("Binary files"));
+        let sha = writer["revision"].as_str().unwrap();
+        assert!(changes(p, &base, sha, 10000)?.contains("non-UTF-8"));
+        let files = &reviewed_diff(p, &base, sha)?["files"];
+        assert_eq!(files[0]["non_utf8"], true);
+        assert_eq!(files[1]["added"], Value::Null);
+        for name in ["a.txt", "b.bin"] {
+            assert_eq!(
+                git(p, &["rev-parse", &format!("{sha}:{name}")])?,
+                git(p, &["hash-object", "--no-filters", name])?
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn repository_whitespace_and_headings_are_allowed() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        let plan = json!({"base":base,"policy":{"test":[],"files":["a.txt","doc.rst"]}});
+        std::fs::write(p.join("doc.rst"), "Heading\n=======\n")?;
+        std::fs::write(p.join("a.txt"), "one  \r\ntwo\r\n")?;
+        let writer = commit(p, &base, &plan)?;
+        let sha = writer["revision"].as_str().unwrap();
+        write_revision(
+            p,
+            sha,
+            &plan,
+            &json!({"edits":[{"path":"a.txt","text":"Title\n=======\nx  \ny\n"}]}),
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn repository_conflict_still_blocks_both_writers() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        let plan = json!({"base":base,"policy":{"test":[],"files":["a.txt"]}});
+        let text = "<<<<<<< HEAD\none\n=======\ntwo\n>>>>>>> topic\n";
+        std::fs::write(p.join("a.txt"), text)?;
+        assert!(commit(p, &base, &plan).is_err());
+        git(p, &["restore", "a.txt"])?;
+        assert!(
+            write_revision(
+                p,
+                &base,
+                &plan,
+                &json!({"edits":[{"path":"a.txt","text":text}]})
+            )
+            .is_err()
+        );
+        assert_eq!(resolve_commit(p, "HEAD")?, base);
+        Ok(())
+    }
+
+    #[test]
+    fn repository_line_endings_do_not_change_scope() -> Result<()> {
+        let (dir, _) = repo();
+        let p = dir.path();
+        for name in ["auto.txt", "forced.txt"] {
+            std::fs::write(p.join(name), "one\r\ntwo\r\n")?;
+            git(p, &["add", name])?;
+        }
+        std::fs::write(
+            p.join(".gitattributes"),
+            "*.txt text=auto\nforced.txt text eol=lf\n",
+        )?;
+        git(p, &["add", ".gitattributes"])?;
+        git(
+            p,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "attributes",
+            ],
+        )?;
+        let (base, copies) = prepare(p, "HEAD", None, 1)?;
+        let copy = copies[0].path();
+        std::fs::write(copy.join("a.txt"), "edited\n")?;
+        let plan = json!({"base":base,"policy":{"test":[],"files":["a.txt"]}});
+        let writer = commit(copy, &base, &plan)?;
+        let sha = writer["revision"].as_str().unwrap();
+        assert_eq!(git(copy, &["diff", "--name-only", &base, sha])?, "a.txt");
+        std::fs::write(copy.join("forced.txt"), "other\r\ntwo\r\n")?;
+        assert!(
+            verify(copy, sha)
+                .unwrap_err()
+                .to_string()
+                .contains("forced.txt")
+        );
+        assert!(
+            commit(copy, sha, &plan)
+                .unwrap_err()
+                .to_string()
+                .contains("outside")
+        );
+        Ok(())
     }
 
     #[test]

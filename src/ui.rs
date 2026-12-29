@@ -1527,6 +1527,8 @@ fn details(
         text.push_str(&provider_limits::lines(&job["limits"]));
         if provider_limits::refused(job) && job["state"] == "uncertain" {
             text.push_str("No automatic retry. Check delivery before continuing.\n");
+        } else if job["failure"] == "too_large" {
+            text.push_str("Client output too large. No assessment received.\n");
         } else if job["failure"] == "empty" {
             text.push_str("Empty reply. No assessment received.\n");
         } else if job["failure"] == "sandbox" {

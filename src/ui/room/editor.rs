@@ -6,11 +6,11 @@ pub(in crate::ui) fn form(
     hint: &str,
     fields: &[(&str, String)],
 ) -> Result<Option<Vec<String>>> {
-    edit_fields(title, hint, fields, Submit::Save)
+    edit_fields(title, hint, fields, Submit::Save(0))
 }
 
 pub(super) enum Submit<'a, 'b> {
-    Save,
+    Save(usize),
     Addition(&'a mut bool),
     Start(&'a str),
     Message(&'static str, Option<&'a mut setup::Editor<'b>>),
@@ -22,6 +22,7 @@ pub(super) fn edit_fields(
     fields: &[(&str, String)],
     submit: Submit<'_, '_>,
 ) -> Result<Option<Vec<String>>> {
+    let mut selected = 0;
     let mut add = None;
     let (send_help, start, mut editor) = match submit {
         Submit::Addition(now) => {
@@ -32,7 +33,10 @@ pub(super) fn edit_fields(
                 None,
             )
         }
-        Submit::Save => (String::new(), None, None),
+        Submit::Save(field) => {
+            selected = field;
+            (String::new(), None, None)
+        }
         Submit::Start(label) => (String::new(), Some(label), None),
         Submit::Message(label, editor) => {
             if editor.as_ref().is_some_and(|e| e.check.is_some()) {
@@ -95,9 +99,8 @@ pub(super) fn edit_fields(
         .collect::<Vec<_>>();
     let mut values: Vec<_> = fields.iter().map(|(_, value)| value.clone()).collect();
     let count = fields.len() + usize::from(start.is_some());
-    let mut selected = 0usize;
     let mut warning = None;
-    let mut pos = values[0].chars().count();
+    let mut pos = values[selected].chars().count();
     let color = env::var_os("NO_COLOR").is_none();
     loop {
         let mut invalid_target = false;

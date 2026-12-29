@@ -2896,6 +2896,7 @@ class Test(unittest.TestCase):
 
     def test_turn_diagnostics(self):
         for fields, expected in [({"failure":"sandbox"},"Sandbox-Prüfung"), ({"failure":"empty"},"leer geantwortet"), ({"failure":"timeout"},"nicht mehr reagiert"),
+                                 ({"failure":"too_large"},"zu groß"),
                                  ({"login_required":True},"neue Anmeldung"), ({"tool_issue":True},"unvollständig")]:
             wire=Wire()
             job=dict(job="1", seat="b", state="reserved", **fields)
@@ -3160,8 +3161,10 @@ class Test(unittest.TestCase):
         self.assertIn("geändert +1 −2  tests/b · neue Markierung zum Überspringen",wire.get(tested)["message"])
         self.assertIn("ohne die Änderung",wire.get(tested)["message"])
         diff["text"]="+"*15000
+        diff["files"][0]["non_utf8"]=True
         result["history"][0]["red_green"]="could not run"
         _,large=send()
+        self.assertIn("kein UTF-8",wire.get(large)["message"])
         self.assertIn("Gegenprobe konnte nicht ausgeführt werden",wire.get(large)["message"])
         self.assertIn("Geänderte Testdateien",wire.get(large)["message"])
         diff["text"]=delta
@@ -3963,6 +3966,17 @@ class Test(unittest.TestCase):
         wire.post("/other")
         b.tick()
         self.assertEqual(wire.out, [])
+
+    def test_checkout_change_names_file(self):
+        problem=dict(kind="changed",file="docs/file.txt",host="host",directory="/tmp/work")
+        with tempfile.TemporaryDirectory() as tmp:
+            b=Mock(state_file=Path(tmp)/"state")
+            sources=bridge_module.sources
+            (sources.jobs_dir(b)/"job.json").write_text(json.dumps(dict(v=1,workspace_problem=problem)))
+            for text in (PreparationFailed(problem).describe(), sources.result(b,"job")[1]):
+                self.assertIn("docs/file.txt",text)
+                self.assertIn(".gitattributes",text)
+                self.assertIn("weicht",text)
 
     @unittest.skipUnless(os.name=="posix", "uses executable Git fixture")
     def test_workspace_retry(self):

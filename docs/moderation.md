@@ -176,7 +176,9 @@ Each step shows one of three things:
 
 Answer with a number, an option's name, `ok` for the recommendation, or a
 short text of your own. A number must match an option. An invalid number
-leaves the question open and spends no turn. For a missing fact, give it or answer `unknown`. Your
+leaves the question open and spends no turn. For a missing fact, give it or
+answer `unknown`. The replies `don't know`, `keine Ahnung`, `weiss nicht` and
+`weiß nicht` also leave the fact open. Your
 answer is carried into the next step and changes what is asked. Earlier
 answers are not asked again. A participant cannot add an answer to your
 decision steps by quoting a request. Each step checks citations against
@@ -184,9 +186,9 @@ the point verdicts and source labels recorded when you asked.
 The short answer `ok` takes the recommendation even if an option is named OK.
 
 In a Mattermost conversation thread, a paragraph selected with `!glad quote`
-takes priority. Next comes an open Forseti step. Reply with an option number,
-`ok` or `yes` for the recommendation, or `no` for an option named No.
-Use `nein` for an option named Nein.
+takes priority. Next comes an open Forseti step. Reply with an option number
+or `ok` for the recommendation. The replies `yes`, `ja`, `no` and `nein` select
+an option with that name. If no name matches, `yes` and `ja` accept the recommendation.
 An invalid number shows the available numbers and starts nothing.
 `stop` ends the step. Other messages follow the usual conversation rules.
 Without an open step, even `2` is an ordinary message.

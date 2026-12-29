@@ -1007,17 +1007,22 @@ fn evidence(plan: &Value, result: &Value) -> Vec<(String, String)> {
 /// A path or address of this host, or the room.
 fn private(word: &str, room: &str) -> bool {
     let bare = word.trim_matches(|c: char| !c.is_alphanumeric() && !"/~\\".contains(c));
-    let local = [
+    let prefixes = [
+        "file://",
         "/home/",
         "/Users/",
         "/root/",
         "/tmp/",
+        "/srv/",
+        "/opt/",
+        "/mnt/",
         "/var/",
         "/private/",
         "~/",
-    ]
-    .iter()
-    .any(|p| bare.starts_with(p) || word.contains(&format!("={p}")))
+    ];
+    let local = bare
+        .split(['=', '(', '"', '\'', '`'])
+        .any(|part| prefixes.iter().any(|p| part.starts_with(p)))
         || bare.get(1..3) == Some(":\\")
         || bare.starts_with("\\\\");
     let address = bare
@@ -1095,13 +1100,7 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
     ];
     let mut scan = crate::secrets::Scan::default();
     let task = scan.redact("pull request", &work.task);
-    let title: String = task
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .take(72)
-        .collect();
+    let title = public_text(task.lines().next().unwrap_or_default(), &work.room, 72);
     let task: Vec<_> = task
         .lines()
         .take(60)
@@ -2133,6 +2132,21 @@ mod tests {
     }
 
     #[test]
+    fn handover_masks_private_words() {
+        for path in [
+            "file:///etc/app",
+            "/srv/app",
+            "/opt/app",
+            "/mnt/app",
+            "/var/app",
+            r#"dir="/var/lib/app""#,
+            "[log](file:///var/log/app)",
+        ] {
+            assert_eq!(public_text(path, "room", 72), "[private]", "{path}");
+        }
+    }
+
+    #[test]
     fn handover_is_a_plan_for_a_person_and_contacts_nothing() -> Result<()> {
         let mut w = World::accepted();
         let p = w.project.clone();
@@ -2277,6 +2291,12 @@ mod tests {
         let masked = super::handover(&work, &target, &work.adopted[0], "origin")?;
         assert_eq!(masked["handover"]["secrets"]["count"], 1);
         assert!(!masked.to_string().contains(&token[..9]));
+        work.task = format!("Fix /home/user 10.0.0.7 {}", work.room);
+        let masked = super::handover(&work, &target, &work.adopted[0], "origin")?;
+        assert_eq!(
+            masked["handover"]["pull_request"]["title"],
+            "Fix [private] [private] [private]"
+        );
         work.task = format!(
             "## @here ![alt](url) <!-- hide --> {} /tmp/private 10.0.0.7:80 src/zeit.py fixes #12",
             work.room

@@ -685,7 +685,10 @@ class Pilot(unittest.TestCase):
         self.assertNotIn(b"Private finding",step(b"[r] Reveal both",b"r"))
         step(b"[d] Decide",b"d")
         step(b"no coverage stated",b"\r")
-        step(b"Remaining objection (optional)",b"Reject zero\rline two\rNo race test\r\r")
+        step(b"Remaining objection (optional)",b"Reject zero\rline two\rNo race test\r2099-02-30")
+        step("2099-02-30▏".encode(),b"\r")
+        step((b"Choose today or a later date",b"Reject zero",b"line two",b"No race test",
+              "2099-02-30▏".encode()),b"\x15\r")
         step(b"[e] Export Markdown",b"e")
         step(b"decision-",b"\x15example\r")
         step(b"Could not save",b"e")
@@ -1426,8 +1429,9 @@ esac
         # The single match is a menu: marked as such, Enter opens it.
         step((b"> Shift+R       Repositories",b"Only match: Enter opens it"),b"\r")
         step(b"Add a local checkout",b"\x1b[B\r")
-        step(b"path",str(self.repo).encode()+b"\r")
-        step(b"name",b"proj\r")
+        step(b"path",b"\x1b[200~"+str(self.repo).encode()+b"\x1b[201~")
+        step(str(self.repo).encode()+b"_",b"\r")
+        step(b"name",b"pr\x1b[200~oj\x1b[201~\r")
         step(self.sha.encode()[:12],b"\x1b")
         step(b"Choose how to start",b"q")
         self.assertEqual(wait_terminal(ui,master),0)
@@ -1965,6 +1969,20 @@ esac
         self.assertEqual(final["jobs"][-1]["question"],"Remember zero")
         self.assertEqual(final["remaining"],1)
         self.assertEqual(len(calls.read_text().splitlines()),2)
+
+    def test_large_stream_lines(self):
+        self.launch_fixture_pair()
+        for provider in ("claude","codex"):
+            for question in ("large-tool-case clean-review-case","large-reply-case","large-reply-case over-line-limit"):
+                with self.subTest(provider=provider,question=question):
+                    room=self.ok("chat",question,"--member","Reviewer")
+                    self.ok("run",room["jobs"][0]["job"],provider,"--model","fixture","--effort","low")
+                    self.exec("wait",room["id"],"--seconds","8")
+                    job=self.ok("show",room["id"])["jobs"][0]
+                    if "large-reply-case" in question:
+                        self.assertEqual(job.get("failure"),"too_large")
+                    else:
+                        self.assertEqual(job.get("answer"),"No findings.")
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_technical_reply_status(self):

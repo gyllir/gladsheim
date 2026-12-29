@@ -160,10 +160,20 @@ def stop(bridge, key, pid, started_ident):
     return running(bridge, key, pid, started_ident) is False
 
 
+def checkout_change(problem):
+    name = re.sub(r"[^\w./ +~-]", "_", problem["file"])[:250]
+    return t("The checkout of `{name}` differs from HEAD. Check .gitattributes and local edits.", name=name)
+
+
 def result(bridge, key):
     out = jobs_dir(bridge) / key
     try:
-        data, error = json.loads(out.with_suffix(".json").read_text())["data"], None
+        reply = json.loads(out.with_suffix(".json").read_text())
+        problem = reply.get("workspace_problem", {})
+        if problem.get("kind") == "changed":
+            data, error = None, checkout_change(problem)
+        else:
+            data, error = reply["data"], None
     except (OSError, ValueError, KeyError, TypeError):
         data = None
         err = out.with_suffix(".err")

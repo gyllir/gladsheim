@@ -106,8 +106,8 @@ def manual_groups():
         (t("Make a decision"), [
             ("step start B", t("Forseti asks one question at a time")),
             ("step 1", t(
-                "number or short answer. In conversation mode use a number, ok or yes for the "
-                "recommendation, no only as an option"
+                "number or text. Yes and No select matching options. Use ok for the recommendation, "
+                "or yes if no option is named Yes"
             )),
             ("step stop", t("end decision steps. Just say stop in conversation mode")),
             ("forseti A", t("summarize agreement, disagreement and gaps")),
@@ -395,6 +395,8 @@ class PreparationFailed(Blocked):
             "git": t("Update Git on the engine host to 2.45 or later."),
             "submodules": t("Missing submodules. Choose a self-contained revision."),
         }.get(info["kind"], t("Copy failed. Check source, revision and permissions."))
+        if info["kind"] == "changed":
+            hint = sources.checkout_change(info)
         label = f"**{local('host')}** · " + hint
         if info.get("copy"):
             label += t(" Copy {copy} of {copies}.", copy=info['copy'], copies=info['copies'])
@@ -2650,6 +2652,7 @@ class Bridge:
             problems = []
             for job in jobs:
                 reason = {"sandbox": assignment.codex_sandbox(),
+                          "too_large": t("The client output was too large."),
                           "empty": t("The client returned an empty answer."),
                           "timeout": t("The client stopped responding.")}.get(job.get("failure"))
                 if not reason and job.get("login_required"):

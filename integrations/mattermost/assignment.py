@@ -224,6 +224,10 @@ def reason(message):
         return t("Could not start the project test. Check in the terminal.")
     if message.startswith("The project test must pass"):
         return t("The project test must pass.")
+    if message.startswith("Unresolved conflict markers"):
+        return t("Unresolved conflict markers in the saved worktree.")
+    if message.startswith(("Client output line exceeds", "answer exceeds the pilot limit")):
+        return t("The client output was too large.")
     if message.startswith(("Start or receipt uncertain","Client receipt uncertain")):
         return t("Start or answer unconfirmed.")
     if message.startswith(("Missing structured response","Missing independent verdict")):
@@ -340,6 +344,8 @@ def acceptance(b, room, root, post, signature, order, say, explanation):
     files=[]
     for f in diff["files"]:
         counts=t("binary") if f["added"] is None else f"+{f['added']} −{f['removed']}"
+        if f.get("non_utf8"):
+            counts+=" · "+t("non-UTF-8")
         files.append(counts+"  "+f["path"])
     listing=literal("\n".join(files) or t("No changes"))
     msg=post["id"]

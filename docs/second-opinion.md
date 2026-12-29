@@ -36,7 +36,7 @@ share blind spots. An unknown session gets no warning.
 
 The second sends the approved material and waits for the answer. Repeating it after a
 lost connection asks nobody twice. While it waits it prints the other
-agent's current step on stderr. It reports empty answers, timeouts and
+agent's current step on stderr. It reports empty answers, oversized output, timeouts and
 sign-in failures when the client identifies them. A tool error adds a
 warning to the answer and sets `tool_issue` in JSON. It never triggers a
 retry. If the code no longer fits by then, look

@@ -17,6 +17,7 @@ use std::{
 pub(crate) mod codex;
 pub(crate) mod sandbox;
 
+pub const LINE_TOO_LARGE: &str = "Client output line exceeds 16 MiB. Receipt uncertain";
 const POLL: Duration = Duration::from_millis(250);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
@@ -26,7 +27,7 @@ struct Process {
     login: Option<tempfile::TempPath>,
     input: Option<mpsc::SyncSender<(String, bool)>>,
     written: Receiver<()>,
-    lines: Receiver<Value>,
+    lines: Receiver<Result<Value>>,
     until: Instant,
     poll: Instant,
     check_at: Instant,
@@ -102,25 +103,33 @@ impl Process {
                     && buf.len() <= 8_388_608
                     && let Ok(v) = serde_json::from_slice(&buf)
                 {
-                    let _ = send.send(v);
+                    let _ = send.send(Ok(v));
                 }
                 return;
             }
+            // Tool results share the stream with much smaller final answers.
+            const MAX_LINE: usize = 16 * 1024 * 1024;
             loop {
                 let mut raw = Vec::new();
                 if reader
                     .by_ref()
-                    .take(2_000_000)
+                    .take(MAX_LINE as u64)
                     .read_until(b'\n', &mut raw)
                     .is_err()
-                    || raw.last() != Some(&b'\n')
                 {
+                    break;
+                }
+                if raw.len() == MAX_LINE && !raw.ends_with(b"\n") {
+                    let _ = send.send(Err(anyhow::anyhow!(LINE_TOO_LARGE)));
+                    break;
+                }
+                if !raw.ends_with(b"\n") {
                     break;
                 }
                 let Ok(msg) = serde_json::from_slice(&raw) else {
                     break;
                 };
-                if send.send(msg).is_err() {
+                if send.send(Ok(msg)).is_err() {
                     break;
                 }
             }
@@ -248,7 +257,11 @@ impl Process {
                 self.poll.saturating_duration_since(Instant::now())
             });
             match self.lines.recv_timeout(wait) {
-                Ok(msg) => {
+                Ok(Err(error)) => {
+                    delivery::too_large(db, job)?;
+                    return Err(error);
+                }
+                Ok(Ok(msg)) => {
                     if msg["type"] != "stream_event" && msg["method"] != "item/agentMessage/delta" {
                         self.active(db, job)?;
                     }
@@ -745,7 +758,7 @@ impl Native {
                 p.input.take();
                 let until = Instant::now() + Duration::from_secs(2);
                 while let Some(left) = until.checked_duration_since(Instant::now()) {
-                    let Ok(msg) = p.lines.recv_timeout(left) else {
+                    let Ok(Ok(msg)) = p.lines.recv_timeout(left) else {
                         break;
                     };
                     if msg["method"] == "account/rateLimits/updated" {
@@ -1196,6 +1209,10 @@ pub fn launch_one(
             let text = adapter.finish(&job)?;
             drop(adapter.proc.take());
             let text = knowledge::exchange::submit(&home, &worker, &job, &checkout, &text)?;
+            if text.len() > answers::MAX_BYTES {
+                delivery::too_large(&worker, &job)?;
+                bail!("Answer exceeds 64 KiB");
+            }
             let saved = answers::Answer::store(&home, &id, &job, &text)?;
             match saved.book(&mut worker) {
                 Ok(Some(answer)) => start_asked(&home, &mut worker, &answer),
@@ -1252,7 +1269,7 @@ fn lookup_codex(home: &Path, job: &str, session: &str) -> Result<String> {
             ensure!(Instant::now() < deadline, "status timeout");
             let mut v = p
                 .lines
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))??;
             if v["id"] == id && v.get("method").is_none() {
                 return Ok(v["result"].take());
             }
@@ -1273,7 +1290,7 @@ fn lookup_codex(home: &Path, job: &str, session: &str) -> Result<String> {
             ensure!(Instant::now() < deadline, "status timeout");
             let v = p
                 .lines
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))??;
             if v["id"] != 2 || v.get("method").is_some() {
                 continue;
             }
@@ -1300,7 +1317,7 @@ fn atuin_read(session: &str) -> Result<Value> {
     )?;
     drop(p.child.stdin.take());
     let deadline = Instant::now() + Duration::from_secs(8);
-    let v = p.lines.recv_timeout(Duration::from_secs(8))?;
+    let v = p.lines.recv_timeout(Duration::from_secs(8))??;
     p.finish_document(deadline)?;
     ensure!(v["session"]["session_id"] == session, "session mismatch");
     Ok(v)
@@ -1419,7 +1436,7 @@ fn probe_reply(p: &Process, deadline: Instant, matches: impl Fn(&Value) -> bool)
         let value = p
             .lines
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .context("model discovery unavailable")?;
+            .context("model discovery unavailable")??;
         if matches(&value) {
             return Ok(value);
         }
@@ -1664,7 +1681,7 @@ print(json.dumps(request),flush=True)
         apply(&mut db, Action::Stop { id: "r".into() })?;
         assert!(p.handoff(&db, "j", json!({"type":"user"})).is_err());
         assert!(p.turn_id(&db, "j", "thread").is_err());
-        let request = p.lines.recv_timeout(Duration::from_secs(2))?;
+        let request = p.lines.recv_timeout(Duration::from_secs(2))??;
         assert_eq!(request["method"], "turn/interrupt");
         assert_eq!(
             request["params"],

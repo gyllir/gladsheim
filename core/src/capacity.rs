@@ -11,6 +11,8 @@ pub struct Problem {
     pub host: String,
     pub directory: String,
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<ChangedFile>,
     pub copies: usize,
     pub copy: Option<usize>,
     pub available: Option<u64>,
@@ -21,6 +23,9 @@ impl fmt::Display for Problem {
         write!(f, "{} workspace {:?}: ", self.host, self.directory)?;
         if let Some(i) = self.copy {
             write!(f, "copy {i}/{}: ", self.copies)?;
+        }
+        if let Some(file) = &self.file {
+            return write!(f, "{file}");
         }
         match self.kind.as_str() {
             "space" => write!(
@@ -93,13 +98,34 @@ fn problem(root: &Path, count: usize, kind: &str) -> Problem {
         host,
         directory: root.display().to_string(),
         kind: kind.into(),
+        file: None,
         copies: count,
         copy: None,
         available: None,
         estimate: None,
     }
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChangedFile(pub String);
+impl fmt::Display for ChangedFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "checkout differs from HEAD at {:?}. Check .gitattributes and local edits.",
+            self.0
+        )
+    }
+}
+impl std::error::Error for ChangedFile {}
+
 pub(crate) fn failure(root: &Path, count: usize, error: &anyhow::Error) -> Problem {
+    if let Some(file) = error.downcast_ref::<ChangedFile>() {
+        return Problem {
+            file: Some(file.clone()),
+            ..problem(root, count, "changed")
+        };
+    }
     let kind = match error.downcast_ref::<io::Error>().map(io::Error::kind) {
         Some(io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded) => "space",
         Some(

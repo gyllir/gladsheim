@@ -430,7 +430,7 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
         Err(e)
             if matches!(
                 e.to_string().as_str(),
-                native::codex::PROBE_ERROR | native::codex::LOGIN
+                native::codex::PROBE_ERROR | native::codex::LOGIN | native::LINE_TOO_LARGE
             ) =>
         {
             Err(e)

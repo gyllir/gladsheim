@@ -82,6 +82,8 @@ card or use `!glad board off` to stop it.
 A deferred point can have a date. It stays visible. A decision appears
 only when due. Due items come first from that date on the engine's local
 calendar. Set **Revisit** in the terminal when deferring or deciding.
+If a decision field is invalid, the form keeps your entries and moves the
+cursor to the field to correct.
 Use **7** and select a due decision to open the room, continue from the
 decision or change the date. A blank date clears it.
 
@@ -243,7 +245,8 @@ You can then open Gladsheim in that directory.
 
 To add, update, pin, unpin or remove a repository, press **Shift+R** with
 the command keys, also in an empty room, or choose **Repositories** after
-**Ctrl+P**. No thread or draft is needed. The picker behind **n** or
+**Ctrl+P**. You can paste a single line into any repository field.
+No thread or draft is needed. The picker behind **n** or
 **Shift+G** offers the same under **Manage repositories**, as does **F8** in
 the question or repository field of a draft. The [repository guide](development/surface-parity.md#updating-code-and-integrating-work)
 explains which copies Gladsheim can change and how to do this from chat.

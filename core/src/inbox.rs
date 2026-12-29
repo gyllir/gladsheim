@@ -141,15 +141,14 @@ fn changes(point: &Value) -> Vec<&'static str> {
         .collect()
 }
 
+pub const INVALID_DATE: &str = "Choose today or a later date, for example 2030-01-15.";
+
 pub(super) fn validate_date(db: &Connection, date: Option<&str>) -> Result<()> {
     if let Some(day) = date {
         let valid: bool = db.query_row(
             "SELECT coalesce(length(?1)=10 AND date(?1,'+0 days')=?1 AND ?1>=date('now','localtime'),0)",
             [day], |r| r.get(0))?;
-        ensure!(
-            valid,
-            "Choose today or a later date, for example 2030-01-15."
-        );
+        ensure!(valid, INVALID_DATE);
     }
     Ok(())
 }

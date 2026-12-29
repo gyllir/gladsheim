@@ -188,6 +188,8 @@ def review(provider, prompt):
         return "PROPOSAL: Defer selection pending a failover test."
     if "empty-reply-case" in prompt:
         return "  "
+    if "large-reply-case" in prompt:
+        return "x"*(17_000_000 if "over-line-limit" in prompt else 2_100_000)
     if "clean-review-case" in prompt:
         return "No findings."
     if "Quoted excerpt" in prompt and "Admin rights required." in prompt and "Reassess this single claim" not in prompt:
@@ -408,6 +410,8 @@ if Path(sys.argv[0]).name == "claude":
         sys.exit(1)
     use=lambda name,**about:dict(type="assistant",session_id=sid,message=dict(content=[dict(type="tool_use",name=name,input=about)]))
     steps(prompt,use("Grep",pattern="budget"),use("Read",file_path=os.getcwd()+"/src/a.rs"))
+    if "large-tool-case" in prompt:
+        send(type="user",session_id=sid,message={"content":[{"type":"tool_result","content":"x"*3_000_000}]})
     send(type="user",session_id=sid if "issue-test" in msg["message"]["content"] else "foreign",
          message={"content":[{"type":"tool_result","is_error":True,"content":"private diagnostic"}]})
     late = prompt.endswith("live-add-late")
@@ -642,6 +646,8 @@ else:
     send(method="item/completed",params=dict(threadId=sid,turnId="turn" if "issue-test" in prompt else "other",
          item=dict(type="commandExecution",status="failed",exitCode=1,aggregatedOutput="private diagnostic")))
     total=dict(inputTokens=80,cachedInputTokens=30,outputTokens=20,totalTokens=100)
+    if "large-tool-case" in prompt:
+        send(method="item/completed",params=dict(**base,item=dict(type="commandExecution",aggregatedOutput="x"*3_000_000)))
     send(method="thread/tokenUsage/updated",params=dict(**base,tokenUsage={"total":total,
          "last":dict(totalTokens=62), "modelContextWindow":100}))
     if "context-fixture" in prompt:

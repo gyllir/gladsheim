@@ -452,7 +452,9 @@ pub fn run(
             ensure!(find(&name).is_err(), "Source {name} exists");
             let path = workspace::repository_root(&path)?;
             ensure!(path.is_absolute(), "Use an absolute path to the checkout");
-            let head = workspace::resolve_commit(&path, "HEAD")?;
+            // Check the pinned commit in isolation. Local edits stay in the owner's tree.
+            let root = std::env::var_os("GLADSHEIM_WORK").map(PathBuf::from);
+            let (head, _) = workspace::prepare(&path, "HEAD", root.as_deref(), 1)?;
             let entry = Entry {
                 name,
                 remote: None,
@@ -1251,6 +1253,7 @@ fn download(plan: &Plan, code: &str) -> Result<Entry> {
             host: capacity::hostname(),
             directory: parent.display().to_string(),
             kind: "space".into(),
+            file: None,
             copies: 1,
             copy: None,
             estimate: Some(needed),
@@ -1287,6 +1290,7 @@ fn download(plan: &Plan, code: &str) -> Result<Entry> {
     );
     capacity::check(dir, &head, parent, 1)?;
     workspace::git(dir, &["checkout", "--quiet", &plan.branch])?;
+    workspace::verify(dir, &head).map_err(|e| capacity::failure(parent, 1, &e))?;
     fs::write(dir.join(".git").join(MARKER), &plan.url)?;
     github::publish(dir, &plan.path).context("Destination in use")?;
     drop(stage);
@@ -1358,16 +1362,8 @@ fn owned(sources: &Path, entry: &Entry) -> Result<()> {
             "{shown} has a local reference {name}. Left untouched"
         );
     }
-    ensure!(
-        git(&[
-            "status",
-            "--porcelain",
-            "--ignored",
-            "--untracked-files=all"
-        ])?
-        .is_empty(),
-        "{shown} has local changes or ignored files. Left untouched"
-    );
+    workspace::check_status(dir, false)
+        .with_context(|| format!("{shown} has local changes or ignored files. Left untouched"))?;
     // Hidden index states and further worktrees would lose work with the copy (H08).
     ensure!(
         git(&["ls-files", "-v"])?
@@ -1821,6 +1817,34 @@ mod tests {
         fn one(&self) -> Entry {
             list(&self.db).unwrap().remove(0)
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repository_registration_reports_checkout_changes() -> Result<()> {
+        let w = world();
+        commit(&w.work, "$Id: old $\n");
+        fs::write(w.work.join(".gitattributes"), "f ident\n")?;
+        sh(&w.work, &["add", ".gitattributes"]);
+        sh(&w.work, &["commit", "-qm", "enable ident"]);
+        sh(&w.work, &["push", "-q", &w.url, "trunk"]);
+        let local = w.run(Op::Local {
+            name: "mine".into(),
+            path: w.work.clone(),
+        });
+        let remote = w.add();
+        for result in [local, remote] {
+            let message = result.unwrap_err().to_string();
+            assert!(
+                message.contains("checkout")
+                    && message.contains("\"f\"")
+                    && message.contains("attributes"),
+                "{message}"
+            );
+        }
+        assert!(list(&w.db)?.is_empty());
+        assert!(!w.home.join("sources/g").exists());
+        Ok(())
     }
 
     #[test]

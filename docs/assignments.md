@@ -23,8 +23,8 @@ thread use the same sentence after `!glad work`, or send it directly in
 conversation mode. Each name takes the verb of its own clause, in any
 order ("Codex implements, Claude reviews"). Without `!glad
 work` a sentence counts only if it names Claude or Codex and is no
-question or report of finished work ("Claude fixed it yesterday ...");
-with seat names (Lead, Second) use `!glad work`. If the roles are unclear
+question, negated request or report of finished work ("Claude fixed it yesterday ...").
+With seat names (Lead, Second) use `!glad work`. If the roles are unclear
 Gladsheim asks instead of guessing.
 
 > Codex, implement the agreed feature. Claude, review it afterwards.
@@ -71,6 +71,7 @@ A blind room shows only the step count.
   Use `writer`, `reviewer`, `reference`, `base`, `criteria`, `scope`, `tests`,
   `fixes`, `budget` or `minutes`. In an eight-person review, for example,
   choose `writer H` and `reviewer C`. The letters A–H always refer to seats.
+  You can also use a unique participant name. Capitalization does not matter.
   In Mattermost use `!glad adjust writer H` in the same thread. Check the
   actual profiles in the updated preview. Each role starts a fresh session.
   Supply a full profile in the terminal for a missing client. A private
@@ -152,8 +153,13 @@ clone's Git settings
 (config, info, hooks, HEAD) are unchanged, stages all changes and refuses
 files in dot directories, agent instruction files (`CLAUDE.md`,
 `AGENTS.md` and variants) or anything outside `files`, links and
-submodules. It runs `git diff --cached --check`, commits locally and runs
-the owner's test command in that clone with the time limit.
+submodules. It checks for unresolved conflict blocks, commits locally and
+runs the owner's test command in that clone with the time limit. CRLF,
+trailing spaces and heading underlines are allowed. Files that Git would
+only normalize stay out of the change if their bytes still match the commit.
+
+The diff marks binary files and shows replacement characters for invalid
+UTF-8 in text files. Git keeps the original bytes.
 
 ## Run the project test
 
@@ -339,7 +345,8 @@ The pull request includes the criteria, project test and result, red-green
 result if requested, each required review and its coverage, the correction
 count, short questions and owner answers, and the acceptance reason when
 available. Only the accepted assignment supplies this evidence.
-The handover masks likely secrets in the pull request title and body.
+The handover masks likely secrets, room IDs, IPv4 addresses, file URLs
+and common local paths in the pull request title and body.
 Check the warning and edit the text before running the command.
 
 In the work thread use `!glad work adopt` and `!glad work handover`. If the

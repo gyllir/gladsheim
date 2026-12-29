@@ -123,8 +123,10 @@ commands only.
   your own, or `!glad step unknown` for a fact you do not have.
   In conversation mode the bridge checks a plain thread reply in this order.
   A selected paragraph (`!glad quote`) comes first. Then an open decision step
-  takes a number, `ok` or `yes` for the recommendation, or `no` for an option
-  named No. `stop` ends an open step. Other text follows the usual rules.
+  takes an option number or `ok` for the recommendation. The replies `yes`,
+  `ja`, `no` and `nein` select an option with that name. If no name matches,
+  `yes` and `ja` accept the recommendation. `stop` ends an open step.
+  Other text follows the usual rules.
   Without an open step, `2` reaches the participants as usual.
   A number outside the offered options shows the valid numbers and spends no turn. `!glad step`
   alone shows the open step again. `!glad step stop` closes the step in
@@ -216,7 +218,7 @@ answers can still arrive. Use `!glad status` for a fresh snapshot.
 After reveal it shows reported context use and window size per seat.
 A dash marks missing data. A turn shows when its client reports compaction.
 Gladsheim never requests compaction.
-The bridge names empty answers, timeouts and sign-in failures when known.
+The bridge reports empty answers, oversized output, timeouts and sign-in failures when known.
 A tool error adds a warning to the published answer. It can limit the
 review. The bridge never retries the turn automatically.
 The status post and each answer show the Git revision supplied to that turn.

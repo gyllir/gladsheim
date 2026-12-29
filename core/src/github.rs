@@ -127,6 +127,7 @@ impl Source {
                     host: capacity::hostname(),
                     directory: parent.display().to_string(),
                     kind: "space".into(),
+                    file: None,
                     copies: 1,
                     copy: None,
                     estimate: Some(bytes),

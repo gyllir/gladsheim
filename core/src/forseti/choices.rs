@@ -282,12 +282,14 @@ pub(crate) fn next_brief(view: &Value, answer: &str) -> Result<Move<String>> {
                     options.len()
                 );
             }
-            let named = options.iter().find(|o| o.name.to_lowercase() == word);
+            let named = options
+                .iter()
+                .find(|o| word != "ok" && o.name.to_lowercase() == word);
             let accepted = matches!(word.as_str(), "ok" | "yes" | "y" | "ja" | "j")
                 .then(|| options.iter().find(|o| o.name == recommend))
                 .flatten();
-            let chosen = accepted
-                .or(named)
+            let chosen = named
+                .or(accepted)
                 .or_else(|| number.and_then(|n| options.get(n)));
             Entry {
                 kind: "decision".into(),
@@ -299,7 +301,14 @@ pub(crate) fn next_brief(view: &Value, answer: &str) -> Result<Move<String>> {
         Step::Fact { question, .. } => {
             let unknown = matches!(
                 word.as_str(),
-                "unknown" | "?" | "skip" | "unbekannt" | "weiß nicht"
+                "unknown"
+                    | "?"
+                    | "skip"
+                    | "don't know"
+                    | "unbekannt"
+                    | "keine ahnung"
+                    | "weiss nicht"
+                    | "weiß nicht"
             );
             Entry {
                 kind: "fact".into(),
@@ -1031,6 +1040,32 @@ mod tests {
         let voiced = answered(voiced.clone(), begin(&voiced, "b", None)?, Some(DECISION));
         assert_eq!(read(&voiced, None)?["kind"], "unusable");
         Ok(())
+    }
+
+    #[test]
+    fn yes_selects_the_named_option() {
+        for (yes, no) in [("Yes", "No"), ("Ja", "Nein")] {
+            let view = started(
+                &DECISION
+                    .replace("Test first", no)
+                    .replace("test first", no)
+                    .replace("Choose now", yes),
+            );
+            let next = answered(view.clone(), next(&view, &yes.to_lowercase()), None);
+            assert_eq!(read(&next, None).unwrap()["trail"][0]["answer"], yes);
+        }
+    }
+
+    #[test]
+    fn unknown_fact_stays_open() {
+        let view = started(FACT);
+        for answer in ["keine Ahnung", "weiss nicht", "weiß nicht", "don't know"] {
+            let next = answered(view.clone(), next(&view, answer), None);
+            assert!(
+                read(&next, None).unwrap()["trail"][0]["answer"].is_null(),
+                "{answer}"
+            );
+        }
     }
 
     #[test]

@@ -55,10 +55,11 @@ impl Scan {
             if b == b'\n' {
                 line += 1;
             }
-            let boundary = pos == 0 || !word(text.as_bytes()[pos - 1]);
+            let boundary =
+                pos == 0 || !word(text.as_bytes()[pos - 1]) || text[..pos].ends_with(r"\n");
             let found = if b == b'-' && rest.starts_with("-----BEGIN ") {
                 private_key(rest).map(|end| ("private key", 0, end))
-            } else if boundary && b.is_ascii_alphabetic() {
+            } else if boundary && (b.is_ascii_alphabetic() || b == b'_') {
                 credential(rest)
             } else {
                 None
@@ -251,6 +252,10 @@ fn random(s: &str) -> bool {
 fn expression(s: &str) -> bool {
     !s.bytes().any(|b| b.is_ascii_digit())
         || s.contains('[')
+        // Only a lowercase name such as `response2_token`. `Hunter2Secret` can be a password.
+        || (s.contains('_')
+            && s.bytes().all(|b| word(b) && !b.is_ascii_uppercase())
+            && credential_name(s))
         || (s.contains('.')
             && s.split('.').all(|part| {
                 part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
@@ -329,6 +334,23 @@ fn token(s: &str) -> Option<(&'static str, usize)> {
     Some((kind, prefix + n))
 }
 
+fn credential_name(name: &str) -> bool {
+    let key = name.rsplit(['-', '_']).next().unwrap();
+    if key.eq_ignore_ascii_case("key") {
+        let name = name.to_ascii_lowercase();
+        return ["api_key", "api-key", "access_key", "secret_key"]
+            .iter()
+            .any(|k| name.ends_with(k));
+    }
+    key.ends_with("Token")
+        || key.ends_with("Secret")
+        || [
+            "password", "passwd", "pass", "pwd", "secret", "token", "apikey",
+        ]
+        .iter()
+        .any(|k| key.eq_ignore_ascii_case(k))
+}
+
 fn credential(s: &str) -> Option<(&'static str, usize, usize)> {
     if let Some((kind, end)) = token(s) {
         return Some((kind, 0, end));
@@ -352,23 +374,10 @@ fn credential(s: &str) -> Option<(&'static str, usize, usize)> {
         }
     }
     let name = &s[..n];
-    let key = name.rsplit(['-', '_']).next()?;
-    if ![
-        "password", "passwd", "pwd", "secret", "token", "apikey", "key",
-    ]
-    .iter()
-    .any(|k| key.eq_ignore_ascii_case(k))
-    {
+    if !credential_name(name) {
         return None;
     }
     let name = name.to_ascii_lowercase();
-    if key.eq_ignore_ascii_case("key")
-        && !["api_key", "api-key", "access_key", "secret_key"]
-            .iter()
-            .any(|k| name.ends_with(k))
-    {
-        return None;
-    }
     let trim = |c| matches!(c, ' ' | '\t');
     let after = s[n..]
         .strip_prefix(r#"\""#)
@@ -454,6 +463,44 @@ pub(crate) fn test_tail(log: impl std::io::Read) -> std::io::Result<(String, Sca
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escaped_newline_before_token() {
+        let text = format!(r"line\nghp_{}", "Ab7k".repeat(9));
+        assert_eq!(Scan::default().redact("input", &text), r"line\n[removed]");
+    }
+
+    #[test]
+    fn credential_names() {
+        for name in ["accessToken", "clientSecret", "DB_PASS", "_authToken"] {
+            let text = format!("{name}={}", "Ab7k".repeat(5));
+            assert_eq!(
+                Scan::default().redact("input", &text),
+                format!("{name}=[removed]")
+            );
+        }
+    }
+
+    #[test]
+    fn passwords_that_end_like_a_name_are_removed() {
+        for value in ["Hunter2BigSecret", "My5uperLongToken"] {
+            assert_eq!(
+                Scan::default().redact("input", &format!("password={value}")),
+                "password=[removed]"
+            );
+        }
+    }
+
+    #[test]
+    fn computed_credentials_are_quiet() {
+        for code in [
+            "response2_token = compute()",
+            "token = response2_token = compute()",
+            "token = response2_token",
+        ] {
+            assert_eq!(scan("input", code).count, 0, "{code}");
+        }
+    }
 
     #[test]
     fn known_forms_and_near_misses() {

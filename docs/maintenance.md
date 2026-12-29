@@ -36,6 +36,9 @@ Check outstanding deliveries before retrying. Back up the home before an
   remains unknown. Optional `--mode native-atuin` checks a captured user
   prompt against the harness, session, job and commit locally. A match
   cannot establish completion. Recovery never retries.
+- Each line of the native client stream can contain up to 16 MiB including
+  the newline. A final room answer can contain up to 64 KiB. Exceeding
+  either limit stops the turn and reports that the output was too large.
 - The engine saves a finished native answer in a private file before recording
   it in the room. It retries a busy database. If the answer is still pending
   when the engine restarts, it records it once, provided the same job is

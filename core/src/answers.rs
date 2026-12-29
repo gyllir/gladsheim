@@ -3,6 +3,8 @@
 use super::*;
 use std::{fs, io::Write};
 
+pub const MAX_BYTES: usize = 65536;
+
 pub struct Answer {
     path: PathBuf,
     room: String,

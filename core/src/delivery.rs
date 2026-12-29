@@ -45,6 +45,10 @@ pub fn empty_reply(db: &Connection, job: &str) -> Result<()> {
     record_problem(db, job, "empty_reply")
 }
 
+pub fn too_large(db: &Connection, job: &str) -> Result<()> {
+    record_problem(db, job, "too_large")
+}
+
 pub fn timed_out(db: &Connection, job: &str) -> Result<()> {
     record_problem(db, job, "timed_out")
 }

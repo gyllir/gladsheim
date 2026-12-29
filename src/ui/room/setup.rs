@@ -291,10 +291,11 @@ pub(super) fn filter(title: &str, items: &[String], opens: &[bool]) -> Result<Op
 /// One line of text, for a URL, name, path or commit.
 pub(super) fn ask(title: &str, hint: &str) -> Result<Option<String>> {
     let mut text = String::new();
+    let mut warning = None;
     loop {
         let (mut screen, x, w, h) = panel(title)?;
         screen.put(x, 2, w, &format!("{text}_"), BLUE);
-        for (i, line) in wrap(hint, w).iter().take(4).enumerate() {
+        for (i, line) in wrap(warning.unwrap_or(hint), w).iter().take(4).enumerate() {
             screen.put(x, 4 + i, w, line, GOLD);
         }
         screen.put(
@@ -305,13 +306,29 @@ pub(super) fn ask(title: &str, hint: &str) -> Result<Option<String>> {
             ACCENT,
         );
         print(screen)?;
-        match key()? {
-            Some(KeyCode::Esc) => return Ok(None),
-            Some(KeyCode::Enter) if !text.trim().is_empty() => return Ok(Some(text.trim().into())),
-            Some(KeyCode::Backspace) => {
+        let code = match event::read()? {
+            Event::Key(k) if k.kind == KeyEventKind::Press => k.code,
+            Event::Paste(input) => {
+                let pos = text.chars().count();
+                warning = if text.len() + input.len() > 2048 {
+                    Some("Text too long. Enter up to 2048 bytes.")
+                } else {
+                    gladsheim_core::draft::insert(&mut text, pos, &input, false).err()
+                };
+                continue;
+            }
+            _ => continue,
+        };
+        warning = None;
+        match code {
+            KeyCode::Esc => return Ok(None),
+            KeyCode::Enter if !text.trim().is_empty() => return Ok(Some(text.trim().into())),
+            KeyCode::Backspace => {
                 text.pop();
             }
-            Some(KeyCode::Char(c)) if text.len() < 2048 && !c.is_control() => text.push(c),
+            KeyCode::Char(c) if text.len() + c.len_utf8() <= 2048 && !c.is_control() => {
+                text.push(c)
+            }
             _ => (),
         }
     }

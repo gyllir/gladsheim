@@ -1669,7 +1669,8 @@ fn run() -> Result<()> {
                     op,
                     entries,
                     |a| call(&home, a),
-                )?,
+                )
+                .inspect_err(|err| report_problem(err, args.json))?,
                 args.json,
             )
         }
