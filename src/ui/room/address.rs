@@ -29,6 +29,19 @@ pub(super) fn client<'a>(jobs: &'a [Value], seat: &str) -> Option<&'a Value> {
     previous_native(&jobs[..=last], seat)
 }
 
+/// Another client is being started for the seat. The room already shows its name, so
+/// the one before it no longer answers to its own.
+fn replaced(jobs: &[Value], seat: &str, last: &Value) -> bool {
+    jobs.iter()
+        .rev()
+        .find(|j| j["seat"] == seat && j["native"]["provider"].is_string())
+        .is_some_and(|j| {
+            matches!(field(&j["state"]), "queued" | "reserved")
+                && j["native"]["state"] != "started"
+                && j["native"]["provider"] != last["native"]["provider"]
+        })
+}
+
 /// A mention selects one speaker in a public conversation. Ambiguous names
 /// must never fall back to broadcasting.
 pub(super) fn resolve<'a>(
@@ -62,7 +75,7 @@ pub(super) fn resolve<'a>(
         for (i, p) in people.iter().enumerate() {
             let seat = p["seat"].as_str().context("missing seat")?;
             let names = if by_client {
-                let last = client(jobs, seat);
+                let last = client(jobs, seat).filter(|j| !replaced(jobs, seat, j));
                 [last.map_or("", |j| field(&j["native"]["provider"])), "", ""]
             } else {
                 [seat, field(&p["label"]), field(&view["setup"][seat])]
@@ -225,4 +238,21 @@ fn bad_addresses_reach_nobody() {
     for bad in ["@QA now", "@ghost now", "@a @b now", "@a"] {
         assert!(resolve(&v, bad).is_err())
     }
+}
+
+#[test]
+fn a_client_being_started_takes_the_name_from_the_one_before() {
+    let mut view = serde_json::json!({
+        "participants":[{"seat":"a"},{"seat":"b"}],
+        "jobs":[
+            {"seat":"a","state":"done","native":{"provider":"claude","state":"done"}},
+            {"seat":"a","state":"reserved","native":{"provider":"codex","state":"claimed"}}
+        ]
+    });
+    assert!(resolve(&view, "@Claude hello").is_err());
+    view["jobs"][1]["state"] = "queued".into();
+    view["jobs"][1]["native"]["state"] = "queued".into();
+    assert!(resolve(&view, "@Claude hello").is_err());
+    view["jobs"][1]["native"]["provider"] = "claude".into();
+    assert_eq!(resolve(&view, "@Claude hello").unwrap().0, Some((0, "a")));
 }

@@ -1418,12 +1418,17 @@ pub(super) fn write(
         drafts.retries.remove(&hash);
         Ok(reply)
     })()
-    .with_context(|| {
+    .map_err(|e| {
         let shortcut = reopen(key, saved, point);
         if key == 'h' {
-            return "Press h to preview again".to_owned();
+            return e.context("Press h to preview again");
         }
-        format!("Draft kept. Press {shortcut} and reopen the same action to edit")
+        let kept = format!("Draft kept. Press {shortcut} and reopen the same action to edit");
+        // The notice is one line. What the owner has to check must not be cut off.
+        if e.to_string() == CHANGED {
+            return anyhow::anyhow!("{CHANGED} {kept}");
+        }
+        e.context(kept)
     })?;
     drafts.text.remove(&draft_key);
     let mut notice = field(&result["notice"]).to_owned();
