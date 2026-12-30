@@ -81,7 +81,7 @@ def package(binary, target, destination):
     check_links(files)
     files["sbom.cdx.json"] = sbom(data, target)
     files["build.json"]=json.dumps({"target":target,"binary":sha256(data).hexdigest(),
-                                    "protocol":27,"schema":16},sort_keys=True).encode()
+                                    "protocol":28,"schema":16},sort_keys=True).encode()
     files["SHA256SUMS"] = "".join(
         f"{sha256(b).hexdigest()}  {p}\n" for p, b in files.items()).encode()
     output = destination/f"gladsheim-{target}.zip"

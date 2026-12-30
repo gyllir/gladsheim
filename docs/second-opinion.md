@@ -44,7 +44,7 @@ It reports empty answers, oversized output, timeouts and sign-in failures when t
 warning to the answer and sets `tool_issue` in JSON. It never triggers a
 retry. If the code no longer fits by then, look
 for the room with `gladsheim list` before you ask again. This needs a running
-[native engine](reviews.md#start-two-local-reviewers) with protocol 27 under the same
+[native engine](reviews.md#start-two-local-reviewers) with protocol 28 under the same
 account and `GLADSHEIM_HOME`.
 
 | Add | Effect |

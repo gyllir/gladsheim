@@ -48,6 +48,16 @@ pub struct Work {
     /// Absolute paths the sandboxed test may read, e.g. a dependency cache.
     #[serde(default)]
     pub test_read: Vec<String>,
+    /// Gjallarhorn configuration whose rules check every command and edit of the writer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gjallarhorn: Option<String>,
+}
+
+/// An existing configuration by its absolute path. Gjallarhorn itself checks the content
+/// when an assignment starts.
+pub fn rules_file(path: &str) -> bool {
+    let p = std::path::Path::new(path);
+    path.len() <= 1024 && !path.contains(char::is_control) && p.is_absolute() && p.is_file()
 }
 
 impl Work {
@@ -81,6 +91,10 @@ impl Work {
                         && p != std::path::Path::new("/")
                 }),
             "Give the test and setup as up to 32 arguments each and 1–120 minutes"
+        );
+        ensure!(
+            self.gjallarhorn.as_deref().is_none_or(rules_file),
+            "Give --gjallarhorn the absolute path of an existing configuration on the engine host"
         );
         // Refuse home, engine, socket and secret paths when the owner allows the
         // project, not only when the test runs.
@@ -191,6 +205,9 @@ pub enum Op {
         /// Let the sandboxed test read this absolute path (repeatable), e.g. ~/.cargo/registry.
         #[arg(long = "test-read")]
         test_read: Vec<String>,
+        /// Check every command and edit of the writer against the rules of this Gjallarhorn configuration.
+        #[arg(long, value_name = "CONFIG")]
+        gjallarhorn: Option<String>,
         #[arg(last = true)]
         test: Vec<String>,
     },
@@ -529,6 +546,7 @@ pub fn run(
             test_minutes,
             unsandboxed_test,
             test_read,
+            gjallarhorn,
             test,
         } => {
             let setup = setup.unwrap_or_default();
@@ -547,6 +565,7 @@ pub fn run(
                 test_minutes,
                 test_unsandboxed: unsandboxed_test,
                 test_read,
+                gjallarhorn,
             };
             work.check()?;
             entry.work = Some(Box::new(work));
@@ -2416,6 +2435,7 @@ mod tests {
             test_minutes: 1,
             unsandboxed_test: true,
             test_read: vec![],
+            gjallarhorn: None,
             test: vec!["true".into()],
         })?;
         let before = w.one();
@@ -2572,6 +2592,7 @@ mod tests {
             test_minutes: 1,
             unsandboxed_test: false,
             test_read: vec![cache.display().to_string()],
+            gjallarhorn: None,
             test: vec![],
         };
         w.run(allow())?;
@@ -3341,6 +3362,7 @@ mod tests {
                 test_minutes: 5,
                 unsandboxed_test: false,
                 test_read: vec![],
+                gjallarhorn: None,
                 test: vec!["npm".into(), "test".into()],
             })
         };
@@ -3388,6 +3410,7 @@ mod tests {
             test_minutes: 15,
             unsandboxed_test: false,
             test_read: vec![],
+            gjallarhorn: None,
             test: vec![],
         })?;
         let rules = json!(["core=codex:gpt-6.3-astra:high"]);

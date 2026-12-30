@@ -16,6 +16,7 @@ use std::{
 
 pub(crate) mod codex;
 pub(crate) mod sandbox;
+pub(crate) mod writer;
 
 pub const LINE_TOO_LARGE: &str = "Client output line exceeds 16 MiB. Receipt uncertain";
 const POLL: Duration = Duration::from_millis(250);
@@ -546,6 +547,10 @@ struct Native {
     turn: String,
     /// Writer of an approved assignment: may edit its private checkout.
     write: bool,
+    /// Temporary folder of a writer whose client has a sandboxed shell.
+    scratch: Option<tempfile::TempDir>,
+    /// Gjallarhorn configuration that checks this writer.
+    gjallarhorn: Option<String>,
 }
 /// Read-only sign-in check before any turn is reserved. Sends no prompt.
 pub fn signed_in(provider: &str) -> Result<()> {
@@ -647,6 +652,17 @@ impl Native {
             return vm.command(job);
         }
         let mut c = owner_command(&self.provider, &self.path);
+        if let Some(scratch) = &self.scratch {
+            // Commands inherit the client's environment, so nothing private goes in.
+            c.env_clear().env("TMPDIR", scratch.path());
+            for name in codex::ENVIRONMENT.iter().chain(&["CLAUDE_CONFIG_DIR"]) {
+                if *name != "TMPDIR"
+                    && let Some(value) = env::var_os(name)
+                {
+                    c.env(name, value);
+                }
+            }
+        }
         c.env("GLADSHEIM_JOB", job);
         c
     }
@@ -984,6 +1000,18 @@ impl Native {
             })?);
         }
         if self.provider == "claude" {
+            if self.write && writer::missing().is_none() {
+                self.scratch = Some(tempfile::tempdir()?);
+            }
+            let access = if self.write {
+                writer::claude(
+                    &self.path,
+                    self.scratch.as_ref().map(|d| d.path()),
+                    self.gjallarhorn.as_deref(),
+                )?
+            } else {
+                json!({})
+            };
             let mut cmd = self.command(job);
             let mut check =
                 Process::read_process(self.command(job).args(["auth", "status", "--json"]), true)?;
@@ -1002,6 +1030,8 @@ impl Native {
             let mut rules = project_rules(&self.path);
             if self.vm.is_some() {
                 rules = format!("{rules}\n{}", sandbox::RULES);
+            } else if self.scratch.is_some() {
+                rules = format!("{rules}\n{}", writer::RULES);
             }
             let mut p = Process::spawn(cmd.args([
                 "-p",
@@ -1016,10 +1046,14 @@ impl Native {
                 // Neither the owner's settings and hooks nor those of the project.
                 "--setting-sources",
                 "",
+                "--settings",
+                &access.to_string(),
                 "--append-system-prompt",
                 &rules,
                 "--tools",
-                if self.write {
+                if self.scratch.is_some() {
+                    "Read,Edit,Write,Glob,Grep,Bash"
+                } else if self.write {
                     "Read,Edit,Write,Glob,Grep"
                 } else if self.vm.is_some() {
                     "Read,Glob,Grep,Bash"
@@ -1311,6 +1345,8 @@ pub fn launch_one(
         vm: None,
         in_vm,
         write: false,
+        scratch: None,
+        gjallarhorn: None,
     };
     let t = delivery::prepare(db, &job, &adapter)?;
     let mut worker = open(&path)?;
@@ -1319,7 +1355,7 @@ pub fn launch_one(
         "Turn already reserved, seat held by a running session or VM setting changed."
     );
     if adapter.provider == "codex" && in_vm.is_none() {
-        match codex::prepare(home, &id, &seat, &checkout, false) {
+        match codex::prepare(home, &id, &seat, &checkout, false, None) {
             Ok(dir) => adapter.codex_home = dir,
             Err(error) => {
                 delivery::release_pending(db, &job)?;
@@ -1745,6 +1781,7 @@ pub fn assignment(
     profile: &str,
     prompt: String,
     write: bool,
+    gjallarhorn: Option<&str>,
 ) -> Result<String> {
     let (provider, model, effort) = parse_profile(profile)?;
     let db = implementation::worker_db(home)?;
@@ -1755,7 +1792,7 @@ pub fn assignment(
                 [job],
                 |r| r.get(0),
             )?;
-            codex::prepare(home, &room, job, path, write)?
+            codex::prepare(home, &room, job, path, write, gjallarhorn)?
         } else {
             PathBuf::new()
         },
@@ -1773,6 +1810,8 @@ pub fn assignment(
         turn: String::new(),
         init_model: None,
         write,
+        scratch: None,
+        gjallarhorn: gjallarhorn.map(str::to_owned),
     };
     runner.start(job, "")?;
     runner.complete(job)
@@ -1844,6 +1883,8 @@ mod tests {
                 continuing: false,
                 init_model: None,
                 write: false,
+                scratch: None,
+                gjallarhorn: None,
             };
             assert_eq!(runner.follow("j", &mut false)?, "Done");
             let show = Action::Show { id: "r".into() };
@@ -1932,6 +1973,8 @@ print(json.dumps(request),flush=True)
             continuing: false,
             init_model: None,
             write: true,
+            scratch: None,
+            gjallarhorn: None,
         };
         assert!(runner.complete("impl-1").is_err());
         let request: Value = serde_json::from_str(&fs::read_to_string(seen)?)?;

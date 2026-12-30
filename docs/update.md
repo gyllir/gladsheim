@@ -27,9 +27,13 @@ the engine copies only its matching session file from the owner's
 
 ## Check the versions before switching
 
-Expect **protocol 27 and schema 16** (`27/16`) from this build. The report
+Expect **protocol 28 and schema 16** (`28/16`) from this build. The report
 describes the binary. Use `gladsheim --json doctor` to inspect the selected
 home's database header. A new home may have no database yet.
+
+Protocol 28 adds the [Gjallarhorn check](assignments.md#check-commands-and-edits-with-gjallarhorn)
+of a project. An older engine refuses a permission with one. Before you go back to an
+older build, withdraw such permissions: it would ignore the check.
 
 Protocol 27 lets the Mattermost bridge check a waiting question before it takes
 it. Restart the engine and the bridge together. An older engine refuses the

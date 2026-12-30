@@ -318,6 +318,7 @@ fn choose_only_unambiguous_permitted_profiles() -> Result<()> {
         test: vec![],
         test_minutes: 15,
         test_read: vec![],
+        gjallarhorn: None,
         test_unsandboxed: false,
     };
     assert_eq!(profiles(Some(c), None, &work)?, [c, b]);

@@ -451,6 +451,9 @@ pub fn show_doctor(report: &Value) {
         "Codex    {}",
         report["codex_isolation"].as_str().unwrap_or_default()
     );
+    if let Some(shell) = report["claude_shell"].as_str() {
+        println!("Shell    {shell}");
+    }
     if !report["clients"].is_object() {
         println!("Sign-in not checked. Use doctor --clients to check both logins and model lists.");
     }

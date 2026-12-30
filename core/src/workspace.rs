@@ -979,6 +979,9 @@ pub fn git_state(dir: &Path) -> Result<String> {
                 .as_bytes(),
         );
         match std::fs::symlink_metadata(path) {
+            // A client's sandbox leaves empty files and folders where it blocked a path.
+            // Git reads nothing from them.
+            Ok(m) if m.is_file() && m.len() == 0 => hash.update(b"absent"),
             Ok(m) if m.is_file() => hash.update(std::fs::read(path)?),
             Ok(m) => hash.update(format!("{:?}", m.file_type())),
             Err(_) => hash.update(b"absent"),
@@ -1002,6 +1005,13 @@ pub fn git_state(dir: &Path) -> Result<String> {
             let mut names: Vec<_> = dir.flatten().map(|e| e.path()).collect();
             names.sort();
             for name in names {
+                let empty = match std::fs::symlink_metadata(&name)? {
+                    m if m.is_dir() => std::fs::read_dir(&name)?.next().is_none(),
+                    m => m.is_file() && m.len() == 0,
+                };
+                if empty {
+                    continue;
+                }
                 add(&name)?;
             }
         }
@@ -2151,6 +2161,30 @@ mod tests {
     fn commit(p: &Path, base: &str, plan: &Value) -> Result<Value> {
         let state = git_state(p)?;
         commit_worktree(p, base, plan, &state, &|| false)
+    }
+
+    #[test]
+    fn an_empty_placeholder_is_no_git_setting() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let info = t.path().join(".git/info");
+        std::fs::create_dir_all(&info)?;
+        std::fs::write(info.join("exclude"), "*.log")?;
+        let before = git_state(t.path())?;
+        std::fs::create_dir_all(info.join(".placeholder"))?;
+        std::fs::create_dir_all(t.path().join(".git/hooks"))?;
+        let alternates = t.path().join(".git/objects/info/alternates");
+        std::fs::create_dir_all(alternates.parent().unwrap())?;
+        std::fs::write(&alternates, "")?;
+        assert_eq!(git_state(t.path())?, before);
+        std::fs::write(&alternates, "/other")?;
+        assert_ne!(git_state(t.path())?, before);
+        std::fs::remove_file(alternates)?;
+        std::fs::write(info.join(".placeholder/file"), "")?;
+        assert_ne!(git_state(t.path())?, before);
+        std::fs::remove_dir_all(info.join(".placeholder"))?;
+        std::fs::write(t.path().join(".git/hooks/post-commit"), "true")?;
+        assert_ne!(git_state(t.path())?, before);
+        Ok(())
     }
 
     #[test]

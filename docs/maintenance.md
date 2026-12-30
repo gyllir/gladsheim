@@ -227,7 +227,7 @@ No previous home is overwritten. Verify with show ID before resuming.
 
 ## Update the engine
 
-This build uses protocol 27 and database schema 16. Check the installed
+This build uses protocol 28 and database schema 16. Check the installed
 binary with `gladsheim compatibility`. Follow the
 [upgrade and rollback guide](update.md) before starting a new
 engine. It migrates older

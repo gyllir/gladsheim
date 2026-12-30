@@ -94,6 +94,10 @@ pub fn report(home: &Path, report: &mut Value) -> Result<()> {
     for c in &clients {
         report["clients"][c.provider] = json!({"next":c.next,"listed_profiles":c.profiles.len()});
     }
+    report["claude_shell"] = json!(match native::writer::missing() {
+        None => "sandboxed when Claude writes an assignment".into(),
+        Some(why) => format!("none, Claude writes with its file tools only · {why}"),
+    });
     let project = settings::project_path(home).ok().filter(|p| p.exists());
     let source = if project.is_some() { "project" } else { "home" };
     report["profile_source"] = json!(source);

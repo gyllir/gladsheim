@@ -199,6 +199,7 @@
 "The project test must pass.": "Der Projekttest muss bestanden sein.",
 "Project setup changed files that Git does not ignore: ": "Die Projektvorbereitung hat Dateien geändert, die Git nicht ignoriert: ",
 "Project setup failed. This says nothing about the project test.": "Die Projektvorbereitung ist fehlgeschlagen. Über den Projekttest sagt das nichts aus.",
+"Gjallarhorn checks every command and edit during implementation.": "Gjallarhorn prüft bei der Umsetzung jeden Befehl und jede Änderung.",
 "The sandbox has no network.": "In der Sandbox gibt es kein Netzwerk.",
 "Start or answer unconfirmed.": "Der Start oder die Antwort wurde nicht bestätigt.",
 "Expected answer missing.": "Die erwartete Antwort fehlt.",

@@ -145,15 +145,16 @@ displayed handovers. One worker serves all rooms. Time starts at approval,
 including time spent waiting for other assignments. Revoking or changing
 the permission stops subsequent starts and acceptance of an older revision.
 A pending rehearsal cannot become a native run. A `work-policy.json` in the home (fields `profiles`,
-`required_reviewer`, optional `base`, `files`, `setup`, `test`, `test_minutes`)
+`required_reviewer`, optional `base`, `files`, `setup`, `test`, `test_minutes`,
+`gjallarhorn`)
 still overrides the project permission for every project in that home.
 It accepts the same rules as a list of strings, for example
 `"review_files": ["core=codex:gpt-6.3-astra:high"]`. Changing a rule
 invalidates approval.
 
 The writer works in a new private Git clone without remote: Claude with
-Read, Edit, Write, Glob and Grep and no shell, Codex in its
-`workspace-write` sandbox, which must report no network access and no
+Read, Edit, Write, Glob, Grep and a [sandboxed shell](#what-the-writer-can-run),
+Codex in its `workspace-write` sandbox, which must report no network access and no
 writable roots outside the clone. It must not commit. The writer returns
 one nonempty summary or a question for the owner. Each reply must contain
 exactly one JSON object valid for that role. A sentence or code fence around
@@ -179,6 +180,47 @@ set a scope that covers them before approval.
 
 The diff marks binary files and shows replacement characters for invalid
 UTF-8 in text files. Git keeps the original bytes.
+
+## What the writer can run
+
+Both clients can run commands and see the result before they answer. Neither
+has network access. Your home directory stays hidden, `.git` is read-only and
+only the private clone and a temporary folder are writable.
+
+Codex brings its own sandbox. For Claude, Gladsheim switches on the
+[sandbox of Claude Code](https://code.claude.com/docs/en/sandboxing). It needs
+an engine on Linux with `bwrap` (bubblewrap) and `socat` and Claude Code
+2.1.345 or later. If something is missing, Claude writes with its file tools
+only and has no shell. `gladsheim doctor --clients` says what is missing.
+
+Claude's shell can read system folders such as `/usr` and `/etc`. All other
+top-level folders, including `/tmp`, `/var` and `/srv`, stay hidden. Tools
+that keep their packages in your home do not find them there. The
+[project test](#run-the-project-test) still decides, whatever the writer ran
+before.
+
+### Check commands and edits with Gjallarhorn
+
+[Gjallarhorn](https://github.com/gyllir/gjallarhorn) compares each command and
+edit with your own rules before it happens. Add its configuration to the
+permission of a project. It is off by default.
+
+```sh
+gladsheim source allow app \
+  --profile codex:YOUR_MODEL:high --profile claude:sonnet:high \
+  --gjallarhorn ~/.config/gjallarhorn/device.toml -- npm test
+```
+
+`gjallarhorn` must be on the engine's `PATH`. Its `mode` decides what a rule
+does: `observe` only records, `advise` stops what a rule denies and `enforce`
+also stops everything without a rule. The check covers the shell and file edits
+of Claude and the shell and patches of Codex, in the writer's turn only.
+Reviewers, setup and project test run without it.
+
+If the configuration or a rule is invalid, the assignment holds before the
+writer starts and costs no call. Codex must also confirm that it trusts this
+hook and no hook of the project. The rules complement the sandbox. A command
+they miss still has no network and no way into your home.
 
 ## Prepare a fresh checkout
 

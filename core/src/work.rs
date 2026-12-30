@@ -1168,6 +1168,11 @@ fn summary(p: &Value) -> String {
             ));
         }
     }
+    if let Some(config) = p["policy"]["gjallarhorn"].as_str() {
+        lines.push(format!(
+            "Gjallarhorn checks every command and edit of the writer with {config}"
+        ));
+    }
     if text(&p["reference"]).is_empty() {
         for (key, value) in p["choices"].as_object().unwrap() {
             lines.push(format!(

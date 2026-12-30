@@ -3952,6 +3952,11 @@ class Test(unittest.TestCase):
                         choices={}, reference="direct", budget=2, minutes=30, fixes=1, policy=dict(setup=["npm","ci"], test=["npm","test"]))
             text = assignment.assignment_text(dict(plan=plan, missing=[]))
             self.assertIn("npm ci", text)
+            self.assertNotIn("Gjallarhorn", text)
+            plan["policy"]["gjallarhorn"] = "/home/me/private/device.toml"
+            checked = assignment.assignment_text(dict(plan=plan, missing=[]))
+            self.assertIn("Gjallarhorn", checked)
+            self.assertNotIn("device.toml", checked)
             self.assertIn(both, text)
             self.assertIn("AGENTS.md", text)
             self.assertIn("Punktdateien" if language == "de" else "dotfiles", text)

@@ -468,9 +468,26 @@ else:
         assert 'project_doc_fallback_filenames=["CLAUDE.md"]' in sys.argv
     mode=Path(__file__).parent/"sandbox-mode"
     mode=mode.read_text() if mode.exists() else ""
+    hooks=Path(os.environ.get("CODEX_HOME","/nonexistent"))/"hooks.json"
+    if hooks.exists():
+        # Only the owner's rules switch hooks on.
+        assert sys.argv[1:5]==["--disable","apps","--disable","plugins"] and "hooks" not in sys.argv
+        assert "PreToolUse" in json.loads(hooks.read_text())["hooks"]
+    def listed(trust):
+        found=[dict(key="own",currentHash="sha",enabled=True,sourcePath=str(hooks),trustStatus=trust),
+               dict(key="project",currentHash="x",enabled=True,sourcePath="/project/hooks.json",
+                    trustStatus="trusted" if mode=="foreign-hook" else "untrusted")]
+        return dict(data=[dict(hooks=found)])
+    if hooks.exists() and not private:
+        # The engine asks for the hash before it trusts its own hook.
+        send(id=receive()["id"],result={})
+        assert receive()["method"]=="initialized"
+        send(id=receive()["id"],result=listed("untrusted"))
+        sys.exit()
     if private or "sandbox" in sys.argv:
-        assert sys.argv[1:7] == ["--disable","apps","--disable","plugins","--disable","hooks"]
         home=Path(os.environ["CODEX_HOME"])
+        if not hooks.exists():
+            assert sys.argv[1:7] == ["--disable","apps","--disable","plugins","--disable","hooks"]
         assert home.stat().st_mode & 0o777 == 0o700
         assert not (home/"AGENTS.md").exists()
         assert "OPENAI_API_KEY" not in os.environ and "FIXTURE_SECRET" not in os.environ
@@ -526,6 +543,11 @@ else:
         if vm and method=="account/read":
             continue  # The VM only knows a placeholder key.
         msg=receive()
+        if msg["method"]=="hooks/list":
+            assert "FIXTURE_SECRET" not in os.environ
+            ours=config["hooks"]["state"]=={"own":{"trusted_hash":"sha"}} and mode!="untrusted-hook"
+            send(id=msg["id"],result=listed("trusted" if ours else "untrusted"))
+            msg=receive()
         if msg["method"]=="thread/read":
             sid=msg["params"]["threadId"]
             assert list(Path(os.environ["CODEX_HOME"]).glob(f"sessions/**/*-{sid}.jsonl"))

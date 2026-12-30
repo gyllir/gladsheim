@@ -84,6 +84,7 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
             test_minutes: 5,
             unsandboxed_test: false,
             test_read: vec![],
+            gjallarhorn: None,
         },
     ] {
         sources::run(&root, op, sources::list(&db)?, |a| apply(&mut db, a))?;

@@ -278,45 +278,53 @@ include_instructions = false
     Ok(())
 }
 
+/// Passed on to a client. Everything else in the engine's environment stays out.
+pub(super) const ENVIRONMENT: &[&str] = &[
+    "USER",
+    "HOME",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+    "TERM",
+    "SYSTEMROOT",
+    "WINDIR",
+    "PATHEXT",
+    "COMSPEC",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+    "CODEX_CA_CERTIFICATE",
+];
+
 fn command(dir: &Path, checkout: &Path, write: bool) -> Result<Command> {
     let mut cmd = Command::new("codex");
     cmd.env_clear()
         .current_dir(checkout)
         .env("CODEX_HOME", dir)
-        .args(DISABLE);
-    for name in [
-        "USER",
-        "HOME",
-        "USERPROFILE",
-        "LOCALAPPDATA",
-        "APPDATA",
-        "PATH",
-        "LANG",
-        "LC_ALL",
-        "TZ",
-        "TERM",
-        "SYSTEMROOT",
-        "WINDIR",
-        "PATHEXT",
-        "COMSPEC",
-        "TMPDIR",
-        "TMP",
-        "TEMP",
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "NO_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-        "no_proxy",
-        "SSL_CERT_FILE",
-        "SSL_CERT_DIR",
-        "REQUESTS_CA_BUNDLE",
-        "CURL_CA_BUNDLE",
-        "NODE_EXTRA_CA_CERTS",
-        "CODEX_CA_CERTIFICATE",
-    ] {
+        // Only a writer that Gjallarhorn checks has this file.
+        .args(if dir.join("hooks.json").is_file() {
+            &DISABLE[..4]
+        } else {
+            &DISABLE[..]
+        });
+    for name in ENVIRONMENT {
         if let Some(value) = env::var_os(name) {
             cmd.env(name, value);
         }
@@ -412,6 +420,7 @@ pub(super) fn prepare(
     seat: &str,
     checkout: &Path,
     write: bool,
+    gjallarhorn: Option<&str>,
 ) -> Result<PathBuf> {
     ensure!(
         // A seat letter, or a fresh client's own name such as check2.
@@ -431,7 +440,81 @@ pub(super) fn prepare(
         private_dir(path)?;
     }
     probe(&dir, checkout, write).context(PROBE_ERROR)?;
+    if let Some(config) = gjallarhorn {
+        trust(&dir, checkout, write, &writer::hooks("codex", config)?)?;
+    }
     Ok(dir)
+}
+
+const HOOK_ERROR: &str =
+    "Codex did not confirm the Gjallarhorn hook. Update Codex. No prompt sent.";
+
+/// Codex runs a hook only after its exact content was trusted. Trust this one and
+/// nothing the project brings along.
+fn trust(dir: &Path, checkout: &Path, write: bool, hooks: &Value) -> Result<()> {
+    fs::write(dir.join("hooks.json"), hooks.to_string())?;
+    let mut p = Process::spawn(command(dir, checkout, write)?.args([
+        "app-server",
+        "--listen",
+        "stdio://",
+    ]))?;
+    let found = listed(&mut p, dir, checkout, true).context(HOOK_ERROR)?;
+    drop(p);
+    let mut config = fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join("config.toml"))?;
+    for hook in found {
+        let text = |name: &str| hook[name].as_str().context(HOOK_ERROR);
+        writeln!(
+            config,
+            "[hooks.state.{}]\ntrusted_hash = {}",
+            json!(text("key")?),
+            json!(text("currentHash")?)
+        )?;
+    }
+    Ok(())
+}
+
+/// The hooks from this private folder. A trusted one from elsewhere is an error.
+fn listed(p: &mut Process, dir: &Path, checkout: &Path, greet: bool) -> Result<Vec<Value>> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let ask = |p: &mut Process, id: i64, method: &str, params: Value| -> Result<Value> {
+        p.write(json!({"id":id,"method":method,"params":params}))?;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let mut v = p.lines.recv_timeout(left)??;
+            if v["id"] == id && v.get("method").is_none() {
+                return Ok(v["result"].take());
+            }
+        }
+    };
+    if greet {
+        ask(
+            p,
+            1,
+            "initialize",
+            json!({"clientInfo":{"name":"gladsheim","version":"0.1.0"}}),
+        )?;
+        p.write(json!({"method":"initialized","params":{}}))?;
+    }
+    let mut reply = ask(p, 20, "hooks/list", json!({"cwds":[checkout]}))?;
+    let Value::Array(all) = reply["data"][0]["hooks"].take() else {
+        bail!("no hook list");
+    };
+    let file = dir.join("hooks.json").canonicalize()?;
+    let (own, other): (Vec<_>, Vec<_>) = all.into_iter().partition(|h| {
+        h["sourcePath"]
+            .as_str()
+            .and_then(|p| Path::new(p).canonicalize().ok())
+            .is_some_and(|p| p == file)
+    });
+    ensure!(
+        !own.is_empty()
+            && own.iter().all(|h| h["enabled"] == true)
+            && other.iter().all(|h| h["trustStatus"] != "trusted"),
+        "unexpected hooks"
+    );
+    Ok(own)
 }
 
 pub(super) fn restricted(thread: &Value, run: &Native) -> Result<()> {
@@ -540,6 +623,13 @@ pub(super) fn start(run: &Native, job: &str) -> Result<Process> {
     let mut p = Process::spawn(&mut cmd)?;
     p.login = Some(login);
     account(&mut p, db, job, false)?;
+    if run.gjallarhorn.is_some() {
+        let own = listed(&mut p, dir, &run.path, false).context(HOOK_ERROR)?;
+        ensure!(
+            own.iter().all(|h| h["trustStatus"] == "trusted"),
+            HOOK_ERROR
+        );
+    }
     Ok(p)
 }
 
@@ -717,7 +807,7 @@ print('{"id":2,"result":{"account":{"type":"chatgpt"}}}',flush=True)
             fs::write(&mode, bad)?;
             assert!(doctor().is_err());
             assert!(
-                prepare(&home, &room, "a", &checkout, false)
+                prepare(&home, &room, "a", &checkout, false, None)
                     .unwrap_err()
                     .to_string()
                     .contains("Update Codex")
@@ -734,7 +824,15 @@ print('{"id":2,"result":{"account":{"type":"chatgpt"}}}',flush=True)
             let job = format!("impl-{}", Uuid::new_v4());
             db.execute("INSERT INTO work_steps(job,ticket,seq,role,profile,path,base,deadline,outcome) VALUES(?,'t',?,?,'test','','x',unixepoch()+60,'running')",params![job,i,role])?;
             let prompt = format!("Gladsheim assignment · {role}\nprivate-home-test renewed");
-            let answer = assignment(&home, &job, &checkout, "codex:fixture:low", prompt, i == 0);
+            let answer = assignment(
+                &home,
+                &job,
+                &checkout,
+                "codex:fixture:low",
+                prompt,
+                i == 0,
+                None,
+            );
             let dir = home.join("codex").join(&room).join(&job);
             assert!(!dir.join("auth.json").exists());
             if bad.is_empty() {
@@ -743,6 +841,51 @@ print('{"id":2,"result":{"account":{"type":"chatgpt"}}}',flush=True)
             } else {
                 assert!(answer.is_err());
                 assert!(!dir.join("calls").exists());
+            }
+        }
+        // The owner's rules: trusted by the engine alone, or the writer never starts.
+        let rules = root.join("gjallarhorn");
+        for (i, (bad, script)) in [
+            (
+                "",
+                r#"echo '{"hooks":{"PreToolUse":[{"matcher":"Bash"}]}}'"#,
+            ),
+            ("untrusted-hook", r#"echo '{"hooks":{"PreToolUse":[{}]}}'"#),
+            ("foreign-hook", r#"echo '{"hooks":{"PreToolUse":[{}]}}'"#),
+            ("", r#"echo '{"hooks":{}}'"#),
+            ("", "exit 1"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            fs::write(&mode, bad)?;
+            fs::write(
+                &rules,
+                format!(
+                    "#!/bin/sh\ntest \"$*\" = 'host-settings --host codex --config /rules.toml' || exit 1\n{script}\n"
+                ),
+            )?;
+            fs::set_permissions(&rules, fs::Permissions::from_mode(0o700))?;
+            let job = format!("impl-{}", Uuid::new_v4());
+            db.execute("INSERT INTO work_steps(job,ticket,seq,role,profile,path,base,deadline,outcome) VALUES(?,'t',?,'writer','test','','x',unixepoch()+60,'running')",params![job,i+10])?;
+            let prompt = "Gladsheim assignment · writer\nprivate-home-test renewed".into();
+            let answer = assignment(
+                &home,
+                &job,
+                &checkout,
+                "codex:fixture:low",
+                prompt,
+                true,
+                Some("/rules.toml"),
+            );
+            let calls = home.join("codex").join(&room).join(&job).join("calls");
+            if i == 0 {
+                answer?;
+                assert!(calls.exists());
+            } else {
+                let error = format!("{:#}", answer.unwrap_err());
+                assert!(error.contains("Gjallarhorn"), "{error}");
+                assert!(!calls.exists());
             }
         }
         fs::remove_file(mode)?;
@@ -757,7 +900,7 @@ print('{"id":2,"result":{"account":{"type":"chatgpt"}}}',flush=True)
                 "INSERT INTO native_runs(job,provider) VALUES(?,'codex')",
                 [&job],
             )?;
-            let dir = prepare(&home, &room, seat, &checkout, false)?;
+            let dir = prepare(&home, &room, seat, &checkout, false, None)?;
             let mut run = Native {
                 codex_home: dir.clone(),
                 provider: "codex".into(),
@@ -774,6 +917,8 @@ print('{"id":2,"result":{"account":{"type":"chatgpt"}}}',flush=True)
                 init_model: None,
                 turn: String::new(),
                 write: false,
+                scratch: None,
+                gjallarhorn: None,
             };
             run.start(&job, "")?;
             run.finish(&job)?;
@@ -804,6 +949,7 @@ print('{"id":2,"result":{"account":{"type":"chatgpt"}}}',flush=True)
             "codex:fixture:low",
             "test".into(),
             true,
+            None,
         )
         .unwrap_err();
         assert_eq!(err.to_string(), LOGIN);

@@ -334,6 +334,8 @@ def assignment_text(order):
                       t("No sandbox. The test can read and change your files and use the network.")
                       if policy.get("test_unsandboxed") else t("In a sandbox without network access."),
                       t("Separate sessions in private working copies. No push or merge.")])
+        if policy.get("gjallarhorn"):
+            lines.append(t("Gjallarhorn checks every command and edit during implementation."))
         if plan.get("follow_up") and policy.get("test"):
             lines.append(t("The test runs on the base first. Failure after implementation costs one correction."))
         for rule in policy.get("review_files",[]):

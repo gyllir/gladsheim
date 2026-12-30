@@ -554,7 +554,7 @@ fn call(home: &Path, cmd: Action) -> Result<Value> {
 // v1 clients promised to exclude addressed answers. Neither direction
 // of a rolling upgrade should silently change the scope of a send.
 use gladsheim_core::SCHEMA;
-const CURRENT_PROTOCOL: u8 = 27;
+const CURRENT_PROTOCOL: u8 = 28;
 /// The previewed guide a send is bound to.
 fn guide_of(cmd: &Action) -> Option<&str> {
     match cmd {
@@ -646,7 +646,26 @@ fn a_checked_queue_requires_protocol_27() {
     }
 }
 
+#[test]
+fn a_gjallarhorn_check_requires_protocol_28() {
+    let mut entry = json!({"name":"app","managed":false,"path":"/app","head":"a",
+        "work":{"profiles":[],"setup":["npm"],"test":[],"test_minutes":1}});
+    for version in [26, 28] {
+        let cmd = json!({"SourceRecord":{"entry":entry,"kind":"allow","previous":null}});
+        assert_eq!(
+            request_version(&serde_json::from_value(cmd).unwrap()),
+            version
+        );
+        entry["work"]["gjallarhorn"] = json!("/rules/device.toml");
+    }
+}
+
 fn request_version(cmd: &Action) -> u8 {
+    // An older engine would let the writer work without the check.
+    if matches!(cmd, Action::SourceRecord {entry,..} if entry.work.as_ref().is_some_and(|w| w.gjallarhorn.is_some()))
+    {
+        return 28;
+    }
     // An older engine would take the message without checking which one waits.
     if let Action::Queue { op } = cmd
         && matches!(
