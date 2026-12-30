@@ -347,6 +347,12 @@ def record(prompt):
 
 
 if Path(sys.argv[0]).name == "claude":
+    # A writer with a shell gets none of the engine's environment.
+    os.environ.setdefault("CALL_LOG", str(Path(__file__).parent/"calls"))
+    if sys.argv[1] == "--version":
+        version=Path(__file__).parent/"claude-version"
+        print(version.read_text() if version.exists() else "")
+        sys.exit()
     if sys.argv[1] == "auth":
         status=json.dumps(dict(loggedIn=True, authMethod="claude.ai", apiProvider="firstParty"),indent=2)
         mode=Path(os.environ["CALL_LOG"]).parent/"auth-mode"
@@ -369,7 +375,13 @@ if Path(sys.argv[0]).name == "claude":
         sys.exit()
     tools=sys.argv[sys.argv.index("--tools")+1]
     vm="GLADSHEIM_FIXTURE_VM" in os.environ
-    assert tools in (("Read,Glob,Grep,Bash",) if vm else ("Read,Glob,Grep","Read,Edit,Write,Glob,Grep"))
+    assert tools in (("Read,Glob,Grep,Bash",) if vm else ("Read,Glob,Grep","Read,Edit,Write,Glob,Grep","Read,Edit,Write,Glob,Grep,Bash"))
+    settings=json.loads(sys.argv[sys.argv.index("--settings")+1])
+    if "Write" in tools:
+        Path(os.environ["CALL_LOG"]).with_name("claude-writer").write_text(json.dumps(dict(
+            shell="Bash" in tools,settings=settings,secret="FIXTURE_SECRET" in os.environ)))
+    else:
+        assert settings=={}, "only a writer has rights of its own"
     assert ("bypassPermissions" in sys.argv)==vm, "free commands only inside a VM"
     sid=sys.argv[sys.argv.index("--resume" if "--resume" in sys.argv else "--session-id")+1]
     assert sys.argv[sys.argv.index("--setting-sources")+1]=="", "no owner settings, no hooks from the project"
@@ -477,7 +489,7 @@ else:
         found=[dict(key="own",currentHash="sha",enabled=True,sourcePath=str(hooks),trustStatus=trust),
                dict(key="project",currentHash="x",enabled=True,sourcePath="/project/hooks.json",
                     trustStatus="trusted" if mode=="foreign-hook" else "untrusted")]
-        return dict(data=[dict(hooks=found)])
+        return dict(data=[] if mode=="no-hooks" else [dict(hooks=found)])
     if hooks.exists() and not private:
         # The engine asks for the hash before it trusts its own hook.
         send(id=receive()["id"],result={})

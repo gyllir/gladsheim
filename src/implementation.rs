@@ -315,6 +315,12 @@ fn guard(
             strval(&p["reviewer"])?,
             strval(&step["profile"])?,
         ])?;
+        // Broken rules hold the assignment before the step counts as a call.
+        if step["role"] == "writer"
+            && let Some(config) = p["policy"]["gjallarhorn"].as_str()
+        {
+            native::writer::hooks(parse_profile(strval(&step["profile"])?)?.0, config)?;
+        }
     }
     Ok(step)
 }

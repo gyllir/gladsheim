@@ -46,14 +46,18 @@ pub(crate) fn cleanup(db: &Connection) -> Result<()> {
 }
 
 fn run(args: &[&OsStr], limit: Duration) -> Result<String> {
+    output("sbx", args, limit)
+}
+
+pub(super) fn output(program: &str, args: &[&OsStr], limit: Duration) -> Result<String> {
     let mut out = tempfile::tempfile()?;
-    let mut child = Command::new("sbx")
+    let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(out.try_clone()?)
         .stderr(Stdio::null())
         .spawn()
-        .context("sbx is not installed")?;
+        .with_context(|| format!("{program} is not installed"))?;
     let deadline = Instant::now() + limit;
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -62,11 +66,11 @@ fn run(args: &[&OsStr], limit: Duration) -> Result<String> {
         if Instant::now() > deadline {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("sbx took too long");
+            bail!("{program} took too long");
         }
         thread::sleep(Duration::from_millis(50));
     };
-    ensure!(status.success(), "sbx failed");
+    ensure!(status.success(), "{program} failed");
     out.rewind()?;
     let mut text = String::new();
     out.take(65536).read_to_string(&mut text)?;

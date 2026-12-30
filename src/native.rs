@@ -1792,7 +1792,14 @@ pub fn assignment(
                 [job],
                 |r| r.get(0),
             )?;
-            codex::prepare(home, &room, job, path, write, gjallarhorn)?
+            codex::prepare(home, &room, job, path, write, gjallarhorn).map_err(|e| {
+                // The sandbox check has a message of its own.
+                if e.to_string() == codex::PROBE_ERROR {
+                    e
+                } else {
+                    anyhow::Error::msg(BeforePrompt(e.to_string()))
+                }
+            })?
         } else {
             PathBuf::new()
         },

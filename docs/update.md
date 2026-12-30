@@ -34,6 +34,8 @@ home's database header. A new home may have no database yet.
 Protocol 28 adds the [Gjallarhorn check](assignments.md#check-commands-and-edits-with-gjallarhorn)
 of a project. An older engine refuses a permission with one. Before you go back to an
 older build, withdraw such permissions: it would ignore the check.
+After this update Claude also has a [sandboxed shell](assignments.md#what-the-writer-can-run)
+in assignments you approved earlier. Cancel them first if you do not want that.
 
 Protocol 27 lets the Mattermost bridge check a waiting question before it takes
 it. Restart the engine and the bridge together. An older engine refuses the

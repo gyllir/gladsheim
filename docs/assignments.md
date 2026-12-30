@@ -215,7 +215,8 @@ gladsheim source allow app \
 does: `observe` only records, `advise` stops what a rule denies and `enforce`
 also stops everything without a rule. The check covers the shell and file edits
 of Claude and the shell and patches of Codex, in the writer's turn only.
-Reviewers, setup and project test run without it.
+Reviewers, setup and project test run without it. The rules apply as they are
+when the writer starts. Changing them needs no new approval.
 
 If the configuration or a rule is invalid, the assignment holds before the
 writer starts and costs no call. Codex must also confirm that it trusts this

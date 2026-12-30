@@ -498,7 +498,7 @@ fn listed(p: &mut Process, dir: &Path, checkout: &Path, greet: bool) -> Result<V
         p.write(json!({"method":"initialized","params":{}}))?;
     }
     let mut reply = ask(p, 20, "hooks/list", json!({"cwds":[checkout]}))?;
-    let Value::Array(all) = reply["data"][0]["hooks"].take() else {
+    let Some(Value::Array(all)) = reply.pointer_mut("/data/0/hooks").map(Value::take) else {
         bail!("no hook list");
     };
     let file = dir.join("hooks.json").canonicalize()?;
@@ -852,6 +852,7 @@ print('{"id":2,"result":{"account":{"type":"chatgpt"}}}',flush=True)
             ),
             ("untrusted-hook", r#"echo '{"hooks":{"PreToolUse":[{}]}}'"#),
             ("foreign-hook", r#"echo '{"hooks":{"PreToolUse":[{}]}}'"#),
+            ("no-hooks", r#"echo '{"hooks":{"PreToolUse":[{}]}}'"#),
             ("", r#"echo '{"hooks":{}}'"#),
             ("", "exit 1"),
         ]
@@ -883,8 +884,12 @@ print('{"id":2,"result":{"account":{"type":"chatgpt"}}}',flush=True)
                 answer?;
                 assert!(calls.exists());
             } else {
-                let error = format!("{:#}", answer.unwrap_err());
+                let answer = answer.unwrap_err();
+                let answer_unsent = answer.is::<BeforePrompt>();
+                let error = format!("{answer:#}");
                 assert!(error.contains("Gjallarhorn"), "{error}");
+                assert!(!error.contains("/rules.toml"), "{error}");
+                assert!(answer_unsent, "{error}");
                 assert!(!calls.exists());
             }
         }

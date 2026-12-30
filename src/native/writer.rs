@@ -21,13 +21,9 @@ pub(crate) fn missing() -> Option<String> {
     {
         return Some(format!("install {tool} on the engine host"));
     }
-    let version = Command::new("claude")
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
+    let version = sandbox::output("claude", &["--version".as_ref()], Duration::from_secs(10))
         .ok()
-        .and_then(|o| version(&String::from_utf8_lossy(&o.stdout)));
+        .and_then(|text| version(&text));
     (version.is_none_or(|v| v < CLAUDE)).then(|| {
         format!(
             "update Claude Code to {}.{}.{}",
@@ -98,7 +94,7 @@ pub(super) fn claude(
 
 /// Gjallarhorn prints the settings for a client and checks its configuration and rules
 /// first. If it fails, the assignment ends before its prompt.
-pub(super) fn hooks(provider: &str, config: &str) -> Result<Value> {
+pub(crate) fn hooks(provider: &str, config: &str) -> Result<Value> {
     let read = || -> Result<Value> {
         let mut cmd = Command::new("gjallarhorn");
         if provider == "claude" {
@@ -121,9 +117,10 @@ pub(super) fn hooks(provider: &str, config: &str) -> Result<Value> {
         );
         Ok(json!({"hooks":hooks}))
     };
-    read().with_context(|| {
-        format!("Gjallarhorn is not ready. Run gjallarhorn validate --config {config} on the engine host")
-    })
+    read().context(
+        // The message can reach a channel, so it leaves the path out.
+        "Gjallarhorn is not ready. Check its configuration and rules on the engine host with gjallarhorn validate"
+    )
 }
 
 #[cfg(test)]
@@ -159,6 +156,81 @@ mod tests {
             json!([checkout.path().canonicalize()?.join(".git")])
         );
         assert!(claude(checkout.path(), None, None)?["sandbox"].is_null());
+        Ok(())
+    }
+
+    /// Starts the client fixture: what reaches Claude decides, not the settings alone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_writer_gets_a_shell_only_inside_the_sandbox() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        // Set the client path in a separate test process. Other tests share PATH.
+        let Some(root) = env::var_os("GLADSHEIM_WRITER_ROOT").map(PathBuf::from) else {
+            let tmp = tempfile::tempdir()?;
+            let root = tmp.path();
+            for name in ["claude", "bwrap", "socat", "gjallarhorn"] {
+                let file = root.join(name);
+                if name == "claude" {
+                    fs::copy("tests/fixtures/harness.py", &file)?;
+                } else {
+                    fs::write(
+                        &file,
+                        "#!/bin/sh\necho '{\"hooks\":{\"PreToolUse\":[{}]}}'\n",
+                    )?;
+                }
+                fs::set_permissions(file, fs::Permissions::from_mode(0o700))?;
+            }
+            let path = env::join_paths(
+                std::iter::once(root.to_owned())
+                    .chain(env::split_paths(&env::var_os("PATH").unwrap())),
+            )?;
+            let status = Command::new(env::current_exe()?)
+                .args([
+                    "--exact",
+                    "native::writer::tests::a_writer_gets_a_shell_only_inside_the_sandbox",
+                    "--nocapture",
+                ])
+                .env("PATH", path)
+                .env("GLADSHEIM_WRITER_ROOT", root)
+                .env("CALL_LOG", root.join("calls"))
+                .env("FIXTURE_SECRET", "private")
+                .status()?;
+            assert!(status.success());
+            return Ok(());
+        };
+        let checkout = root.join("checkout");
+        fs::create_dir_all(checkout.join(".git"))?;
+        let db = open(&root.join("state.sqlite3"))?;
+        db.execute("INSERT INTO reviews(id,question,revision,remaining,deadline) VALUES('r','test','x',1,unixepoch()+60)",[])?;
+        db.execute("INSERT INTO work_orders(ticket,review,state,plan,stamp) VALUES('t','r','running','{}','')",[])?;
+        for (i, (version, rules)) in [
+            ("2.1.355 (Claude Code)", true),
+            ("2.1.355", false),
+            ("2.1.99", true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            fs::write(root.join("claude-version"), version)?;
+            let job = format!("impl-{}", uuid::Uuid::new_v4());
+            db.execute("INSERT INTO work_steps(job,ticket,seq,role,profile,path,base,deadline,outcome) VALUES(?,'t',?,'writer','test','','x',unixepoch()+60,'running')",params![job,i])?;
+            let prompt = "Gladsheim assignment · writer\nprivate-home-test".into();
+            assignment(
+                &root,
+                &job,
+                &checkout,
+                "claude:fixture:low",
+                prompt,
+                true,
+                rules.then_some("/rules.toml"),
+            )?;
+            let seen: Value = serde_json::from_slice(&fs::read(root.join("claude-writer"))?)?;
+            let shell = i < 2;
+            assert_eq!(seen["shell"], shell);
+            assert_eq!(seen["secret"], !shell);
+            assert_eq!(seen["settings"]["sandbox"]["enabled"] == true, shell);
+            assert_eq!(seen["settings"]["hooks"]["PreToolUse"].is_array(), rules);
+        }
         Ok(())
     }
 }
