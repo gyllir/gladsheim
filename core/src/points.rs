@@ -1182,22 +1182,24 @@ pub(super) fn report(
 ) -> String {
     let mut out = String::new();
     for p in view["points"].as_array().into_iter().flatten() {
+        out += &format!(
+            "## P{} · {}\n\n",
+            p["number"],
+            p["status"].as_str().unwrap()
+        );
         if let Some(citation) = p["citation"].as_str() {
+            out += &format!("Quoted from {citation}\n\n{}\n", block(&p["excerpt"]));
+        } else if let (Some(author), Some(revision)) = (
+            p["author"].as_str(),
+            p["past"][0]["revision"].as_str().or(p["revision"].as_str()),
+        ) {
             out += &format!(
-                "## P{} · {}\n\nQuoted from {citation}\n\n{}\n",
-                p["number"],
-                p["status"].as_str().unwrap(),
+                "Source {} at {revision}\n\n{}\n",
+                author.to_uppercase(),
                 block(&p["excerpt"])
             );
         } else {
-            out += &format!(
-                "## P{} · {}\n\nSource {} at {}\n\n{}\n",
-                p["number"],
-                p["status"].as_str().unwrap(),
-                p["author"].as_str().unwrap().to_uppercase(),
-                p["revision"].as_str().unwrap(),
-                block(&p["excerpt"])
-            );
+            out += "Evidence expired.\n\n";
         }
         for link in p["replies"].as_array().into_iter().flatten() {
             out += &format!("Answer · Turn {}", link["turn"]);
@@ -1240,6 +1242,11 @@ pub(super) fn report(
                     "Earlier assessment at {previous}\n\n{}\n",
                     block(&record["answer"])
                 );
+            } else if let Some(commit) = record["input_revision"]
+                .as_str()
+                .filter(|_| record["material"] == "original")
+            {
+                out += &format!("Current assessment at {commit}\n\n");
             } else {
                 out += "Current assessment\n\n";
             }

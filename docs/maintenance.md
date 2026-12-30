@@ -110,9 +110,11 @@ For the database and full workspaces use the offline backup command. Protect bot
 
 When you need local commits, staged content or ignored files, use a full
 rescue. `rescue list` shows checkouts of closed reviews and of stopped or
-cancelled implementations. Saving works while the engine runs: the copy is
-checked against the tree before and after. Stop writers first. Keep the
-original work root setting. Choose private, durable storage outside the checkout. The copy
+cancelled implementations. You can list and save idle checkouts while
+other rooms are busy. Saving checks the tree before and after copying.
+Stop writers first. Keep the original work root setting. Rescue also
+recognizes review checkouts placed in the home by `restore-home`.
+Choose private, durable storage outside the checkout. The copy
 includes Git configuration, history, ignored files and potentially secrets.
 Use only trusted, idle, self-contained repositories. Keep the returned
 directory and digest in a separate location.
@@ -139,7 +141,11 @@ gladsheim rescue purge "$DIRECTORY" "$SHA256"
 These three commands preview changes. Repeat only the intended operation with
 `--approve HASH` from its preview. Quarantine requires a closed review, an
 idle engine, the original private home and a matching full copy. By default
-it waits 90 days since the review's last event. Purge verifies the independent
+it waits 90 days since the review's last event. You can save a writer's
+checkout while the assignment waits for an answer. Quarantine keeps it
+in place until you resolve or cancel the assignment. Both quarantine and
+`retire` keep a source checkout for a queued or paused assignment until
+the writer has its own copy. Purge verifies the independent
 copy again and can remove only the unchanged quarantine after another 30 days.
 Quarantine stays on the same file system as the working copy. You can
 retry a failed move with the same rescue receipt.
@@ -201,10 +207,13 @@ can prevent a complete backup.
 
 Run gladsheim restore-home DIRECTORY SHA256 PARENT on the same platform.
 Set GLADSHEIM_HOME to the returned new directory, inspect provider settings
-and external paths, then start the engine. Unfinished rooms and queued assignments start paused. Restore clears
-scheduled continuations after usage limits. Chat deliveries
-awaiting publication are held. Fresh clients start new sessions in the
-restored home. Verify authority and grant note access again.
+and external paths, then start the engine. You can run offline maintenance
+before the first start. Unfinished rooms and queued assignments start paused.
+Restore clears scheduled continuations after usage limits and withdraws
+queued follow-up questions. Chat deliveries awaiting publication are held.
+Fresh clients start new sessions. Historical usage totals count each turn
+once. Verify authority and grant note access and project work permissions
+again. Use `source allow` for each project that needs it.
 No previous home is overwritten. Verify with show ID before resuming.
 
 ## Update the engine

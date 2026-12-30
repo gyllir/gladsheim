@@ -287,11 +287,15 @@ Stopping cannot recall a remote request.
 If a [usage limit](reviews.md#provider-limits) holds a step, use
 `gladsheim work REVIEW resume --at-reset` for one more call after reset.
 Use `gladsheim work REVIEW resume --cancel` to cancel the scheduled call.
+If sign-in fails before the client receives the prompt, status shows the
+cause and the assignment stays on hold. If the database is busy when a
+step finishes, the worker waits to save the usage counts and the result
+without repeating the call.
 A missing receipt requires investigation. Inspect the retained checkout
 under `implementations/` using the path in `gladsheim work REVIEW status`.
 Copy it separately when moving a home. A cancelled assignment keeps its
 registered working copies. The engine refuses shutdown until the active
-step finishes.
+step finishes, including cleanup of a cancelled base test.
 
 In a linked room the bridge mentions you in the assignment thread when
 the assignment is complete, held or uncertain. This also applies to an

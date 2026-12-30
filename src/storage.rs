@@ -17,6 +17,8 @@ fn exclusive(home: &Path) -> Result<fs::File> {
     let lock = fs::OpenOptions::new()
         .read(true)
         .write(true)
+        .create(true)
+        .truncate(false)
         .open(home.join("engine.lock"))?;
     lock.try_lock().context("stop the engine first")?;
     recover_moves(home)?;
@@ -224,8 +226,9 @@ pub fn restore(source: &Path, receipt: &str, parent: &Path) -> Result<Value> {
     )?;
     let grants = tx.execute("DELETE FROM note_grants", [])?;
     tx.execute("DELETE FROM note_sessions", [])?;
-    tx.execute("UPDATE native_runs SET session=NULL", [])?;
-    tx.execute("UPDATE work_steps SET session=NULL", [])?;
+    tx.execute("UPDATE sources SET entry=json_remove(entry,'$.work')", [])?;
+    tx.execute("UPDATE queued SET dropped=1", [])?;
+    gladsheim_core::clear_sessions(&tx)?;
     tx.execute(
         "UPDATE reviews SET paused=1 WHERE phase IN ('open','blind')",
         [],
@@ -295,6 +298,22 @@ fn quarantine(
     result
 }
 
+// A batch retirement keeps the first source that prepare() would use.
+// A single quarantine may move it if another source remains registered.
+fn needed_by_assignment(db: &Connection, path: &str, batch: bool) -> Result<bool> {
+    Ok(db
+        .prepare(
+            "SELECT 1 FROM work_orders w WHERE w.state IN ('queued','paused','running')
+         AND w.result->>'started'=0 AND ?1=(
+            SELECT j.path FROM jobs j JOIN job_inputs USING(job)
+            WHERE j.review=w.review AND input_sha=w.plan->>'base' AND j.path<>''
+            ORDER BY CASE WHEN ?2 THEN 0 ELSE j.path=?1 END,j.rowid LIMIT 1)
+         UNION ALL SELECT 1 FROM work_orders WHERE state='held'
+         AND result->>'awaiting_answer'=1 AND result->>'checkout'=?1",
+        )?
+        .exists(rusqlite::params![path, batch])?)
+}
+
 pub fn retire(home: &Path, days: u32, approve: Option<String>) -> Result<Value> {
     let _guard = exclusive(home)?;
     let root =
@@ -319,7 +338,8 @@ pub fn retire(home: &Path, days: u32, approve: Option<String>) -> Result<Value> 
     let mut skipped = 0;
     for (name, rev) in candidates {
         let path = Path::new(&name);
-        if path.parent() != Some(root.as_path())
+        if needed_by_assignment(&tx, &name, true)?
+            || path.parent() != Some(root.as_path())
             || !path
                 .file_name()
                 .is_some_and(|s| s.to_string_lossy().starts_with("gladsheim-"))

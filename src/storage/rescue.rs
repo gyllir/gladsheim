@@ -120,12 +120,18 @@ fn root() -> Result<PathBuf> {
         .unwrap_or_else(env::temp_dir)
         .canonicalize()?)
 }
-fn eligible(path: &Path, home: &Path) -> Result<()> {
-    let implementations = home.canonicalize()?.join("implementations");
+fn eligible(path: &Path, home: &Path, original: &Path) -> Result<()> {
+    let owned = home.canonicalize()?;
+    let restored = original.parent() == Some(&owned)
+        && original
+            .file_name()
+            .is_some_and(|s| s.to_string_lossy().starts_with("gladsheim-workspace-"));
     ensure!(
         path.canonicalize()? == path
-            && (path.parent() == Some(&implementations) || path.parent() == Some(&root()?))
-            && !home.canonicalize()?.starts_with(path)
+            && ((restored && path.parent() == Some(&owned))
+                || path.parent() == Some(&owned.join("implementations"))
+                || path.parent() == Some(&root()?))
+            && !owned.starts_with(path)
             && path
                 .file_name()
                 .is_some_and(|s| s.to_string_lossy().starts_with("gladsheim-")),
@@ -175,12 +181,14 @@ pub fn run(home: &Path, op: Operation) -> Result<Value> {
     }
     // Listing and saving only read: the copy is checked against the tree before
     // and after, so the engine may keep running. Quarantine and purge need it stopped.
-    let _guard = match op {
+    let guard = match op {
         Operation::Save { .. } | Operation::List => None,
         _ => Some(exclusive(home)?),
     };
     let mut db = open(&home.join("state.sqlite3"))?;
-    validate(&db)?;
+    if guard.is_some() {
+        validate(&db)?;
+    }
     let tx = db.transaction()?;
     if let Operation::List = op {
         return Ok(
@@ -189,7 +197,21 @@ pub fn run(home: &Path, op: Operation) -> Result<Value> {
     }
     if let Operation::Save { job, destination } = op {
         let (review, base, path, _) = source(&tx, &job)?;
-        eligible(&path, home)?;
+        ensure!(
+            !tx.prepare(
+                "SELECT 1 FROM jobs LEFT JOIN local_workers USING(job)
+            WHERE path=?1 AND (state IN ('reserved','queued') OR status!='finished')
+            UNION ALL SELECT 1 FROM work_steps WHERE path=?1 AND outcome='running'"
+            )?
+            .exists([path.to_str()])?,
+            "resolve outstanding work on this checkout first"
+        );
+        let question: String =
+            tx.query_row("SELECT question FROM reviews WHERE id=?", [&review], |r| {
+                r.get(0)
+            })?;
+        tx.commit()?;
+        eligible(&path, home, &path)?;
         ensure!(
             !destination.canonicalize()?.starts_with(&path),
             "destination inside source"
@@ -199,10 +221,6 @@ pub fn run(home: &Path, op: Operation) -> Result<Value> {
         fs::create_dir(&tree)?;
         let digest = copy(&path, &tree)?;
         let git = rescue_status(&tree)?;
-        let question: String =
-            tx.query_row("SELECT question FROM reviews WHERE id=?", [&review], |r| {
-                r.get(0)
-            })?;
         let meta = json!({"version":1,"saved_at":std::time::SystemTime::now(),"question":question,"job":job,"review":review,"base":base,"original":path,"digest":digest,"git":git});
         let mut file = fs::File::create_new(tmp.path().join("review.json"))?;
         file.write_all(&serde_json::to_vec(&meta)?)?;
@@ -245,7 +263,11 @@ pub fn run(home: &Path, op: Operation) -> Result<Value> {
             "wrong quarantine"
         );
         let parent = name.parent().context("missing quarantine")?;
-        eligible(parent, home)?;
+        eligible(
+            parent,
+            home,
+            Path::new(meta["original"].as_str().context("missing original")?),
+        )?;
         ensure!(
             !dir.canonicalize()?.starts_with(parent)
                 && !paths(&tx)?.iter().any(|p| Path::new(p).starts_with(parent)),
@@ -254,13 +276,17 @@ pub fn run(home: &Path, op: Operation) -> Result<Value> {
         (name, at)
     } else {
         let (review, base, path, at) = source(&tx, job)?;
-        eligible(&path, home)?;
+        eligible(&path, home, &path)?;
         ensure!(
             meta["review"] == review
                 && meta["base"] == base
                 && meta["original"] == json!(path)
                 && !dir.canonicalize()?.starts_with(&path),
             "wrong rescue"
+        );
+        ensure!(
+            !needed_by_assignment(&tx, path.to_str().context("invalid checkout")?, false)?,
+            "An unfinished assignment still needs this checkout"
         );
         (path, at)
     };

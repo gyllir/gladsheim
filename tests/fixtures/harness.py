@@ -552,10 +552,11 @@ else:
                 original=json.loads(file.read_text())
                 assert original["tokens"]["refresh_token"]=="owner-only"
                 original["tokens"].update(account_id="renewed",access_token="fixture.eyJleHAiOjQxMDI0NDQ4MDB9.fixture")
-                file.write_text(json.dumps(original))
+                if mode!="short-login":
+                    file.write_text(json.dumps(original))
                 send(id=msg["id"],result=dict(account=dict(type="chatgpt")))
                 sys.exit()
-            response={"account":{"type":"chatgpt"}}
+            response={"account":None if mode=="signed-out" else {"type":"chatgpt"}}
         if method=="thread/start" and vm:
             asked=msg["params"]
             assert asked["sandbox"]=="danger-full-access" and asked["approvalPolicy"]=="never"

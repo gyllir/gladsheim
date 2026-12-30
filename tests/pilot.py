@@ -3874,6 +3874,9 @@ exec "{git}" "$@"
         self.assertNotEqual(view["points"][1]["revision"],self.sha)
         self.ok("decide",i,"document","checked")
         export=self.ok("export",i)
+        point=view["points"][1]
+        self.assertIn(f"Source B at {self.sha}",export.split("## P2")[1])
+        self.assertIn("Current assessment at "+point["revision"],export)
         reader=self.ok("reading-copy",i)
         self.assertNotIn("new test report",reader)
         self.assertIn("review commit",reader)
@@ -5882,6 +5885,81 @@ esac
             for directory in [Path(archive["directory"]),restored]:
                 self.assertFalse((directory/name).exists())
 
+    def test_expired_finding_export(self):
+        room=self.ok("new","check")
+        rid=room["id"]
+        for job,text in zip(room["jobs"],["FINDING high example:1 broken","No issue"]):
+            self.ok("start",job["job"])
+            self.ok("answer",job["job"],text)
+        self.ok("reveal",rid)
+        self.ok("resolve",rid,"1","confirmed","seen")
+        self.ok("decide",rid,"fix later","checked")
+        self.ok("shutdown")
+        self.engine.wait(timeout=5)
+        cmd=["retention",rid,"--evidence-days","0"]
+        self.ok(*cmd,"--approve",self.ok(*cmd)["approve"])
+        self.launch()
+        for command in ("export","reading-copy"):
+            report=self.ok(command,rid)
+            for part in ("fix later","P1","confirmed","Evidence expired"):
+                self.assertIn(part,report)
+
+    def test_decision_expiry(self):
+        args=self.implementation()
+        plan=self.ok(*args,"status")["plan"]
+        self.ok(*args,"cancel",self.stamp)
+        self.ok("shutdown")
+        self.engine.wait(timeout=5)
+        path=self.home/"state.sqlite3"
+        past=[dict(decisions=[dict(verdict="deferred",objection="wait",revisit="2099-01-01",evidence="keep")])]
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("INSERT INTO kept_points VALUES(?,1,?)",(self.work_id,json.dumps(dict(number=1,past=past))))
+            db.execute("INSERT INTO events(review,kind) VALUES(?,'P1 confirmed')",(self.work_id,))
+            seq,at=db.execute("SELECT seq,at FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+        cmd=["retention",self.work_id,"--decision-days","0"]
+        self.ok(*cmd,"--approve",self.ok(*cmd)["approve"])
+        with closing(sqlite3.connect(path)) as db:
+            with self.subTest("history"):
+                self.assertEqual(db.execute("SELECT kind,at FROM events WHERE seq=?",(seq,)).fetchone(),("P1 removed",at))
+            with self.subTest("request"):
+                self.assertEqual(db.execute("SELECT plan->>'instruction' FROM work_orders").fetchone()[0],plan["instruction"])
+            with self.subTest("earlier decision"):
+                body=json.loads(db.execute("SELECT body FROM kept_points").fetchone()[0])
+                decision=body["past"][0]["decisions"][0]
+                self.assertEqual(decision["evidence"],"keep")
+                self.assertEqual(decision["verdict"],"removed")
+                self.assertIsNone(decision.get("objection"))
+                self.assertIsNone(decision.get("revisit"))
+
+    def test_restore_authority_and_usage(self):
+        self.ok("source","local","proj",str(self.repo))
+        self.ok("source","allow","proj","--profile","codex:fixture:low")
+        room=self.ok("new","waiting")
+        other=self.ok("new","costs")
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db, db:
+            for job,cost in zip(other["jobs"],[.25,.75]):
+                db.execute("INSERT INTO native_runs VALUES(?,'claude','fixture','low','other',?)",
+                    (job["job"],json.dumps(dict(input_tokens=10,total_cost_usd=cost))))
+            db.execute("INSERT INTO queued(room,origin,job) VALUES(?,'post',?)",(room["id"],room["jobs"][-1]["job"]))
+            for job,count in zip(room["jobs"],[100,150]):
+                db.execute("INSERT INTO native_runs VALUES(?,'codex','fixture','low','session',?)",
+                    (job["job"],json.dumps(dict(total=dict(inputTokens=count)))))
+        before=self.ok("tally")["rows"]
+        self.assertEqual((before[0]["input"],before[0]["reported_usd"],before[1]["input"]),(20,.75,150))
+        self.ok("shutdown")
+        self.engine.wait(timeout=5)
+        saved=self.ok("backup",self.root)
+        home=self.ok("restore-home",saved["directory"],saved["sha256"],self.root)["home"]
+        self.env["GLADSHEIM_HOME"]=home
+        self.launch()
+        with self.subTest("permissions"):
+            self.assertIsNone(self.ok("source","list")["sources"][0]["work"])
+            self.ok("source","allow","proj","--profile","codex:fixture:low")
+        with self.subTest("question"),closing(sqlite3.connect(Path(home)/"state.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT dropped FROM queued").fetchone(),(1,))
+        with self.subTest("usage"):
+            self.assertEqual(self.ok("tally")["rows"],before)
+
     def test_restore_session(self):
         self.launch_fixture_pair()
         room=self.ok("--send-id","first","--profile","claude:fixture:low","chat","Opening","--member","A")
@@ -6537,6 +6615,103 @@ esac
         self.assertEqual(good["revision"],review["revision"])
         self.assertEqual(result["started"],3)
 
+    def test_assignment_login(self):
+        args=self.implementation()
+        login(self.root,epoch=1)
+        (self.root/"sandbox-mode").write_text("short-login")
+        self.ok(*args,"approve",self.stamp)
+        message=self.wait_work("held")["message"]
+        self.assertIn("Run codex login again",message)
+        self.assertIn("No prompt was sent",message)
+        self.assertFalse((self.root/"calls").exists())
+
+    def test_assignment_signed_out(self):
+        args=self.implementation()
+        (self.root/"sandbox-mode").write_text("signed-out")
+        self.ok(*args,"approve",self.stamp)
+        message=self.wait_work("held")["message"]
+        self.assertIn("sign-in required",message)
+        self.assertIn("No prompt was sent",message)
+        self.assertFalse((self.root/"calls").exists())
+
+    def test_assignment_busy_usage(self):
+        args=self.implementation("step-by-step")
+        self.ok(*args,"approve",self.stamp)
+        calls,go=self.root/"calls",self.root/"release-steps"
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+            # Release the Codex writer and then the Claude reviewer under a write lock.
+            for n in (1,2):
+                for _ in range(240):
+                    if calls.exists() and len(calls.read_text().splitlines())==n:
+                        break
+                    if db.execute("SELECT 1 FROM work_orders WHERE state='uncertain'").fetchone():
+                        self.fail(self.ok(*args,"status")["summary"])
+                    time.sleep(.05)
+                self.assertEqual(len(calls.read_text().splitlines()),n)
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    go.touch()
+                    time.sleep(4)
+                    go.unlink()
+            self.assertEqual(self.wait_work("complete")["started"],2)
+            self.assertEqual(len(calls.read_text().splitlines()),2)
+            writer,reviewer=[json.loads(row[0]) for row in db.execute("SELECT usage FROM work_steps ORDER BY seq")]
+            self.assertEqual(writer["total"]["totalTokens"],100)
+            self.assertEqual(reviewer["input_tokens"],10)
+
+    def test_assignment_busy_result(self):
+        ready,go=self.root/"ready",self.root/"go"
+        check=f"""from pathlib import Path
+import time
+if Path('example').read_text()!='return 3':
+    Path({str(ready)!r}).touch()
+    for _ in range(200):
+        if Path({str(go)!r}).exists(): break
+        time.sleep(.05)
+"""
+        args=self.implementation(test=["python3","-c",check])
+        self.ok(*args,"approve",self.stamp)
+        for _ in range(240):
+            if ready.exists(): break
+            time.sleep(.05)
+        self.assertTrue(ready.exists())
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            go.touch()
+            time.sleep(4)
+        self.assertEqual(self.wait_work("complete")["started"],2)
+        self.assertEqual(len((self.root/"calls").read_text().splitlines()),2)
+
+    def test_shutdown_during_base_cleanup(self):
+        ready,go=self.root/"ready",self.root/"go"
+        check=f"from pathlib import Path; import time; Path({str(ready)!r}).touch(); time.sleep(4)"
+        args=self.implementation(test=["python3","-c",check])
+        # Hold the worker at process group cleanup until shutdown has been checked.
+        kill=self.root/"kill"
+        kill.write_text(f"""#!/usr/bin/env python3
+from pathlib import Path
+import os,sys,time
+for _ in range(100):
+    if Path({str(go)!r}).exists(): break
+    time.sleep(.05)
+os.execv({shutil.which("kill")!r},sys.argv)
+""")
+        kill.chmod(0o700)
+        self.ok(*args,"approve",self.stamp)
+        for _ in range(160):
+            if ready.exists(): break
+            time.sleep(.05)
+        self.assertTrue(ready.exists())
+        self.ok(*args,"cancel",self.stamp)
+        try:
+            self.reject("shutdown")
+        finally:
+            go.touch()
+        for _ in range(100):
+            if self.exec("shutdown").returncode==0: break
+            time.sleep(.05)
+        self.engine.wait(timeout=5)
+
     def test_assignment_base_test_controls(self):
         marker=self.root/"base"
         check=f"from pathlib import Path; import time; Path({str(marker)!r}).touch(); time.sleep(30)"
@@ -7037,6 +7212,89 @@ exec """+shlex.quote(shutil.which("git"))+' "$@"\n')
         r=self.wait_work("held")
         self.assertIn("permissions",r["message"])
         self.assertEqual(sp.check_output(["git","rev-parse","HEAD"],cwd=r["checkout"],text=True).strip(),self.sha)
+
+    def quarantine_args(self, job):
+        saved=self.ok("rescue","save",job,self.root)
+        return ["rescue","quarantine",saved["directory"],saved["sha256"],"--days","0"]
+
+    def test_rescue_pending_answer(self):
+        args=self.implementation("writer question",0,3)
+        self.ok(*args,"approve",self.stamp)
+        held=self.wait_work("held")
+        self.ok("shutdown")
+        self.engine.wait(timeout=5)
+        job=next(c["job"] for c in self.ok("rescue","list")["checkouts"] if c["path"]==held["checkout"])
+        self.reject(*self.quarantine_args(job))
+        self.launch("--enable-native")
+        self.ok(*args,"answer","Use new text")
+        self.wait_work("complete")
+
+    def pause_before_writer(self):
+        args=self.implementation(test=["python3","-c","import time; time.sleep(20)"])
+        self.ok(*args,"approve",self.stamp)
+        self.assertEqual(self.wait_work("running")["started"],0)
+        self.ok(*args,"pause")
+        self.wait_work("paused")
+        self.ok("shutdown")
+        self.engine.wait(timeout=5)
+
+    def test_rescue_pending_base(self):
+        self.pause_before_writer()
+        first,last=self.ok("rescue","list")["checkouts"]
+        move=self.quarantine_args(first["job"])
+        self.ok(*move,"--approve",self.ok(*move)["approve"])
+        self.reject(*self.quarantine_args(last["job"]))
+
+    def test_retire_pending_base(self):
+        self.pause_before_writer()
+        cmd=["retire","--days","0"]
+        self.ok(*cmd,"--approve",self.ok(*cmd)["approve"])
+        self.assertEqual(len(self.ok("rescue","list")["checkouts"]),1)
+
+    def test_rescue_during_turn(self):
+        room=self.ok("new","closed")
+        self.ok("stop",room["id"])
+        self.ok("start",self.ok("new","busy")["jobs"][0]["job"])
+        job=room["jobs"][0]["job"]
+        self.assertIn(job,[c["job"] for c in self.ok("rescue","list")["checkouts"]])
+        self.ok("rescue","save",job,self.root)
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db, db:
+            db.execute("INSERT INTO local_workers VALUES(?,'unknown')",(job,))
+        self.reject("rescue","save",job,self.root)
+
+    @unittest.skipUnless(os.name=="posix","requires executable script")
+    def test_rescue_releases_database(self):
+        room=self.ok("new","closed")
+        self.ok("stop",room["id"])
+        git=self.root/"git"
+        git.write_text(f"""#!/usr/bin/env python3
+import sqlite3,os,sys
+with sqlite3.connect({str(self.home/"state.sqlite3")!r},timeout=.25) as db:
+    db.execute("UPDATE reviews SET paused=paused")
+os.execv({shutil.which("git")!r},sys.argv)
+""")
+        git.chmod(0o700)
+        self.env["PATH"]=str(self.root)+os.pathsep+self.env["PATH"]
+        self.ok("rescue","save",room["jobs"][0]["job"],self.root)
+
+    def restore_closed(self):
+        room=self.ok("new","closed")
+        self.ok("stop",room["id"])
+        self.ok("shutdown")
+        self.engine.wait(timeout=5)
+        saved=self.ok("backup",self.root)
+        self.env["GLADSHEIM_HOME"]=self.ok("restore-home",saved["directory"],saved["sha256"],self.root)["home"]
+        return room["jobs"][0]["job"]
+
+    def test_rescue_restored(self):
+        move=self.quarantine_args(self.restore_closed())
+        self.ok(*move,"--approve",self.ok(*move)["approve"])
+        purge=["rescue","purge",*move[2:]]
+        self.ok(*purge,"--approve",self.ok(*purge)["approve"])
+
+    def test_inventory_before_start(self):
+        job=self.restore_closed()
+        self.assertIn(job,self.ok("retention",job,"--inventory")["systems"]["jobs"])
 
     def test_rescue_implementation(self):
         """AP35: a stopped implementation's checkout is listed and saved while the

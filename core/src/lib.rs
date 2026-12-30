@@ -59,6 +59,7 @@ pub mod snapshot;
 pub mod sources;
 pub mod successor;
 mod tally;
+pub use tally::clear_sessions;
 mod usage;
 pub use usage::models as reported_models;
 pub mod voice;

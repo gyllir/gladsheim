@@ -259,7 +259,7 @@ managed service account if the organization must control the settings.
 | Category | Content cleared |
 |---|---|
 | Conversation | Opening and follow-up text, answers, participant labels, title, role instructions including commissioned roles, local notes and the original work request |
-| Decision | Decision text, ownership and acceptance details, point verdicts, objections, accepted revision marker and structured implementation instructions |
+| Decision | Decision text, ownership and acceptance details, point verdicts in the room and its history, objections and revisit dates including those on carried points, accepted revision marker and structured implementation instructions |
 | Evidence | Supporting text, excerpts, saved citations including expired ones, attached sources, check history, provider limit notices, recorded usage, session references including seat ownership, note grants and proposed changes, assignment findings and registered Git copies including implementation commits |
 
 Retention class follows the stored field. A quote in a retained decision,
@@ -313,6 +313,7 @@ compaction and file removal do not erase snapshots, old media or cloud copies.
    revision, answers, budgets and accepted or pending work with the external
    record. Check held deliveries and active sessions. Restored open rooms
    and queued assignments start paused. Queued chat deliveries are held.
+   Restore withdraws waiting follow-up questions and clears project work permissions.
    Reauthorize any required note access and reinstall a separately verified
    work policy only after the comparison.
 4. Reconcile with each provider and chat custodian. Check the exact thread,

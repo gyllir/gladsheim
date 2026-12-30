@@ -59,7 +59,10 @@ pub(super) fn render(db: &Connection, mut view: Value) -> Result<String> {
         Ok(format!("Reviewer {} · {material}", seat.to_uppercase()))
     };
     for p in view["points"].as_array_mut().into_iter().flatten() {
-        p["citation"] = json!(describe(p["source"].as_str().context("missing source")?)?);
+        let Some(source) = p["source"].as_str() else {
+            continue; // Evidence expired.
+        };
+        p["citation"] = json!(describe(source)?);
         let number = p["number"].as_u64().context("missing point")?;
         for past in p
             .get_mut("past")

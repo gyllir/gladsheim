@@ -2,6 +2,7 @@
 use super::*;
 use gladsheim_core::{delivery::Failure, prepare_work, verify_checkout, work, workspace};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::sync::{Arc, Mutex};
 
 /// Owner authority for work on `base`: the permitted project in the engine, or the
 /// legacy work-policy.json in the home.
@@ -85,7 +86,18 @@ pub fn policy(home: &Path, db: &Connection, native: bool, base: &str) -> Result<
     Ok(Some(p))
 }
 
-pub fn start(home: &Path, db: &Connection, native: bool) -> Result<()> {
+// Wait out other transactions, even at COMMIT, so saving usage or the
+// result never requires repeating a client call.
+pub(crate) fn worker_db(home: &Path) -> Result<Connection> {
+    let mut db = open(&home.join("state.sqlite3"))?;
+    db.busy_handler(Some(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        true
+    }))?;
+    Ok(db)
+}
+
+pub fn start(home: &Path, db: &Connection, native: bool) -> Result<Arc<Mutex<bool>>> {
     // No call has started before the base test or a setup ends, so both can simply run again.
     db.execute("UPDATE work_orders SET state='queued',changed=unixepoch(),result=json_set(result,'$.message','Project setup interrupted. It runs again.') WHERE state='running' AND result->>'preparing'=1",[])?;
     db.execute("UPDATE work_orders SET state='queued',changed=unixepoch(),result=json_set(result,'$.message','Base test interrupted. It runs again.') WHERE state='running' AND result->>'started'=0
@@ -95,17 +107,19 @@ pub fn start(home: &Path, db: &Connection, native: bool) -> Result<()> {
         "UPDATE work_steps SET outcome='uncertain' WHERE outcome='running'",
         [],
     )?;
+    let stopping = Arc::new(Mutex::new(false));
     if !native {
         db.execute("UPDATE work_orders SET changed=unixepoch(),state='paused',result=json_set(result,'$.message','Start a native engine before resuming.') WHERE state='queued'",[])?;
-        return Ok(());
+        return Ok(stopping);
     }
+    let shutdown = stopping.clone();
     let dir = home.to_owned();
-    let mut conn = open(&home.join("state.sqlite3"))?;
+    let mut conn = worker_db(home)?;
     std::thread::Builder::new()
         .name("assignment".into())
         .spawn(move || {
             loop {
-                if tick(&dir, &mut conn).is_err() {
+                if tick(&dir, &mut conn, &shutdown).is_err() {
                     eprintln!(
                         "Assignment storage unavailable. Check the local database before resuming."
                     )
@@ -113,7 +127,7 @@ pub fn start(home: &Path, db: &Connection, native: bool) -> Result<()> {
                 std::thread::sleep(Duration::from_millis(450));
             }
         })?;
-    Ok(())
+    Ok(stopping)
 }
 
 fn strval(v: &Value) -> Result<&str> {
@@ -413,9 +427,17 @@ fn set_up(
     Ok((n == 1 && state == "queued").then_some(raw))
 }
 
-fn tick(home: &Path, db: &mut Connection) -> Result<()> {
+fn tick(home: &Path, db: &mut Connection, stopping: &Mutex<bool>) -> Result<()> {
     let Some((ticket,body,stamp,mut raw))=db.query_row("SELECT ticket,plan,stamp,result FROM work_orders WHERE state='queued' ORDER BY rowid LIMIT 1",[],
         |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).optional()? else{return Ok(())};
+    // Cancellation changes the order immediately. Keep shutdown out until
+    // the test process and the temporary checkout have both been cleaned up.
+    let stop = stopping
+        .lock()
+        .map_err(|_| anyhow::anyhow!("assignment worker stopped"))?;
+    if *stop {
+        return Ok(());
+    }
     let p: Value = serde_json::from_str(&body)?;
     let mut r: Value = serde_json::from_str(&raw)?;
     let mut s = match prepare(home, db, &p, &stamp, &r) {
@@ -516,10 +538,11 @@ fn tick(home: &Path, db: &mut Connection) -> Result<()> {
     );
     let outcome = match answer {
         Ok(text) => before.and_then(|before| process(home, db, &s, &p, &r, &text, &before)),
+        Err(e) if e.is::<native::BeforePrompt>() => Err(anyhow::anyhow!("No prompt was sent. {e}")),
         Err(e)
             if matches!(
                 e.to_string().as_str(),
-                native::codex::PROBE_ERROR | native::codex::LOGIN | native::LINE_TOO_LARGE
+                native::codex::PROBE_ERROR | native::LINE_TOO_LARGE
             ) =>
         {
             Err(e)

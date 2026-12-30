@@ -944,7 +944,7 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
     native::sandbox::cleanup(&db)?;
     // Queued assignments can start without another client request.
     let enable_native = enable_native && minimum_isolation() == "trusted";
-    implementation::start(home, &db, enable_native)?;
+    let stopping = implementation::start(home, &db, enable_native)?;
     if enable_native {
         native::continue_round(home, &mut db, None, None)?;
     }
@@ -1161,6 +1161,10 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                     waiting == 0,
                     "A room is still being prepared. Try again once it is open"
                 );
+                *stopping
+                    .try_lock()
+                    .map_err(|_| anyhow::anyhow!("Wait for the assignment worker to finish"))? =
+                    true;
                 stop = true;
             }
             if matches!(cmd, Action::Run { .. } | Action::RunRound { .. }) {

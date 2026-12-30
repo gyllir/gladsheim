@@ -198,12 +198,29 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
         ]);
     }
     if expired.contains(&"decision") {
+        let mut points = db.prepare("SELECT num,body FROM kept_points WHERE review=? AND json_array_length(body,'$.past')>0")?;
+        let mut rows = points.query([id])?;
+        while let Some(row) = rows.next()? {
+            let mut body: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            for record in body["past"].as_array_mut().context("invalid history")? {
+                for decision in record["decisions"].as_array_mut().into_iter().flatten() {
+                    *decision = json!({"verdict":"removed","evidence":decision["evidence"]});
+                }
+            }
+            db.execute(
+                "UPDATE kept_points SET body=? WHERE review=? AND num=?",
+                params![body.to_string(), id, row.get::<_, i64>(0)?],
+            )?;
+        }
         statements.extend([
+            "UPDATE events SET kind=substr(kind,1,instr(kind,' '))||'removed'
+             WHERE review=? AND kind GLOB 'P[0-9]* *'
+             AND substr(kind,instr(kind,' ')+1) IN ('confirmed','rejected','deferred','fixed')",
             "UPDATE reviews SET decision=NULL WHERE id=?",
             "UPDATE attribution SET details=NULL WHERE review=?",
             "UPDATE point_decisions SET verdict='removed',objection=NULL,revisit=NULL WHERE review=?",
             "DELETE FROM rejected_context WHERE review=?",
-            "UPDATE work_orders SET plan=json_set(plan,'$.task','[removed]','$.instruction','[removed]','$.choices',json_object(),'$.criteria','','$.scope',''),result=json_remove(result,'$.accepted','$.acceptance_reason','$.example.criterion'),state=CASE WHEN state='accepted' THEN 'retired' ELSE state END WHERE review=?",
+            "UPDATE work_orders SET plan=json_set(plan,'$.task','[removed]','$.choices',json_object(),'$.criteria','','$.scope',''),result=json_remove(result,'$.accepted','$.acceptance_reason','$.example.criterion'),state=CASE WHEN state='accepted' THEN 'retired' ELSE state END WHERE review=?",
         ]);
     }
     if expired.contains(&"evidence") {

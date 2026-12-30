@@ -900,6 +900,15 @@ impl Native {
     }
 }
 pub use gladsheim_core::defaults::validate_profile;
+// Keep the startup error separate from a login rejection after handoff.
+#[derive(Debug)]
+pub(crate) struct BeforePrompt(String);
+impl std::fmt::Display for BeforePrompt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 impl Adapter for Native {
     fn name(&self) -> &str {
         &self.provider
@@ -915,7 +924,11 @@ impl Adapter for Native {
     fn start(&mut self, job: &str, revision: &str) -> Result<()> {
         let mut sent = false;
         match self.begin(job, revision, &mut sent) {
-            Err(e) if !sent && !job.starts_with("impl-") => Err(e.context(Failure::NotSent)),
+            // Assignments have no delivery event to hold the cause of a failed start.
+            Err(e) if !sent && job.starts_with("impl-") => {
+                Err(anyhow::Error::msg(BeforePrompt(e.to_string())))
+            }
+            Err(e) if !sent => Err(e.context(Failure::NotSent)),
             result => result,
         }
     }
@@ -1657,7 +1670,7 @@ pub fn assignment(
     write: bool,
 ) -> Result<String> {
     let (provider, model, effort) = parse_profile(profile)?;
-    let db = open(&home.join("state.sqlite3"))?;
+    let db = implementation::worker_db(home)?;
     let mut runner = Native {
         codex_home: if provider == "codex" {
             let room: String = db.query_row(

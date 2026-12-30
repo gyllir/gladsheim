@@ -82,6 +82,50 @@ impl Counts {
     }
 }
 
+/// Keep per-turn usage when restoring without resumable client sessions.
+pub fn clear_sessions(db: &Connection) -> Result<()> {
+    let mut runs = db.prepare(
+        "SELECT job,provider,usage,lag(usage) OVER (PARTITION BY session ORDER BY rowid)
+         FROM native_runs WHERE session IS NOT NULL AND usage IS NOT NULL",
+    )?;
+    let mut rows = runs.query([])?;
+    while let Some(row) = rows.next()? {
+        let Some(previous) = row.get::<_, Option<String>>(3)? else {
+            continue;
+        };
+        let provider: String = row.get(1)?;
+        let mut data: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+        let mut delta = Counts::default();
+        delta.usage(
+            &format!("{provider}:"),
+            &data,
+            &serde_json::from_str(&previous)?,
+        );
+        if provider == "claude" {
+            if let Some(cost) = delta.reported_usd {
+                data["total_cost_usd"] = json!(cost);
+            }
+        } else {
+            for (key, n) in [
+                ("inputTokens", delta.input),
+                ("cachedInputTokens", delta.cached),
+                ("outputTokens", delta.output),
+            ] {
+                if let Some(n) = n {
+                    data["total"][key] = json!(n);
+                }
+            }
+        }
+        db.execute(
+            "UPDATE native_runs SET usage=? WHERE job=?",
+            params![data.to_string(), row.get::<_, String>(0)?],
+        )?;
+    }
+    db.execute("UPDATE native_runs SET session=NULL", [])?;
+    db.execute("UPDATE work_steps SET session=NULL", [])?;
+    Ok(())
+}
+
 // Only the location immediately after the severity is evidence. Ignore examples in the prose.
 pub(super) fn location(excerpt: &str) -> Option<(String, u32, u32)> {
     let tail = excerpt
