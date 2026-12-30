@@ -7,6 +7,7 @@ The channel never chooses the bridge scope and never releases local content:
 only a decision recorded in this channel travels, with its recorded evidence,
 objection and follow-up."""
 import json
+import subprocess
 
 import addressing
 import sources
@@ -173,25 +174,37 @@ def confirm(bridge, p, root, msg, room, view, choice, say, signature):
                 raise Blocked("Changed question")
             request = parts[2].strip()
         opened = bridge.call(*args, "--approve", code, "--", request)
-    except Blocked:
-        bridge.db.execute("DELETE FROM continuations WHERE root=?", (root,))
-        say(t("Preview expired, withdrawn or changed. Start again with `!glad continue Question`. Nothing started."))
+    except (Blocked, OSError, ValueError, subprocess.SubprocessError) as error:
+        if getattr(error, "detail", "").startswith(("Approval expired.", "Approval was withdrawn.",
+                                                    "Content changed since the preview.")):
+            bridge.db.execute("DELETE FROM continuations WHERE root=?", (root,))
+            say(t("Preview expired, withdrawn or changed. Start again with `!glad continue Question`. Nothing started."))
+        else:
+            say(t("Follow-up start unconfirmed. Check in the terminal or repeat `!glad continue yes` with this preview."))
         return
     new = opened["room"]
     target = bridge.one("SELECT root FROM rooms WHERE room=?", new["id"])
     if not target:
-        # One attempt per room, also across a crash or a lost create receipt.
-        if not bridge.db.execute("INSERT OR IGNORE INTO desktop_posts(room) VALUES(?)", (new["id"],)).rowcount:
+        receipt = "continue-root-" + new["id"]
+        try:
+            header = (t("**Follow-up** to a decision · [Original thread](") + bridge.channel.permalink(root) + ")\n\n"
+                      + addressing.safe(question))
+            bridge.channel.check()
+        except (Blocked, OSError, ValueError):
+            say(t("Follow-up opened without a thread. Repeat `!glad continue yes` to open the thread."))
+            return
+        # One POST per room, also across a crash or a lost receipt.
+        try:
+            if not bridge.db.execute("INSERT OR IGNORE INTO desktop_posts(room) VALUES(?)", (new["id"],)).rowcount:
+                raise Blocked("Thread already requested")
+            target = bridge.channel.post_thread(header, receipt)
+            post = bridge.channel.get(target)
+            if (post.get("user_id") != bridge.channel.bot or post.get("message") != header or post.get("root_id")
+                    or post.get("props", {}).get("gladsheim_receipt") != receipt):
+                raise Blocked("Changed thread")
+        except (Blocked, OSError, ValueError):
             say(t("Follow-up opened but the thread is uncertain. Check in the terminal. No second start."))
             return
-        header = (t("**Follow-up** to a decision · [Original thread](") + bridge.channel.permalink(root) + ")\n\n"
-                  + addressing.safe(question))
-        receipt = "continue-root-" + new["id"]
-        target = bridge.channel.start_thread(header, receipt)
-        post = bridge.channel.get(target)
-        if (post.get("user_id") != bridge.channel.bot or post.get("message") != header or post.get("root_id")
-                or post.get("props", {}).get("gladsheim_receipt") != receipt):
-            raise Blocked("Changed thread")
         stamp = signature(post)
         bridge.db.execute("UPDATE desktop_posts SET root=?,stamp=? WHERE room=?", (target, stamp, new["id"]))
         bridge.bind(target, new["id"], stamp, False)

@@ -200,6 +200,7 @@ impl Process {
         let mut line = format!("{value}\n");
         if line.len() > 4096 {
             self.active(db, job)?;
+            knowledge::exchange::recheck(db, job)?;
             let end = line.split_off(line.len() - 2);
             input.try_send((line, true))?;
             loop {
@@ -214,6 +215,7 @@ impl Process {
         let tx =
             rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
         self.active(&tx, job)?;
+        knowledge::exchange::recheck(&tx, job)?;
         input.try_send((line, true))?;
         // From here on a lost write receipt cannot prove the prompt was not sent.
         *sent = true;
@@ -672,6 +674,22 @@ impl Native {
         progress::end(job);
         answer
     }
+    fn flush_session(&mut self, job: &str) {
+        if self.provider == "codex"
+            && let Some(p) = &self.proc
+        {
+            let until = Instant::now() + Duration::from_secs(2);
+            while let Some(left) = until.checked_duration_since(Instant::now()) {
+                let Ok(Ok(msg)) = p.lines.recv_timeout(left) else {
+                    break;
+                };
+                if msg["method"] == "account/rateLimits/updated" {
+                    let _ = limits::codex(&self.db, job, &self.session, &self.turn, &msg);
+                }
+            }
+        }
+    }
+
     fn follow(&mut self, job: &str, worked: &mut bool) -> Result<String> {
         let p = self.proc.as_mut().context("no native process")?;
         let mut answer = String::new();
@@ -845,18 +863,8 @@ impl Native {
                 if answer.trim().is_empty() {
                     return Err(anyhow::Error::msg(Failure::NoAnswer("empty", None)));
                 }
-                // Let the server flush the session on EOF. Drop still owns
-                // the process group and bounds a client that won't exit.
+                // Start flushing now. Book the answer before waiting for EOF.
                 p.input.take();
-                let until = Instant::now() + Duration::from_secs(2);
-                while let Some(left) = until.checked_duration_since(Instant::now()) {
-                    let Ok(Ok(msg)) = p.lines.recv_timeout(left) else {
-                        break;
-                    };
-                    if msg["method"] == "account/rateLimits/updated" {
-                        let _ = limits::codex(&self.db, job, &self.session, &self.turn, &msg);
-                    }
-                }
                 return Ok(answer);
             }
             if data["turnId"] != self.turn {
@@ -1175,13 +1183,9 @@ pub fn continue_round(
         {
             continue;
         }
-        if run_request(&job, &profile, None)
-            .and_then(|run| launch_one(home, db, run, None, None))
-            .is_err()
-        {
-            // A failed start stays available for inspection and manual start.
-            db.execute("DELETE FROM round_profiles WHERE job=?", [&job])?;
-        }
+        // A ready turn keeps its approval for resume or restart.
+        let _ =
+            run_request(&job, &profile, None).and_then(|run| launch_one(home, db, run, None, None));
     }
     Ok(())
 }
@@ -1372,19 +1376,29 @@ pub fn launch_one(
             }
             ensure!(state? == "started", "no start");
             let text = adapter.finish(&job)?;
-            drop(adapter.proc.take());
+            if adapter.provider != "codex" {
+                drop(adapter.proc.take());
+            }
             let text = knowledge::exchange::submit(&home, &worker, &job, &checkout, &text)?;
             if text.len() > answers::MAX_BYTES {
                 delivery::too_large(&worker, &job)?;
                 bail!("Answer exceeds 64 KiB");
             }
             let saved = answers::Answer::store(&home, &id, &job, &text)?;
-            let booked = saved.book(&mut worker);
-            if let Some(vm) = adapter.vm.take() {
-                drop(vm);
-                if let Err(error) = finish_worker(&worker) {
-                    eprintln!("Could not mark worker {job} finished: {error}");
-                }
+            // The seat stays taken until the client has ended, so clean up first. Only
+            // when time runs out book at once, or the finished answer would come too late.
+            let closing = worker.query_row(
+                "SELECT deadline<unixepoch()+5 FROM reviews WHERE id=?",
+                [&id],
+                |r| r.get::<_, bool>(0),
+            )?;
+            let early = closing.then(|| saved.book(&mut worker, false));
+            adapter.flush_session(&job);
+            drop(adapter.proc.take());
+            let booked = early.unwrap_or_else(|| saved.book(&mut worker, true));
+            drop(adapter.vm.take());
+            if let Err(error) = finish_worker(&worker) {
+                eprintln!("Could not mark worker {job} finished: {error}");
             }
             match booked {
                 Ok(Some(answer)) => start_asked(&home, &mut worker, &answer),
@@ -1744,7 +1758,9 @@ pub fn assignment(
         write,
     };
     runner.start(job, "")?;
-    runner.finish(job)
+    let answer = runner.finish(job)?;
+    runner.flush_session(job);
+    Ok(answer)
 }
 
 #[cfg(test)]

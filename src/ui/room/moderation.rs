@@ -120,7 +120,7 @@ pub(super) fn ask_points(
             token: uuid::Uuid::new_v4().to_string(),
             profiles,
             resume: None,
-            mattermost: None,
+            mattermost: view["mattermost"].as_str().map(str::to_owned),
             label: Default::default(),
             message: check(Some(field(&preview["approve"]).into())),
         })),

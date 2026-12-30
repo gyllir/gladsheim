@@ -328,12 +328,17 @@ pub(crate) fn next_brief(view: &Value, answer: &str) -> Result<Move<String>> {
         Move::Stop(json!({"reason":reason,"settled":settled,"open":open,
             "remaining":view["remaining"]}))
     };
-    if matches!(word.as_str(), "stop" | "cancel" | "abbrechen" | "abbruch") {
+    let current = step(view, id);
+    if word == "stop"
+        || (matches!(word.as_str(), "cancel" | "abbrechen" | "abbruch")
+            && !matches!(&current, Step::Decision { options, .. }
+                if options.iter().any(|o| o.name.to_lowercase() == word)))
+    {
         return Ok(stop("Stopped by the owner. Nothing was sent.", &trail));
     }
     ensure!(!answer.is_empty(), "expected an answer or stop");
     valid(answer)?;
-    let entry = match step(view, id) {
+    let entry = match current {
         Step::Decision {
             question,
             options,
@@ -1125,6 +1130,15 @@ mod tests {
         let voiced = answered(voiced.clone(), begin(&voiced, "b", None)?, Some(DECISION));
         assert_eq!(read(&voiced, None)?["kind"], "unusable");
         Ok(())
+    }
+
+    #[test]
+    fn stop_alias_selects_the_named_option() {
+        for name in ["Cancel", "Abbrechen", "Abbruch"] {
+            let view = started(&DECISION.replace("Choose now", name));
+            let next = answered(view.clone(), next(&view, &name.to_lowercase()), None);
+            assert_eq!(read(&next, None).unwrap()["trail"][0]["answer"], name);
+        }
     }
 
     #[test]

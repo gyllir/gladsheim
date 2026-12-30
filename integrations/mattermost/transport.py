@@ -273,6 +273,9 @@ class Channel:
 
     def start_thread(self, text, key):
         self.check()
+        return self.post_thread(text, key)
+
+    def post_thread(self, text, key):
         post = self.api("/posts",dict(channel_id=self.channel,message=text,props={"gladsheim_receipt":key}))
         if (post.get("channel_id") != self.channel or post.get("user_id") != self.bot
                 or post.get("root_id") or post.get("message") != text

@@ -80,6 +80,7 @@ pub(super) struct Check {
 pub(super) struct Editor<'a> {
     pub view: &'a Value,
     pub mentions: bool,
+    pub inline_enter: bool,
     pub notebook: bool,
     pub home: &'a Path,
     pub config: &'a mut Config,
@@ -159,7 +160,7 @@ pub(super) fn choose_at(
                 x,
                 2 + i - start,
                 w,
-                name,
+                &format!("{} {name}", if i == cursor { ">" } else { " " }),
                 if i == cursor { ACTIVE } else { "" },
             );
         }
@@ -975,6 +976,23 @@ impl Editor<'_> {
     }
 }
 impl Editor<'_> {
+    pub(super) fn held_profile(&self, field: usize) -> bool {
+        if self.revision.is_none() {
+            return false;
+        }
+        if let Some(check) = &self.check {
+            return self.held(check.target);
+        }
+        if let Some(seat) = self.recipient {
+            return self.view["participants"].as_array().is_some_and(|people| {
+                people
+                    .iter()
+                    .any(|p| p["seat"] == seat && p["session"] == true)
+            });
+        }
+        self.held(field - 1)
+    }
+
     pub(super) fn held(&self, index: usize) -> bool {
         self.view["participants"][index]["session"] == true
     }

@@ -22,9 +22,13 @@ def offer(bridge, p, root, room, name, say, signature, *, detailed):
         return
     try:
         detail, active = bridge.context(room, detailed=detailed)
-    except (Blocked, OSError, subprocess.SubprocessError):
-        say(body + t("\nConversation context unavailable. No model started."))
-        return
+    except (Blocked, OSError, subprocess.SubprocessError) as error:
+        if p.get("root_id") or "room was deleted" not in getattr(error, "detail", ""):
+            say(body + t("\nConversation context unavailable. No model started."))
+            return
+        bridge.db.execute("DELETE FROM links WHERE root=?", (root,))
+        room = None
+        detail, active = bridge.context(None, detailed=detailed)
     body += "\n\n" + detail
     if not bridge.projects or (active and not name):
         if active and bridge.projects:
@@ -264,11 +268,16 @@ def preview(bridge, root, name, request, *, live, before, base=None, template=No
     return dict(pin,name=name)
 
 
+# The bridge waits for this download. A control command stays valid for 120 seconds.
+FIRST_DOWNLOAD = 100
+
+
 def take(bridge, root, pin, request, *flags):
     """Everything shown is compared again by the engine. Returns its refusal, if any."""
     return bridge.call("offer","take","--scope","mm:"+root,
                        "--source",json.dumps(bridge.projects.get(pin["name"]),sort_keys=True),
-                       "--pin",json.dumps(pin),*flags,"--",request).get("refused")
+                       "--pin",json.dumps(pin),*flags,"--",request,
+                       **({"timeout":FIRST_DOWNLOAD} if pin.get("download") and "--hold" not in flags else {})).get("refused")
 
 
 def verify_posts(bridge, ticket, root, destination, p, row, vote, signature):
@@ -561,6 +570,8 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
                 verify_posts(bridge,ticket,root,destination,p,row,vote,signature)
         except (Blocked,OSError,ValueError,subprocess.SubprocessError) as error:
             detail = error.describe() if hasattr(error,"describe") else t("Source or approval no longer confirmed. No model started.")
+            if isinstance(error, subprocess.TimeoutExpired) and pin.get("download") and not selecting:
+                detail = t("Download timed out. No model started.")
             say(detail+t(" Check again with !glad refresh."))
             return
         if refused:

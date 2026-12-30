@@ -138,11 +138,15 @@ rename, F3 to mark a favorite and F4 to archive or restore.
 messages, after a confirmation where Keep is the default. There is no undo.
 Reviews and rooms with a decision or an assignment stay; archive them
 instead. Deletion waits for active clients, clients with unknown status
-and unresolved deliveries. Cancelled turns do not block deletion. A Mattermost
-thread stays in Mattermost; a later reply there is answered with “This room
-was deleted. Your message was not sent.” and starts nothing. `gladsheim delete ROOM` does the
-same without the confirmation. Both turn on SQLite's `secure_delete`
+and unresolved deliveries. In a stopped room, use `gladsheim pass JOB` after
+the client ends to close an uncertain delivery. Cancelled turns do not block
+deletion. A Mattermost thread stays in Mattermost. A reply there starts nothing
+and tells you the room was deleted. If it was the current topic, start a new one
+with `!glad chat Question` or select a project with `!glad repos`.
+`gladsheim delete ROOM` does the same without the confirmation. Both turn on SQLite's `secure_delete`
 setting before removing the room's data. Backups keep their copies.
+If the open room disappears, the terminal returns to the list. Select a
+room before writing again.
 Archiving hides the thread from the default picker and keeps its history.
 It does not stop work. The original question stays intact. Use PgUp/PgDn to page,
 Enter or a click to open, and Esc to return without changing the selection.
@@ -312,7 +316,11 @@ the message for CLI handoff.
   For independent checks, moderators and decision steps, **Esc** at
   confirmation returns to the filled form. For Git access, enter `yes`
   or `no` in any case. A blank field leaves access off.
-  Use **s** and **F5** for an explicit start of a pending job. A fresh
+  Use **s** and **F5** for an explicit start of a pending job. If the
+  second speaker in an ordered round already has an approved profile,
+  start just the first speaker. The second keeps the original approval.
+  You can also start a pending participant question or pass it with **k**
+  before recording a decision. A fresh
   session for a shared follow-up receives the selected published history.
   VM turns and follow-ups to multi-point checks require a fresh session.
 - Explicit edits take priority. Follow-ups prefer the current thread's
@@ -358,7 +366,9 @@ field. If the draft changes the room settings or profiles, **Enter** opens
 the form again so you can review them before sending. **Ctrl-D** in the
 form discards the draft in both places. On Windows 11, and with
 `GLADSHEIM_UNFRAMED_INPUT=1`, **Enter** opens that form and **F2** sends,
-because a pasted line ending arrives there as Enter. If the engine stops while
+because a pasted line ending arrives there as Enter. The form preserves
+the break when more text follows. In this mode a Tab in the inline input
+inserts four spaces. Use **Esc** for commands. If the engine stops while
 a room is open, the window says so, tries again every second and keeps
 what you typed. **Shift+N** saves all names at once, so you can swap two
 names. Use distinct names of up to 24 characters. Avoid `all`, another

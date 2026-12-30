@@ -173,6 +173,32 @@ fn criterion_verdicts_wait_for_reveal() -> Result<()> {
 }
 
 #[test]
+fn saved_group_starts_together() -> Result<()> {
+    let catalog = serde_json::json!([{"version":"current","size":2,"order":"together",
+        "profiles":{"a":"claude:x:low","b":"codex:y:low"}}]);
+    let chat = Chat {
+        question: "Again?".into(),
+        members: vec![],
+        setup: None,
+        advice: false,
+        brainstorm: false,
+        order: Order::RoundRobin,
+        root: None,
+        budget: 4,
+        seconds: 3600,
+    };
+    let profiles = ["claude:x:low".into(), "codex:y:low".into()];
+    assert!(matches!(
+        chat.with_lineup(&catalog, "current", &profiles, &[])?,
+        Chat {
+            order: Order::Together,
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[test]
 fn saved_group_reuses_only_roles_on_a_new_git_review() -> Result<()> {
     use gladsheim_core::{Mode, participants::SEATS};
     use serde_json::json;

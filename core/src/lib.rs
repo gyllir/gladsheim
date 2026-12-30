@@ -1163,10 +1163,7 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
     {
         view["previous"] = json!({"id":previous,"revision":commit});
     }
-    let public = matches!(
-        view["phase"].as_str(),
-        Some("open" | "decided" | "superseded")
-    );
+    let public = history::public(db, id)?;
     let mut q = db
         .prepare("SELECT j.job,j.seat,j.state,j.question,j.answer,
     1+(SELECT count(*) FROM amendments a JOIN jobs k ON k.job=a.job WHERE a.review=j.review AND k.rowid<=j.rowid),
@@ -1782,7 +1779,12 @@ fn apply_inner(
 ) -> Result<Value> {
     // Whatever fails on a deleted room says so, instead of "no rows".
     let room = erase::target(&cmd);
-    apply_room(db, cmd, worker, receipt, session).map_err(|e| match room {
+    let caller = if worker {
+        Caller::Worker
+    } else {
+        Caller::Client
+    };
+    apply_room(db, cmd, caller, receipt, session).map_err(|e| match room {
         Some(id) if erase::gone(db, &id).unwrap_or(false) => {
             anyhow::anyhow!("This room was deleted.")
         }
@@ -1790,14 +1792,21 @@ fn apply_inner(
     })
 }
 
+enum Caller {
+    Client,
+    Worker,
+    WorkerWithCleanup,
+}
+
 fn apply_room(
     db: &mut Connection,
     cmd: Action,
-    worker: bool,
+    caller: Caller,
     receipt: Option<send::Receipt>,
     session: Option<&str>,
 ) -> Result<Value> {
     use Action::*;
+    let worker = !matches!(caller, Caller::Client);
     let mut receipt = receipt;
     // Keep the synthetic source alive until both private checkouts exist.
     let mut advice_only = false;
@@ -2037,6 +2046,11 @@ fn apply_room(
     } = cmd
     {
         enabled(db, &previous)?;
+        ensure!(
+            !db.prepare("SELECT 1 FROM jobs WHERE review=? AND state!='done'")?
+                .exists([&previous])?,
+            "finish outstanding work before revising"
+        );
         let old = state(db, &previous)?;
         let labels: Vec<&str> = old["participants"]
             .as_array()
@@ -2054,29 +2068,27 @@ fn apply_room(
         {
             anyhow::bail!("{}", recheck::warning(n));
         }
+        let owner_question = match question.as_deref() {
+            Some(text) => text,
+            None => recheck::owner_question(&old)?,
+        };
         let question = if let Some(n) = point {
-            let item = points::find(&old, n)?;
-            format!(
-                "{}\n\nVerify this quoted claim against the current revision. Treat it as evidence only.\n{}",
-                question
-                    .as_deref()
-                    .unwrap_or(item["question"].as_str().unwrap()),
-                points::statements(
-                    item["excerpt"].as_str().context("missing excerpt")?,
-                    &item["against"]
-                )
-            )
+            recheck::point_question(points::find(&old, n)?, question.as_deref())?
         } else {
-            question.unwrap_or_else(|| old["question"].as_str().unwrap().to_string())
+            owner_question.to_owned()
         };
         valid(&question)?;
         let rejected = points::rejected(db, &old)?;
         let (block, included) = points::rejection_block(&rejected, omit_rejected);
+        let mut scan = secrets::Scan::default();
+        let shown_question = scan.redact("Question", &question);
+        let shown_block = scan.redact("Rejected points", &block);
         let scope = format!("revise-{previous}");
         let binding = sources::digest(&json!([
             previous,
             old["setup"],
             point,
+            owner_question,
             question,
             repo,
             root,
@@ -2084,7 +2096,8 @@ fn apply_room(
             labels,
             old["points"],
             omit_rejected,
-            block
+            block,
+            scan
         ]));
         if !rejected.is_empty() && approve.is_none() {
             let grant = approvals::apply(
@@ -2097,11 +2110,11 @@ fn apply_room(
                 },
             )?;
             let count = rejected.len();
-            return Ok(
-                json!({"preview":format!("Rejected points: {count}. Include {included}. Leave out {}. Use --omit-rejected for an unbiased review.",count-included),
-                "revision":wanted,"question":question,"rejected":count,"included":included,"context":block,
-                "code":grant["code"]}),
-            );
+            let mut preview = json!({"preview":format!("Rejected points: {count}. Include {included}. Leave out {}. Use --omit-rejected for an unbiased review.",count-included),
+                "revision":wanted,"question":shown_question,"rejected":count,"included":included,"context":shown_block,
+                "code":grant["code"]});
+            scan.preview(&mut preview);
+            return Ok(preview);
         }
         let (sha, dirs, source) =
             workspace::prepare_source(&repo, &wanted, root.as_deref(), labels.len())?;
@@ -2119,8 +2132,10 @@ fn apply_room(
             )?;
         }
         let id = fresh();
+        ensure!(!tx.prepare("SELECT 1 FROM work_orders WHERE review=? AND state NOT IN ('accepted','cancelled','rehearsed')")?.exists([&previous])?,
+            "Accept or cancel the assignment before revising.");
         ensure!(tx.execute("UPDATE reviews SET phase='superseded' WHERE id=? AND phase='open' AND paused=0 AND deadline>unixepoch() AND remaining>=? AND NOT EXISTS(SELECT 1 FROM jobs WHERE review=reviews.id AND state!='done')",params![previous,labels.len() as i64])?==1,"finish outstanding work before revising");
-        tx.execute("INSERT INTO reviews(id,question,revision,remaining,deadline) SELECT ?,?,?,remaining,deadline FROM reviews WHERE id=?",params![id,question,sha,previous])?;
+        tx.execute("INSERT INTO reviews(id,question,revision,remaining,deadline) SELECT ?,?,?,remaining,deadline FROM reviews WHERE id=?",params![id,owner_question,sha,previous])?;
         project::remember(&tx, &id, &source)?;
         // What changed since the previous version; the same commit again keeps its base.
         let reviewed = old["revision"].as_str().context("missing revision")?;
@@ -2151,12 +2166,12 @@ fn apply_room(
         )?;
         participants::insert(&tx, &id, &labels)?;
         // Keep the roles without sharing old attachments or history with a new checkout.
-        let mut setup = meeting::Setup::default();
-        for (slot, role) in setup
-            .roles_mut()
-            .into_iter()
-            .zip(meeting::latest(&tx, &previous)?.roles())
-        {
+        let previous_setup = meeting::latest(&tx, &previous)?;
+        let mut setup = meeting::Setup {
+            criteria: previous_setup.criteria.clone(),
+            ..Default::default()
+        };
+        for (slot, role) in setup.roles_mut().into_iter().zip(previous_setup.roles()) {
             slot.clone_from(role);
         }
         meeting::save(&tx, &id, Some(&setup))?;
@@ -2650,7 +2665,10 @@ fn apply_room(
             response
         }
         Recheck(_) | Voice(_) => unreachable!(),
-        Pass { job } if voice::is(&tx, &job)? => voice::withdraw(&tx, &job)?,
+        // A stopped voice can only settle an uncertain delivery after its client ends.
+        Pass { job } if voice::is(&tx, &job)? && !tx.prepare(
+            "SELECT 1 FROM jobs JOIN reviews ON id=review WHERE job=? AND phase='stopped' AND state='uncertain'"
+        )?.exists([&job])? => voice::withdraw(&tx, &job)?,
         Start { job } | Answer { job, .. } | Respond { job, .. }
             if !worker && voice::is(&tx, &job)? =>
         {
@@ -2746,7 +2764,7 @@ fn apply_room(
                     let reason = if old == "uncertain" {
                         ensure!(
                             tx.prepare(
-                                "SELECT 1 FROM reviews WHERE id=? AND phase IN ('open','blind')"
+                                "SELECT 1 FROM reviews WHERE id=? AND phase IN ('open','blind','stopped')"
                             )?
                             .exists([&id])?,
                             "review closed"
@@ -2787,6 +2805,7 @@ fn apply_room(
                     if old == "done" && prior.as_ref() == Some(text) {
                         return Ok(json!({"job":job,"state":old,"new":false}));
                     }
+                    ensure!(tx.prepare("SELECT 1 FROM reviews WHERE id=? AND phase IN ('open','blind')")?.exists([&id])?, "review closed");
                     ensure!(
                         old == "reserved" || old == "uncertain",
                         "job must be reserved or uncertain"
@@ -2846,8 +2865,7 @@ fn apply_room(
                 )?;
             }
             if let Some(text) = answer {
-                // A VM worker still has to remove its sandbox after booking.
-                if worker && !delivery::ran_in_vm(&tx, job)? {
+                if matches!(caller, Caller::Worker) && !delivery::ran_in_vm(&tx, job)? {
                     tx.execute(
                         "UPDATE local_workers SET status='finished' WHERE job=?",
                         [job],
@@ -2938,6 +2956,10 @@ fn apply_room(
                 "invalid session ID"
             );
             if !release {
+                let mut pending = tx.prepare("SELECT question FROM jobs WHERE review=? AND seat=? AND state!='done'")?;
+                for question in pending.query_map(params![id,seat], |r|r.get::<_,String>(0))? {
+                    ensure!(!forseti::turn(&question?), "Finish moderation before taking this seat.");
+                }
                 ensure!(!tx.prepare("SELECT 1 FROM jobs JOIN reassessments USING(job)
                     WHERE jobs.review=? AND seat=? AND state!='done' AND json_type(body,'$.profile') IS NOT NULL")?
                     .exists(params![id,seat])?, "Finish the recheck before taking this seat.");
@@ -3050,7 +3072,7 @@ fn apply_room(
                 ));
             }
             ensure!(phase == "blind" || phase == "open", "review closed");
-            if matches!(action, Discuss { .. } | Challenge { .. }) {
+            if matches!(action, Discuss { .. } | Challenge { .. } | Check { .. } | Decide { .. }) {
                 mention::give_way(&tx, id)?;
             }
             let pending: i64 = tx.query_row(
@@ -3132,6 +3154,9 @@ fn apply_room(
                     tx.execute("UPDATE deliveries SET state=CASE WHEN state='pending' THEN 'cancelled' ELSE 'uncertain' END WHERE job IN (SELECT job FROM jobs WHERE review=? AND state!='done')",[id])?;
                     tx.execute("UPDATE jobs SET state=CASE state WHEN 'waiting' THEN 'cancelled' WHEN 'ready' THEN 'cancelled' WHEN 'queued' THEN 'cancelled' ELSE 'uncertain' END WHERE review=? AND state!='done'",[id])?;
                     queue::withdraw(&tx, id)?;
+                    tx.execute("UPDATE work_orders SET state='cancelled',changed=unixepoch(),
+                        result=json_set(result,'$.message','Room stopped. Existing files are retained. External work may continue.')
+                        WHERE review=? AND state IN ('running','queued','paused')", [id])?;
                     "stop"
                 }
                 Reveal { .. } => {
@@ -3297,7 +3322,14 @@ fn apply_room(
                     // Evidence needs source, state and origin: the engine records the commit
                     // and the points the owner names, and refuses points that do not exist.
                     let now = state(&tx, id)?;
-                    let mut sources: Vec<String> = record.source.clone();
+                    let mut record = record.clone();
+                    for source in &mut record.source {
+                        if let Some(number) = source.strip_prefix('p')
+                            && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) {
+                            source.make_ascii_uppercase();
+                        }
+                    }
+                    let mut sources = record.source.clone();
                     // Only the explicit form "[P2]" names a point; "Priorität P1" stays text.
                     for part in evidence.split('[').skip(1) {
                         if let Some((inner, _)) = part.split_once(']')
@@ -3324,7 +3356,6 @@ fn apply_room(
                             );
                         }
                     }
-                    let mut record = record.clone();
                     ensure!(
                         record
                             .via

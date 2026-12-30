@@ -582,6 +582,13 @@ else:
             response=dict(thread={"id":sid},approvalPolicy="never",sandbox=box,cwd=cwd,
                           runtimeWorkspaceRoots=[cwd],activePermissionProfile={"id":"gladsheim"},
                           model=msg["params"]["model"],modelProvider="openai")
+            if mode=="hold-thread":
+                root=Path(__file__).parent
+                (root/"thread-start").touch()
+                for _ in range(150):
+                    if (root/"release-thread").exists():
+                        break
+                    time.sleep(.04)
             if mode=="wrong-profile":
                 response["activePermissionProfile"]={"id":":workspace"}
             if mode=="no-root":
@@ -682,6 +689,9 @@ else:
     send(method="item/completed",params=dict(**base,item=dict(type="agentMessage",text=review("Codex",prompt))))
     send(method="item/completed",params=dict(threadId="other",turnId="turn",item=dict(type="agentMessage",text="wrong thread")))
     send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="turn",status="completed")))
+    if "delay-flush" in prompt:
+        assert sys.stdin.read()==""
+        time.sleep(3)
     if "save-on-eof" in prompt:
         assert sys.stdin.read()==""
         (Path(os.environ["CALL_LOG"]).parent/"flushed").touch()

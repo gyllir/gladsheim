@@ -65,13 +65,11 @@ pub(super) fn start(
         ));
     }
     if native {
+        let config = crate::presets::Config::load(home)?;
         let profile = previous_native(jobs, seat)
             .map(|j| profile_spec(&j["native"]))
-            .unwrap_or_default();
-        fields.push((
-            "Profile for this check",
-            crate::presets::Config::load(home)?.profile(seat, profile),
-        ));
+            .unwrap_or_else(|| config.profile(seat, String::new()));
+        fields.push(("Profile for this check", profile));
     }
     loop {
         let Some(v) = form(

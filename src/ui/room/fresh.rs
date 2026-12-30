@@ -173,6 +173,14 @@ pub(super) fn write(
                 continue;
             }
             req.again = true;
+        } else if !req.checkout
+            && proof["secrets"]["count"].as_u64().unwrap_or(0) > 0
+            && !setup::confirm_check(
+                "Send the original text?".into(),
+                field(&proof["secret_notice"]).into(),
+            )?
+        {
+            continue;
         }
         if req.checkout
             && !setup::confirm_check(

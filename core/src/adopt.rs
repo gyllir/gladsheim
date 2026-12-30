@@ -18,7 +18,7 @@ pub struct Accepted {
     pub base: String,
     /// The commit the owner accepted. Nothing else is ever adopted.
     pub revision: String,
-    /// Retained private checkout whose HEAD is that commit.
+    /// Retained private checkout at that commit, empty after quarantine.
     pub checkout: PathBuf,
     pub task: String,
     #[serde(default)]
@@ -152,7 +152,11 @@ pub(crate) fn accepted(db: &Connection, room: &str, ticket: Option<&str>) -> Res
         base: field(crate::work::review_base(&plan))?,
         revision: field(&result["accepted"])?,
         acceptance_reason: result["acceptance_reason"].as_str().map(String::from),
-        checkout: field(&result["checkout"])?.into(),
+        checkout: if result["quarantine"].is_string() && result["checkout"].is_null() {
+            PathBuf::new()
+        } else {
+            field(&result["checkout"])?.into()
+        },
         evidence: evidence(&plan, &result),
         task: plan["task"].as_str().unwrap_or_default().into(),
         adopted: match &result["adopted"] {
@@ -533,6 +537,10 @@ fn plan(
         work.revision
     );
     // The retained checkout still holds exactly the accepted commit, unchanged.
+    ensure!(
+        !work.checkout.as_os_str().is_empty(),
+        "The writer checkout was quarantined"
+    );
     workspace::verify(&work.checkout, revision).context(
         "The retained checkout no longer holds the accepted commit unchanged. Inspect it and submit its revision for a new review",
     )?;
@@ -766,8 +774,13 @@ fn plan(
     ]
     .join("\n");
     if let Some(reason) = &work.acceptance_reason {
+        let mut scan = crate::secrets::Scan::default();
+        let reason = scan.redact("Acceptance reason", reason);
         plan.summary
             .push_str(&format!("\nAcceptance reason · {reason}"));
+        if scan.count > 0 {
+            plan.summary.push_str(&format!("\n{}", scan.notice()));
+        }
     }
     Ok(plan)
 }
@@ -843,6 +856,7 @@ fn scratch(target: &Path, checkout: &Path, hex: usize) -> Result<tempfile::TempD
         ],
     )?;
     let mut alternates = String::new();
+    let mut shallow = String::new();
     for repo in [target, checkout] {
         let objects = workspace::git(
             repo,
@@ -859,8 +873,23 @@ fn scratch(target: &Path, checkout: &Path, hex: usize) -> Result<tempfile::TempD
             "{} has a path Git cannot list as an object store",
             repo.display()
         );
+        let boundary = workspace::git(
+            repo,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "shallow",
+            ],
+        )?;
+        if Path::new(&boundary).try_exists()? {
+            shallow += &std::fs::read_to_string(boundary)?;
+        }
         alternates += &objects;
         alternates.push('\n');
+    }
+    if !shallow.is_empty() {
+        std::fs::write(dir.path().join("shallow"), shallow)?;
     }
     let info = dir.path().join("objects").join("info");
     std::fs::create_dir_all(&info)?;
@@ -1186,6 +1215,7 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
                 argv(&[
                     "git",
                     "push",
+                    "--no-follow-tags",
                     &format!("--force-with-lease={full}:"),
                     remote,
                     &format!("{commit}:{full}"),
@@ -1313,6 +1343,10 @@ mod tests {
     }
 
     fn world() -> World {
+        project_world(false)
+    }
+
+    fn project_world(shallow: bool) -> World {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().canonicalize().unwrap();
         let project = root.join("project");
@@ -1324,6 +1358,22 @@ mod tests {
         sh(&project, &["config", "user.email", "olga@example.org"]);
         commit(&project, "other", "untouched\n");
         let base = commit(&project, "f", "one\n");
+        if shallow {
+            let origin = root.join("original");
+            fs::rename(&project, &origin).unwrap();
+            sh(
+                &root,
+                &[
+                    "clone",
+                    "--no-local",
+                    "--depth=1",
+                    origin.to_str().unwrap(),
+                    "project",
+                ],
+            );
+            sh(&project, &["config", "user.name", "Olga"]);
+            sh(&project, &["config", "user.email", "olga@example.org"]);
+        }
         let mut db = crate::open(&root.join("home/state.sqlite3")).unwrap();
         sources::run(
             &root.join("home/sources"),
@@ -1825,6 +1875,46 @@ mod tests {
     }
 
     #[test]
+    fn adoption_masks_the_acceptance_reason() -> Result<()> {
+        let mut w = world();
+        let token = format!("ghp_{}", "Ab7k".repeat(9));
+        work::apply(
+            &w.db,
+            &w.room,
+            work::Command::Accept {
+                reason: Some(token.clone()),
+                revision: w.revision.clone(),
+                stamp: w.stamp.clone(),
+            },
+            Some(w.policy.clone()),
+        )?;
+        let preview = w.branch("topic", None)?;
+        assert!(!preview.to_string().contains(&token));
+        assert!(
+            preview["preview"]["summary"]
+                .as_str()
+                .unwrap()
+                .contains("possible secrets")
+        );
+        assert_eq!(
+            accepted(&w.db, &w.room, None)?.acceptance_reason,
+            Some(token)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn adoption_after_a_shallow_branch_moves() -> Result<()> {
+        let mut w = project_world(true);
+        w.accept();
+        commit(&w.project, "other", "advanced");
+        let preview = w.branch("topic", None)?;
+        assert_eq!(preview["preview"]["state"], "advanced");
+        w.branch("topic", preview["preview"]["approval"].as_str())?;
+        Ok(())
+    }
+
+    #[test]
     fn a_moved_target_needs_a_new_preview_and_a_conflict_comes_with_a_way_out() -> Result<()> {
         let mut w = World::accepted();
         let p = w.project.clone();
@@ -2229,6 +2319,27 @@ mod tests {
     }
 
     #[test]
+    fn handover_after_quarantine() -> Result<()> {
+        let mut w = World::accepted();
+        let code = w.code("topic");
+        w.branch("topic", Some(&code))?;
+        sh(
+            &w.project,
+            &["remote", "add", "origin", "git@github.com:Acme/App.git"],
+        );
+        w.db.execute("UPDATE work_orders SET result=json_set(json_remove(result,'$.checkout'),'$.quarantine','moved')",[])?;
+        w.run(Op::Handover {
+            id: w.room.clone(),
+            source: None,
+            branch: None,
+            remote: "origin".into(),
+            ticket: None,
+        })?;
+        assert!(w.branch("another", None).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn handover_is_a_plan_for_a_person_and_contacts_nothing() -> Result<()> {
         let mut w = World::accepted();
         let p = w.project.clone();
@@ -2307,6 +2418,7 @@ mod tests {
             json!([
                 "git",
                 "push",
+                "--no-follow-tags",
                 "--force-with-lease=refs/heads/topic:",
                 "origin",
                 format!("{commit}:refs/heads/topic")
@@ -2451,7 +2563,10 @@ mod tests {
         };
         let argv = &disk["commands"][2]["argv"];
         sh(&p, &["update-ref", "refs/heads/topic", &w.base]);
+        sh(&p, &["config", "push.followTags", "true"]);
+        sh(&p, &["tag", "-a", "internal", "-m", "private", &w.base]);
         assert!(push(argv));
+        assert!(sh(&bare, &["tag", "--list"]).is_empty());
         assert_eq!(sh(&bare, &["rev-parse", "refs/heads/topic"]), commit);
         sh(&bare, &["update-ref", "refs/heads/topic", &w.base]);
         assert!(!push(argv), "not even a fast-forward of an existing branch");

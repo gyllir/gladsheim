@@ -87,7 +87,8 @@ Both requests are optional. Each costs one reply.
 Press **!** to ask an existing participant to moderate one turn as Forseti.
 Choose the speaker and optionally type a focus. The brief itself is fixed
 and comes from the engine, so no edit can drop its protections. A seat
-held by a running session keeps its private context. With native clients
+held by a running session keeps its private context. While a moderation or
+decision step is pending, a running session cannot take that seat. With native clients
 enabled choose **Independent moderator** to keep every seat as it is. The shared reply costs one turn.
 The moderator states where the discussion stands, who visibly agrees, who
 contradicts whom and which evidence is missing. It ends with one next
@@ -188,6 +189,8 @@ start of published findings, unresolved ones first, up to 16 KiB in total.
 The shared history shows earlier steps without these quotes. Questions and
 findings from before the history you selected with **F6** stay out.
 The short answer `ok` takes the recommendation even if an option is named OK.
+`stop` always ends the step. In the terminal and CLI, `cancel`, `abbrechen`
+and `abbruch` end it only if no option has that name.
 
 In a Mattermost conversation thread, a paragraph selected with `!glad quote`
 takes priority. Next comes an open Forseti step. Reply with an option number

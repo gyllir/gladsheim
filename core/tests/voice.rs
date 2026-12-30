@@ -626,6 +626,27 @@ fn forseti_moderates_rooms_whose_seats_are_all_held() -> Result<()> {
 }
 
 #[test]
+fn stopped_voice_can_be_passed_after_exit() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut db = open(&home.path().join("test.db"))?;
+    let id = held_room(home.path(), &mut db, 2)?;
+    let (view, _) = confirmed(&mut db, "voice", moderation(&id, None))?;
+    let job = key(last(&view));
+    start(&mut db, &job, CLAUDE)?;
+    let stopped = apply(&mut db, Stop { id: id.clone() })?;
+    let pass = || Pass { job: job.clone() };
+    assert!(apply(&mut db, pass()).is_err());
+    db.execute("UPDATE local_workers SET status='finished'", [])?;
+    apply(&mut db, pass())?;
+    let view = show(&mut db, &id)?;
+    assert_eq!(view["remaining"], stopped["remaining"]);
+    assert_eq!(last(&view)["omission"], "missing");
+    assert!(complete_native(&mut db, job, SUMMARY.into()).is_err());
+    apply(&mut db, Delete { id })?;
+    Ok(())
+}
+
+#[test]
 fn a_refused_request_books_nothing_and_a_withdrawn_voice_ends() -> Result<()> {
     let home = tempfile::tempdir()?;
     let mut db = open(&home.path().join("test.db"))?;

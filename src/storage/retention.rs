@@ -140,11 +140,9 @@ fn inspect(db: &Connection, home: &Path, id: &str, path: &Path) -> Result<String
     let root = if implementation {
         owned.join("implementations")
     } else if path.parent() == Some(&owned)
-        && path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .starts_with("gladsheim-workspace-")
+        && path.file_name().and_then(|s| s.to_str()).is_some_and(|s| {
+            s.starts_with("gladsheim-workspace-") || s.starts_with("gladsheim-topic-")
+        })
     {
         owned.clone()
     } else {
@@ -169,7 +167,7 @@ fn inspect(db: &Connection, home: &Path, id: &str, path: &Path) -> Result<String
     let status = gladsheim_core::rescue_status(path)?;
     let expected:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM jobs JOIN job_inputs USING(job) WHERE path=?1 AND input_sha=?2 UNION ALL
         SELECT 1 FROM work_steps s JOIN work_orders w USING(ticket) WHERE path=?1 AND
-        (CASE WHEN role='writer' THEN json_extract(w.result,'$.revision') ELSE base END)=?2)",params![name,status["head"].as_str()],|r|r.get(0))?;
+        (CASE WHEN role='writer' THEN coalesce(json_extract(w.result,'$.revision'),base) ELSE base END)=?2)",params![name,status["head"].as_str()],|r|r.get(0))?;
     ensure!(
         expected && status["changes"] == json!([]),
         "changed checkout. Inspect and rescue it before deletion"
@@ -232,7 +230,7 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
             "DELETE FROM source_previews WHERE review=?",
             "DELETE FROM turn_sources WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "DELETE FROM citations WHERE room=?",
-            "UPDATE jobs SET question='[removed]' WHERE review=? AND job IN (SELECT job FROM point_questions)",
+            "UPDATE jobs SET question='[removed]' WHERE review=? AND job IN (SELECT job FROM point_questions UNION ALL SELECT job FROM reassessments)",
             "DELETE FROM point_questions WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "DELETE FROM counter_statements WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "UPDATE participants SET owner='local-owner' WHERE review=? AND owner LIKE 'session:%'",
@@ -514,4 +512,23 @@ impl Request {
             json!({"room":id,"removed":expired,"checkouts_removed":trees.len(),"external":"not affected"}),
         )
     }
+}
+
+#[test]
+fn recheck_prompt_expires_with_evidence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = gladsheim_core::open(&dir.path().join("db"))?;
+    db.execute_batch("INSERT INTO reviews(id,question,revision,remaining,deadline) VALUES('r','q','abc',0,0);
+        INSERT INTO jobs(job,review,seat,question) VALUES('j','r','a','private'),('k','r','b','conversation');
+        INSERT INTO reassessments VALUES('j','r',1,1,0,'{}');")?;
+    scrub(&db, "r", &["evidence"])?;
+    assert!(
+        !db.prepare("SELECT 1 FROM jobs WHERE question='private'")?
+            .exists([])?
+    );
+    assert!(
+        db.prepare("SELECT 1 FROM jobs WHERE question='conversation'")?
+            .exists([])?
+    );
+    Ok(())
 }

@@ -63,6 +63,9 @@ pub(super) fn render(db: &Connection, mut view: Value) -> Result<String> {
             continue; // Evidence expired.
         };
         p["citation"] = json!(describe(source)?);
+        if let Some(other) = p["against"]["source"].as_str() {
+            p["against"]["citation"] = json!(describe(other)?);
+        }
         let number = p["number"].as_u64().context("missing point")?;
         for past in p
             .get_mut("past")

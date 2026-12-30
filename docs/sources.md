@@ -37,7 +37,7 @@ before proposing features.” While writing, open **F4** (or **Ctrl-O**).
 For a public GitHub issue or pull request, press **u** in **F4**. Enter
 `https://github.com/OWNER/REPO/issues/N` or `https://github.com/OWNER/REPO/pull/N`.
 Gladsheim uses `curl` to read the public API without signing in. Check the
-snapshot time and the quoted text before attaching it. The snapshot includes
+last update time and the quoted text before attaching it. The snapshot includes
 the title, state, author, body and dated comments in order. A pull request
 also lists changed files and line counts. The snapshot includes conversation
 comments and says that it omits review comments. Use the checkout for the diff.
@@ -83,7 +83,10 @@ source text** with likely secrets masked. The decision export lists source label
 ## Limit what you share
 
 Previews warn about likely secrets in the question, selected sources,
-quotes and history sent to a new group. Check the count and up to five
+quotes and history sent to a new group. The project test confirmation
+also checks reviewer role instructions. If an independent check contains
+a possible secret, the terminal asks for confirmation before sending it.
+Press **Esc** to return to the form. Check the count and up to five
 `path:line kind` entries. Gladsheim looks for private keys, common
 provider tokens, JWTs, passwords in URLs and random-looking literal
 credentials. It detects only known forms, so silence proves nothing.
@@ -199,7 +202,9 @@ On upgrade, an already linked room or a room with an identified session
 also requires fresh grants. An old proposal stays rejectable, but it can
 no longer be approved. A fresh turn is required to use new rights.
 Do not paste confidential material into a shared reply. Revocation cannot
-withdraw copies already seen.
+withdraw copies already seen. The engine checks grants and the audience
+again before sending the prompt. If they changed during startup, the turn
+returns to the ready state.
 
 | Permission | What a scoped helper can do |
 |---|---|

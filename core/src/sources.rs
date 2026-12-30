@@ -245,6 +245,12 @@ pub(crate) fn record(
     previous: Option<&Entry>,
 ) -> Result<()> {
     check(entry)?;
+    if let Some(work) = &entry.work
+        && (kind == Kind::Allow
+            || previous.is_none_or(|old| old.work != entry.work || old.path != entry.path))
+    {
+        work.check()?;
+    }
     let text = serde_json::to_string(entry)?;
     match previous {
         None => {
@@ -287,9 +293,6 @@ pub(crate) fn record(
 
 fn check(e: &Entry) -> Result<()> {
     valid_name(&e.name)?;
-    if let Some(w) = &e.work {
-        w.check()?;
-    }
     let hex = |s: &str| matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit());
     ensure!(
         e.path.is_absolute() && hex(&e.head) && e.pinned.as_deref().is_none_or(hex),
@@ -561,6 +564,12 @@ pub fn run(
                 entry.managed && entry.path.symlink_metadata().is_ok() && ours(dir, &entry);
             if delete {
                 owned(dir, &entry)?;
+                let modules = entry.path.join(".git/modules");
+                ensure!(
+                    !modules.try_exists()? || fs::read_dir(&modules)?.next().is_none(),
+                    "{} contains retained submodules. Save their work before removing this source.",
+                    modules.display()
+                );
             }
             let code = digest(&json!(["remove", entry, delete]));
             let Some(given) = approve else {
@@ -633,6 +642,22 @@ pub fn run(
             );
             // Local edits, commits, branches or a stash stop here, untouched.
             leftover(dir, &old)?;
+            let target = format!("refs/remotes/origin/{branch}");
+            let refs = workspace::git(
+                &old.path,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname)",
+                    "refs/remotes/origin/",
+                ],
+            )?;
+            for name in refs.lines() {
+                ensure!(
+                    !target.starts_with(&format!("{name}/"))
+                        && !name.starts_with(&format!("{target}/")),
+                    "Branch {branch} conflicts with {name}. Add it as a separate source."
+                );
+            }
             let empty = tempfile::tempdir()?;
             remote(empty.path(), &["check-ref-format", "--branch", &branch])
                 .context("Invalid branch name")?;
@@ -976,12 +1001,11 @@ fn issue_text(
     ))?;
     let field = |key: &str| item[key].as_str().context("Incomplete GitHub response");
     let author = |v: &Value| v["user"]["login"].as_str().unwrap_or("unknown").to_owned();
-    let time: String = Connection::open_in_memory()?.query_row(
-        "SELECT strftime('%Y-%m-%d %H:%M:%S UTC','now')",
-        [],
-        |r| r.get(0),
-    )?;
-    let mut text = format!("Snapshot {time}\n");
+    // A retry of the same send must quote the same bytes.
+    let mut text = item["updated_at"].as_str().map_or_else(
+        || String::from("Snapshot\n"),
+        |time| format!("Snapshot, last updated {time}\n"),
+    );
     if pull {
         text += "Review comments are omitted.\n";
     }
@@ -1314,6 +1338,7 @@ fn download(plan: &Plan, code: &str) -> Result<Entry> {
         dir,
         &[
             "clone",
+            "--origin=origin",
             "--quiet",
             "--no-checkout",
             "--template=",
@@ -1768,6 +1793,21 @@ mod tests {
         ] {
             assert!(issue_url(url).is_err(), "{url}");
         }
+    }
+
+    #[test]
+    fn issue_snapshot_has_stable_time() -> Result<()> {
+        let issue = issue_text("org/tool", false, 1, 65536, |_| {
+            Ok(json!({
+                "title":"Crash","state":"open","comments":0,"updated_at":"2026-01-02T03:04:05Z"
+            }))
+        })?;
+        assert!(
+            issue
+                .text
+                .starts_with("Snapshot, last updated 2026-01-02T03:04:05Z\n")
+        );
+        Ok(())
     }
 
     #[test]
@@ -2387,6 +2427,95 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pin_keeps_the_existing_test_permission() -> Result<()> {
+        let w = added();
+        let cache = w.home.join("cache");
+        fs::create_dir(&cache)?;
+        let allow = || Op::Allow {
+            name: "g".into(),
+            profiles: vec!["codex:fixture:low".into()],
+            reviewer: None,
+            review_files: vec![],
+            setup: None,
+            test_minutes: 1,
+            unsandboxed_test: false,
+            test_read: vec![cache.display().to_string()],
+            test: vec![],
+        };
+        w.run(allow())?;
+        let _socket = std::os::unix::net::UnixListener::bind(cache.join("socket"))?;
+        assert!(w.run(allow()).is_err());
+        w.run(Op::Pin {
+            name: "g".into(),
+            revision: w.one().head,
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn managed_clone_uses_origin() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        fs::write(
+            home.path().join(".gitconfig"),
+            "[clone]\n defaultRemoteName = upstream\n",
+        )?;
+        if alone(
+            "managed_clone_uses_origin",
+            &[("HOME", home.path().to_str().unwrap())],
+        ) {
+            let w = added();
+            w.run(Op::Update { name: "g".into() })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn removal_keeps_retained_submodules() -> Result<()> {
+        let w = added();
+        let remove = |approve| Op::Remove {
+            name: "g".into(),
+            approve,
+        };
+        let code = w.run(remove(None))?["approval"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let module = w.one().path.join(".git/modules/local");
+        sh(
+            &w.work,
+            &["clone", "-q", "--bare", ".", module.to_str().unwrap()],
+        );
+        sh(&module, &["branch", "unpublished"]);
+        assert!(w.run(remove(Some(code))).is_err());
+        assert!(w.run(remove(None)).is_err());
+        assert_eq!(sh(&module, &["rev-parse", "unpublished"]), w.one().head);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn switch_names_a_conflicting_tracking_ref() -> Result<()> {
+        let w = added();
+        let remote = Path::new(w.url.trim_start_matches("file://"));
+        sh(remote, &["branch", "-m", "trunk", "trunk/next"]);
+        let error = w.switch("trunk/next", None).unwrap_err();
+        assert!(
+            error.to_string().contains("refs/remotes/origin/trunk"),
+            "{error}"
+        );
+        Ok(())
     }
 
     fn added() -> World {

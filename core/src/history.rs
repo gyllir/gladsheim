@@ -1,14 +1,20 @@
 //! Review-local ordering is independent of interleaving with other reviews.
 use super::*;
 
+pub(super) fn public(db: &Connection, id: &str) -> Result<bool> {
+    Ok(db.prepare("SELECT 1 FROM reviews WHERE id=?1 AND (phase IN ('open','decided','superseded')
+        OR (phase='stopped' AND (EXISTS(SELECT 1 FROM events WHERE review=?1 AND kind IN ('reveal','partial reveal'))
+        OR EXISTS(SELECT 1 FROM jobs JOIN round_turns USING(job) WHERE review=?1))))")?.exists([id])?)
+}
+
 pub(super) fn read(db: &Connection, id: &str) -> Result<Value> {
     let mut statement = db.prepare(
         "SELECT e.seq,e.kind,e.at,e.job,o.actor,o.version,a.state,
-         CASE WHEN r.phase IN ('open','decided','superseded') THEN a.text END FROM events e
-         LEFT JOIN additions a ON a.seq=e.seq LEFT JOIN reviews r ON r.id=e.review
+         CASE WHEN ?1 THEN a.text END FROM events e
+         LEFT JOIN additions a ON a.seq=e.seq
          LEFT JOIN event_origins o ON o.seq=e.seq WHERE e.review=? ORDER BY e.seq",
     )?;
-    let events = statement.query_map([id], |row| {
+    let events = statement.query_map(params![public(db, id)?, id], |row| {
         let seq: i64 = row.get(0)?;
         let mut entry = json!({
             "event_id":format!("{id}/{seq}"),

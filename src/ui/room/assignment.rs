@@ -13,31 +13,34 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
     };
     let mut order = work(Command::Status)?;
     if matches!(field(&order["state"]), "none" | "cancelled" | "rehearsed") {
-        let Some(input) = form(
+        let Some(plan) = retry_form(
             "Implementation and review",
             "Writer first, reviewer second. Prefix a direct fix with +. No model starts here.",
-            &[
+            &mut [
                 ("Assignment", String::new()),
                 ("Red-green (on or off)", String::new()),
             ],
+            |input| {
+                let raw = input[0].trim();
+                let direct = raw.starts_with('+')
+                    || !view["decision"].is_string() && !view["points"].is_array();
+                work(Command::Plan {
+                    template: None,
+                    criteria: None,
+                    instruction: raw.trim_start_matches('+').trim().into(),
+                    direct,
+                    red_green: match input[1].trim() {
+                        "" | "off" => false,
+                        "on" => true,
+                        _ => anyhow::bail!("Choose red-green on or off"),
+                    },
+                })
+            },
         )?
         else {
             return Ok("No assignment created.".into());
         };
-        let raw = input[0].trim();
-        let direct =
-            raw.starts_with('+') || !view["decision"].is_string() && !view["points"].is_array();
-        order = work(Command::Plan {
-            template: None,
-            criteria: None,
-            instruction: raw.trim_start_matches('+').trim().into(),
-            direct,
-            red_green: match input[1].trim() {
-                "" | "off" => false,
-                "on" => true,
-                _ => anyhow::bail!("Choose red-green on or off"),
-            },
-        })?;
+        order = plan;
     }
     let mut error = String::new();
     let mut previous = String::new();

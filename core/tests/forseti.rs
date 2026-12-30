@@ -100,6 +100,7 @@ fn five_voices_one_moderation_turn_and_the_owner_decides() -> Result<()> {
     let request = forseti::moderation(&view, "b", Some("failover"))?;
     let view = apply(&mut db, request)?;
     assert_eq!(view["jobs"].as_array().unwrap().len(), 7);
+    assert!(apply(&mut db, seated("b", false)).is_err());
     let turn = last_job(&view);
     let pending = forseti::review(&view, &turn);
     assert!(matches!(pending, Review::Unusable { .. }));

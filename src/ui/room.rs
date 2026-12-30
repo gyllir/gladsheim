@@ -256,6 +256,14 @@ fn room_and_thread_keys_have_an_equivalent_or_a_reason() {
     assert_eq!(help_line("l", "", "Limits", false), "l   Limits\n");
 }
 
+#[test]
+fn ready_question_allows_start_pass_and_reply() {
+    let view = json!({"phase":"open","purpose":"chat","remaining":4,"deadline":u64::MAX,
+        "jobs":[{"state":"done"},{"state":"ready","asked_by":"a","seat":"b"}]});
+    let keys: String = commands(&view, true).iter().map(|(k, _)| *k).collect();
+    assert!("skmdl".chars().all(|key| keys.contains(key)), "{keys}");
+}
+
 pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'static str)> {
     let mut keys = vec![];
     let count = view["participants"].as_array().map_or(2, Vec::len);
@@ -292,14 +300,14 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
         } else if view["paused"] == true {
             keys.push(('u', "Resume"));
         } else {
-            // A question among participants that nobody has started gives way to
-            // the owner's next message, so it does not count as pending here.
-            let jobs: Vec<&Value> = view["jobs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|j| !(j["asked_by"].is_string() && j["state"] == "ready"))
-                .collect();
+            let jobs = view["jobs"].as_array().map_or(&[][..], Vec::as_slice);
+            let finished = jobs.iter().all(|j| j["state"] == "done");
+            // The owner's next message, check or decision replaces a participant's
+            // question that nobody has started.
+            let owners_turn = phase == "open"
+                && jobs.iter().all(|j| {
+                    j["state"] == "done" || j["asked_by"].is_string() && j["state"] == "ready"
+                });
             if view["can"]["partial"] == true {
                 keys.push(('y', "Reveal incomplete"));
             }
@@ -327,7 +335,7 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
                 {
                     keys.push(('l', "Extend time"));
                 }
-                if phase == "open" && jobs.iter().all(|j| j["state"] == "done") {
+                if owners_turn {
                     keys.push(('d', "Decide"));
                 }
                 keys.push(('p', "Pause"));
@@ -355,7 +363,7 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
                         },
                     ));
                 }
-                if !jobs.is_empty() && jobs.iter().all(|j| j["state"] == "done") {
+                if !jobs.is_empty() && (finished || owners_turn) {
                     if phase == "blind" {
                         keys.push((
                             'r',
@@ -422,7 +430,7 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
                         keys.push(('d', "Decide"));
                     }
                 }
-                if phase == "open" && jobs.iter().all(|j| j["state"] == "done") {
+                if owners_turn {
                     keys.push(('l', "Limits"));
                 }
                 keys.push(('p', "Pause"));
@@ -536,6 +544,28 @@ pub(super) fn palette(
 mod editor;
 pub(super) use editor::form;
 use editor::{Submit, edit_fields};
+
+fn retry_form(
+    title: &str,
+    hint: &str,
+    fields: &mut [(&str, String)],
+    submit: impl Fn(&[String]) -> Result<Value>,
+) -> Result<Option<Value>> {
+    let mut hint = hint.to_owned();
+    loop {
+        let Some(values) = form(title, &hint, fields)? else {
+            return Ok(None);
+        };
+        match submit(&values) {
+            Ok(result) => return Ok(Some(result)),
+            Err(error) => hint = error.to_string(),
+        }
+        for ((_, value), input) in fields.iter_mut().zip(values) {
+            *value = input;
+        }
+    }
+}
+
 pub(super) fn perform(
     home: &Path,
     view: &Value,
@@ -1015,7 +1045,8 @@ pub(super) fn perform(
                 if !setup::confirm_review(
                     field(&result["preview"]).into(),
                     format!(
-                        "{}\n{}\n{}",
+                        "{}\n{}\n{}\n{}",
+                        field(&result["secret_notice"]),
                         sha,
                         field(&result["question"]),
                         field(&result["context"])
@@ -1032,28 +1063,31 @@ pub(super) fn perform(
                 if actions[i] == "Defer" {
                     fields.push(("Revisit YYYY-MM-DD (optional)", empty()));
                 }
-                let Some(v) = form(
+                let result = retry_form(
                     actions[i],
                     "This records just this point. The conversation stays open.",
-                    &fields,
-                )?
-                else {
-                    return Ok(None);
-                };
-                Action::Resolve {
-                    revisit: v.get(2).filter(|s| !s.is_empty()).cloned(),
-                    guard: Some(gladsheim_core::inbox::guard(view, point)?),
-                    id,
-                    number,
-                    verdict: [
-                        Verdict::Confirmed,
-                        Verdict::Rejected,
-                        Verdict::Deferred,
-                        Verdict::Fixed,
-                    ][i],
-                    evidence: v[0].clone(),
-                    objection: (!v[1].is_empty()).then(|| v[1].clone()),
-                }
+                    &mut fields,
+                    |v| {
+                        call(
+                            home,
+                            Action::Resolve {
+                                revisit: v.get(2).filter(|s| !s.is_empty()).cloned(),
+                                guard: Some(gladsheim_core::inbox::guard(view, point)?),
+                                id: id.clone(),
+                                number,
+                                verdict: [
+                                    Verdict::Confirmed,
+                                    Verdict::Rejected,
+                                    Verdict::Deferred,
+                                    Verdict::Fixed,
+                                ][i],
+                                evidence: v[0].clone(),
+                                objection: (!v[1].is_empty()).then(|| v[1].clone()),
+                            },
+                        )
+                    },
+                )?;
+                return Ok(result.map(|_| (id, empty())));
             }
         }
         'y' if view["phase"] == "blind" => {
@@ -1468,7 +1502,15 @@ fn launch(home: &Path, view: &Value) -> Result<Option<(String, String)>> {
         && let Some(next) = gladsheim_core::mention::latest(jobs)
             .filter(|j| j["state"] == "waiting" && free_seat(view, j))
     {
-        ready.push(next);
+        // The waiting seat may already have a client approved for automatic handoff.
+        let approved: bool = crate::second::read_db(home)?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM round_profiles WHERE job=?)",
+            [field(&next["job"])],
+            |r| r.get(0),
+        )?;
+        if !approved {
+            ready.push(next);
+        }
         ready.sort_by_key(|j| field(&j["seat"]));
     }
     let config = crate::presets::Config::load(home)?;
@@ -1479,12 +1521,18 @@ fn launch(home: &Path, view: &Value) -> Result<Option<(String, String)>> {
     for job in &ready {
         let seat = field(&job["seat"]);
         let previous = previous_native(jobs, seat);
-        let remembered = previous.is_none();
+        let opening = view["participants"]
+            .as_array()
+            .and_then(|people| people.iter().position(|p| p["seat"] == seat))
+            .and_then(|i| view["launch"]["pair"][i].as_str());
+        let remembered = previous.is_none() && opening.is_none();
         let profile = if let Some(last) = previous {
             if !shared && resumable(view, last) && resumable(view, job) {
                 prior = Some(field(&last["job"]).to_string());
             }
             profile_spec(&last["native"])
+        } else if let Some(spec) = opening {
+            spec.to_owned()
         } else {
             config.profile(seat, profile_spec(&defaults[seat]))
         };

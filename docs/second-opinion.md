@@ -61,7 +61,8 @@ account and `GLADSHEIM_HOME`.
 | `--room ROOM` | Asks again in the same room. The other agent reads the room's history and whatever participant B may already read there. |
 
 For `--room`, the preview checks the opening review question, acceptance
-criteria and supplied Git diff for secrets. It shows the Git room's VM
+criteria and supplied Git diff for secrets. It shows the opening question
+with matches masked, along with the Git room's VM
 setting. Preview again if that setting, the shared history, roles, sources,
 note access, note text or exchange limit changes. The engine checks the note
 text in the final prompt before starting the fresh client. If a note changes
@@ -78,6 +79,10 @@ ready. If you turned the VM off, run `gladsheim vm ROOM on` first.
 If enabling the VM fails before the project test starts, the room pauses
 and the pending test is cancelled. To continue without the test, inspect
 the room and run `gladsheim resume ROOM` before repeating the command.
+
+If a test stops after your independent `--view` answer was saved, a
+manual restart would show the other agent your answer. Withdraw the
+pending turn with `gladsheim pass JOB` and ask again in a new room.
 
 The other agent knows your question, the room and nothing else from your
 session. State facts and constraints in the question. Your wording steers
@@ -251,7 +256,8 @@ limited per message from you, 2 by default, for the whole room. Set 0 to 8
 with `gladsheim exchanges ROOM 0` or under `[l] Limits`. A question past
 the limit stays in the answer and the room says that it got no turn. Your
 next message opens new turns and never waits for a question nobody has
-started. A participant's question waits for the seat's earlier turns, even
+started. Checking a statement or recording a decision also closes unstarted
+participant questions. A participant's question waits for the seat's earlier turns, even
 when a running session holds the seat. A fresh client uses the last profile
 that answered successfully for that seat in this room. If the start fails,
 start the turn by hand.
@@ -260,6 +266,7 @@ A watcher on `turn --follow` gets a `note` line for what others address
 to its seat without a turn. It flags only the questions that got no turn
 when the limit was reached. It reads each shared answer once, so a later
 name change cannot redirect an old note. It keeps waiting while the engine
-restarts.
+restarts. It announces a ready turn only while the room has time and turns
+left. Extending an expired room can make the turn available again.
 A seat also answers to the name of its last successful client. For example,
 `@Codex` reaches seat B after Codex answers for it.

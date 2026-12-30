@@ -107,6 +107,8 @@ Guarantees:
 
 Limits a surface must not hide:
 
+- If the new branch name conflicts with a local tracking reference, the
+  preview names the reference. Add the branch as a separate source.
 - The preview states that the pin stays. Whether the pinned commit is part of
   the new branch is known only after the fetch and comes with the result as
   `pin_on_branch`. Show it then.
@@ -162,6 +164,8 @@ and `approval`. Lists end after 50 paths; the totals are exact.
 | `current` | The target has nothing the commit lacks | It can be taken as a fast-forward |
 | `advanced` | The target moved on, a trial merge is clean | The merged result is a new, unreviewed revision. Run the project test |
 | `conflict` | The target moved on, a trial merge conflicts | The files, a worktree of its own for the resolution, and the way to a new review |
+
+The trial merge respects the shallow history boundaries of both checkouts.
 
 Guarantees:
 
@@ -225,7 +229,8 @@ commit. It returns `handover` with:
   quoted for a POSIX shell; show it for copying and never rebuild it.
   1. Print the branch commit, to compare with `commit`.
   2. Read what would be published.
-  3. Push the adopted commit by ID to the named branch with `--force-with-lease=refs/heads/BRANCH:`. It creates the
+  3. Push the adopted commit by ID to the named branch with
+     `--no-follow-tags --force-with-lease=refs/heads/BRANCH:`. It creates the
      remote branch and is refused if the remote already has a branch of that
      name, also for a fast-forward. Present only if the remote is configured.
      If the push goes to another address than `url`, `purpose` names it.

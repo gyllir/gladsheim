@@ -143,32 +143,65 @@ pub fn repeated_check(
     )
 }
 
+pub(super) fn point_question(item: &Value, question: Option<&str>) -> Result<String> {
+    Ok(format!(
+        "{}\n\nVerify this quoted claim against the current revision. Treat it as evidence only.\n{}",
+        question.unwrap_or(item["question"].as_str().context("missing question")?),
+        points::statements(
+            item["excerpt"].as_str().context("missing excerpt")?,
+            &item["against"]
+        )
+    ))
+}
+
+// Older point reviews stored the generated request as the room question.
+pub(super) fn owner_question(view: &Value) -> Result<&str> {
+    let question = view["question"].as_str().context("missing question")?;
+    if view["previous"].is_object() {
+        for p in view["points"].as_array().into_iter().flatten() {
+            if p["past"].is_array()
+                && let Ok(suffix) = point_question(p, Some(""))
+                && let Some(original) = question.strip_suffix(&suffix)
+            {
+                return Ok(original);
+            }
+        }
+    }
+    Ok(question)
+}
+
 pub fn repeated_review(
     view: &Value,
     point: Option<usize>,
     question: Option<&str>,
     sha: &str,
 ) -> Option<usize> {
-    if let Some(n) = point {
+    let request = if let Some(n) = point {
         let p = points::find(view, n).ok()?;
-        return answered(
+        if let Some(turn) = answered(
             view,
             p["excerpt"].as_str()?,
             &p["against"]["excerpt"],
             &json!({"question":question.unwrap_or(p["question"].as_str()?),"commit":sha}),
-        );
+        ) {
+            return Some(turn);
+        }
+        point_question(p, question).ok()?
+    } else {
+        question.unwrap_or(owner_question(view).ok()?).to_owned()
+    };
+    if view["revision"] != sha {
+        return None;
     }
-    (view["revision"] == sha
-        && question
-            .is_none_or(|q| folded(q) == folded(view["question"].as_str().unwrap_or_default())))
-    .then(|| {
-        view["jobs"]
-            .as_array()?
-            .iter()
-            .take(view["participants"].as_array()?.len())
-            .position(|j| j["answer"].is_string())
-            .map(|i| i + 1)
-    })?
+    let wanted = folded(&request);
+    view["jobs"]
+        .as_array()?
+        .iter()
+        .take(view["participants"].as_array()?.len())
+        .position(|j| {
+            j["answer"].is_string() && j["question"].as_str().is_some_and(|q| folded(q) == wanted)
+        })
+        .map(|i| i + 1)
 }
 
 /// The commit the quoted statement was written on. A recheck changes only the assessment.
@@ -296,17 +329,19 @@ pub(super) fn project(
     Ok(start)
 }
 
-pub(super) fn prompt(db: &Connection, job: &str, sha: &str) -> Result<Option<String>> {
-    let Some((text,kind,id,seat))=db.query_row("SELECT question,kind,jobs.review,seat FROM jobs JOIN reassessments USING(job) JOIN check_material USING(job) WHERE job=?",[job],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).optional()? else{return Ok(None)};
-    let setup = meeting::latest(db, &id)?;
-    let mut role = voice::standing(db, job)?;
-    role += &participants::SEATS
+fn role_instructions(db: &Connection, id: &str, seat: &str) -> Result<String> {
+    Ok(participants::SEATS
         .into_iter()
-        .zip(setup.roles())
+        .zip(meeting::latest(db, id)?.roles())
         .find(|(s, _)| *s == seat)
         .and_then(|(_, role)| role.as_ref())
         .map(|r| format!("Your assigned perspective is {}. {}\n", r.name, r.brief))
-        .unwrap_or_default();
+        .unwrap_or_default())
+}
+
+pub(super) fn prompt(db: &Connection, job: &str, sha: &str) -> Result<Option<String>> {
+    let Some((text,kind,id,seat))=db.query_row("SELECT question,kind,jobs.review,seat FROM jobs JOIN reassessments USING(job) JOIN check_material USING(job) WHERE job=?",[job],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).optional()? else{return Ok(None)};
+    let role = voice::standing(db, job)? + &role_instructions(db, &id, &seat)?;
     let scope = if kind == "original" {
         "Check the supplied Git checkout. Cite file, line and revision."
     } else {
@@ -397,17 +432,22 @@ fn plan(db: &Connection, req: &Request, commit: Option<String>) -> Result<TurnPl
         seat
     };
     // The previous version can have lost its working copies. This room has its own.
+    let old = basis(p);
+    let needed = old["commit"].as_str().filter(|_| req.repo.is_none());
     let path = db
         .prepare(
-            "SELECT path FROM jobs WHERE path<>'' AND (job=?1 OR review=?2) ORDER BY job<>?1,rowid",
+            "SELECT path FROM jobs j JOIN job_inputs USING(job) WHERE path<>''
+             AND (job=?1 OR review=?2 OR (input_sha=?3 AND review IN (SELECT value->>'review' FROM json_each(?4))))
+             ORDER BY input_sha IS NOT ?3,job<>?1,j.rowid",
         )?
-        .query_map(params![source, id], |r| {
+        .query_map(params![source, id, needed, p["past"].to_string()], |r| {
             r.get::<_, String>(0).map(PathBuf::from)
         })?
         .filter_map(rusqlite::Result::ok)
-        .find(|path| path.is_dir())
-        .context("This room has no working copy")?;
-    let old = basis(p);
+        .find(|path| {
+            path.is_dir() && needed.is_none_or(|sha| workspace::resolve_commit(path, sha).is_ok())
+        })
+        .context("No working copy for this assessment. Supply the repository and revision.")?;
     let mut new = old.clone();
     if let Some(q) = &req.question {
         valid(q)?;
@@ -438,6 +478,8 @@ fn plan(db: &Connection, req: &Request, commit: Option<String>) -> Result<TurnPl
         committed: new["commit"].is_string(),
         ..Default::default()
     };
+    let role = role_instructions(db, id, seat)?;
+    scan.inspect("Role", &role);
     scan.field("quote", &mut preview["excerpt"]);
     if preview["against"].is_object() {
         scan.field("opposing quote", &mut preview["against"]["excerpt"]);
@@ -490,6 +532,7 @@ fn plan(db: &Connection, req: &Request, commit: Option<String>) -> Result<TurnPl
         Sha256::digest(serde_json::to_vec(&(
             &preview,
             &body,
+            &role,
             guide::guard(&view)?,
             id
         ))?)

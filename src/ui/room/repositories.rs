@@ -145,6 +145,7 @@ use gladsheim_core::{defaults::Overrides, meeting::Setup, participants::SEATS};
 /// Per unsent Git message. Never change an existing room's settings.
 #[derive(Clone, Default)]
 pub(super) struct Target {
+    pub count: usize,
     pub remembered: Vec<String>,
     pub fallback: Setup,
     pub edits: Overrides,
@@ -204,6 +205,7 @@ impl Target {
                 base = self.fallback.clone();
             }
             *plan = self.edits.plan(base)?;
+            plan.restrict(self.count);
             let choices = next.choices();
             self.applied = Some(path.clone());
             self.labels.clear();

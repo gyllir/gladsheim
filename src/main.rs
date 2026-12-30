@@ -46,7 +46,7 @@ struct Args {
     /// Quote a public GitHub issue or pull request in new or second. Repeat for more sources.
     #[arg(long, global = true, hide = true, value_name = "URL")]
     issue: Vec<String>,
-    /// Mask known secrets in an ADR or export for the channel. Include the warning.
+    /// Mask known secrets in channel history, ADRs and exports.
     #[arg(long)]
     channel_report: bool,
     /// Print just the review UUID (new, revise) or job UUID (prompt).
@@ -447,13 +447,44 @@ fn windows_listener(home: &Path) -> Result<interprocess::local_socket::Listener>
     Ok(listener)
 }
 fn read(stream: &mut impl Read, limit: u64) -> Result<Value> {
+    read_message(stream, limit).map_err(|e| {
+        if e.downcast_ref::<io::Error>().is_some_and(|e| {
+            matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+        }) {
+            e.context(
+                "Engine reply timed out. The request may still finish. For a new room, check gladsheim list before trying again."
+            )
+        } else {
+            e
+        }
+    })
+}
+fn read_message(stream: &mut impl Read, limit: u64) -> Result<Value> {
     let mut buffer = Vec::new();
     BufReader::new(stream.take(limit)).read_until(b'\n', &mut buffer)?;
+    if buffer.len() < limit as usize && !buffer.ends_with(b"\n") {
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+    }
     ensure!(
         buffer.last() == Some(&b'\n'),
         "missing or oversized message"
     );
     Ok(serde_json::from_slice(&buffer)?)
+}
+fn transient_poll_error(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<io::Error>().is_some_and(|err| {
+        matches!(
+            err.kind(),
+            io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::NotFound
+                | io::ErrorKind::BrokenPipe
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::TimedOut
+                | io::ErrorKind::WouldBlock
+        )
+    })
 }
 fn minimum_isolation() -> String {
     env::var_os("GLADSHEIM_MIN_ISOLATION")
@@ -461,6 +492,23 @@ fn minimum_isolation() -> String {
         .unwrap_or_else(|| "trusted".into())
 }
 fn check_isolation(cmd: &Action, client: &Value) -> Result<()> {
+    use gladsheim_core::work::Command;
+    if matches!(
+        cmd,
+        Action::Work {
+            command: Command::Status
+                | Command::History
+                | Command::Pause
+                | Command::Cancel { .. }
+                | Command::ResumeWith(gladsheim_core::continuation::Options {
+                    cancel: true,
+                    at_reset: false
+                }),
+            ..
+        }
+    ) {
+        return Ok(());
+    }
     if matches!(
         cmd,
         Action::Work { .. }
@@ -1028,7 +1076,7 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 if conn.0.set_nonblocking(true).is_err() {
                     continue;
                 }
-                let request = read(&mut conn, 1_000_000).map_err(|e| e.to_string());
+                let request = read_message(&mut conn, 1_000_000).map_err(|e| e.to_string());
                 (conn, request, None)
             };
         next_check = std::time::Instant::now();
@@ -1142,6 +1190,10 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 );
             }
             if let Action::Work { id, mut command } = cmd {
+                ensure!(
+                    enable_native || !matches!(command, gladsheim_core::work::Command::Resume),
+                    "Restart the engine with --enable-native before resuming the assignment."
+                );
                 if let gladsheim_core::work::Command::Plan {
                     template, criteria, ..
                 } = &mut command
@@ -1338,7 +1390,7 @@ fn up(home: &Path, enable_native: bool) -> Result<Value> {
 
 fn clean(s: &str) -> String {
     s.chars()
-        .filter(|c| !c.is_control() || *c == '\n')
+        .filter(|c| !c.is_control() || matches!(*c, '\n' | '\t'))
         .collect()
 }
 fn parse_receipt(directory: PathBuf, sha256: &str) -> Result<gladsheim_core::snapshot::Receipt> {
@@ -1722,7 +1774,14 @@ fn run() -> Result<()> {
     match args.command {
         Cmd::Highlights { id } => {
             let view = call(&home, Action::Show { id })?;
-            print_value(json!(gladsheim_core::channel::highlights(&view)), args.json)
+            let mut items = gladsheim_core::channel::highlights(&view);
+            if args.channel_report {
+                let mut scan = gladsheim_core::secrets::Scan::default();
+                for (_, _, body) in &mut items {
+                    *body = scan.redact("history", body);
+                }
+            }
+            print_value(json!(items), args.json)
         }
         Cmd::ChangeGroup {
             id,
@@ -2106,11 +2165,7 @@ fn run() -> Result<()> {
                 };
                 let view = match call(&home, hear) {
                     // A watcher outlives an engine restart.
-                    Err(e)
-                        if follow
-                            && claimed
-                            && e.to_string() == "run gladsheim engine in another terminal" =>
-                    {
+                    Err(e) if follow && claimed && transient_poll_error(&e) => {
                         std::thread::sleep(Duration::from_secs(1));
                         continue;
                     }
@@ -2142,11 +2197,16 @@ fn run() -> Result<()> {
                         },
                     )?;
                 }
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_secs();
                 let ready = view["jobs"].as_array().and_then(|jobs| {
                     jobs.iter().find(|j| {
                         j["seat"] == seat.as_str()
                             && j["state"] == "ready"
                             && view["paused"] == false
+                            && view["remaining"].as_i64().is_some_and(|n| n > 0)
+                            && view["deadline"].as_u64().is_some_and(|limit| limit > now)
                     })
                 });
                 if let Some(job) = ready.and_then(|j| j["job"].as_str())
@@ -2589,12 +2649,20 @@ fn run() -> Result<()> {
                 );
                 let known = presets::Config::parse("")?.roles;
                 let chosen = gladsheim_core::meeting::Setup::named(&args.role, &known)?;
+                if args.role.len() != 2 {
+                    members.extend(
+                        gladsheim_core::participants::SEATS[..args.role.len()]
+                            .iter()
+                            .map(|s| s.to_uppercase()),
+                    );
+                }
                 *setup = Some(Box::new(chosen));
             }
             if let Some(goal) = args.advice_goal {
                 let Action::Chat {
                     question,
                     members,
+                    root,
                     brainstorm: false,
                     setup: None,
                     ..
@@ -2612,7 +2680,7 @@ fn run() -> Result<()> {
                     clarified,
                     args.advice_seats.unwrap_or(2),
                     &presets::Config::parse("")?.roles,
-                    None,
+                    root.clone(),
                 )?;
             }
             if args.forseti {
@@ -2721,6 +2789,8 @@ fn run() -> Result<()> {
                 Action::ReadingCopy { .. } | Action::Export { .. } => Some("export"),
                 _ => None,
             };
+            let history =
+                args.channel_report && matches!(cmd, Action::CatchUp { through: None, .. });
             let tally = matches!(cmd, Action::Tally { .. });
             let mut data = call(&home, cmd).inspect_err(|err| {
                 if args.json
@@ -2731,6 +2801,19 @@ fn run() -> Result<()> {
             })?;
             if !args.issue.is_empty() {
                 issue_scan.preview(&mut data);
+            }
+            if history {
+                let mut scan = gladsheim_core::secrets::Scan::default();
+                scan.field("history", &mut data["question"]);
+                for list in ["new", "points"] {
+                    for item in data[list].as_array_mut().into_iter().flatten() {
+                        for key in ["question", "answer", "excerpt", "place_note"] {
+                            if let Some(value) = item.get_mut(key) {
+                                scan.field("history", value);
+                            }
+                        }
+                    }
+                }
             }
             if setup_preview {
                 let mut data = data;
@@ -2758,7 +2841,9 @@ fn run() -> Result<()> {
             }
             if data["rejected"].is_number() && data["code"].is_string() && !args.json {
                 let message = format!(
-                    "{}\n{}\n{}\nRepeat with --approve {} within ten minutes.",
+                    "{}\n{}\n{}\n{}\n{}\nRepeat with --approve {} within ten minutes.",
+                    data["secret_notice"].as_str().unwrap_or_default(),
+                    data["question"].as_str().unwrap_or_default(),
                     data["preview"].as_str().unwrap_or_default(),
                     data["revision"].as_str().unwrap_or_default(),
                     data["context"].as_str().unwrap_or_default(),
@@ -2879,4 +2964,70 @@ fn print_value(data: Value, json: bool) -> Result<()> {
         })?
     );
     Ok(())
+}
+
+#[test]
+fn isolation_allows_assignment_controls() {
+    use gladsheim_core::work::Command::*;
+    let allowed = |command| {
+        check_isolation(
+            &Action::Work {
+                id: "r".into(),
+                command,
+            },
+            &json!("isolated"),
+        )
+        .is_ok()
+    };
+    for cmd in [Status, History, Pause, Cancel { stamp: "x".into() }] {
+        assert!(allowed(cmd));
+    }
+    assert!(allowed(ResumeWith(gladsheim_core::continuation::Options {
+        cancel: true,
+        at_reset: false
+    })));
+    assert!(!allowed(ResumeWith(
+        gladsheim_core::continuation::Options {
+            cancel: false,
+            at_reset: true
+        }
+    )));
+    assert!(!allowed(Resume));
+    assert!(!allowed(Approve { stamp: "x".into() }));
+}
+
+#[test]
+fn text_keeps_tabs() {
+    assert_eq!(clean("\tmake\na\tb\x1b"), "\tmake\na\tb");
+}
+
+#[test]
+fn timeout_warns_about_room_creation() {
+    struct Timeout;
+    impl Read for Timeout {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+    }
+    assert!(
+        read(&mut Timeout, 100_000_000)
+            .unwrap_err()
+            .to_string()
+            .contains("gladsheim list")
+    );
+}
+
+#[test]
+fn incomplete_poll_is_transport_failure() {
+    for kind in [io::ErrorKind::ConnectionReset, io::ErrorKind::BrokenPipe] {
+        assert!(transient_poll_error(&io::Error::from(kind).into()));
+    }
+    assert!(!transient_poll_error(&anyhow::anyhow!("room closed")));
+    let err = read(&mut &b"{\"v\":"[..], 100).unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<io::Error>().map(io::Error::kind),
+        Some(io::ErrorKind::UnexpectedEof)
+    );
+    assert!(transient_poll_error(&err));
+    assert!(!read(&mut &b"bad\n"[..], 100).unwrap_err().is::<io::Error>());
 }

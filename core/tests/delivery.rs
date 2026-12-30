@@ -1461,6 +1461,29 @@ fn recheck_a_finding_and_choose_the_assignment_base() -> Result<()> {
         v["jobs"][3]["job"].as_str().unwrap().into(),
         "Confirmed",
     )?;
+    let quoted = apply(
+        &mut db,
+        Check {
+            approve: None,
+            again: false,
+            id: id.clone(),
+            seat: "a".into(),
+            source: v["jobs"][3]["job"].as_str().unwrap().into(),
+            question: "Is the confirmation justified?".into(),
+            against: None,
+            paragraph: Some(1),
+            material: Some(gladsheim_core::MaterialChoice::Argument),
+            after: None,
+        },
+    )?;
+    assert_eq!(quoted["points"][2]["revision"], newer);
+    assert_eq!(quoted["points"][2]["material"], "argument");
+    assert_ne!(quoted["points"][2]["input_revision"], newer);
+    answer(
+        &mut db,
+        quoted["jobs"][4]["job"].as_str().unwrap().into(),
+        "Yes",
+    )?;
     apply(&mut db, confirm())?;
     assert!(apply(&mut db, approve(&old)).is_err());
     apply(
@@ -1520,6 +1543,7 @@ fn revised_git_reviews_keep_the_instructions_for_each_seat() -> Result<()> {
     let repo = dir.path().join("repo");
     let root = Some(dir.path().to_owned());
     let setup = Setup {
+        criteria: Some("Every path has a test".into()),
         a: Some(Role {
             name: "Requirements".into(),
             brief: "Quote each requirement.".into(),
@@ -1570,6 +1594,7 @@ fn revised_git_reviews_keep_the_instructions_for_each_seat() -> Result<()> {
             assert!(prompt.contains("CHECKED:") && prompt.contains("NOT CHECKED:"));
             assert_eq!(prompt.contains("Quote each requirement."), seat == "a");
             assert_eq!(prompt.contains("Quote each rule."), seat == "b");
+            assert!(prompt.contains("Every path has a test"));
             assert_eq!(prompt.contains("Old attachment"), original);
             assert_eq!(prompt.contains(gap), !original);
             let text = match (original, seat) {
@@ -2009,6 +2034,9 @@ fn reading_copy_keeps_source_and_recheck_separate_across_rooms() -> Result<()> {
     let copy = apply(&mut db, read())?;
     let s = copy.as_str().unwrap();
     assert!(s.contains("Opposing source a · paragraph 1"));
+    assert!(s.contains(&format!(
+        "Opposing source a · paragraph 1\n\nQuoted from Reviewer A · Git revision {origin}"
+    )));
     assert!(s.contains("no coverage stated"));
     assert!(s.contains(&format!("Quoted from Reviewer B · Git revision {origin}")));
     assert!(!s.contains(&format!("Quoted from Reviewer B · Git revision {amended}")));
@@ -2757,6 +2785,154 @@ fn partial_reveal_shows_only_the_available_opinion() -> Result<()> {
 }
 
 #[test]
+fn stopping_preserves_only_revealed_answers() -> Result<()> {
+    for reveal in [false, true] {
+        let (_dir, mut db, id, [a, b]) = fixture()?;
+        apply(
+            &mut db,
+            Respond {
+                job: a,
+                text: "FINDING high example:1 broken".into(),
+            },
+        )?;
+        if reveal {
+            apply(&mut db, Pass { job: b })?;
+            apply(&mut db, Reveal { id: id.clone() })?;
+        }
+        apply(&mut db, Stop { id: id.clone() })?;
+        let view = apply(&mut db, Show { id })?;
+        assert_eq!(view["jobs"][0]["answer"].is_string(), reveal);
+        assert_eq!(view["points"][0]["number"].is_number(), reveal);
+    }
+    Ok(())
+}
+
+#[test]
+fn stopped_rooms_refuse_manual_answers() -> Result<()> {
+    let (_dir, mut db, id, [a, _]) = fixture()?;
+    apply(&mut db, Start { job: a.clone() })?;
+    apply(&mut db, Stop { id })?;
+    let error = apply(
+        &mut db,
+        Answer {
+            job: a,
+            text: "late".into(),
+        },
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("closed"));
+    Ok(())
+}
+
+#[test]
+fn stopped_clients_can_be_passed_after_they_end() -> Result<()> {
+    let (_dir, mut db, id, [a, _]) = fixture()?;
+    db.execute_batch("UPDATE reviews SET phase='open'; INSERT OR REPLACE INTO purposes SELECT id,'chat' FROM reviews;")?;
+    let mut fake = Fake {
+        calls: 0,
+        fail: false,
+    };
+    let t = prepare(&db, &a, &fake)?;
+    reserve_native(&mut db, &t, "fixture", "low")?;
+    dispatch(&mut db, &a, &mut fake)?;
+    apply(&mut db, Stop { id: id.clone() })?;
+    let pass = || Pass { job: a.clone() };
+    assert!(apply(&mut db, pass()).is_err());
+    recover(&mut db)?;
+    assert!(apply(&mut db, pass()).is_err());
+    apply(&mut db, ConfirmEnded { job: a.clone() })?;
+    apply(&mut db, pass())?;
+    assert_eq!(apply(&mut db, Show { id: id.clone() })?["remaining"], 1);
+    assert!(gladsheim_core::complete_native(&mut db, a, "late".into()).is_err());
+    apply(&mut db, Delete { id })?;
+    Ok(())
+}
+
+#[test]
+fn owner_checks_and_decisions_take_priority() -> Result<()> {
+    use gladsheim_core::{MaterialChoice, voice};
+    for what in ["check", "voice", "decision"] {
+        let (_dir, mut db, id, [a, _]) = fixture()?;
+        db.execute_batch(
+            "UPDATE reviews SET phase='open',remaining=10;
+            INSERT OR REPLACE INTO purposes SELECT id,'chat' FROM reviews;
+            UPDATE jobs SET state='done',answer='ok' WHERE seat='b';",
+        )?;
+        apply(
+            &mut db,
+            Respond {
+                job: a.clone(),
+                text: "This works.\n\n@B? next".into(),
+            },
+        )?;
+        let view = apply(&mut db, Show { id: id.clone() })?;
+        assert_eq!(view["jobs"][2]["state"], "ready");
+        let question = "Really?".into();
+        let action = match what {
+            "decision" => Decide {
+                id,
+                decision: "Wait".into(),
+                evidence: "Read".into(),
+                record: Default::default(),
+            },
+            "check" => Check {
+                approve: None,
+                again: false,
+                id,
+                seat: "b".into(),
+                source: a,
+                question,
+                against: None,
+                paragraph: Some(1),
+                material: Some(MaterialChoice::Argument),
+                after: None,
+            },
+            _ => Voice(Box::new(voice::Request {
+                id: id.clone(),
+                task: voice::Task::Check {
+                    source: a,
+                    paragraph: Some(1),
+                    against: None,
+                    question,
+                    material: MaterialChoice::Argument,
+                    role: None,
+                },
+                profile: Some("codex:fixture:low".into()),
+                template: None,
+                guard: None,
+                preview: true,
+                again: false,
+                checkout: false,
+            })),
+        };
+        apply(&mut db, action)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn lowercase_decision_sources_name_points() -> Result<()> {
+    let (_dir, mut db, id, _) = fixture()?;
+    db.execute(
+        "UPDATE jobs SET state='done',answer='FINDING high example:1 broken'",
+        [],
+    )?;
+    let view = apply(&mut db, Reveal { id: id.clone() })?;
+    let decide = |source: &str| Decide {
+        id: id.clone(),
+        decision: "Wait".into(),
+        evidence: "Read".into(),
+        record: serde_json::from_value(serde_json::json!({"source":[source]})).unwrap(),
+    };
+    assert!(apply(&mut db, decide("p99")).is_err());
+    let decision = apply(&mut db, decide("p1"))?;
+    let basis = &decision["record"]["basis"];
+    assert_eq!(basis["sources"][0], "P1");
+    assert_eq!(basis["points"][0]["revision"], view["revision"]);
+    Ok(())
+}
+
+#[test]
 fn late_answers_stay_unread_and_invalid_replies_cost_nothing() -> Result<()> {
     let (_dir, mut db, id, [a, b]) = fixture()?;
     db.execute("UPDATE reviews SET phase='open'", [])?;
@@ -3120,6 +3296,248 @@ fn additions_exclude_sessions_manual_turns_and_approved_material() -> Result<()>
     Ok(())
 }
 
+fn finding_room() -> Result<(tempfile::TempDir, rusqlite::Connection, String, String)> {
+    let (dir, mut db, id, _) = fixture()?;
+    db.execute("UPDATE reviews SET remaining=12", [])?;
+    db.execute("UPDATE jobs SET state='done',answer=CASE seat WHEN 'a' THEN 'FINDING high example:1 broken' ELSE 'Checked' END",[])?;
+    apply(&mut db, Reveal { id: id.clone() })?;
+    let repo = dir.path().join("repo");
+    std::fs::write(repo.join("change"), "fix")?;
+    let (sha, _) = gladsheim_core::workspace::snapshot(&repo, true)?;
+    Ok((dir, db, id, sha))
+}
+
+fn revision(
+    dir: &tempfile::TempDir,
+    id: &str,
+    sha: &str,
+    point: Option<usize>,
+) -> gladsheim_core::Action {
+    Revise {
+        id: id.into(),
+        repo: dir.path().join("repo"),
+        root: Some(dir.path().into()),
+        revision: sha.into(),
+        point,
+        question: None,
+        again: false,
+        omit_rejected: false,
+        approve: None,
+    }
+}
+
+fn reject_first(db: &mut rusqlite::Connection, id: &str, evidence: &str) -> Result<()> {
+    apply(
+        db,
+        Resolve {
+            id: id.into(),
+            number: 1,
+            verdict: gladsheim_core::Verdict::Rejected,
+            evidence: evidence.into(),
+            guard: None,
+            objection: None,
+            revisit: None,
+        },
+    )?;
+    Ok(())
+}
+
+fn finish_revision(db: &mut rusqlite::Connection, room: &serde_json::Value) -> Result<String> {
+    let id = room["id"].as_str().unwrap().to_owned();
+    db.execute(
+        "UPDATE jobs SET state='done',answer='Checked' WHERE review=?",
+        [&id],
+    )?;
+    apply(db, Reveal { id: id.clone() })?;
+    Ok(id)
+}
+
+#[test]
+fn omitted_claim_stays_out_of_the_next_question() -> Result<()> {
+    let (dir, mut db, id, sha) = finding_room()?;
+    let next = apply(&mut db, revision(&dir, &id, &sha, Some(1)))?;
+    let id = finish_revision(&mut db, &next)?;
+    assert_eq!(next["question"], "q");
+    // Older rooms kept the whole first turn as the room question.
+    db.execute(
+        "UPDATE reviews SET question=? WHERE id=?",
+        rusqlite::params![next["jobs"][0]["question"].as_str(), id],
+    )?;
+    reject_first(&mut db, &id, "Verified")?;
+    let request = |approve| Revise {
+        id: id.clone(),
+        repo: dir.path().join("repo"),
+        root: Some(dir.path().into()),
+        revision: "HEAD".into(),
+        point: None,
+        question: None,
+        again: false,
+        omit_rejected: true,
+        approve,
+    };
+    let preview = apply(&mut db, request(None))?;
+    assert_eq!(preview["included"], 0);
+    let next = apply(
+        &mut db,
+        request(Some(preview["code"].as_str().unwrap().into())),
+    )?;
+    let prompt = apply(
+        &mut db,
+        Prompt {
+            id: next["id"].as_str().unwrap().into(),
+            seat: "a".into(),
+        },
+    )?;
+    assert!(
+        !prompt["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("example:1 broken")
+    );
+    Ok(())
+}
+
+#[test]
+fn revision_masks_rejected_evidence() -> Result<()> {
+    let (dir, mut db, id, sha) = finding_room()?;
+    let secret = format!("ghp_{}", "Ab7k".repeat(9));
+    reject_first(&mut db, &id, &secret)?;
+    let request = |approve| Revise {
+        id: id.clone(),
+        repo: dir.path().join("repo"),
+        root: Some(dir.path().into()),
+        revision: sha.clone(),
+        point: None,
+        question: Some(secret.clone()),
+        again: false,
+        omit_rejected: false,
+        approve,
+    };
+    let preview = apply(&mut db, request(None))?;
+    assert!(!preview.to_string().contains(&secret));
+    assert_eq!(preview["secrets"]["count"], 2);
+    let next = apply(
+        &mut db,
+        request(Some(preview["code"].as_str().unwrap().into())),
+    )?;
+    let prompt = apply(
+        &mut db,
+        Prompt {
+            id: next["id"].as_str().unwrap().into(),
+            seat: "a".into(),
+        },
+    )?;
+    assert_eq!(
+        prompt["prompt"].as_str().unwrap().matches(&secret).count(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn revision_waits_for_assignment_acceptance() -> Result<()> {
+    let (dir, mut db, id, sha) = finding_room()?;
+    db.execute(
+        "INSERT INTO work_orders(ticket,review,state,plan,stamp) VALUES('t',?,'complete','{}','s')",
+        [&id],
+    )?;
+    assert!(apply(&mut db, revision(&dir, &id, &sha, None)).is_err());
+    db.execute("UPDATE work_orders SET state='accepted'", [])?;
+    apply(&mut db, revision(&dir, &id, &sha, None))?;
+    Ok(())
+}
+
+#[test]
+fn revision_waits_before_previewing_pending_turns() -> Result<()> {
+    let (dir, mut db, id, sha) = finding_room()?;
+    reject_first(&mut db, &id, "Verified")?;
+    apply(
+        &mut db,
+        Challenge {
+            id: id.clone(),
+            seat: "a".into(),
+            question: "Check again".into(),
+            criterion: false,
+            shared_context: true,
+            after: None,
+        },
+    )?;
+    assert!(apply(&mut db, revision(&dir, &id, &sha, None)).is_err());
+    Ok(())
+}
+
+#[test]
+fn repeating_a_point_revision_requires_confirmation() -> Result<()> {
+    let (dir, mut db, id, sha) = finding_room()?;
+    let next = apply(&mut db, revision(&dir, &id, &sha, Some(1)))?;
+    let id = finish_revision(&mut db, &next)?;
+    let err = apply(&mut db, revision(&dir, &id, &sha, Some(1))).unwrap_err();
+    assert!(err.to_string().contains("--again"));
+    Ok(())
+}
+
+fn assessment(id: &str) -> gladsheim_core::recheck::Request {
+    gladsheim_core::recheck::Request {
+        id: id.into(),
+        number: 1,
+        seat: Some("b".into()),
+        independent: false,
+        client: None,
+        question: None,
+        criterion: Some("Windows".into()),
+        material: None,
+        repo: None,
+        revision: None,
+        again: false,
+        approve: None,
+    }
+}
+
+#[test]
+fn carried_finding_uses_the_assessed_commit() -> Result<()> {
+    let (dir, mut db, id, sha) = finding_room()?;
+    let mut req = assessment(&id);
+    req.repo = Some(dir.path().join("repo"));
+    req.revision = Some(sha.clone());
+    let ask = |db: &mut rusqlite::Connection, mut req: gladsheim_core::recheck::Request| {
+        let preview = apply(db, Recheck(Box::new(req.clone())))?;
+        req.approve = preview["approve"].as_str().map(String::from);
+        apply(db, Recheck(Box::new(req)))
+    };
+    let view = ask(&mut db, req)?;
+    apply(
+        &mut db,
+        Respond {
+            job: view["jobs"][2]["job"].as_str().unwrap().into(),
+            text: "OK".into(),
+        },
+    )?;
+    let next = apply(&mut db, revision(&dir, &id, &sha, None))?;
+    let id = finish_revision(&mut db, &next)?;
+    let mut req = assessment(&id);
+    req.criterion = Some("Linux".into());
+    let view = ask(&mut db, req)?;
+    assert_eq!(view["points"][0]["revision"], sha);
+    Ok(())
+}
+
+#[test]
+fn recheck_scans_the_assigned_role() -> Result<()> {
+    let (_dir, mut db, id, _) = finding_room()?;
+    let secret = format!("ghp_{}", "Ab7k".repeat(9));
+    let setup = serde_json::json!({"b":{"name":"Testing","brief":secret}});
+    db.execute(
+        "INSERT INTO room_settings VALUES(?,0,?)",
+        rusqlite::params![id, setup.to_string()],
+    )?;
+    let mut req = assessment(&id);
+    req.client = Some("codex:fixture:low".into());
+    let preview = apply(&mut db, Recheck(Box::new(req)))?;
+    assert_eq!(preview["secrets"]["count"], 1);
+    assert!(!preview.to_string().contains(&secret));
+    Ok(())
+}
+
 #[test]
 fn rejected_context_needs_approval_and_places_only_match_exactly() -> Result<()> {
     for omit in [false, true] {
@@ -3302,6 +3720,15 @@ The queue is safe.' ELSE 'Nothing' END",
         },
     )?;
     let id = next["id"].as_str().unwrap().to_owned();
+    let brief = apply(
+        &mut db,
+        Prompt {
+            id: id.clone(),
+            seat: "a".into(),
+        },
+    )?;
+    let text = brief["prompt"].as_str().unwrap();
+    assert!(text.contains("Does it hold?") && text.contains("After a restart"));
     db.execute(
         "UPDATE jobs SET state='done',answer='Nothing' WHERE review=?",
         [&id],

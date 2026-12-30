@@ -53,7 +53,8 @@ and revision add or update the checkout for this assessment. The original
 room revision stays pinned. After an answered check on original code, the
 export shows the commit of the quotation under `Source` and the checked
 commit under `Current assessment`. The new assessment uses the excerpt, explicit
-additional text and current role in a fresh session. The question and
+additional text and current role in a fresh session. The preview checks the
+role instructions for likely secrets too. The question and
 reply are visible in the local room. Leave private information out.
 The local recheck does not post an update to a linked chat.
 
@@ -61,6 +62,7 @@ Only P2 reopens. P1 keeps its verdict. Use **Inspect source and replies**
 to see earlier versions. The quotation keeps the commit it was written on.
 A missing answer can be deferred. A decision that names the point then
 records the last answered check and lists the unanswered one separately.
+In `decide`, both `--source P2` and `--source p2` refer to point 2.
 Resolving the point requires evidence. In the CLI preview with
 `gladsheim recheck ID 2 --criterion Windows`. Repeat the command with
 `--approve HASH` to queue a manual turn. For a fresh client, add
@@ -92,7 +94,8 @@ turns on a native engine. The export after **d** shows both assessments.
 
 **Inspect source and replies** shows the pinned claim, response, evidence, objections
 and earlier assessments. **Ask the room again** opens an editable question
-when there are enough turns for everyone. Only the claim is copied into the
+for everyone. Start it with `@name` to ask one participant, even with only
+one turn left. Only the claim is copied into the
 question. Your private reasons stay out of it. Normal shared room context
 still applies. Opening the list or reading a point spends no turns.
 
@@ -130,7 +133,8 @@ For automation, supply a unique `--send-id` before a message command.
 Optionally pass `--profile provider:model:effort` once per recipient, in
 seat order, on a native engine. A retry of the identical submission
 returns the existing room without relaunching work. Reusing the ID with
-different input fails. Inspect the room after interrupted delivery.
+different input fails. For an unchanged GitHub issue or pull request, the retry
+keeps the first snapshot time. Inspect the room after interrupted delivery.
 Use `chat "Question" --member Analyst` for one participant, or repeat
 `--member` up to eight times. Topic reviews use two. Git reviews default to two and support one to eight.
 
@@ -139,7 +143,8 @@ Use `chat "Question" --member Analyst` for one participant, or repeat
 Press **1** in a thread with findings or a decision. The history includes
 the reviewed commit, decision, evidence and earlier objections in order.
 From the CLI use `gladsheim why ID`. In a linked private Mattermost thread
-use `!glad why`. This posts the record to the thread. Private notes stay local.
+use `!glad why`. This posts the record to the thread. Both versions include
+additions to shared turns only. Private notes stay local.
 
 ## Draft a decision from selected points
 

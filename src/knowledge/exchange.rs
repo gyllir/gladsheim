@@ -590,6 +590,41 @@ pub fn submit(home: &Path, db: &Connection, job: &str, cwd: &Path, answer: &str)
     Ok(format!("{kept}\n\n{}", status.join("\n")))
 }
 
+/// Check the grants and audience again after client startup.
+pub fn recheck(db: &Connection, job: &str) -> Result<()> {
+    let bound = db
+        .query_row(
+            "SELECT review,seat,provider||':'||model||':'||effort,rights
+         FROM note_sessions JOIN jobs USING(job) JOIN native_runs USING(job)
+         WHERE job=? AND rights<>''",
+            [job],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    if let Some((id, seat, profile, rights)) = bound {
+        let home = db
+            .path()
+            .and_then(|p| Path::new(p).parent())
+            .context("Missing notebook home")?;
+        let exchange = Exchange {
+            db,
+            access: presets::Config::load_for(home, None)?.knowledge,
+        };
+        ensure!(
+            exchange.fingerprint(&id, &seat, &profile)? == rights,
+            "Note access changed. Start a fresh session."
+        );
+    }
+    Ok(())
+}
+
 pub fn bind(
     home: &Path,
     db: &Connection,

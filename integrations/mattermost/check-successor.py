@@ -25,6 +25,48 @@ os.environ.setdefault("GLADSHEIM_BIN", str(Path(os.getenv("CARGO_TARGET_DIR", RO
 
 
 class Test(unittest.TestCase):
+    def continuation(self):
+        import successor
+        from bridge import signature
+        wire = check.Wire()
+        root = wire.post("Decision")
+        room = dict(id="child", phase="open", jobs=[dict(job=s, seat=s, state="reserved") for s in "ab"])
+        def local(*args):
+            if "--approve" in args:
+                self.assertEqual(args[args.index("--approve")+1], "original")
+                return dict(room=dict(room,launch=dict(pair=PAIR,source="home")), fresh=False)
+            return dict(code="original",items=[])
+        b = Bridge(wire, dict(profiles=PAIR,desktop=False), ":memory:", local)
+        self.addCleanup(b.db.close)
+        view = dict(phase="decided", record=dict(basis=dict(via="mattermost")),
+                    participants=[dict(label="A"),dict(label="B")],mattermost=b.scope)
+        def handle(text="yes"):
+            msg = wire.post(text, root)
+            wire.posts[msg]["create_at"] = check.now()+10
+            successor.command(b, wire.get(msg), root, msg, "room", view, dict(pair=PAIR,turns=4,hours=1),
+                              text, lambda body: b.send(root, "notice-"+msg, body), signature)
+            return wire.out[-1][1]
+        handle("Continue?")
+        return b, wire, handle
+
+    def test_lost_confirmation(self):
+        b, wire, confirm = self.continuation()
+        with patch.object(b, "call", side_effect=Blocked("Lost response")):
+            reply = confirm()
+        self.assertIn("!glad weiter ja", reply)
+        self.assertEqual(b.one("SELECT code FROM continuations"), "original")
+        confirm()
+        self.assertTrue(b.one("SELECT 1 FROM pending"))
+
+    def test_follow_up_thread_failure(self):
+        for method in ("permalink", "post_thread"):
+            with self.subTest(method=method):
+                b, wire, confirm = self.continuation()
+                with patch.object(wire, method, side_effect=Blocked("Mattermost HTTP 502")):
+                    self.assertIn("Folgegespräch", confirm())
+                confirm()
+                self.assertEqual(bool(b.one("SELECT 1 FROM pending")), method == "permalink")
+
     def test_confirmation_requires_posted_preview(self):
         import successor
         from bridge import signature

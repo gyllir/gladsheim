@@ -33,7 +33,9 @@ Gladsheim asks instead of guessing.
 
 The plan uses the existing decision, Git revision, scope, acceptance criteria
 and matching room profiles. The verbs propose the assignment.
-The plan uses the review criteria when the decision supplies none.
+Both direct fixes and decision assignments use the decision's acceptance
+criteria, falling back to the review criteria. Switching a direct draft to
+the decision also applies its scope unless you set your own.
 Use `work REVIEW plan "Codex implement, Claude review" --template NAME`
 to take criteria from a home template. `--criteria TEXT` takes precedence.
 The preview shows the criteria. Edit them with `work REVIEW set criteria TEXT`.
@@ -137,9 +139,10 @@ the updated engine once you use them.
 A room whose commit is contained in exactly one permitted project uses that
 permission. The preview then says **native** and names the project, the
 test, recipients, base, time and turn budget. One approval covers the
-displayed handovers. Revoking or changing the permission stops subsequent
-starts, and acceptance of an older revision. A pending rehearsal cannot
-become a native run. A `work-policy.json` in the home (fields `profiles`,
+displayed handovers. One worker serves all rooms. Time starts at approval,
+including time spent waiting for other assignments. Revoking or changing
+the permission stops subsequent starts and acceptance of an older revision.
+A pending rehearsal cannot become a native run. A `work-policy.json` in the home (fields `profiles`,
 `required_reviewer`, optional `base`, `files`, `setup`, `test`, `test_minutes`)
 still overrides the project permission for every project in that home.
 It accepts the same rules as a list of strings, for example
@@ -152,13 +155,14 @@ Read, Edit, Write, Glob and Grep and no shell, Codex in its
 writable roots outside the clone. It must not commit. The writer returns
 one nonempty summary or a question for the owner. Each reply must contain
 exactly one JSON object valid for that role. A sentence or code fence around
-it is fine. A missing or ambiguous reply holds the assignment.
+it is fine. A malformed object, a repeated field, a missing reply or an
+ambiguous reply holds the assignment.
 Gladsheim saves allowed edits before a question in the private working copy.
 The next writer continues there. Tests and review wait for a finished change.
 On success Gladsheim removes ignored build output. It checks that the
 clone's Git settings
 (config, info, hooks, HEAD) are unchanged, stages all changes and refuses
-files in dot directories, agent instruction files (`CLAUDE.md`,
+dotfiles, files in dot directories, agent instruction files (`CLAUDE.md`,
 `AGENTS.md` and variants) or anything outside `files`, links and
 submodules. It checks for unresolved conflict blocks, commits locally and
 runs the owner's test command in that clone with the time limit. If a
@@ -166,6 +170,10 @@ correction undoes the whole change, the assignment holds without a test or
 review. CRLF,
 trailing spaces and heading underlines are allowed. Files that Git would
 only normalize stay out of the change if their bytes still match the commit.
+
+The default scope allows only text files. Gladsheim refuses additions,
+changes and deletions that Git marks as binary. To allow binary changes,
+set a scope that covers them before approval.
 
 The diff marks binary files and shows replacement characters for invalid
 UTF-8 in text files. Git keeps the original bytes.
@@ -244,12 +252,16 @@ For `delegate --with-edits` the review base is the original HEAD.
 The record keeps the result and output tail for each attempt.
 
 **The project test runs code the model wrote** (tests, build scripts,
-package hooks). On Linux it runs under bubblewrap: no network, only the
-system paths (`/nix`, `/usr`, `/bin`, `/lib`, `/etc`, `/opt`) readable, so
-other host data such as `/srv` stays out, the home directory hidden, `/run` (service sockets such as Docker or D-Bus) and
-the nix daemon socket hidden, a private `/tmp`, only `PATH`, `LANG`,
-`LC_ALL`, `TZ` and `TERM` from the environment, write access only to the
-clone and `.git` read-only. A dependency cache can be made readable with
+package hooks). On Linux it runs under bubblewrap without network access.
+It can read `/nix`, `/usr`, `/bin`, `/lib`, `/lib64` and selected paths in
+`/etc` such as certificates and system account lists. For a toolchain
+under `/opt`, grant access to its directory, for example with
+`--test-read /opt/go`. The home directory, `/srv`, service sockets under `/run`
+and the Nix daemon socket stay hidden. The test gets a private `/tmp`
+and only `PATH`, `LANG`, `LC_ALL`, `TZ` and `TERM` from the environment.
+It can write to the clone, with `.git` read-only.
+
+A dependency cache can be made readable with
 `--test-read PATH` (repeatable, e.g. `~/.cargo/registry`); the test must
 then run offline (`cargo test --offline`). A path in the home outside the
 known caches is refused if anything inside is hidden (`.env`, `.git`). Without
@@ -282,9 +294,11 @@ counts as the same project.
 
 Closing the TUI leaves the engine running. Open the same room and press
 **8** for details, the diff and controls. In the thread use `!glad work`,
-`!glad work pause`, `!glad work resume` or `!glad work stop`. Pause takes
-effect before the next handover. It interrupts a running base test.
-Resume restarts an interrupted base test and keeps the original deadline.
+`!glad work pause`, `!glad work resume` or `!glad work stop`. These three
+controls ignore capitalization. Pause takes effect before the next handover.
+It interrupts a running base test. Resume requires an engine started with
+`--enable-native`. It restarts an interrupted base test and keeps the original
+deadline. Pausing an open room delays queued handovers until the room resumes.
 Stopping cannot recall a remote request.
 If a [usage limit](reviews.md#provider-limits) holds a step, use
 `gladsheim work REVIEW resume --at-reset` for one more call after reset.
@@ -333,10 +347,13 @@ A writer or reviewer can ask the owner a question. The assignment stays
 Each question accepts one answer. The history and export keep both.
 
 The same role and profile get the question and answer in a fresh call.
+The writer keeps earlier answers to writer questions. Reviewers see all
+answered questions as requirements within the approved scope.
 It costs one approved call. Gladsheim refuses if too few calls remain
 to finish. It adds the time spent waiting for the owner to the deadline.
-An ordinary pause adds no time. The approved scope, files, profiles and
-permissions still apply. Assignments from older builds keep their original
+Pausing an open room delays the next assignment step until the room
+resumes. A running step can finish. An ordinary pause adds no time.
+The approved scope, files, profiles and permissions still apply. Assignments from older builds keep their original
 rules for questions and failed tests.
 
 For a `question` verdict, the reviewer gives a `reason`. For `requirements`,
@@ -400,6 +417,8 @@ The branch gets one new commit. Its author and committer default to
 of the assignment. The approval code covers both. If the checkout has no Git
 identity, the preview stops and says how to set one.
 
+The preview masks likely secrets in the acceptance reason and warns you about them.
+The original reason stays in the assignment record.
 The preview names the new commit and the reviewed commit. Both have the same
 tree ID, so the content is the same down to the last byte. The parent is the
 commit the reviewed work started from. Corrections during the review do not
@@ -413,9 +432,12 @@ The pull request includes the criteria, project test and result, red-green
 result if requested, each required review and its coverage, the correction
 count, short questions and owner answers, and the acceptance reason when
 available. Only the accepted assignment supplies this evidence.
+After you quarantine the writer checkout, you can still prepare a handover
+for a recorded adoption if the project branch still points to its commit.
 The handover masks likely secrets, room IDs, IPv4 addresses, file URLs
 and common local paths in the pull request title and body.
 It hides the entire fetch or push address if it detects a secret in it.
+The suggested push disables automatic tag following.
 Check the warning and edit the text before running the command.
 
 In the work thread use `!glad work adopt` and `!glad work handover`. If the

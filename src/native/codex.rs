@@ -201,7 +201,11 @@ pub(crate) fn homes(home: &Path) -> Result<Vec<PathBuf>> {
             ensure!(room.file_type()?.is_dir(), "Unexpected Codex room");
             for item in fs::read_dir(room.path())? {
                 let item = item?;
-                ensure!(item.file_type()?.is_dir(), "Unexpected Codex home");
+                let kind = item.file_type()?;
+                if kind.is_file() {
+                    continue;
+                }
+                ensure!(kind.is_dir(), "Unexpected Codex home");
                 paths.push(item.path());
             }
         }
@@ -814,4 +818,14 @@ print('{"id":2,"result":{"account":{"type":"chatgpt"}}}',flush=True)
         assert!(error.contains("auth.json") && !error.contains("fixture-secret"));
         Ok(())
     }
+}
+
+#[test]
+fn room_metadata_is_not_a_home() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let room = tmp.path().join("codex").join(Uuid::new_v4().to_string());
+    fs::create_dir_all(room.join("a"))?;
+    fs::write(room.join(".DS_Store"), "metadata")?;
+    assert_eq!(homes(tmp.path())?, [room.join("a")]);
+    Ok(())
 }

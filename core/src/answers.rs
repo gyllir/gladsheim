@@ -41,13 +41,25 @@ impl Answer {
         Ok(Self { path, room, job })
     }
 
-    pub fn book(&self, db: &mut Connection) -> Result<Option<Value>> {
+    /// `ended`: the client and its session are already cleaned up, so the seat is free.
+    pub fn book(&self, db: &mut Connection, ended: bool) -> Result<Option<Value>> {
         let attempt = |db: &mut Connection| -> Result<Option<Value>> {
             if !waiting(db, &self.room, &self.job)? {
                 return Ok(None);
             }
             let text = fs::read_to_string(&self.path)?;
-            complete_native(db, self.job.clone(), text).map(Some)
+            // The worker still owns the client until cleanup. On restart
+            // delivery recovery finishes workers with a recorded answer.
+            let answer = Action::Answer {
+                job: self.job.clone(),
+                text,
+            };
+            let caller = if ended {
+                Caller::Worker
+            } else {
+                Caller::WorkerWithCleanup
+            };
+            apply_room(db, answer, caller, None, None).map(Some)
         };
         let mut result = attempt(db);
         for _ in 0..10 {
@@ -120,7 +132,7 @@ fn stored(home: &Path) -> Result<Vec<Answer>> {
 pub fn recover(home: &Path, db: &mut Connection) -> Result<()> {
     for answer in stored(home)? {
         // One answer that cannot be booked must not keep the engine from starting.
-        if let Err(error) = answer.book(db) {
+        if let Err(error) = answer.book(db, true) {
             answer.report(&error);
         }
     }

@@ -58,7 +58,8 @@ def send(bridge, post, root, view, choice, profile, task, say, signature):
         if shown.get("repeat_turn"):
             cmd.append("--again")
     try:
-        updated = bridge.call("--send-id", "mm-"+post["id"], *cmd, "--guard", shown["guard"], *task)
+        args = ["--send-id", "mm-"+post["id"], *cmd, "--guard", shown["guard"], *task]
+        updated = bridge.open_room(root, post["id"], args) if checkout else bridge.call(*args)
     except (Blocked, OSError, ValueError, subprocess.SubprocessError):
         say(t("Start unconfirmed. Check `!glad status` before trying again."))
         return
@@ -74,7 +75,7 @@ def command(bridge, post, root, view, choice, op, question, say, signature):
         if not pin:
             say(t("Select a profile and paragraph with `!glad quote B 1.1` first. Nothing sent."))
             return True
-        question = question or pin["question"]
+        question = question or (view["jobs"][-1]["point"]["question"] if pin.get("repeat_question") else pin["question"])
         if not question:
             say(t("Send the question to the fresh reviewer with `!glad fresh Question`."))
             return True

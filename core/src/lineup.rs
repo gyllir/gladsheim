@@ -40,7 +40,11 @@ pub(super) fn from_room(db: &Connection, id: &str) -> Result<Value> {
         "size":members.len(),"purpose":purpose,
         "roles":settings.assignments(members.len()),
         "profiles":profiles,
-        "order":if order.is_some_and(|s|s.starts_with("D20")){"d20"}else{"rotate"}
+        "order":match order.as_deref() {
+            Some(discussion::TOGETHER) => "together",
+            Some(s) if s.starts_with("D20") => "d20",
+            _ => "rotate",
+        }
     }))
 }
 pub(super) fn last(db: &Connection, purpose: &str, size: usize) -> Result<Value> {
@@ -166,6 +170,8 @@ impl Action {
             } => {
                 if group["order"] == "d20" {
                     *order = Order::D20;
+                } else if group["order"] == "together" {
+                    *order = Order::Together;
                 }
                 (members, setup)
             }

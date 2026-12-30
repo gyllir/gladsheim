@@ -190,7 +190,7 @@ fn edit(home: &Path, view: &Value, grant: Option<&Value>) -> Result<()> {
             .unwrap_or_default();
         let Some(fields) = form(
             "Set note access",
-            "Only this room and profile. No note is sent automatically.",
+            "Every eligible turn sends the full current note to the provider, even with read-only access.",
             &[
                 ("Note under configured root", String::new()),
                 ("Provider:model:effort", profile),

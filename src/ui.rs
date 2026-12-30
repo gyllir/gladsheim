@@ -121,6 +121,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
     let typing_default = env::var("GLADSHEIM_ROOM_INPUT").as_deref() != Ok("commands");
     let mut typing = typing_default;
     let mut connected = false;
+    let mut lost_room = false;
     let mut opening = owner && demo.is_none() && typing_default;
     let color = env::var_os("NO_COLOR").is_none();
     let mut notice = String::new();
@@ -184,18 +185,34 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             .context("Cannot load review index. If you updated Gladsheim, restart the engine")?;
         let items = rows["items"].as_array().context("invalid review index")?;
         let total = rows["total"].as_u64().context("missing review count")?;
-        if current.is_none() && reading && demo.is_none() && selection.is_some() {
-            ensure!(
-                items
-                    .iter()
-                    .any(|v| v["id"].as_str() == selection.as_deref()),
-                "review unavailable in this home"
-            );
+        if reading
+            && demo.is_none()
+            && selection.is_some()
+            && view["id"].as_str() != selection.as_deref()
+        {
+            ensure!(current.is_some(), "review unavailable in this home");
+            reading = false;
+            lost_room = true;
+            opening = false;
+            focus = None;
+            offset = 0;
+            follow = false;
+            search.returning = false;
         }
+        if lost_room && !reading {
+            notice = "Room no longer available. Select a room to continue.".into();
+        }
+        lost_room &= !reading && !items.is_empty();
         selection = items
             .get(index)
             .and_then(|v| v["id"].as_str())
             .map(String::from);
+        if current != selection {
+            current = selection.clone();
+            active = None;
+            waiting = None;
+            typing = typing_default;
+        }
         let (w, h) = terminal::size()?;
         let mut screen = Screen::new(w, h, color, demo.is_some() || owner);
         screen.native = native_enabled;
@@ -354,9 +371,6 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
         if pending.is_empty() {
             waiting = None;
         } else {
-            if current != selection {
-                waiting = None;
-            }
             let elapsed = waiting
                 .get_or_insert_with(std::time::Instant::now)
                 .elapsed()
@@ -699,10 +713,6 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
         if reading && !inside.is_empty() {
             bar = inside;
         }
-        if current != selection {
-            current = selection.clone();
-            active = None;
-        }
         if !bar.iter().any(|(c, _)| Some(*c) == active) {
             active = None;
         }
@@ -775,8 +785,12 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                             }
                             // Consoles that deliver a paste as keystrokes would send after
                             // its first line: there Enter opens the form, which sends with F2.
-                            drafts.direct = !room::unframed();
+                            drafts.inline_enter = true;
                             quick = true;
+                        }
+                        KeyCode::Tab if room::unframed() => {
+                            drafts.input(&room_id).push_str("    ");
+                            continue;
                         }
                         KeyCode::Tab | KeyCode::BackTab => typing = false,
                         _ => {}
@@ -861,6 +875,18 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 },
                 _ => continue,
             };
+            if lost_room
+                && !matches!(
+                    code,
+                    KeyCode::Up
+                        | KeyCode::Down
+                        | KeyCode::Enter
+                        | KeyCode::Esc
+                        | KeyCode::Char('/' | 'q')
+                )
+            {
+                continue;
+            }
             notice.clear();
             let code = match code {
                 KeyCode::F(n @ 7..=12) if owner => shortcuts
@@ -1026,7 +1052,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                     Ok(None) => (),
                     Err(e) => notice = format!("Error  {e:#}"),
                 }
-                drafts.direct = false;
+                drafts.inline_enter = false;
                 continue;
             }
             if let Some(step) = demo {

@@ -805,10 +805,12 @@ fn choose(plan: &mut Value, reference: &str) -> Result<()> {
     plan["task"] = json!(task);
     Ok(())
 }
+pub(crate) const TEXT_SCOPE: &str = "ordinary project text files only";
+
 fn draft(instruction: &str, revision: &Value) -> Value {
     json!({"base":revision,"room_revision":revision,"follow_up":true,
         "instruction":instruction,"reference":"","task":"","choices":{},
-        "writer":"","reviewer":"","scope":"ordinary project text files only",
+        "writer":"","reviewer":"","scope":TEXT_SCOPE,
         "criteria":"","tests":"diff-check","minutes":30,"budget":4,"fixes":1,"transport":"rehearsal"})
 }
 
@@ -821,7 +823,9 @@ fn plan(view: &Value, instruction: String, direct: bool) -> Result<Value> {
     );
     let [writer, reviewer] = infer(view, &instruction);
     let mut result = draft(&instruction, &view["revision"]);
-    if let Some(criteria) = view["setup"]["criteria"].as_str() {
+    if !text(&view["record"]["acceptance"]).trim().is_empty() {
+        result["criteria"] = view["record"]["acceptance"].clone();
+    } else if let Some(criteria) = view["setup"]["criteria"].as_str() {
         result["criteria"] = json!(criteria);
     }
     result["ticket"] = json!(crate::fresh());
@@ -842,10 +846,8 @@ fn plan(view: &Value, instruction: String, direct: bool) -> Result<Value> {
             let key = choices.keys().next().unwrap().clone();
             choose(&mut result, &key)?;
         }
-        for (field, key) in [("criteria", "acceptance"), ("scope", "scope")] {
-            if !text(&view["record"][key]).trim().is_empty() {
-                result[field] = view["record"][key].clone();
-            }
+        if !text(&view["record"]["scope"]).trim().is_empty() {
+            result["scope"] = view["record"]["scope"].clone();
         }
     }
     Ok(result)
@@ -929,6 +931,13 @@ fn change(view: &Value, plan: &mut Value, field: &str, value: &str) -> Result<()
                 plan["choices"][&reference] = current.clone();
             }
             choose(plan, &reference)?;
+            if reference == "decision"
+                && plan["scope"] == TEXT_SCOPE
+                && plan["custom_scope"] != true
+                && !text(&view["record"]["scope"]).trim().is_empty()
+            {
+                plan["scope"] = view["record"]["scope"].clone();
+            }
         }
         "base" => {
             let checked = &plan["choices"][text(&plan["reference"])]["revision"];
@@ -939,7 +948,11 @@ fn change(view: &Value, plan: &mut Value, field: &str, value: &str) -> Result<()
             plan["base"] = json!(value);
         }
         "writer" | "reviewer" => plan[field] = json!(profile(view, value)?),
-        "criteria" | "scope" => plan[field] = json!(value),
+        "criteria" => plan[field] = json!(value),
+        "scope" => {
+            plan["scope"] = json!(value);
+            plan["custom_scope"] = json!(true);
+        }
         "red-green" | "red_green" => {
             ensure!(matches!(value, "on" | "off"), "Choose red-green on or off");
             plan["red_green"] = json!(value == "on");
@@ -1006,7 +1019,14 @@ fn check_red_green(plan: &Value) -> Result<()> {
     Ok(())
 }
 
+const WAITING: &str =
+    "Other assignments may run first. Time starts at approval and includes waiting for them.";
+
 fn summary(p: &Value) -> String {
+    // An unfinished key in one field must not mask later approval details.
+    let mut shown = p.clone();
+    crate::secrets::Scan::default().assignment(&mut shown);
+    let p = &shown;
     let mut lines = vec![
         if p["base"].is_null() {
             "Choose a base before Gladsheim checks project permissions."
@@ -1081,7 +1101,7 @@ fn summary(p: &Value) -> String {
         let files = if p["policy"]["files"].is_array() {
             p["policy"]["files"].to_string()
         } else {
-            "any project file outside dot directories".into()
+            "project files except dotfiles, files in dot directories and agent instruction files (AGENTS.md, CLAUDE.md and variants)".into()
         };
         let test = p["policy"]["test"]
             .as_array()
@@ -1825,6 +1845,9 @@ pub fn apply_with_policy(
         event(db, id, &format!("assignment {stage}"), None, "owner")?;
     }
     normalize_questions(&mut result);
+    if stage == "queued" && room_paused(db, id)? {
+        result["message"] = json!("Room paused. Resume the room to continue.");
+    }
     let mut description = summary(&data);
     let mut pending = Vec::new();
     if data["transport"] == "native" && !result.is_null() {
@@ -1960,6 +1983,9 @@ pub fn apply_with_policy(
         order["pending_reviews"] = json!(pending);
     }
     if stage == "draft" {
+        if data["transport"] == "native" {
+            order["summary"] = json!(format!("{}\n{WAITING}", text(&order["summary"])));
+        }
         order["seat_profiles"] = json!(seat_profiles(&state(db, id)?));
         crate::secrets::Scan::default().assignment_preview(&mut order);
     } else {
@@ -2010,13 +2036,29 @@ fn current_source(view: &Value, plan: &Value) -> Result<bool> {
         && (plan["base"] == *room || (checked.is_string() && plan["base"] == *checked)))
 }
 
+fn room_paused(db: &Connection, id: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT phase='open' AND paused FROM reviews WHERE id=?",
+        [id],
+        |r| r.get(0),
+    )?)
+}
+
 pub fn verify_state(db: &Connection, p: &Value, stamp: &str) -> Result<()> {
+    ensure!(
+        !room_paused(db, text(&p["room"]))?,
+        "Room paused. Resume the room to continue."
+    );
+    verify_handover(db, p, stamp)
+}
+
+/// The worker checks for a room pause when it claims each step.
+pub fn verify_handover(db: &Connection, p: &Value, stamp: &str) -> Result<()> {
     let v = state(db, text(&p["room"]))?;
     ensure!(
         digest(p)? == stamp
             && current_source(&v, p)?
-            && matches!(text(&v["phase"]), "open" | "decided")
-            && (v["phase"] == "decided" || v["paused"] == false),
+            && matches!(text(&v["phase"]), "open" | "decided"),
         "room, decision or approved scope changed"
     );
     if p["delegated"] == true {
@@ -2040,6 +2082,80 @@ pub fn verify_state(db: &Connection, p: &Value, stamp: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn assignment_header_keeps_the_rest_of_the_preview() {
+        let mut plan = draft("Fix", &json!("abc"));
+        plan["task"] = json!("Reject -----BEGIN PRIVATE KEY-----");
+        plan["criteria"] = json!("Explain the error");
+        plan["transport"] = json!("native");
+        let mut order = json!({"summary":summary(&plan),"plan":plan});
+        crate::secrets::Scan::default().assignment_preview(&mut order);
+        let shown = text(&order["summary"]);
+        assert!(shown.contains("Reject [removed]"));
+        assert!(shown.contains("Explain the error") && shown.contains("Project test sandboxed"));
+    }
+
+    fn decided() -> Value {
+        json!({"phase":"decided","material":{"project_revision":"abc"},"revision":"abc",
+            "setup":{"criteria":"General"},"decision":"Fix the guide",
+            "record":{"scope":"README","acceptance":"Show installation"}})
+    }
+
+    #[test]
+    fn decision_reference_keeps_owner_edits() -> Result<()> {
+        let view = decided();
+        let mut direct = plan(&view, "Fix".into(), true)?;
+        change(&view, &mut direct, "reference", "decision")?;
+        assert_eq!(direct["scope"], "README");
+        assert_eq!(direct["criteria"], "Show installation");
+        for scope in ["docs", TEXT_SCOPE] {
+            let mut edited = plan(&view, "Fix".into(), true)?;
+            change(&view, &mut edited, "scope", scope)?;
+            change(&view, &mut edited, "criteria", "Show usage")?;
+            change(&view, &mut edited, "reference", "decision")?;
+            assert_eq!(edited["scope"], scope);
+            assert_eq!(edited["criteria"], "Show usage");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn direct_criteria_prefer_the_decision() -> Result<()> {
+        let mut view = decided();
+        assert_eq!(
+            plan(&view, "Fix".into(), true)?["criteria"],
+            "Show installation"
+        );
+        view["record"]["acceptance"] = Value::Null;
+        assert_eq!(plan(&view, "Fix".into(), true)?["criteria"], "General");
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_room_cancels_running_assignment() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = crate::open(&dir.path().join("db"))?;
+        db.execute_batch(r#"INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','abc',1,0,'open');
+            INSERT INTO participants VALUES('r','a','p','A','local-owner');
+            INSERT INTO jobs(job,review,seat,state,question,path) VALUES('j','r','a','done','q','');
+            INSERT INTO work_orders(ticket,review,state,plan,stamp,result) VALUES
+            ('t','r','running','{"ticket":"t","reference":"direct"}','s','{}');"#)?;
+        crate::apply(&mut db, crate::Action::Stop { id: "r".into() })?;
+        assert_eq!(
+            apply(&db, "r", Command::Status, None)?["state"],
+            "cancelled"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn assignment_file_limits_are_visible() {
+        let mut plan = draft("Fix", &json!("abc"));
+        plan["transport"] = json!("native");
+        let shown = summary(&plan);
+        assert!(shown.contains("dotfiles") && shown.contains("agent instruction files"));
+    }
+
     #[test]
     fn latest_assignment_verdicts_survive_export() -> Result<()> {
         let dir = tempfile::tempdir()?;

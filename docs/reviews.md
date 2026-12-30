@@ -42,7 +42,8 @@ Use the arrow keys to select a review. Enter opens the full text. Tab and
 Shift-Tab jump between reviewer turns, including follow-ups. Scroll
 with arrows or Page Up and Page Down. End follows new entries, Home jumps
 to the question, Esc returns to the list and q detaches. The shell variable
-REVIEW holds the ID. The default duration is one hour. Budget counts starts, including
+REVIEW holds the ID. If the reply times out, preparation may still finish.
+Check `gladsheim list` before repeating the command. The default duration is one hour. Budget counts starts, including
 uncertain ones. It does not impose a monetary limit.
 
 ```sh
@@ -434,6 +435,9 @@ gladsheim new "Can this lose data?" --repo . --base main
 gladsheim new "Does this fix the crash?" --repo . --issue https://github.com/owner/repo/issues/12
 ```
 
+The snapshot shows the last update time GitHub reports. Retrying with
+`--send-id` reads the issue again. If the quoted text and the rest of the
+request are unchanged, the engine returns the existing room.
 Repeat `--issue URL` for more [quoted sources](sources.md#bring-an-existing-project-into-the-conversation).
 They share the room limit of eight sources and 64 KiB. The link gives
 no access to the repository and does not change the selected revision.
@@ -531,7 +535,8 @@ gladsheim resolve "$NEW_REVIEW" 1 fixed "Covered by the restart test"
 ```
 
 If the owner rejected points, `revise` first previews their count and
-the exact block for the new review. Repeat with `--approve CODE` within
+the question and rejection block for the new review. The preview masks likely
+secrets and warns you. Approval shares the original text. Repeat with `--approve CODE` within
 ten minutes. To get an unbiased review, preview with `--omit-rejected`
 and keep that flag when approving. In the terminal use **Omit rejected
 points** under **Review at a new revision**. The choice is part of the approval.
@@ -550,11 +555,14 @@ Gladsheim reads the pinned Git commit for up to two seconds per reveal.
 Unchecked places and text without a place get no such mark. Both notes
 leave the finding and its status intact.
 
-The new review keeps the previous roles. Earlier attachments stay behind.
+Finish outstanding turns and accept or cancel any pending assignment before revising.
+The new review keeps the previous roles and acceptance criteria. Earlier attachments stay behind.
 It takes over every point that is still open, deferred or a
 confirmed finding, shows its reviewers what changed since the last version
-and asks them about each number. Use `revise --point N` to carry only that
-point into the new review. For a finding, the earlier assessment contains
+and asks them about each number. They receive the pinned statements, current
+question and any criterion. Private supplements stay behind. Use
+`revise --point N` to carry only that point into the new review. Later reviews
+inherit the owner's question without the quoted claim. For a finding, the earlier assessment contains
 only its paragraph. For `fixed`, the reviewed commit must
 descend from the commit where the point was reported. If a rebase makes
 that impossible to verify, use `deferred` to leave the point open.
@@ -646,7 +654,9 @@ Check `show` again before starting a turn by hand.
 
 The engine keeps the approved order and profiles across restarts. It checks
 the pause, stop, deadline and turns left before each start. A restart can
-continue from a recorded answer. It never repeats a claimed start.
+continue from a recorded answer. If a local check fails before reservation,
+the next turn keeps its profile. After fixing the problem, pause and resume
+the room or restart the engine. A claimed start is never repeated.
 
 ## Continue one reviewer's session
 

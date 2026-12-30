@@ -597,21 +597,21 @@ fn change_text(
         Ok((child, out))
     };
     let (mut git, names) = diff("--name-status")?;
-    let mut text = String::new();
-    let mut more = 0;
-    for (i, name) in names.split(b'\n').enumerate() {
-        let name = name?;
-        if i < 400 {
-            text.push_str(&String::from_utf8_lossy(&name));
+    let (mut text, mut more) = (String::new(), 0);
+    for name in names.split(b'\n') {
+        // The list goes into every prompt, so a huge generated change needs an end.
+        if text.len() < 64 * 1024 {
+            text.push_str(&String::from_utf8_lossy(&name?));
             text.push('\n');
         } else {
+            name?;
             more += 1;
         }
     }
-    ensure!(git.wait()?.success(), "git diff failed");
     if more > 0 {
         text += &format!("and {more} more files\n");
     }
+    ensure!(git.wait()?.success(), "git diff failed");
     if limit == 0 {
         return Ok(text);
     }
@@ -1010,9 +1010,11 @@ fn instruction_file(name: &str) -> bool {
     )
 }
 
+pub const DIFF_TRUNCATED: &str = "\n[diff truncated, read the checkout]\n";
+
 /// The stored writer diff can end at 128 KiB. Read the whole reviewed range,
 /// including earlier corrections, without consulting the index or working tree.
-pub(crate) fn reviewed_diff(dir: &Path, base: &str, reviewed: &str) -> Result<serde_json::Value> {
+pub fn reviewed_diff(dir: &Path, base: &str, reviewed: &str) -> Result<serde_json::Value> {
     use serde_json::json;
     ensure!(
         dir.symlink_metadata()?.is_dir() && dir.join(".git").symlink_metadata()?.is_dir(),
@@ -1292,13 +1294,13 @@ pub fn writer_result(
         "The writer moved HEAD itself. Inspect the retained checkout"
     );
     // Build output of the writer is not part of the change; name what is dropped.
-    let dropped: Vec<String> = git(dir, &["clean", "-ndX"])?
+    let dropped: Vec<String> = git(dir, &["clean", "-nffdX"])?
         .lines()
         .filter_map(|l| l.strip_prefix("Would remove "))
         .map(str::to_owned)
         .take(50)
         .collect();
-    git(dir, &["clean", "-fdXq"])?;
+    git(dir, &["clean", "-ffdXq"])?;
     git(dir, &["add", "-A", "--", "."])?;
     let checked = (|| -> Result<bool> {
         let raw = raw_git(dir, &["diff", "--cached", "--raw", "-z", "--no-renames"])?;
@@ -1329,6 +1331,24 @@ pub fn writer_result(
                 allowed,
                 "{name} is outside the permitted files. Does the owner authorize it? Review the plan before changing scope"
             );
+        }
+        if plan["scope"] == crate::work::TEXT_SCOPE {
+            let stats = raw_git(
+                dir,
+                &[
+                    "diff",
+                    "--cached",
+                    "--numstat",
+                    "-z",
+                    "--no-renames",
+                    "--no-textconv",
+                ],
+            )?;
+            for row in stats.split_terminator('\0') {
+                if let Some(path) = row.strip_prefix("-\t-\t") {
+                    bail!("Binary change outside the text-only scope: {path}");
+                }
+            }
         }
         if question.is_some() {
             return Ok(edited);
@@ -1419,7 +1439,7 @@ pub fn writer_result(
             cut -= 1;
         }
         diff.truncate(cut);
-        diff.push_str("\n[diff truncated, read the checkout]\n");
+        diff.push_str(DIFF_TRUNCATED);
     }
     // Our own commit moves a detached HEAD: compare against the state right before the test.
     let committed = git_state(dir)?;
@@ -2104,6 +2124,67 @@ mod tests {
     fn commit(p: &Path, base: &str, plan: &Value) -> Result<Value> {
         let state = git_state(p)?;
         commit_worktree(p, base, plan, &state, &|| false)
+    }
+
+    #[test]
+    fn all_changed_paths_are_named_without_patches() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        for n in 0..401 {
+            std::fs::write(p.join(format!("file-{n:03}")), "new")?;
+        }
+        let (sha, _) = snapshot(p, true)?;
+        assert!(changes(p, &base, &sha, 0)?.contains("file-400"));
+        for n in 0..1500 {
+            std::fs::write(p.join(format!("{}-{n:04}", "long".repeat(15))), "new")?;
+        }
+        let (sha, _) = snapshot(p, true)?;
+        let names = changes(p, &base, &sha, 0)?;
+        assert!(names.len() < 70_000 && names.trim_end().ends_with("more files"));
+        Ok(())
+    }
+
+    #[test]
+    fn ignored_writer_repository_is_removed() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        git(p, &["init", "-q", "--template=", "build/tmp/repo"])?;
+        std::fs::write(p.join("a.txt"), "new\n")?;
+        let writer = commit(p, &base, &json!({"base":base}))?;
+        assert!(!p.join("build").exists());
+        assert_eq!(writer["dropped_ignored"], json!(["build/"]));
+        Ok(())
+    }
+
+    #[test]
+    fn default_text_scope_refuses_binary_changes() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        let plan = json!({"base":base,"scope":"ordinary project text files only"});
+        for file in ["image", "a.txt"] {
+            std::fs::write(p.join(file), [0, 1])?;
+            assert!(
+                commit(p, &base, &plan)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(file)
+            );
+            assert_eq!(git(p, &["rev-parse", "HEAD"])?, base);
+        }
+        let writer = commit(
+            p,
+            &base,
+            &json!({"base":base,"scope":"Include binary fixtures"}),
+        )?;
+        let sha = writer["revision"].as_str().unwrap();
+        std::fs::remove_file(p.join("image"))?;
+        assert!(
+            commit(p, sha, &json!({"base":sha,"scope":plan["scope"]}))
+                .unwrap_err()
+                .to_string()
+                .contains("image")
+        );
+        Ok(())
     }
 
     #[test]

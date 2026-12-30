@@ -471,8 +471,8 @@ pub(super) fn annotate(db: &Connection, id: &str, jobs: &mut [Value]) -> Result<
                 .push(json!({"number":n,"version":row.get::<_,usize>(2)?,"paragraph":paragraph}));
         }
     }
-    let mut stmt=db.prepare("SELECT p.num,p.source,p.paragraph,p.excerpt,p.question,p.check_job,j.seat,r.revision,m.kind,m.sha
-        FROM points p JOIN jobs j ON p.source=j.job JOIN reviews r ON j.review=r.id LEFT JOIN check_material m ON p.check_job=m.job WHERE p.review=? ORDER BY p.num")?;
+    let mut stmt=db.prepare("SELECT p.num,p.source,p.paragraph,p.excerpt,p.question,p.check_job,j.seat,i.input_sha,m.kind,m.sha
+        FROM points p JOIN jobs j ON p.source=j.job JOIN job_inputs i ON i.job=p.source LEFT JOIN check_material m ON p.check_job=m.job WHERE p.review=? ORDER BY p.num")?;
     let mut rows = stmt.query([id])?;
     while let Some(row) = rows.next()? {
         let job: String = row.get(5)?;
@@ -1032,7 +1032,11 @@ pub(super) fn earlier(db: &Connection, id: &str) -> Result<String> {
     for body in q.query_map([id], |r| r.get::<_, String>(0))? {
         let p: Value = serde_json::from_str(&body?)?;
         if p["past"].is_array() {
-            let mut item = json!({"point":format!("P{}", p["number"]),"claim":p["excerpt"]});
+            let mut item = json!({"point":format!("P{}", p["number"]),"claim":p["excerpt"],
+                "question":p["question"]});
+            if p["criterion"].as_str().is_some_and(|s| !s.is_empty()) {
+                item["criterion"] = p["criterion"].clone();
+            }
             if p["against"].is_object() {
                 item["opposing_statement"] = p["against"]["excerpt"].clone();
             }
@@ -1209,13 +1213,16 @@ pub(super) fn report(
         }
         if let Some(other) = p.get("against") {
             out += &format!(
-                "Source {} · paragraph {}\n\nOpposing source {} · paragraph {}\n\n{}\n",
+                "Source {} · paragraph {}\n\nOpposing source {} · paragraph {}\n\n",
                 p["author"].as_str().unwrap(),
                 p["paragraph"],
                 other["author"].as_str().unwrap(),
-                other["paragraph"],
-                block(&other["excerpt"])
+                other["paragraph"]
             );
+            if let Some(citation) = other["citation"].as_str() {
+                out += &format!("Quoted from {citation}\n\n");
+            }
+            out += &format!("{}\n", block(&other["excerpt"]));
         }
         for record in p["past"]
             .as_array()

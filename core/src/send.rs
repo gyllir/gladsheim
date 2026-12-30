@@ -5,7 +5,7 @@ use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 
 /// After the engine has matched a second opinion receipt, read just its completed
-/// reply. A stopped room's normal view omits answers and their details.
+/// reply.
 pub fn stopped_second(db: &Connection, code: &str, turn: &Value) -> Result<Value> {
     let job = turn["job"].as_str().context("missing turn")?;
     let (id, answer, issue, raw): (String, String, bool, Option<String>) = db.query_row(

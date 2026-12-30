@@ -248,7 +248,9 @@ pub(super) fn reasons(view: &Value) -> Result<String> {
         }
     }
     for (i, job) in view["jobs"].as_array().into_iter().flatten().enumerate() {
-        out += &corrections::record(job, i + 1);
+        if job["shared"] == true {
+            out += &corrections::record(job, i + 1);
+        }
     }
     for p in view["points"].as_array().into_iter().flatten() {
         out += &format!(
@@ -333,6 +335,16 @@ pub(super) fn reasons(view: &Value) -> Result<String> {
 #[cfg(test)]
 mod basis_tests {
     use super::*;
+    #[test]
+    fn reasons_omit_private_additions() {
+        let view = json!({"phase":"open","jobs":[
+            {"shared":false,"additions":[{"text":"private detail"}]},
+            {"shared":true,"additions":[{"text":"shared detail"}]}]});
+        let text = reasons(&view).unwrap();
+        assert!(!text.contains("private detail"));
+        assert!(text.contains("shared detail") && text.contains("Turn 2"));
+    }
+
     #[test]
     fn an_argument_check_names_no_checked_commit() {
         // R19: a point checked on an argument excerpt is not "checked at" the room commit.

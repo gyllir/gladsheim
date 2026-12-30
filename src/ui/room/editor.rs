@@ -99,6 +99,7 @@ pub(super) fn edit_fields(
     let mode = editor_input::lines();
     let unframed = mode == LineInput::Unframed;
     let mut lines = draft::Lines::default();
+    let mut inline_enter = unframed && editor.as_ref().is_some_and(|e| e.inline_enter);
     let mut pending = None;
     let mut rejected = false;
     let pair = fields
@@ -129,6 +130,9 @@ pub(super) fn edit_fields(
             invalid_target = true;
             warning =
                 Some("Check repository access and project settings. F8 chooses another checkout.");
+        }
+        if selected < values.len() {
+            pos = pos.min(values[selected].chars().count());
         }
         let (w, h) = terminal::size()?;
         let mut screen = Screen::new(w, h, color, false);
@@ -168,7 +172,7 @@ pub(super) fn edit_fields(
             send_help
         };
         let check = editor.as_ref().and_then(|e| e.check.as_ref());
-        let held = check.is_some_and(|c| editor.as_ref().unwrap().held(c.target));
+        let held = |i| editor.as_ref().is_some_and(|e| e.held_profile(i));
         let target = check.map(|c| format!("Cross-check   ·   {}", c.names[c.target]));
         screen.panel(
             x,
@@ -182,7 +186,7 @@ pub(super) fn edit_fields(
         let hint = if skipped.contains(&selected) {
             "Optional. Use F2 / F3 to add this participant or leave blank."
         } else if let Some(c) = check {
-            scope = if held {
+            scope = if held(1) {
                 let material = if c.original {
                     "Original Git checkout"
                 } else {
@@ -269,7 +273,7 @@ pub(super) fn edit_fields(
                 let (short, value) = match *label {
                     "Hours" => ("Hours", values[i].clone()),
                     "Local Git repository" => ("Repository", values[i].clone()),
-                    other if held && other.starts_with("Profile ") => (
+                    other if other.starts_with("Profile ") && held(i) => (
                         "Delivery",
                         "Running session · selected profile unused".into(),
                     ),
@@ -420,7 +424,11 @@ pub(super) fn edit_fields(
         out.flush()?;
         drop(out);
         let event = editor_input::read(&mut pending, unframed && composing)?;
-        if let Event::Paste(text) = event {
+        // Enter opened this form. Keep it as a line break if more text follows.
+        if let Event::Paste(mut text) = event {
+            if std::mem::take(&mut inline_enter) {
+                text.insert(0, '\r');
+            }
             if on_button || rejected {
                 continue;
             }
@@ -443,6 +451,9 @@ pub(super) fn edit_fields(
         }
         if matches!(event,Event::Key(k) if k.kind==KeyEventKind::Release) {
             continue;
+        }
+        if matches!(event, Event::Key(_)) {
+            inline_enter = false;
         }
         lines = draft::Lines::default();
         if rejected {
@@ -500,7 +511,8 @@ pub(super) fn edit_fields(
                 continue;
             }
             if (start.is_some() || sending)
-                && let Some((i, reason)) = invalid_launch_field(fields, &values, seats, &skipped)
+                && let Some((i, reason)) =
+                    invalid_launch_field(fields, &values, seats, &skipped, held)
             {
                 selected = i;
                 pos = values[i].chars().count();
@@ -730,6 +742,13 @@ pub(super) fn edit_fields(
         if key.code == KeyCode::F(6)
             && let Some(e) = editor.as_mut()
         {
+            if repo_field == Some(selected)
+                && let Some(target) = e.target.as_mut()
+                && let Err(error) = target.sync(e.home, e.config, &mut e.plan, &mut values, false)
+            {
+                tell("Cannot preview context", &error.to_string())?;
+                continue;
+            }
             if let Some(i) = fields
                 .iter()
                 .position(|(label, _)| label.starts_with("First speaker"))
@@ -783,6 +802,7 @@ pub(super) fn edit_fields(
                             *i != selected
                                 && !skipped.contains(i)
                                 && label.starts_with("Profile ")
+                                && !editor.as_ref().is_some_and(|e| e.held_profile(*i))
                                 && values[*i].is_empty()
                         })
                         .map_or(0, |(i, _)| i)
@@ -1002,12 +1022,16 @@ fn invalid_launch_field(
     values: &[String],
     seats: usize,
     skipped: &std::ops::RangeInclusive<usize>,
+    held: impl Fn(usize) -> bool,
 ) -> Option<(usize, &'static str)> {
     for (i, (label, _)) in fields.iter().enumerate() {
         if skipped.contains(&i) {
             continue;
         }
         if label.starts_with("Profile ") {
+            if held(i) {
+                continue;
+            }
             if i >= 3 && values[i].trim().is_empty() {
                 return Some((i, "This seat is required. Use F2 / F3 to choose a model."));
             }

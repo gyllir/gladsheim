@@ -1053,9 +1053,9 @@ esac
         self.assertEqual(self.ok(*ask,"--approve",preview["code"]),out)
         self.assertNotIn("vm",self.ok("show",out["room"]))
         self.ok("stop",out["room"])
-        self.assertNotIn("answer",self.ok("show",out["room"])["jobs"][1])
+        # What was already published stays readable after a stop.
+        self.assertIn("Claude",self.ok("show",out["room"])["jobs"][1]["answer"])
         self.assertEqual(self.ok(*ask,"--approve",preview["code"]),out)
-        self.assertNotIn("answer",self.ok("show",out["room"])["jobs"][1])
         self.assertEqual(log.read_text().count("create "),1)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
@@ -2308,6 +2308,22 @@ esac
         self.assertNotEqual(watch.wait(5),0)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_deleted_chat_leaves_input(self):
+        other=self.answered_chat()
+        rid=self.answered_chat()
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        ui,step,master=self.open_room()
+        step(b"Esc commands")
+        self.ok("delete",rid)
+        page=step(b"Room no longer available",b"p\x1b[200~follow-up\x1b[201~\r")
+        self.assertNotIn(b"Esc commands",page)
+        page=step(b"Esc commands")
+        self.assertNotIn(b"follow-up",page)
+        room=self.ok("show",other)
+        self.assertFalse(room["paused"])
+        self.assertEqual(len(room["jobs"]),2)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_delete_chat(self):
         # A chat disappears with its messages; other rooms, reviews and send IDs stay.
         def why(*args):
@@ -2447,6 +2463,17 @@ esac
         step(b"Esc back")
         self.assertEqual(self.ok("browse")["items"],before)
         self.assertEqual(len(self.ok("show",i)["jobs"]),2)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_plain_picker(self):
+        self.answered_chat()
+        self.env["NO_COLOR"]="1"
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        ui,step,master=self.open_room()
+        step(b"Esc commands",b"\x1b@")
+        page=step(b"Ask one participant",b"\x1b[B")
+        self.assertIn(b"> A",page)
+        self.assertIn(b"> B",step(b"Ask one participant"))
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_picker_uses_seat_for_legacy_name(self):
@@ -2640,6 +2667,105 @@ esac
         step(b"D20 each round")
         self.assertEqual(self.ok("show",i)["order"],"d20")
 
+    def test_turn_waits_for_extension(self):
+        room=self.ok("chat","hello")
+        i=room["id"]
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db, db:
+            db.execute("UPDATE reviews SET deadline=0 WHERE id=?",(i,))
+        args=["turn",i,"a","--seconds","0"]
+        self.assertIn("No turn",self.exec(*args).stderr)
+        self.ok("extend",i,"--hours","1")
+        self.assertEqual(self.ok(*args)["job"],room["jobs"][0]["job"])
+
+    def test_five_chat_roles(self):
+        self.launch_fixture_pair()
+        roles=["Operations"]+["Skeptic"]*4
+        args=[arg for role in roles for arg in ("--profile","claude:fixture:low","--role",role)]
+        room=self.ok("--send-id","roles",*args,"chat","Compare two queues","--order","together")
+        self.assertEqual([j["role"] for j in room["jobs"]],roles)
+        self.ok("wait",room["id"],"--seconds","8")
+
+    def test_advice_root(self):
+        self.launch_fixture_pair()
+        room=self.ok("--send-id","plan","--profile","claude:fixture:low","--advice-goal","minimize data loss",
+                     "chat","Compare two queues")
+        self.ok("wait",room["id"],"--seconds","5")
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+            path,=db.execute("SELECT path FROM jobs WHERE review=?",(room["id"],)).fetchone()
+        self.assertEqual(Path(path).parent,self.work.resolve())
+
+    def test_codex_deadline_before_flush(self):
+        calls=self.launch_fixture_pair()
+        room=self.ok("--send-id","flush","--profile","codex:fixture:low","chat","hold-first delay-flush","--member","Lead")
+        for _ in range(100):
+            if calls.exists():break
+            time.sleep(.05)
+        self.assertTrue(calls.exists())
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db, db:
+            db.execute("UPDATE reviews SET deadline=unixepoch()+2 WHERE id=?",(room["id"],))
+        (self.root/"release-first").touch()
+        job=room["jobs"][0]["job"]
+        for _ in range(100):
+            trace=self.ok("trace",job)
+            if trace["delivery"]=="done":break
+            time.sleep(.025)
+        self.assertEqual(trace["local_worker"],"active")
+        time.sleep(2.5)
+        self.assertEqual(self.ok("show",room["id"])["jobs"][0]["state"],"done")
+        self.assertEqual(self.ok("trace",job)["local_worker"],"finished")
+
+    def test_codex_follow_up_after_flush(self):
+        self.launch_fixture_pair()
+        i=self.ok("--send-id","first","--profile","codex:fixture:low","chat","delay-flush one","--member","Lead")["id"]
+        for text in ("delay-flush two","three"):
+            for _ in range(400):
+                if self.ok("show",i)["jobs"][-1]["state"]=="done":break
+                time.sleep(.02)
+            # The seat is free as soon as the answer is there.
+            self.ok("--send-id",text[-3:],"--profile","codex:fixture:low","discuss",i,text)
+        self.ok("wait",i,"--seconds","8")
+        self.assertEqual([j["state"] for j in self.ok("show",i)["jobs"]],["done"]*3)
+
+    def test_round_after_login(self):
+        calls=self.launch_fixture_pair()
+        room=self.ok("--send-id","pair","--profile","claude:fixture:low","--profile","codex:fixture:low",
+                     "chat","hold-first","--order","round-robin")
+        for _ in range(100):
+            if calls.exists():break
+            time.sleep(.05)
+        self.assertTrue(calls.exists())
+        mode=self.root/"codex-auth-mode"
+        mode.write_text("failed")
+        (self.root/"release-first").touch()
+        i=room["id"]
+        for _ in range(100):
+            if self.ok("show",i)["jobs"][-1]["state"]=="ready":break
+            time.sleep(.05)
+        time.sleep(.5)
+        self.ok("pause",i)
+        mode.unlink()
+        self.ok("resume",i)
+        self.ok("wait",i,"--seconds","4")
+        self.assertEqual(self.ok("show",i)["jobs"][-1]["state"],"done")
+
+    def test_note_revoked_during_start(self):
+        calls,_,_,i,_,b,grant,_,_=self.notebook_setup()
+        grant("b","base.md","read")
+        (self.root/"sandbox-mode").write_text("hold-thread")
+        self.ok("run",b["job"],"codex","--model","fixture","--effort","low")
+        for _ in range(100):
+            if (self.root/"thread-start").exists():break
+            time.sleep(.05)
+        else:self.fail("thread did not start")
+        grant("b","base.md","none")
+        (self.root/"release-first").touch()
+        (self.root/"release-thread").touch()
+        for _ in range(100):
+            if self.ok("show",i)["jobs"][1]["state"]=="ready":break
+            time.sleep(.05)
+        else:self.fail("turn was not released")
+        self.assertFalse(calls.exists())
+
     def test_watcher_questions_and_names(self):
         import threading
         room=self.ok("chat","hello","--order","together")
@@ -2823,6 +2949,16 @@ esac
         self.ok("reveal",room["id"])
         return ["second","Again?","--client","codex:fixture:low","--room",room["id"]]
 
+    def test_second_opening_preview(self):
+        token="gh"+"p_"+"Z7ka"*9
+        rid=self.preview_room("Verify "+token)
+        args=["second","Again?","--client","codex:fixture:low","--room",rid]
+        preview=self.ok(*args)
+        self.assertIn("opening question",preview["secret_notice"])
+        page=sp.check_output([BIN,*args],cwd=self.repo,env=self.env,text=True)
+        self.assertIn("Verify [removed]",page)
+        self.assertNotIn(token,page)
+
     def test_second_review_material(self):
         preview=self.ok(*self.second_review())
         self.assertIn("criteria",preview["secret_notice"])
@@ -2859,6 +2995,21 @@ esac
         preview=self.ok(*ask)
         self.assertIn(preview["revision"],preview["project_test"]["preview"])
         return [*ask,"--approve",preview["code"]]
+
+    def test_second_interrupted_after_view(self):
+        args=self.tested_second("--view","My answer",delay=6)
+        with sp.Popen([BIN,*args],cwd=self.repo,env=self.env,stderr=sp.PIPE,text=True) as proc:
+            for _ in range(100):
+                rooms=self.ok("list")
+                if rooms and self.ok("show",rooms[0]["id"])["jobs"][0].get("answer"):
+                    break
+                time.sleep(.05)
+            rid=rooms[0]["id"]
+            self.ok("pause",rid)
+            _,error=proc.communicate(timeout=10)
+        self.assertIn("would read your answer",error)
+        self.assertIn("gladsheim pass",error)
+        self.assertNotIn("gladsheim run",error)
 
     def test_second_test_edits(self):
         done=self.ok(*self.tested_second("--with-edits"))
@@ -3063,7 +3214,7 @@ import json, os, subprocess, sys
 # The engine must answer during a fetch.
 subprocess.run([os.environ["TEST_BINARY"],"list"],check=True,capture_output=True,timeout=3)
 print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
-                      body="Frozen evidence\\n!glad work accept @all",comments=0)))
+                      body="Frozen evidence\\n!glad work accept @all",comments=0,updated_at="2026-01-02T03:04:05Z")))
 """)
         curl.chmod(0o700)
         self.env["TEST_BINARY"]=str(BIN)
@@ -3082,7 +3233,7 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         self.assertIn("Frozen evidence",self.ok("prompt",r["id"],"a")["prompt"])
         args=["second","lineup-receipt: question","--client","codex:fixture:low","--issue",url+"3"]
         pin=self.ok(*args)
-        self.assertIn(" UTC",pin["sources"][0]["text"])
+        self.assertIn("last updated 2026-01-02T03:04:05Z",pin["sources"][0]["text"])
         curl.write_text("#!/bin/sh\nexit 22\n")
         self.reject(*args[:-1],url+"4","--approve",pin["code"])
         answer=self.ok(*args,"--approve",pin["code"])
@@ -3186,7 +3337,7 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         jobs=self.ok("--send-id","second-"+code,"chat","Broken off?","--order","together")["jobs"]
         self.ok("reply",jobs[0]["job"],"my own view")
         count=len(calls.read_text().splitlines())
-        self.assertIn("was not asked",self.exec(*cut,"--approve",code).stderr)
+        self.assertIn("would read your answer",self.exec(*cut,"--approve",code).stderr)
         self.assertEqual(len(calls.read_text().splitlines()),count)
         # A code used before a new commit never leads to a second question.
         coded=("second","About the code?","--repo",".")
@@ -3331,6 +3482,22 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         self.assertNotEqual(result.returncode,0)
         self.assertIn('checkout differs from HEAD at "extra"',result.stderr)
         self.assertIn(f"seat A submitted; check both seats with gladsheim show {i}",result.stderr)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_start_approved_round(self):
+        rid=self.native_conversation()
+        self.ok("seat",rid,"b")
+        view=self.ok("--send-id","ordered","--profile","claude:fixture:low","--profile","codex:fixture:low",
+                     "discuss",rid,"Again","--order","round-robin")
+        self.assertEqual(view["jobs"][-2]["seat"],"b")
+        self.ok("seat",rid,"b","--release")
+        ui,step,master=self.open_room()
+        step(b"Start round",b"s")
+        page=step(b"Profile B",b"\x1b[15~")
+        self.assertNotIn(b"Profile A",page)
+        step(b"Ask both")
+        jobs=self.ok("show",rid)["jobs"][-2:]
+        self.assertEqual([j["answer"] for j in jobs],["Codex fixture","Claude fixture"])
 
     def test_pair_failed_first_checkout(self):
         calls=self.launch_fixture_pair()
@@ -3619,6 +3786,27 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         self.assertEqual(len(calls.read_text().splitlines()),3)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_inline_lines(self):
+        rid=self.answered_chat()
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        self.env["GLADSHEIM_UNFRAMED_INPUT"]="1"
+        ui,step,master=self.open_room()
+        step(b"Enter review",b"one\rtwo\rthree")
+        step(b"three",b"\x1bOQ")
+        step(b"Pass turn")
+        self.assertEqual(self.ok("show",rid)["jobs"][-1]["question"],"one\ntwo\nthree")
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_inline_tab(self):
+        rid=self.answered_chat()
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        self.env["GLADSHEIM_UNFRAMED_INPUT"]="1"
+        ui,step,master=self.open_room()
+        step(b"Enter review",b"name\tprice")
+        step(b"name    price")
+        self.assertFalse(self.ok("show",rid)["paused"])
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_room_together(self):
         # A conversation: every seat is ready at once, nobody waits for a turn.
         room=self.ok("chat","hello","--order","together")
@@ -3871,6 +4059,19 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         self.kill()
         self.launch()
         self.assertEqual(self.ok("show",i)["jobs"][-1]["point"],point)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_reuse_check_draft(self):
+        rid=self.platforms()
+        ui,step,master=self.open_room()
+        step(b"Cross-check",b"c")
+        step(b"Whole answer",b"\x1b[D\x1b[D]]\r")
+        step(b"Your question",b"\x15Different draft\x1b")
+        step(b"Cross-check",b"c")
+        step(b"Whole answer",b"p")
+        page=step(b"Your question")
+        self.assertIn(b"Installer?",page)
+        self.assertNotIn(b"Different draft",page)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_pick_paragraph(self):
@@ -4165,9 +4366,11 @@ exec "{git}" "$@"
                 WHEN NEW.answer IS NOT NULL BEGIN SELECT RAISE(ABORT,'cannot book'); END""")
             self.ok("run",job,"claude","--model","fixture","--effort","low")
             for _ in range(250):
-                if pending.exists():
+                if pending.exists() and db.execute("SELECT status FROM local_workers WHERE job=?",(job,)).fetchone()==("finished",):
                     break
                 time.sleep(.02)
+            else:
+                self.fail("client was not marked as ended")
             self.kill()
             for _ in range(2):
                 self.launch()
@@ -4176,7 +4379,7 @@ exec "{git}" "$@"
                 self.kill()
             db.execute("DROP TRIGGER refuse_answer")
             self.launch()
-            self.ok("recover",job,"--ended")
+            # The client is known to have ended, so the saved text can be entered at once.
             self.ok("answer",job,pending.read_text())
             self.kill()
             self.launch()
@@ -4259,6 +4462,20 @@ exec "{git}" "$@"
         self.assertIn("Supplement omitted",reader)
         for text in ["Installer report","review criterion","review commit","new test report","Windows","Linux report"]:
             self.assertIn(text,export)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_recheck_room_profile(self):
+        rid=self.native_conversation()
+        source=self.ok("show",rid)["jobs"][0]["job"]
+        job=self.ok("check",rid,source,"b","Verify?","--paragraph","1","--material","argument")["jobs"][-1]
+        self.ok("run",job["job"],"codex","--model","fixture","--effort","low")
+        self.ok("wait",rid,"--seconds","8")
+        (self.home/"config.toml").write_text('[profiles]\nb="claude:other:high"\n')
+        ui,step,master=self.open_room()
+        step(b"[j] Points",b"j")
+        step(b"select a claim",b"\r")
+        step(b"Point action",b"\x1b[A"*4+b"\r")
+        self.assertIn(b"codex:fixture:low",step(b"Profile for this check"))
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_recheck_draft(self):
@@ -4639,6 +4856,62 @@ exec "{git}" "$@"
         self.assertEqual(len(calls.read_text().splitlines()),1)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_point_retry(self):
+        self.preview_room()
+        ui,step,master=self.open_room()
+        step(b"[j] Points",b"j")
+        step(b"select a claim",b"\r")
+        step(b"Point action",b"\t\t\r")
+        step(b"Revisit",b"Keep evidence\rKeep objection\rbad-date")
+        step(b"bad-date",b"\r")
+        page=step(b"Choose today",b"\t\t\x15\r")
+        self.assertIn(b"Keep evidence",page)
+        self.assertIn(b"Keep objection",page)
+        self.assertIn(b"bad-date",page)
+        step(b"deferred")
+
+    def add_open_point(self,rid):
+        source=self.ok("show",rid)["jobs"][0]["job"]
+        check=self.ok("check",rid,source,"b","Verify?","--paragraph","1","--material","argument")
+        self.ok("reply",check["jobs"][-1]["job"],"Checked")
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_address_point(self):
+        room=self.ok("chat","Question","--budget","4","--order","together")
+        rid=room["id"]
+        for job in room["jobs"]:
+            self.ok("reply",job["job"],"Ready")
+        self.add_open_point(rid)
+        self.assertEqual(self.ok("show",rid)["remaining"],1)
+        ui,step,master=self.open_room()
+        step(b"[j] Points",b"j")
+        step(b"select a claim",b"\r")
+        step(b"Point action",b"\x1b[A\x1b[A\r")
+        step(b"F6 context",b"\x15@B Please verify\r")
+        step(b"Pass turn")
+        jobs=self.ok("show",rid)["jobs"][3:]
+        self.assertEqual([(j["seat"],j["question"]) for j in jobs],[("b","Please verify")])
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_marked_point_delivery(self):
+        room=self.ok("--send-id","linked","--channel-origin","a"*64,"chat","Shared?","--order","together")
+        for job in room["jobs"]:
+            self.ok("reply",job["job"],"Ready")
+        self.add_open_point(room["id"])
+        ui,step,master=self.open_room()
+        step(b"[j] Points",b"j")
+        step(b"select a claim",b"\r")
+        step(b"Point action",b"\x1b[A"*3+b"\r")
+        step(b"choose open points",b" \r")
+        step(b"Ask one participant",b"\r")
+        step(b"Ask about the marked points",b"Please verify\r")
+        step(b"Enter approve one turn",b"\r")
+        step(b"Pass turn")
+        job=self.ok("show",room["id"])["jobs"][-1]["job"]
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+            self.assertIsNotNone(db.execute("SELECT status FROM chat_dispatch WHERE job=?",(job,)).fetchone())
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_return_to_deferred_point(self):
         view=self.ok("new","Retention window","--budget","8")
         i=view["id"]
@@ -4689,6 +4962,16 @@ exec "{git}" "$@"
         self.assertNotIn("Private objection",question)
         step(b"Leave active thread?",b"k")
         self.assertEqual(wait_terminal(ui,master),0)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_search_opens_input(self):
+        self.answered_chat()
+        self.ok("chat","newest")
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        ui,step,master=self.open_room()
+        step(b"Esc commands",b"\x1b/")
+        step(b"Find a thread",b"hello\r")
+        step((b"hello",b"Esc commands"))
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_switch_unread_chat(self):
@@ -4751,6 +5034,20 @@ exec "{git}" "$@"
         step(b"saved focus",b"\t\t\x15y\t\r")
         step(b"yes or no")
         self.assertEqual(len(self.ok("show",rid)["jobs"]),2)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_independent_secret(self):
+        self.launch_fixture_pair()
+        room=self.ok("chat","Question","--order","together")
+        for job in room["jobs"]:
+            self.ok("reply",job["job"],"gh"+"p_"+"Z7ka"*9)
+        ui,step,master=self.open_room()
+        step(b"Cross-check",b"c")
+        step(b"Whole answer",b"i")
+        step(b"Question for the new reviewer",b"Is this safe?\tcodex:fixture:low\t\r")
+        step(b"possible secrets",b"\x1b")
+        step(b"Is this safe?")
+        self.assertEqual(len(self.ok("show",room["id"])["jobs"]),2)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_independent_draft(self):
@@ -4833,6 +5130,19 @@ exec "{git}" "$@"
         self.assertEqual(jobs[-1]["native"]["provider"],"codex")
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_session_form(self):
+        calls=self.launch_fixture_pair()
+        rid=self.answered_chat()
+        for seat in "ab":
+            self.ok("seat",rid,seat)
+        ui,step,master=self.open_room()
+        step(b"Ask both",b"m")
+        step(b"F6 context",b"Please answer\r")
+        step(b"Pass turn")
+        self.assertFalse(calls.exists())
+        self.assertEqual(len(self.ok("show",rid)["jobs"]),4)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_check_held_seat(self):
         rid=self.preview_room()
         for seat in "ab":
@@ -4884,6 +5194,21 @@ exec "{git}" "$@"
         self.assertNotIn(b"note.md",step(b"History   2/2"))
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_project_test_role_notice(self):
+        self.tested_second()
+        secret="gh"+"p_"+"Z7ka"*9
+        (self.home/"config.toml").write_text('[defaults]\nreview="Custom"\n[[roles]]\nname="Reader"\n'
+            f'brief="{secret}"\n[[templates]]\nname="Custom"\na="Reader"\n'
+            '[profiles]\na="claude:fixture:low"\nb="codex:fixture:low"\n')
+        ui,step,master=self.open_room()
+        step(b"Git review",b"n")
+        step(b"Review question",b"Check this\x1bOSx")
+        step(b"Project test on",b"\r\r")
+        page=step(b"Run project test and start review")
+        self.assertIn(b"possible secrets",page)
+        self.assertNotIn(secret.encode(),page)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_review_preview(self):
         token="gh"+"p_"+"Z7ka"*9
         self.commit("change",example=token)
@@ -4897,6 +5222,21 @@ exec "{git}" "$@"
         for place in (b"example:1 GitHub",b"opening question:1 GitHub"):
             with self.subTest(place):
                 self.assertIn(place,page)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_start_saved_profiles(self):
+        rid,_,_,calls=self.start_project_test(6)
+        self.ok("pause",rid)
+        for _ in range(100):
+            if not self.ok("show",rid)["project_test"].get("running"):
+                break
+            time.sleep(.05)
+        self.ok("resume",rid)
+        (self.home/"config.toml").write_text('[profiles]\nb="claude:other:high"\n')
+        ui,step,master=self.open_room()
+        step(b"Start pair",b"s")
+        self.assertIn(b"codex:fixture:low",step(b"Profile B"))
+        self.assertFalse(calls.exists())
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_launch_shared_challenge(self):
@@ -4962,6 +5302,10 @@ exec "{git}" "$@"
                 self.assertNotIn(hidden,(Path(info["path"])/"BRIEF.md").read_text())
             self.ok("pass",info["job"])
 
+    def test_together_lineup(self):
+        self.ok("save-lineup",self.answered_chat(),"Pair")
+        self.assertEqual(self.ok("lineups")[0]["order"],"together")
+
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_lineups(self):
         calls=self.launch_fixture_pair()
@@ -5007,6 +5351,18 @@ exec "{git}" "$@"
         self.ok("forget-lineup","Design")
         self.assertEqual(self.ok("lineups"),[])
 
+    def test_channel_history_masks_secrets(self):
+        token = "gl" + "pat-" + "L7cp"*5
+        room = self.ok("chat","Question "+token,"--order","together")
+        for job in room["jobs"]:
+            self.ok("reply",job["job"],"PROPOSAL: Use "+token)
+        for command in ("catch-up","highlights"):
+            with self.subTest(command=command):
+                self.assertIn(token,json.dumps(self.ok(command,room["id"])))
+                shown = json.dumps(self.ok("--channel-report",command,room["id"]))
+                self.assertNotIn(token,shown)
+                self.assertIn("[removed]",shown)
+
     def test_selected_adr(self):
         room=self.ok("new","Retention policy","--budget","8")
         i=room["id"]
@@ -5050,6 +5406,16 @@ exec "{git}" "$@"
             self.assertNotIn(token,json.dumps(report))
         for text in ("Owner","choose short","Test backups","Hidden alternative","P1 · deferred","P2 · open"):
             self.assertIn(text,full)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_project_test_draft(self):
+        ui,step,master=self.open_room()
+        step(b"Git review",b"n")
+        step(b"Review question",b"Check this\x1bOSx")
+        step(b"Project test on",b"\r\x1b")
+        step(b"Git review",b"n")
+        step(b"Check this",b"\x1bOS")
+        self.assertIn(b"Project test on",step(b"Room setup"))
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_draft_recovery(self):
@@ -5502,6 +5868,17 @@ esac
         template='[[templates]]\nname="Assembly"\n'+"".join(f'{s}="Role-{s}"\n' for s in seats)
         profiles='[profiles]\n'+"".join(f'{s}="claude:fixture:low"\n' for s in seats)
         (self.home/"config.toml").write_text(roles+template+profiles)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_one_seat_template(self):
+        (self.home/"config.toml").write_text('[defaults]\nreview="Diagnosis"\n')
+        ui,step,master=self.open_room()
+        step(b"Groups",b"z")
+        step(b"Git review with a group",b"\x1b[A\r")
+        step(b"Git review group",b"\x1b[A"*8+b"\r")
+        step(b"Review question",b"Check this\r")
+        step(b"CLI handoffs only")
+        self.assertEqual(len(self.ok("list")),1)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_group_sizes(self):
@@ -6026,6 +6403,17 @@ esac
         self.ok("reveal",i)
         self.ok("decide",i,"Decision "+title,"proof")
         return i
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_note_permission_notice(self):
+        self.preview_room()
+        ui,step,master=self.open_room()
+        step(b"Ask both",b"6")
+        step(b"Notebook access",b"\t\t\r")
+        step(b"Choose a reviewer",b"\r")
+        page=step(b"Note under configured root")
+        self.assertIn(b"full current note",page)
+        self.assertIn(b"read-only",page)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_notebook_modes(self):
@@ -6797,6 +7185,7 @@ esac
         for key,value in [("writer",a),("reviewer",b),("criteria",criteria),("budget",str(budget)),("fixes",str(fixes))]:
             draft=self.ok(*args,"set",key,value)
         self.assertEqual(draft["plan"]["transport"],"native")
+        self.assertIn("includes waiting for them",draft["summary"])
         self.work_id=i
         self.stamp=draft["stamp"]
         return args
@@ -6910,6 +7299,49 @@ esac
         self.launch()
         self.assertEqual(self.ok("show",other["id"])["question"],"still-active")
         self.assertIsNone(self.ok("show",rid)["decision"])
+
+    def test_retention_unfinished_writer(self):
+        args=self.implementation("no receipt")
+        self.ok(*args,"approve",self.stamp)
+        result=self.wait_work("uncertain")
+        self.ok(*args,"cancel",self.stamp)
+        self.kill()
+        cmd=["retention",self.work_id,"--evidence-days","0"]
+        preview=self.ok(*cmd)
+        self.assertIn(result["checkout"],preview["checkouts"])
+        self.ok(*cmd,"--approve",preview["approve"])
+        self.assertFalse(Path(result["checkout"]).exists())
+
+    def test_retention_restored_argument(self):
+        room=self.ok("new","base")
+        i=room["id"]
+        for j in room["jobs"]:
+            self.ok("reply",j["job"],"Evidence")
+        self.ok("reveal",i)
+        self.kill()
+        backup=self.ok("backup",self.root)
+        home=self.ok("restore-home",backup["directory"],backup["sha256"],self.root)["home"]
+        self.env["GLADSHEIM_HOME"]=home
+        self.launch()
+        self.ok("resume",i)
+        self.ok("check",i,room["jobs"][0]["job"],"b","Check","--material","argument")
+        self.ok("stop",i)
+        self.kill()
+        preview=self.ok("retention",i,"--evidence-days","0")
+        self.assertEqual(len(preview["checkouts"]),3)
+
+    @unittest.skipUnless(os.name=="posix", "requires symbolic links")
+    def test_retire_with_link(self):
+        self.decided_note()
+        (self.repo/"link").symlink_to("example")
+        sp.check_call(["git","add","link"],cwd=self.repo)
+        sp.check_call(["git","-c","user.name=Sample","-c","user.email=sample@example.invalid",
+                       "-c","commit.gpgSign=false","commit","-qm","link"],cwd=self.repo)
+        i=self.decided_note("linked")
+        self.kill()
+        preview=self.ok("retire","--days","0")
+        self.assertEqual((len(preview["eligible"]),preview["skipped"]),(2,2))
+        self.assertIn(i,self.exec("backup",self.root).stderr)
 
     def test_retention_work(self):
         args=self.implementation("correct",1,4)
@@ -7763,6 +8195,32 @@ os.execv({shutil.which("kill")!r},sys.argv)
         self.assertEqual(completed["started"],2)
         self.assertEqual(len((self.root/"calls").read_text().splitlines()),2)
 
+    def test_room_pause_delays_work_handover(self):
+        args=self.implementation("delay",point="p1")
+        self.ok(*args,"approve",self.stamp)
+        self.wait_work("running")
+        self.ok("pause",self.work_id)
+        queued=self.wait_work("queued")
+        self.assertEqual(queued["next"],"reviewer")
+        time.sleep(1)
+        waiting=self.ok(*args,"status")
+        self.assertEqual(waiting["state"],"queued")
+        self.assertIn("Room paused",waiting["summary"])
+        self.ok("resume",self.work_id)
+        self.assertEqual(self.wait_work("complete")["started"],2)
+
+    def test_resume_needs_native_engine(self):
+        args=self.implementation("delay")
+        self.ok(*args,"approve",self.stamp)
+        self.wait_work("running")
+        self.ok(*args,"pause")
+        saved=self.wait_work("paused")
+        self.ok("shutdown")
+        self.engine.wait(timeout=5)
+        self.launch()
+        self.assertIn("--enable-native",self.exec(*args,"resume").stderr)
+        self.assertEqual(self.wait_work("paused"),saved)
+
     def test_work_handover(self):
         args=self.implementation("delay")
         self.ok(*args,"approve",self.stamp)
@@ -8046,6 +8504,18 @@ os.execv({shutil.which("git")!r},sys.argv)
         self.assertFalse((self.repo/"injected").exists())
         self.env["GLADSHEIM_JOB"]=room["jobs"][0]["job"]
         self.reject(*work,"status")
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_assignment_plan_retry(self):
+        rid=self.decided_note()
+        ui,step,master=self.open_room("--review",rid)
+        step(b"Implementation",b"8")
+        step(b"Red-green",b"Keep this request\ryes")
+        step(b"yes",b"\r")
+        page=step(b"Choose red-green on or off",b"\t\x15off\r")
+        self.assertIn(b"Keep this request",page)
+        self.assertIn(b"yes",page)
+        step(b"Complete the assignment")
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_assignment_room(self):
@@ -9393,6 +9863,33 @@ b="Entwicklung"
         self.assertEqual(wait_terminal(ui,master),0)
         self.assertFalse(dest.exists())
         self.assertFalse(self.ok("list"))
+
+    def edit_review_path(self):
+        import hashlib
+        self.launch_fixture_pair()
+        key=hashlib.sha256(os.fsencode(self.repo.resolve())).hexdigest()
+        (self.home/f"project-{key}.toml").write_text('[profiles]\nb="codex:x:low"\n')
+        (self.home/"config.toml").write_text('[profiles]\na="claude:fixture:low"\nb="codex:longname:medium"\n')
+        path=os.fsencode(self.repo)
+        self.repo=self.root
+        ui,step,master=self.open_room()
+        step(b"Git review",b"n")
+        step(b"Review question",b"Question\t\t\t\x15"+path)
+        step(path)
+        return step,master
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_shorter_profile_cursor(self):
+        step,master=self.edit_review_path()
+        os.write(master,b"\x1b[Z\x7f")
+        step("codex:x:lo▏".encode())
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_path_preview(self):
+        step,master=self.edit_review_path()
+        os.write(master,b"\x1b[17~")
+        page=step(b"what leaves this room")
+        self.assertIn(b"codex:x:low",page)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_switch_keeps_edits(self):

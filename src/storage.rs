@@ -107,7 +107,6 @@ pub fn backup(home: &Path, parent: &Path) -> Result<Value> {
         }
     }
     let implementations = steps(&db)?;
-    drop(db);
     let tmp = fresh(parent)?;
     for item in fs::read_dir(home)? {
         let item = item?;
@@ -149,7 +148,16 @@ pub fn backup(home: &Path, parent: &Path) -> Result<Value> {
     for (n, dir) in dirs.iter().enumerate() {
         let dest = tmp.path().join(format!("workspace-{n}"));
         fs::create_dir(&dest)?;
-        let digest = archive_tree(Path::new(dir), Some(&dest))?;
+        let digest = archive_tree(Path::new(dir), Some(&dest)).with_context(|| {
+            let job = db
+                .query_row(
+                    "SELECT review || ' job ' || job FROM jobs WHERE path=? LIMIT 1",
+                    [dir],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap_or_default();
+            format!("Cannot back up room {job} at {dir}")
+        })?;
         ensure!(archive_tree(&dest, None)? == digest, "copy mismatch");
     }
     for (n, dir) in implementations.iter().enumerate() {
@@ -350,8 +358,10 @@ pub fn retire(home: &Path, days: u32, approve: Option<String>) -> Result<Value> 
             skipped += 1;
             continue;
         }
-        let hash = archive_tree(path, None)?;
-        eligible.push((name, hash));
+        match archive_tree(path, None) {
+            Ok(hash) => eligible.push((name, hash)),
+            Err(_) => skipped += 1,
+        }
     }
     let digest = rounds::digest(&json!([home, days, eligible]))?;
     let Some(token) = approve else {

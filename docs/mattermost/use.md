@@ -31,7 +31,8 @@ start a turn. The prefix ignores capitalization. For example, `!Glad stop`
 works just like `!glad stop`.
 
 If opening a room takes more than 40 seconds, the bridge posts a notice
-in the thread. Wait for the result there. If the bridge cannot confirm
+in the thread. This also applies to slow checkouts for fresh moderators,
+decision steps and commit rechecks. Wait for the result there. If the bridge cannot confirm
 the start, check the engine before trying again.
 
 For a dedicated private channel you can set `"conversation": true` in
@@ -43,7 +44,8 @@ commands only.
 
 - A closing phrase alone (`Danke`, `Danke dir!`, `Super, danke`, `passt`,
   `Thanks` or `👍`) starts no turn and stays out of the queue. The bridge
-  reacts to that message when possible. A question such as
+  reacts to that message when possible. A selected repository stays ready
+  for the next question. A question such as
   `Thanks, what about X?` still goes through. Pending moderation steps,
   choices and questions keep their usual answer handling. While an assignment
   waits for you, the bridge answers that nothing was approved and names the
@@ -66,6 +68,8 @@ commands only.
   discarded the question.
   If you edit or delete a question after the round starts, the bridge
   withholds any replies it has yet to post. You can ask again once the round ends.
+  If the opening post changes or disappears, start a new topic with
+  `!glad chat Question`. You can still stop the current room with `!glad stop`.
 - Use `!glad chat` with a question to start fresh. Use `!glad review` for
   independent answers. A plain message never reveals a blind review.
   A closed or exhausted topic needs an explicit new start.
@@ -192,8 +196,9 @@ Mattermost and model providers have their own retention policies.
 Watch the reactions on your question. 👀 means A is working and 🧠 means B
 is working. A single status reply shows both profiles and who is waiting.
 In a discussion you can read the first answer while the second participant
-works. In a blind review both can work at once and neither answer appears
-before reveal. A working participant's line names its current step, such as
+works. When you interrupt or stop the round, the bridge tries to post
+any finished answers. In a blind review both can work at once and neither
+answer appears before reveal. A working participant's line names its current step, such as
 the file it reads or the command it runs. When Claude Code retries after
 an overload, the status shows the attempt number. A blind review shows only the
 number of steps. Status follows the engine on a roughly three-second poll.
@@ -272,8 +277,8 @@ These commands require an owner reply in the thread itself.
 | Terminal key | Thread reply | Result |
 |---|---|---|
 | **y** before reveal | `!glad reveal partial` | Confirm with the displayed command within ten minutes. Unstarted opinions are marked missing permanently. |
-| **,** | `!glad catch-up` | Read new shared replies and unresolved points. Moves the bookmark up to the first private reply. |
-| **;** | `!glad highlights` | Read questions, objections, proposals and repeated lines. |
+| **,** | `!glad catch-up` | Read new shared replies and unresolved points with known credentials masked. Moves the bookmark up to the first private reply. |
+| **;** | `!glad highlights` | Read questions, objections, proposals and repeated lines with known credentials masked. |
 | **N** | `!glad name B Skeptic` | Rename a participant in an open chat or brainstorm. The seat keeps its history. |
 | **j** | `!glad points` | Read all points, including closed ones. Use `!glad waiting` for open decisions. |
 | **=** | `!glad compare` | Compare the revealed review with its preceding revision. |
@@ -412,7 +417,8 @@ Send `!glad board` in the channel for one overview you can pin. It links
 questions to their threads. Due items come first, followed by other items
 waiting for you, running rounds and assignments with their start time and
 step, and up to five recent completions from the last 24 hours. Blind
-reviews show only step counts. The card fits 15 entries. Use `!glad inbox`
+reviews show only step counts. Private exchanges contribute no steps or
+commands to the overview. The card fits 15 entries. Use `!glad inbox`
 for more pending decisions.
 
 The bridge checks once a minute and edits the same post when needed,
@@ -438,7 +444,8 @@ date to the thread. It shows point references and status.
 Both lists include open Forseti questions, assignments that need the owner
 and blind reviews ready to reveal. The answers stay hidden.
 Each entry shows its age. Open the thread and use `!glad step`
-or `!glad work` for details.
+or `!glad work` for details. Both lists link an assignment to the thread
+where you can approve or accept it.
 Everyone in the channel can also read up to 160 characters of each listed
 point or Forseti question from its thread.
 The bridge checks dates only for bound room IDs. It never requests a global list from the engine. Resolve points in their
@@ -478,7 +485,11 @@ original threads. These commands do not call a model.
   its first round. `!glad continue no` cancels. `!glad continue` alone lists the
   linked threads. The decided thread stays unchanged. Only decisions recorded
   with `!glad decide` in this channel can be continued here; the approval code
-  stays on the bridge host and is never posted.
+  stays on the bridge host and is never posted. If the start is unconfirmed
+  or the bridge could not prepare the thread, repeat `!glad continue yes`
+  with the same preview. An existing follow-up keeps its first round.
+  If posting the thread itself is uncertain, check the terminal. The bridge
+  will not post a second thread.
 - `!glad why` posts the decision, evidence, quoted findings and their history
   in the private thread. This includes human findings recorded in the terminal.
   A later assessment leaves earlier reasons and objections in the history.

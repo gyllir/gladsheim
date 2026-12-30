@@ -15,7 +15,7 @@ pub enum Order {
 }
 
 /// Label of a round in which all seats are ready at once.
-const TOGETHER: &str = "Together";
+pub(super) const TOGETHER: &str = "Together";
 
 fn die() -> u8 {
     // Reject the high tail so all twenty outcomes have equal probability.

@@ -168,6 +168,13 @@ pub(super) fn due_rooms(db: &Connection) -> Result<Vec<String>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
+/// A line of a list. Lists can reach a channel, so mask before shortening:
+/// half a credential could remain otherwise.
+fn listed(s: &Value) -> String {
+    let text = crate::secrets::Scan::default().redact("list", s.as_str().unwrap_or_default());
+    short(&json!(text))
+}
+
 pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<Value> {
     let today: String = db.query_row("SELECT date('now','localtime')", [], |r| r.get(0))?;
     let due = if id.is_none() {
@@ -202,7 +209,7 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
         let Some(row) = rows.next()? else { break };
         last += 1;
         let room: String = row.get(0)?;
-        let title = short(&json!(row.get::<_, String>(3)?));
+        let title = listed(&json!(row.get::<_, String>(3)?));
         if row.get::<_, String>(4)? == "blind" {
             let seconds: i64 = db.query_row(
                 "SELECT max(0,unixepoch()-coalesce(max(at),unixepoch())) FROM events
@@ -219,7 +226,7 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
             && day <= today
         {
             items.push(json!({"id":room,"room":title,"kind":"decision","with":"me",
-                "status":"due","due":true,"revisit":day,"decision":short(&json!(row.get::<_,String>(6)?)),
+                "status":"due","due":true,"revisit":day,"decision":listed(&json!(row.get::<_,String>(6)?)),
                 "actions":["show","continue","revisit"]}));
         }
         if let Some(status) = row.get::<_, Option<String>>(1)? {
@@ -251,7 +258,7 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
                     r.get(0)
                 })?;
             items.push(json!({"id":room,"room":title,"kind":"forseti","with":"me",
-                "status":step["kind"],"question":short(&step["question"]),"age":seconds}));
+                "status":step["kind"],"question":listed(&step["question"]),"age":seconds}));
         }
         for p in view["points"].as_array().into_iter().flatten() {
             if !matches!(p["status"].as_str(), Some("open" | "deferred")) {
@@ -281,7 +288,7 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
             let reason = p["decisions"]
                 .as_array()
                 .and_then(|d| d.last())
-                .map(|d| short(&d["evidence"]));
+                .map(|d| listed(&d["evidence"]));
             let seconds: i64 = age.query_row(
                 params![
                     room,
@@ -292,11 +299,11 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
             )?;
             let question = match p["missing_source"].as_str() {
                 Some(source) => format!("Not checkable · missing {source}"),
-                None => short(&p["question"]),
+                None => listed(&p["question"]),
             };
             let mut item = json!({"id":room,"room":title,"number":p["number"],"kind":"point","age":seconds,
                 "status":p["status"],"version":p["version"],"question":question,
-                "missing_source":p["missing_source"],"claim":short(&p["excerpt"]),"routes":routes,"reason":reason,"ready":ready,
+                "missing_source":p["missing_source"],"claim":listed(&p["excerpt"]),"routes":routes,"reason":reason,"ready":ready,
                 "withdrawn":p["withdrawn"]==true,
                 "changes":changes(p),"guard":guard(&view,p)?,"with":with});
             if let Some(day) = p["decisions"]
@@ -341,7 +348,9 @@ pub(super) fn board(db: &Connection, rooms: &[String], scope: Option<&str>) -> R
     let mut rows = q.query(params![serde_json::to_string(rooms)?, scope])?;
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
-        let question: String = row.get(1)?;
+        // Mask before shortening, or half a credential could remain.
+        let question =
+            crate::secrets::Scan::default().redact("question", &row.get::<_, String>(1)?);
         let phase: String = row.get(2)?;
         let order: Option<String> = row.get(4)?;
         let title = question
@@ -377,14 +386,14 @@ pub(super) fn board(db: &Connection, rooms: &[String], scope: Option<&str>) -> R
         }
         if matches!(phase.as_str(), "open" | "blind") {
             let mut jobs = db.prepare(
-                "SELECT job,state FROM jobs WHERE review=? AND state!='done' ORDER BY rowid",
+                "SELECT job,state,job IN shared_turns FROM jobs WHERE review=? AND state!='done' ORDER BY rowid",
             )?;
             let mut jobs = jobs.query([&id])?;
             let mut busy = false;
             let mut steps = 0;
             while let Some(job) = jobs.next()? {
                 busy = true;
-                if job.get::<_, String>(1)? == "reserved" {
+                if job.get::<_, String>(1)? == "reserved" && job.get::<_, bool>(2)? {
                     let step = progress::view(&job.get::<_, String>(0)?, phase == "open", false);
                     steps += step["steps"].as_u64().unwrap_or_default();
                     if step["last"].is_string() {
@@ -431,6 +440,50 @@ pub(super) fn board(db: &Connection, rooms: &[String], scope: Option<&str>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn board_omits_private_progress() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = open(&dir.path().join("db"))?;
+        db.execute_batch(
+            "INSERT INTO reviews(id,question,revision,remaining,deadline,phase)
+            VALUES('room','question','abc',1,0,'open');
+            INSERT INTO jobs(job,review,seat,state,answer) VALUES('first','room','a','done','ok'),
+                ('shared','room','b','reserved',NULL),('private','room','a','reserved',NULL);
+            UPDATE jobs SET question='question',path='';
+            INSERT INTO events(review,kind,job) VALUES('room','reserved','private');",
+        )?;
+        progress::step("shared", "public step");
+        progress::step("private", "private step");
+        let data = board(&db, &["room".into()], None)?;
+        progress::end("private");
+        progress::end("shared");
+        assert_eq!(data["running"][0]["last"], "public step");
+        assert_eq!(data["running"][0]["steps"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn overviews_mask_credentials_in_questions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = open(&dir.path().join("db"))?;
+        let secret = "aB3dE6gH9jK2mN5pQ8sT1vW4";
+        db.execute(
+            "INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r',?,'abc',1,0,'blind')",
+            [format!("Why does https://app:{secret}@db.example fail?")],
+        )?;
+        db.execute_batch(
+            "INSERT INTO jobs(job,review,seat,state,answer) VALUES('j','r','a','done','x');
+             INSERT INTO events(review,kind,job) VALUES('r','done','j');",
+        )?;
+        let board = board(&db, &["r".into()], None)?.to_string();
+        let waiting = waiting(&db, None, 0)?.to_string();
+        for text in [board, waiting] {
+            assert!(text.contains("Why does https://app:"), "{text}");
+            assert!(!text.contains(&secret[..6]), "{text}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn board_is_scoped_bounded_and_blind() -> Result<()> {
         let dir = tempfile::tempdir()?;

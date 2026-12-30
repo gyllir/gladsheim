@@ -221,6 +221,10 @@ def reason(message):
         return t("Approval no longer valid.")
     if message.startswith("Approved time elapsed"):
         return t("Approved time elapsed.")
+    if message.startswith("Room paused"):
+        return t("Room paused. Resume the room to continue.")
+    if message.startswith("Binary change outside the text-only scope"):
+        return t("Binary changes are outside the approved text-only scope.")
     if message.startswith("room, decision"):
         return t("The room, decision or approved scope changed.")
     if message.startswith(("writer checkout changed","Writer checkout changed","The permitted checkout changed")):
@@ -314,7 +318,7 @@ def assignment_text(order):
         lines.extend(f"{key}: {value if isinstance(value,str) else value['task']}" for key,value in plan["choices"].items())
     if policy:
         lines.extend([t("Project: {project}", project=policy.get('source','work-policy.json')),
-                      t("Files: ")+(", ".join(policy.get("files",[])) or t("project files outside hidden directories")),
+                      t("Files: ")+(", ".join(policy.get("files",[])) or t("project files except dotfiles, files in dot directories and agent instruction files (AGENTS.md, CLAUDE.md and variants)")),
                       t("Project test: ")+(" ".join(policy.get("test",[])) or t("diff check only"))])
         if policy.get("setup"):
             lines.append(t(

@@ -10,6 +10,10 @@ Changes to know about:
 - A draft assignment for a point that compares two statements must be chosen again before approval. Approved work goes on.
 - The private status feed with `--with-reply` no longer offers private exchanges.
 - A thread that already continues in another room refuses a further review until `!glad back`.
+- Stopping a room also cancels its assignments. Pausing it holds the next assignment step until you resume.
+- A new version waits until open turns and assignments are finished. It keeps the acceptance criteria.
+- Assignments with the default text-only scope refuse binary changes.
+- A reviewer reply with malformed JSON or a repeated field holds the assignment instead of passing it.
 
 Speed
 
@@ -27,6 +31,12 @@ Mattermost
 - `!glad work` posts a long report in full. Credentials in the task, criteria and scope stay masked after approval.
 - Editing or deleting the approval of a review with a project test no longer blocks its thread.
 - The result of a repository operation is posted later if the connection fails at the end.
+- The channel overview, open points, catch-up and highlights mask recognized secrets. Status, overview and decision records leave out private exchanges.
+- Interrupting or stopping a round still posts the answers that are already finished.
+- A changed opening post or a deleted conversation explains how to start again. Repository choices survive closing words such as “thanks”.
+- If preparing files, issues or a follow-up fails, the thread says why. Your approval or proposal is kept for another try.
+- Links to an assignment open the thread where you can act. Its controls ignore capitalization.
+- Downloading a public repository for the first time may take up to 100 seconds. Add larger ones with `!glad repo add` first.
 
 Assignments and points
 
@@ -40,6 +50,13 @@ Assignments and points
 - A decision no longer names a commit as checked if the check was skipped. Exports show the commit of the quotation and of the latest check separately.
 - Points carried into a revised review can be rechecked after the old room lost its working copies.
 - Forseti can cite a confirmed finding that is not fixed yet, and sources whose names contain commas. A decision step quotes the findings behind its point numbers. A reply that mixes a missing fact with a recommendation is shown in full.
+- The writer keeps your earlier answers during the whole assignment. Reviewers see them as requirements, and receive the complete diff up to 512 KiB.
+- Previews name the files a writer may not change and say that waiting for other assignments uses up time.
+- Switching an assignment to the decision uses its scope and criteria and keeps your own edits.
+- Carried points keep their question and criterion. A claim you left out no longer returns through the inherited question.
+- Your checks and decisions go ahead of participant questions that nobody has started.
+- Stopped reviews keep their published answers readable and refuse late manual ones. After a client ends, `pass` settles its uncertain turn.
+- Decision options named “Cancel” or “Abbrechen” can be chosen by name.
 
 Repositories and handover
 
@@ -48,6 +65,9 @@ Repositories and handover
 - A registered checkout that lost its Git folder no longer passes its work permission to the repository around it.
 - Suggestions for GitHub repositories use no Git settings or login of this computer.
 - A downloaded source with an SSH address can be updated and removed after its remote branch was rewritten.
+- Work can be adopted in a shallow checkout after its target branch moved. Suggested pushes send no tags.
+- Previews of adoptions and new versions mask recognized secrets. A provider token used as the user name in a Git address is masked too.
+- Removing a source is refused while it still holds submodule repositories. A branch switch names a remote branch that is in the way.
 
 Terminal and second opinions
 
@@ -57,6 +77,12 @@ Terminal and second opinions
 - Independent checks, moderators and decision steps keep your text after Esc or a failed send, and warn about a possible secret the first time.
 - Switching chats keeps the first unread answer. Enter in a paused or expired chat explains how to go on.
 - Passing a turn keeps the seat's client. Saved brainstorms keep their purpose and size.
+- Rejected decisions and assignments keep your text. Cross-checks and Git reviews keep separate drafts with their test setting.
+- Unread starts at the earliest new answer. Deleting the open chat returns to the list.
+- A question between participants can be started, passed or answered before you decide.
+- Without frames, pasted text keeps its first line break and Tab inserts spaces. With NO_COLOR the selection stays visible.
+- New conversations keep the saved speaking order and profiles.
+- Calling an unfinished second opinion again warns before the other agent would read your answer.
 
 Clients, VMs and maintenance
 
@@ -68,6 +94,11 @@ Clients, VMs and maintenance
 - Quarantine and retirement keep every checkout that an unfinished assignment needs. Rescue also works while another room is busy and in a restored home.
 - Expiring evidence or decisions removes them from history and carried points too. Exports mark the gap.
 - `scripts/rollout.sh` installs exactly the build it checked, keeps local language files, uses `CARGO_TARGET_DIR` and no longer lets failed runs displace usable backups.
+- If the engine does not reply in time, the message says how to check for a new room before you repeat the command.
+- Watchers reconnect after an interrupted connection and announce a turn only when time and budget remain.
+- Codex answers are saved before its session is cleaned up. Notebook access is checked again before each prompt.
+- Retirement skips checkouts it cannot archive. A failed backup names the room and path.
+- Expiring evidence also removes the prompts of later rechecks, and works in restored homes.
 
 ## v0.1.0-alpha.3
 

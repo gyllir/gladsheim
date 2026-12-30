@@ -102,7 +102,7 @@ fn check(what: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
-fn read_db(home: &Path) -> rusqlite::Result<rusqlite::Connection> {
+pub(crate) fn read_db(home: &Path) -> rusqlite::Result<rusqlite::Connection> {
     rusqlite::Connection::open_with_flags(
         home.join("state.sqlite3"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -124,6 +124,13 @@ pub(crate) fn scan_review(home: &Path, view: &Value, scan: &mut Scan) -> Result<
     Ok(())
 }
 
+fn opening_question(view: &Value) -> Option<&str> {
+    match view["purpose"].as_str() {
+        Some("review" | "topic") => view["question"].as_str(),
+        _ => None,
+    }
+}
+
 fn context(
     home: &Path,
     view: &Value,
@@ -136,11 +143,8 @@ fn context(
     if let Some(criteria) = setup["criteria"].as_str() {
         scan.inspect("criteria", criteria);
     }
-    if matches!(view["purpose"].as_str(), Some("review" | "topic")) {
-        scan.inspect(
-            "opening question",
-            view["question"].as_str().unwrap_or_default(),
-        );
+    if let Some(question) = opening_question(view) {
+        scan.inspect("opening question", question);
     }
     if let Some(role) = setup["b"]["brief"].as_str() {
         scan.inspect("role", role);
@@ -500,6 +504,7 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
         let room = view.map(|v| {
             json!({"id":v["id"],"turns":v["jobs"].as_array().map_or(0, Vec::len),
                 "channel":v["mattermost"].is_string(),"exchanges":v["exchanges"],
+                "opening":opening_question(&v).map(|q| Scan::default().redact("opening question", q)),
                 "sources":v["material"]["shared_sources"],
                 "revision":v["material"]["project_revision"]})
         });
@@ -717,6 +722,7 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
                 "Saved in room {id}. The other agent did not start. Run gladsheim pass {job} before asking again. {}",
                 opened["notice"].as_str().unwrap_or_default()
             ),
+            Some("ready") if !req.challenge && own_answer(&view)? => bail!(independent_retry(job)),
             Some("ready") => bail!(
                 "Saved in room {id}, but the other agent did not start. Start turn {job} with gladsheim run or withdraw it with gladsheim pass. {}",
                 opened["notice"].as_str().unwrap_or_default()
@@ -725,6 +731,16 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
             _ => std::thread::sleep(Duration::from_secs(1)),
         }
     }
+}
+
+fn own_answer(view: &Value) -> Result<bool> {
+    Ok(turn(view, "a", None)?["answer"].is_string())
+}
+
+fn independent_retry(job: &str) -> String {
+    format!(
+        "If restarted, the other agent would read your answer. Withdraw the turn with gladsheim pass {job} and ask for a fresh independent opinion in a new room."
+    )
 }
 
 /// Start the other agent and record the session's own answer.
@@ -740,10 +756,7 @@ fn open(home: &Path, req: &Request, id: &str, job: &str, spec: &str) -> Result<(
         if turn(&view, "b", None)?["state"] != "ready" {
             return Ok(());
         }
-        ensure!(
-            req.challenge || !turn(&view, "a", None)?["answer"].is_string(),
-            "The other agent did not start. It would read your answer now, so it was not asked"
-        );
+        ensure!(req.challenge || !own_answer(&view)?, independent_retry(job));
         call(home, run_request(job, spec, None)?)?;
         Ok(())
     };
@@ -830,6 +843,9 @@ pub fn text(out: &Value) -> String {
             "Goes along: what participant B may read in room {}: its history ({} turns), {} attached sources, B's role and the notes you granted B.",
             room["id"].as_str().unwrap_or_default(), room["turns"], room["sources"]
         ));
+        if let Some(opening) = room["opening"].as_str() {
+            lines.push(format!("Opening question:\n{opening}"));
+        }
         if let Some(revision) = room["revision"].as_str() {
             lines.push(format!(
                 "Also the room's copy of the project at {revision}."

@@ -290,7 +290,7 @@ def refresh(bridge):
         except OSError:
             bridge.projects = previous
             raise
-    return changed
+    return True
 
 
 def line(name, spec, view):

@@ -40,7 +40,8 @@ Check outstanding deliveries before retrying. Back up the home before an
   the newline. A final room answer can contain up to 64 KiB. Exceeding
   either limit stops the turn and reports that the output was too large.
 - The engine saves a finished native answer in a private file before recording
-  it in the room. It retries a busy database. If the answer is still pending
+  it in the room. It records the answer before waiting for Codex to finish
+  saving the session. It retries a busy database. If the answer is still pending
   when the engine restarts, it records it once, provided the same job is
   still waiting and the room is open or blind and within its deadline.
   Recovery does not send the question to the client again. If recording fails
@@ -68,7 +69,11 @@ Check outstanding deliveries before retrying. Back up the home before an
   `!glad pass A` for seat A. An uncertain turn stays charged and is
   marked missing. It supplies no opinion or agreement. Resume the room
   explicitly. A ready turn can still be skipped for free.
-- `stop REVIEW` closes the review. The engine checks for a stop before
+- `stop REVIEW` closes the review to new answers and cancels running, queued
+  or paused assignments. Published answers and points remain readable.
+  Independent answers stopped before reveal stay private. After a client ends,
+  use `pass JOB` to mark an uncertain answer missing, including a commissioned
+  voice. The turn stays charged. The engine checks for a stop before
   completing the request to the client. If Codex confirms a start late,
   the engine asks it to interrupt that turn. It attempts to terminate
   the process group on Unix and the direct child on Windows. Detached
@@ -182,6 +187,7 @@ engine or client to require a minimum. Any value other than `trusted`
 (including `restricted` and `isolated`) blocks new work before cloning
 or launching. This includes opening a follow-up room and starting queued
 assignments. Existing reviews remain available for inspection and stop.
+You can still inspect an assignment, read its history, pause it or cancel it.
 This local setting assumes a cooperative owner. Turns in a [virtual machine](reviews.md#run-commands-in-a-virtual-machine)
 do not change the reported level, because assignments and the engine still
 run under your account.
@@ -203,7 +209,10 @@ A missing working copy in an open or blind room stops the backup and
 reports the room and path. For a closed room, the backup lists the room
 and path under `missing`. The restored room keeps its history without that
 copy. Implementation checkouts are still required. Links and special files
-can prevent a complete backup.
+can prevent a complete backup. If a closed review copy blocks the backup,
+save that directory separately with a tool that preserves links. With the
+engine stopped, move the copy aside, run the backup and put it back at its
+original path. The backup lists the missing copy.
 
 Run gladsheim restore-home DIRECTORY SHA256 PARENT on the same platform.
 Set GLADSHEIM_HOME to the returned new directory, inspect provider settings
@@ -236,7 +245,8 @@ evidence, see [data flows and recovery](data.md). Start with
 
 For offline checkout quarantine, set GLADSHEIM_WORK explicitly and preview with
 gladsheim retire --days 90. Only clean direct child checkouts of closed
-rooms qualify. Repeat with --approve HASH to move those directories into
+rooms qualify. Copies that cannot be archived, including those with symbolic
+links, count as skipped. Repeat with --approve HASH to move those directories into
 quarantine and detach them from future backups. Room history is retained.
 Keep a backup first. Inspect the quarantine before manually deleting files.
 After an interruption, the next engine start or offline backup returns

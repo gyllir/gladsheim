@@ -374,6 +374,10 @@ fn credential(s: &str) -> Option<(&'static str, usize, usize)> {
         let authority = url.split(['/', '?', '#', ' ', '\t', '\r', '\n']).next()?;
         let (user, host) = authority.rsplit_once('@')?;
         let (login, password) = user.split_once(':')?;
+        // A provider token can stand in for the user name, as in `token:x-oauth-basic`.
+        if let Some((kind, _)) = token(login) {
+            return Some((kind, n + 3, n + 3 + user.len()));
+        }
         // `postgres:postgres@localhost` is a sample, not a secret.
         if !host.is_empty() && !password.is_empty() && login != password && !placeholder(password) {
             let end = n + 3 + user.len();
@@ -563,6 +567,17 @@ mod tests {
             assert_eq!(found.places[0].kind, kind);
             assert_eq!(scan("input", &miss).count, 0);
         }
+    }
+
+    #[test]
+    fn a_token_as_the_url_user_is_masked() {
+        let token = format!("ghp_{}", "aB3dE6gH9jK2mN5pQ8sT1vW4xY7zA0bC3dE6");
+        let text = Scan::default().redact(
+            "log",
+            &format!("https://{token}:x-oauth-basic@github.com/org/repo.git"),
+        );
+        assert!(!text.contains(&token));
+        assert!(text.ends_with("@github.com/org/repo.git"));
     }
 
     #[test]

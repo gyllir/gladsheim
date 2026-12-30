@@ -74,12 +74,22 @@ pub fn first_unread(view: &Value) -> Option<usize> {
     let last = view["last_read"].as_str()?;
     let order = published(jobs);
     let pos = order.iter().position(|&i| jobs[i]["job"] == last)?;
-    order.get(pos + 1).copied()
+    order[pos + 1..].iter().copied().min()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unread_starts_in_speaking_order() {
+        let view = json!({"last_read":"old","jobs":[
+            {"job":"old","state":"done","answer":"old","answer_seq":1},
+            {"job":"a","state":"done","answer":"later","answer_seq":3},
+            {"job":"b","state":"done","answer":"earlier","answer_seq":2}
+        ]});
+        assert_eq!(first_unread(&view), Some(1));
+    }
+
     #[test]
     fn reenter_at_the_first_visible_turn_after_the_bookmark() {
         let mut view = json!({"jobs":[

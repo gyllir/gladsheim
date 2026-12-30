@@ -176,7 +176,8 @@ change requires an updated pin. With no projects configured only text is
 available. If preparation fails, the private thread can show the hostname,
 workspace path and free space. Correct the problem and reply with !glad retry.
 The bridge checks the original message, commit and recipients again before
-attempting the same request. An ambiguous launch has no such retry.
+attempting the same request. For files and issues, `!glad retry` creates
+another preview for approval. An ambiguous launch has no such retry.
 
 If the private bridge loses the engine reply while opening an approved
 two-person Git review with desktop access, it checks the existing receipt
@@ -190,6 +191,9 @@ A bridge crash or an interrupted worker requires separate recovery.
 
 The engine keeps one list of repositories for the channel, the terminal and
 the CLI. A change in one place shows up in the others within 30 seconds.
+Before a direct review or approval of a group review with files, the bridge
+checks the current project path and revision. If they changed, check
+`!glad repos` and send a new request.
 Use an HTTPS or SSH remote for `!glad repo add`. The bridge refuses local
 paths and `file://` URLs before asking Git for the branch or commit.
 It checks the URL again when you approve a saved preview. The 15-minute
@@ -276,8 +280,11 @@ directory or changed checkout blocks the operation.
    For a saved group, download first via **F8** on the host.
 
 The reserve is an operator estimate in MiB. The transfer size is unknown
-and can exceed the estimate. Set a filesystem quota where a hard cap is
-required. After fetching, Gladsheim checks the tree before checkout and
+and can exceed the estimate. The first download has a 100-second
+timeout, because the channel waits for it. Add a larger repository with
+`!glad repo add` first.
+Set a filesystem quota where a hard cap is required. After fetching,
+Gladsheim checks the tree before checkout and
 checks the combined workspace estimate before starting reviewers. On a
 failure check the directory and permissions, then reply `!glad refresh`
 to review the retained question. Inspect interrupted staging directories
@@ -322,7 +329,8 @@ named `gladsheim-fetch-*` before manual cleanup.
   The service checks the owner's identity, source message, recipients,
   revision and preview again. Bare `!glad start` cannot authorize a review.
   A later default branch change cannot replace the pinned commit.
-- If the proposal changed or expired, use `!glad refresh`. The bridge
+- If the proposal changed, expired or could not be verified before launch,
+  use `!glad refresh` in the proposal thread. The bridge
   rebuilds the preview from your original message, including an edited
   question. Inspect the changes before approving. The old check mark
   cannot approve this replacement. `!glad cancel` drops the proposal.

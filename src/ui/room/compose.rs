@@ -9,6 +9,7 @@ pub(super) const TOGETHER: &str =
 struct Draft {
     // Only a saved form or a supplement needs the review prompt on m.
     inline: bool,
+    test: bool,
     target: Option<repositories::Target>,
     values: Vec<String>,
     setup: Setup,
@@ -19,7 +20,7 @@ type FreshDrafts = std::collections::BTreeMap<(String, &'static str, String), (V
 
 #[derive(Default)]
 pub(in crate::ui) struct Drafts {
-    pub(in crate::ui) direct: bool,
+    pub(in crate::ui) inline_enter: bool,
     additions: Vec<(String, Vec<Value>, String)>,
     text: std::collections::BTreeMap<(String, char, String), Draft>,
     pub(super) fresh: FreshDrafts,
@@ -82,6 +83,7 @@ impl Drafts {
             .entry((id.to_owned(), 'm', String::new()))
             .or_insert_with(|| Draft {
                 inline: true,
+                test: false,
                 target: None,
                 values: vec![String::new()],
                 setup: Setup::default(),
@@ -118,6 +120,7 @@ pub(super) fn supplement(
         key.clone(),
         Draft {
             inline: false,
+            test: false,
             target: None,
             values: vec![values[0].clone()],
             setup: Setup::default(),
@@ -467,8 +470,9 @@ pub(super) fn write(
             id.clone()
         },
         key,
-        quote
-            .map(|(j, p)| format!("{}:{p:?}:{opposing:?}", field(&j["job"])))
+        revisit
+            .map(|j| field(&j["job"]).to_owned())
+            .or_else(|| quote.map(|(j, p)| format!("{}:{p:?}:{opposing:?}", field(&j["job"]))))
             .or_else(|| recipient.map(|seat| decide::draft(seat, &step)))
             .or_else(|| point.map(|p| format!("P{}", p["number"])))
             .unwrap_or_default(),
@@ -606,7 +610,8 @@ pub(super) fn write(
     };
     let mut editor = setup::Editor {
         view,
-        mentions: matches!(key, 'm' | 'w' | '@') && point.is_none(),
+        mentions: matches!(key, 'm' | 'w' | '@'),
+        inline_enter: drafts.inline_enter,
         // Sending a guided question advances the setup and invalidates grants.
         notebook: native && !opening && !matches!(key, '!' | 'c' | 'h'),
         test: false,
@@ -657,6 +662,7 @@ pub(super) fn write(
         home,
         target: if git_opening {
             let mut t = repositories::Target::default();
+            t.count = count;
             t.fallback = plan.clone();
             if saved.is_some() && group["profiles"].is_object() {
                 t.edits.setup = Some(plan.clone());
@@ -796,7 +802,8 @@ pub(super) fn write(
     let after = jobs.last().map(|j| field(&j["job"]).to_owned());
     // Review saved settings before sending from the input field.
     let direct = key == 'm'
-        && drafts.direct
+        && drafts.inline_enter
+        && !unframed()
         && !drafts.text.get(&draft_key).is_some_and(|draft| {
             draft.after.is_some()
                 && (draft.setup != editor.plan
@@ -821,6 +828,7 @@ pub(super) fn write(
         }
         editor.plan = draft.setup.clone();
         editor.check = draft.check.clone();
+        editor.test = draft.test;
     }
     if let Some(t) = editor.target.as_mut() {
         let mut values: Vec<_> = fields.iter().map(|(_, v)| v.clone()).collect();
@@ -897,6 +905,7 @@ pub(super) fn write(
     };
     let original_plan = editor.plan.clone();
     let original_check = editor.check.clone();
+    let original_test = editor.test;
     let submit = Submit::Message(help, Some(&mut editor));
     let heading = audience.as_deref().unwrap_or(title);
     let draft_heading;
@@ -924,6 +933,7 @@ pub(super) fn write(
     if editor.keep_draft
         && original_plan == editor.plan
         && original_check == editor.check
+        && original_test == editor.test
         && v.iter().eq(fields.iter().map(|(_, value)| value))
     {
         return Ok(None);
@@ -932,6 +942,7 @@ pub(super) fn write(
         draft_key.clone(),
         Draft {
             inline: false,
+            test: editor.test,
             target: editor.target.clone(),
             values: v.clone(),
             setup: editor.plan.clone(),
@@ -1049,6 +1060,9 @@ pub(super) fn write(
                             scan.review(Path::new(&v[settings]), base, &sha)?;
                         }
                         if let Some(plan) = &setup {
+                            for role in plan.roles().into_iter().take(count).flatten() {
+                                scan.inspect("role", &role.brief);
+                            }
                             if let Some(criteria) = &plan.criteria {
                                 scan.inspect("criteria", criteria);
                             }
