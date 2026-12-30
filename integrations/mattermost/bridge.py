@@ -661,6 +661,10 @@ class Bridge:
             CREATE TABLE IF NOT EXISTS room_status(
                 root TEXT PRIMARY KEY,msg TEXT,stamp TEXT,jobs TEXT,receipt TEXT,completed TEXT);
             CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,receipt TEXT);
+            CREATE TABLE IF NOT EXISTS drafts(prefix TEXT PRIMARY KEY,msg TEXT,posts TEXT);
+            CREATE TABLE IF NOT EXISTS questions(id TEXT PRIMARY KEY,root TEXT,post TEXT,stamp TEXT);
+            CREATE TABLE IF NOT EXISTS edits(root TEXT PRIMARY KEY,post TEXT,since INTEGER);
+            CREATE TABLE IF NOT EXISTS checkouts(room TEXT PRIMARY KEY,history INTEGER);
             CREATE TABLE IF NOT EXISTS notices(id TEXT PRIMARY KEY,root TEXT,msg TEXT,stamp TEXT,body TEXT,tries INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS conversation(singleton INTEGER PRIMARY KEY,since INTEGER);
             CREATE TABLE IF NOT EXISTS links(root TEXT PRIMARY KEY,topic TEXT,stamp TEXT);
@@ -781,7 +785,7 @@ class Bridge:
                         (digest(code), room, now(), pin))
         return code, self.checkpoint(progress), preview
 
-    def mobile_text(self, room):
+    def mobile_text(self, room, *, notes=True):
         view = self.call("show", room)
         # Simultaneous answers arrive in any order. Private exchanges stay in the terminal.
         jobs = [j for j in view["jobs"] if j.get("answer") and not j.get("omission") and j.get("shared") is not False]
@@ -789,7 +793,7 @@ class Bridge:
         if not job or view["phase"] not in ("open","decided","superseded"):
             raise Blocked("No published reply")
         text = addressing.safe(job["seat"].upper()+" · "+job["answer"])
-        text += addressing.details(job)
+        text += addressing.details(job, notes=notes)
         return text, digest([view["revision"], job["job"], text])
 
     @staticmethod
@@ -846,6 +850,9 @@ class Bridge:
         if op == "read" and snapshot and not question:
             try:
                 reply, current = self.mobile_text(room)
+                if current != snapshot:
+                    # A code from an older bridge stands for the text without the notes.
+                    reply, current = self.mobile_text(room, notes=False)
             except Blocked:
                 reply, current = "", None
             if reply and current == snapshot:
@@ -976,7 +983,7 @@ class Bridge:
                                 "{answer}",
                                 index=index, question=question, seat=seat, material=material, answer=answer,
                             ))
-                    text += addressing.details(entry)
+                    text += addressing.details(entry, notes=not self.older(f"desktop-{job}"))
                     if entry.get("additions"):
                         text += "\n" + additions([entry])
                     if entry.get("tool_issue"):
@@ -986,7 +993,7 @@ class Bridge:
                     text = text.replace("@","@\u200b").replace("![","! [")
                     # Nobody waits for a report, so it calls the owner. Only this name is live.
                     first = self.call_owner("") if report else ""
-                    for key, part in self.parts(f"desktop-{job}", text, first=first):
+                    for key, part in self.kept(f"desktop-{job}", None, self.parts(f"desktop-{job}", text, first=first)):
                         self.checked(root,root,stamp)
                         status = "uncertain"
                         self.publish_answer(root,room,job,key,part)
@@ -998,6 +1005,7 @@ class Bridge:
                         continue
                     # Missing originals and ambiguous receipts are never reposted.
             self.call("chat-receipt",self.scope,job,status)
+            self.db.execute("DELETE FROM drafts WHERE prefix=?", (f"desktop-{job}",))
 
     def one(self, sql, *args):
         row = self.db.execute(sql, args).fetchone()
@@ -1088,7 +1096,11 @@ class Bridge:
             role = re.sub(r"[^\w .-]", "_", role)
             lines.append(f"{seat.upper()} · {profile} · {role}")
         if revision:
-            lines.append(t("One Git working copy each with history · {label}{revision}", label=label, revision=revision))
+            # Rooms from the terminal or an older bridge have no record.
+            history = self.one("SELECT history FROM checkouts WHERE room=?", room)
+            lines.append(t("One Git working copy each · {label}{revision}", label=label, revision=revision) if history is None else
+                         t("One Git working copy each with history · {label}{revision}", label=label, revision=revision) if history else
+                         t("One Git working copy each of this commit, no earlier history · {label}{revision}", label=label, revision=revision))
         else:
             lines.append(t("Only conversation text and shared sources. No project checked out."))
         count = (material or {}).get("shared_sources",0)
@@ -1229,6 +1241,20 @@ class Bridge:
                 number=n, total=previous+len(parts),
             ) + body
 
+    def older(self, prefix):
+        """Whether an older bridge began this answer. It kept no copy, so its format must come out again."""
+        return bool(not self.one("SELECT 1 FROM drafts WHERE prefix=?", prefix) and self.one(
+            "SELECT 1 FROM outbox WHERE id=? OR id GLOB ?", prefix+"-0", f"parts-{prefix}-*"))
+
+    def kept(self, prefix, msg, parts):
+        """The posts of one answer, kept before the first is sent and until its round ends.
+        A later text, format or language never moves a cut."""
+        saved = self.one("SELECT posts FROM drafts WHERE prefix=?", prefix)
+        if not saved:
+            saved = json.dumps(list(parts))
+            self.db.execute("INSERT INTO drafts VALUES(?,?,?)", (prefix, msg, saved))
+        return json.loads(saved)
+
     def send(self, root, key, text):
         if not self.one("SELECT 1 FROM outbox WHERE id=?", key):
             self.channel.check_reply(root)
@@ -1262,20 +1288,26 @@ class Bridge:
         self.send(root,key,body)
 
     def publication_status(self,root,room,view):
-        rows=self.db.execute("SELECT s.job,o.receipt FROM sent_answers s JOIN outbox o ON o.id=s.key "
-                             "WHERE s.root=? AND s.room=?",(root,room)).fetchall()
-        if not rows:
-            return ""
+        """Answers of this room in one thread. Without a root, in its threads with the newest answers."""
+        rows=self.db.execute("SELECT s.root,s.job,o.receipt FROM sent_answers s JOIN outbox o ON o.id=s.key "
+                             "WHERE s.room=?1 AND (?2 IS NULL OR s.root=?2) ORDER BY s.rowid DESC",(room,root)).fetchall()
+        threads=list(dict.fromkeys(thread for thread,_,_ in rows))
         positions={j["job"]:str(i) for i,j in enumerate(view["jobs"],1)}
-        try:
-            available=self.channel.published(root)
-        except (Blocked,OSError,ValueError):
-            return t("\nCannot verify thread history. No automatic retry.")
-        missing={positions.get(job,"?") for job,id in rows if id and id not in available}
+        missing=set()
         lines=[]
+        # Each thread costs requests while other commands wait, so there are few and one failure ends them.
+        for thread in threads[:3]:
+            try:
+                available=self.channel.published(thread)
+            except (Blocked,OSError,ValueError):
+                lines.append(t("Cannot verify thread history. No automatic retry."))
+                break
+            missing|={positions.get(job,"?") for place,job,id in rows if place==thread and id and id not in available}
+        if len(threads)>3:
+            lines.append(t("Only the 3 of {total} threads with the newest answers were checked.",total=len(threads)))
         if missing:
             lines.append(t("Missing answer in the thread: ")+", ".join(sorted(missing))+t(". Check locally. No repost."))
-        if any(not receipt for _,receipt in rows):
+        if any(not receipt for _,_,receipt in rows):
             lines.append(t("Delivery uncertain. No resend without confirmation."))
         return "".join("\n"+line for line in lines)
 
@@ -1331,6 +1363,33 @@ class Bridge:
         if ((first["user_id"] != self.channel.owner and not self.desktop_origin(first)) or first.get("root_id")
                 or (original and original != signature(first))):
             raise ChangedTopic("Changed thread")
+        # Whatever stood here before the edit was accepted belongs to the old opening post.
+        edit = self.db.execute("SELECT post,since FROM edits WHERE root=?", (root,)).fetchone()
+        if edit and post_id not in (root, edit[0]) and post["create_at"] <= edit[1]:
+            raise ChangedTopic("Older than the edited opening post")
+        # An approval in its own post stands for the question it approved.
+        question = self.db.execute("SELECT root,post,stamp FROM questions WHERE id=?", (post_id,)).fetchone()
+        if question:
+            self.checked(*question, readers)
+
+    def relink(self, root, p):
+        """Let !glad refresh check the owner's edit of a proposal that continued the topic from the channel.
+        Every earlier message in its thread stays refused, also when the refresh ends without a preview."""
+        try:
+            opening = self.channel.get(root)
+        except InvalidPost:
+            return False
+        if opening.get("edit_at", 0) > p["create_at"]:
+            return False  # Edited again after the refresh was sent.
+        stamp = signature(opening)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if not self.db.execute("""UPDATE links SET stamp=?1 WHERE root=?2
+                    AND root IN (SELECT root FROM proposals WHERE json_extract(data,'$.origin')=root)
+                    AND root NOT IN (SELECT root FROM pending)""", (stamp, root)).rowcount:
+                return False
+            self.db.execute("INSERT OR REPLACE INTO edits VALUES(?,?,?)", (root, p["id"], p["create_at"]))
+        return True
 
     @staticmethod
     def seated(choice, view):
@@ -1495,10 +1554,12 @@ class Bridge:
                 self.send(root, "notice-"+msg, t("Round unknown. Resend the command."))
                 return
 
-        def check_message():
+        def check_message(*, relinked=False):
             try:
                 self.checked(root, msg, signature(p))
             except ChangedTopic:
+                if not plain and op == "refresh" and not relinked and self.relink(root, p):
+                    return check_message(relinked=True)
                 if deferred or not target:
                     raise
                 if not plain and op == "stop" and not question and not attached:
@@ -2196,7 +2257,7 @@ class Bridge:
                 checkpoint = self.checkpoint(self.call("progress",room))
                 if (test := view.get("project_test")) and not test.get("running"):
                     details += "\n" + self.test_status(test)
-                details+=self.publication_status(root,room,view)
+                details+=self.publication_status(root if msg != root else None,room,view)
                 try:
                     draft=self.correction(room,root,view,channel=msg == root)
                     if draft:
@@ -2601,7 +2662,7 @@ class Bridge:
             say(t("Assignment unconfirmed. Check locally before trying again."))
             return
         if not room:
-            self.bind(root,view["id"],source_stamp,False,aside=op=="advice")
+            self.bind(root,view["id"],source_stamp,False,aside=op=="advice",spec=spec)
         self.started(p,root,view,count,say)
         if room and op in ("next","d20") and not plain and len(words)==2:
             try:
@@ -2624,6 +2685,7 @@ class Bridge:
         pin = ticket["pin"]
         question = original["message"].strip()[-ticket["length"]:]
         args = ["--send-id", "mm-"+ticket["origin"], *ticket["args"], *([question]*ticket["copies"])]
+        spec = None
         if "--repo" in ticket["args"]:
             name = json.loads(args[args.index("--launch")+1])["project"]["name"]
             spec = self.projects.get(name) if sources.refresh(self) else None
@@ -2648,7 +2710,7 @@ class Bridge:
             say(login if getattr(error, "detail", "") == login
                 else t("Start unconfirmed. Check the engine before trying again."))
             return
-        self.bind(root, view["id"], ticket["stamp"], False)
+        self.bind(root, view["id"], ticket["stamp"], False, spec=spec)
         self.started(p, root, view, ticket["count"], progress or say)
 
     def start_review(self,approved,parent,root,p,say,*,order="round-robin"):
@@ -2722,7 +2784,10 @@ class Bridge:
                     or not spec or projects.take(self,selection,pin,ticket["asked"],"--selected","--hold")):
                 raise Blocked("Approval changed while checking the receipt")
         promote = selection if ticket.get("channel") else None
-        self.bind(root,view["id"],stamp,bool(parent),promote=promote)
+        self.bind(root,view["id"],stamp,bool(parent),promote=promote,spec=self.projects.get(pin["name"]))
+        if not ticket.get("attach") and ticket["origin"] != p["id"]:
+            self.db.execute("INSERT OR REPLACE INTO questions VALUES(?,?,?,?)",
+                            (p["id"],selection,ticket["origin"],ticket["stamp"]))
         if "launch" not in view:
             view=self.call("show",view["id"])
         self.started(p,root,view,2,say)
@@ -2740,12 +2805,14 @@ class Bridge:
     def links(self, text):
         return self.call("intent","--",text)["links"]
 
-    def bind(self,root,room,stamp,child,*,promote=None,aside=False):
+    def bind(self,root,room,stamp,child,*,promote=None,aside=False,spec=None):
         origin = signature(self.channel.get(promote)) if promote else None
         self.db.execute("BEGIN IMMEDIATE")
         try:
             if aside:
                 self.db.execute("INSERT INTO asides VALUES(?)",(room,))
+            if spec:
+                self.db.execute("INSERT OR REPLACE INTO checkouts VALUES(?,?)",(room,"github_snapshot" not in spec))
             if promote:
                 # The selection card becomes the new channel topic. Its first
                 # question may also have its own top-level post and thread.
@@ -3021,7 +3088,8 @@ class Bridge:
                 for link in j.get("point_questions", []):
                     part = t("Paragraph {paragraph}", paragraph=link['paragraph']) if link.get("paragraph") else t("full answer")
                     body += f"\nP{link['number']} · {part}"
-                body += addressing.details(j)
+                prefix = f"{msg}-{j['job']}"
+                body += addressing.details(j, notes=not self.older(prefix))
                 if j.get("tool_issue"):
                     body = tool_warning() + "\n\n" + body
                 index = view["jobs"].index(j)+1
@@ -3040,12 +3108,11 @@ class Bridge:
                         question=addressing.safe(j.get("display_question") or j["question"]),
                     )
                 first = addressing.limit_text(j["limits"]) + "\n" if j.get("limits") else ""
-                prefix = f"{msg}-{j['job']}"
                 # Keep the last receipt only after every part has arrived.
                 if self.one("SELECT receipt FROM outbox WHERE id=?", "complete-"+prefix):
                     continue
                 key = ""
-                for key, part in self.parts(prefix, body, head=head, first=first):
+                for key, part in self.kept(prefix, msg, self.parts(prefix, body, head=head, first=first)):
                     if self.one("SELECT receipt FROM outbox WHERE id=?", key):
                         continue
                     check_source()
@@ -4032,6 +4099,7 @@ class Bridge:
                 self.deliver(*args)
             except (Blocked, OSError):
                 print("Delivery held. Check source, audience and local state.", file=sys.stderr)
+        self.db.execute("DELETE FROM drafts WHERE msg NOT IN (SELECT id FROM pending)")
         self.publish_desktop()
         for key, root, msg, stamp, body, tries in self.db.execute("SELECT * FROM notices").fetchall():
             try:

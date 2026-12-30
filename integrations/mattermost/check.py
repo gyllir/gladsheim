@@ -850,6 +850,41 @@ class Test(unittest.TestCase):
             projects.reactions(b, bridge_module.signature)
         self.assertEqual(sum("Start unklar" in text for _, text in wire.out), 1)
 
+    def test_edited_question_withholds_the_results_of_its_review(self):
+        import projects
+        for approval in ("reply", "check mark"):
+            for change in (None, "edit", "delete"):
+                with self.subTest(approval=approval, change=change):
+                    test = dict(running=True, command=["cargo","test"], minutes=3)
+                    jobs = [dict(job="turn"+s, seat=s, state="reserved") for s in "ab"]
+                    def local(*args):
+                        if args[0] == "project-test":
+                            return dict(test=["cargo","test"], test_minutes=3, stamp="stamp")
+                        if args[0] == "--send-id" or args[:2] == ("show", "new") or args[:2] == ("round", "new"):
+                            return dict(id="new", jobs=jobs, project_test=test)
+                        return dict(id="room", jobs=[])
+                    wire, b, root = self.linked(local, projects=dict(demo=dict(path=str(Path.cwd()), revision="a"*40)))
+                    source = wire.post("!glad source demo --test Check startup", root)
+                    b.incoming(wire.get(source))
+                    if approval == "reply":
+                        b.incoming(wire.get(wire.post(approve(wire.out[-1][1]), root)))
+                    else:
+                        refresh = wire.post("!glad refresh", root)
+                        b.incoming(wire.get(refresh))
+                        wire.votes["notice-"+refresh] = now()
+                        projects.reactions(b, bridge_module.signature)
+                    self.assertTrue(b.one("SELECT 1 FROM pending"))
+                    if change:
+                        wire.posts[source].update({"edit_at" if change == "edit" else "delete_at": now()}, message="Something else")
+                    test = dict(command=["cargo","test"], passed=False, output="Private output", summary="failed")
+                    for job in jobs:
+                        job.update(state="done", answer="Finding "+job["seat"])
+                    for _ in range(3):
+                        b.tick()
+                    self.assertEqual("Private output" in str(wire.out), not change)
+                    self.assertEqual("Finding a" in str(wire.out), not change)
+                    self.assertIsNone(b.one("SELECT 1 FROM pending"))
+
     def test_group_project_removed(self):
         wire, b, root = self.material_card("!glad group-review app Team | Question")
         b.projects.clear()
@@ -1703,6 +1738,132 @@ class Test(unittest.TestCase):
                 self.assertEqual(sent, ["Consider Windows"])
                 self.assertFalse(draft)
 
+    def test_edited_proposal_in_the_channel_can_be_refreshed(self):
+        wire, b, root = self.linked(lambda *args: dict(id="room", jobs=[]),
+                                    projects=dict(demo=dict(path=str(Path.cwd()), revision="a"*40)))
+        key = wire.post("!glad source demo Check startup")
+        b.incoming(wire.get(key))
+        first = approve(wire.out[-1][1])
+        wire.posts[key].update(message="!glad source demo Check shutdown", edit_at=now())
+        with patch.object(b, "start_review") as start:
+            b.incoming(wire.get(wire.post(first, key)))
+            self.assertIn("geändert", wire.out[-1][1])
+            b.incoming(wire.get(wire.post("!glad refresh", key)))
+            self.assertIn("Check shutdown", wire.out[-1][1])
+            second = approve(wire.out[-1][1])
+            b.incoming(wire.get(wire.post(first, key)))
+            start.assert_not_called()
+            b.incoming(wire.get(wire.post(second, key)))
+            start.assert_called_once()
+        wire.posts[key]["delete_at"] = now()
+        b.incoming(wire.get(wire.post("!glad refresh", key)))
+        self.assertIn("geändert oder gelöscht", wire.out[-1][1])
+
+
+    def test_refresh_never_revives_older_messages(self):
+        """After an edit every earlier message in the thread stays refused, whatever the refresh says."""
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                sent = []
+                def local(*args):
+                    if args[0] == "--send-id":
+                        sent.append(args[-1])
+                    return dict(id="room", jobs=[])
+                wire, b, root = self.linked(local, projects=dict(demo=dict(path=str(Path.cwd()), revision="a"*40)))
+                clock = [now()-60000]
+                def post(text, thread=""):
+                    key = wire.post(text, thread)
+                    clock[0] += 1000
+                    wire.posts[key]["create_at"] = clock[0]
+                    return key
+                key = post("!glad source demo Check startup")
+                b.incoming(wire.get(key))
+                first = approve(wire.out[-1][1])
+                # The round runs in another thread, the question waits in this one.
+                b.track(wire.get(root), root, [dict(job="turn")], "publish")
+                waiting = post("Is this still right?", key)
+                stamp = bridge_module.signature(wire.get(waiting))
+                b.call("queue", "put", "room", "--origin", waiting+":"+stamp)
+                b.db.execute("INSERT OR IGNORE INTO queued VALUES('room')")
+                late = post("!glad next Late", key)
+                b.checked(key, waiting, stamp)
+                wire.posts[key].update(message="!glad source demo Check shutdown", edit_at=clock[0])
+                if not enabled:
+                    b.projects.clear()
+                    b.room_projects.clear()
+                    b.db.execute("DELETE FROM pending")
+                refresh = post("!glad refresh", key)
+                b.incoming(wire.get(refresh))
+                b.incoming(wire.get(post("!glad refresh", key)))
+                b.db.execute("DELETE FROM pending")
+                b.incoming(wire.get(refresh))
+                b.advance("room")
+                for older in (waiting, late):
+                    self.assertRaises(Blocked, b.checked, key, older, bridge_module.signature(wire.get(older)))
+                b.incoming(wire.get(late))
+                self.assertFalse(sent)
+                b.incoming(wire.get(post(first, key)))
+                self.assertFalse(sent)
+                fresh = post("A new message", key)
+                b.checked(key, fresh, bridge_module.signature(wire.get(fresh)))
+                # A second edit closes the thread again until the next refresh.
+                wire.posts[key].update(message="!glad source demo Check again", edit_at=clock[0]+1)
+                self.assertRaises(Blocked, b.checked, key, fresh, bridge_module.signature(wire.get(fresh)))
+                # A refresh stands only for the text its author could see.
+                refresh = post("!glad refresh", key)
+                wire.posts[key].update(message="!glad source demo Unseen", edit_at=clock[0]+1)
+                b.incoming(wire.get(refresh))
+                self.assertIn("geändert oder gelöscht", wire.out[-1][1])
+                self.assertRaises(Blocked, b.checked, key, refresh, bridge_module.signature(wire.get(refresh)))
+
+    def test_channel_status_covers_every_thread_of_the_topic(self):
+        view = dict(id="room", jobs=[dict(job="one", seat="a", state="done", answer="First"),
+                                     dict(job="two", seat="b", state="done", answer="Second")])
+        wire, b, root = self.linked(lambda *args: None if args[0] == "correction" else view)
+        b.checkpoint = lambda data: ""
+        other = wire.post("Second thread")
+        b.handled(other)
+        b.db.execute("INSERT INTO links VALUES(?,?,?)", (other, root, bridge_module.signature(wire.get(other))))
+        b.publish_answer(root, "room", "one", "first", "First")
+        b.publish_answer(other, "room", "two", "second", "Second")
+        def status(thread=""):
+            b.incoming(wire.get(wire.post("!glad status", thread)))
+            return wire.out[-1][1]
+        self.assertNotIn("fehlt", status())
+        wire.cards["second"]["delete_at"] = now()
+        self.assertIn("fehlt Antwort 2", status())
+        self.assertNotIn("fehlt", status(root))
+        published = wire.published
+        def partly(thread):
+            if thread == root:
+                raise Blocked("Mattermost HTTP 404")
+            return published(thread)
+        with patch.object(wire, "published", side_effect=partly):
+            text = status()
+            self.assertIn("fehlt Antwort 2", text)
+            self.assertIn("nicht prüfbar", text)
+
+
+    def test_channel_status_checks_few_threads(self):
+        view = dict(id="room", jobs=[dict(job="j%d" % n, seat="a", state="done", answer="x") for n in range(11)])
+        wire, b, root = self.linked(lambda *args: None if args[0] == "correction" else view)
+        b.checkpoint = lambda data: ""
+        for n in range(11):
+            b.publish_answer(wire.post("Thread"), "room", "j%d" % n, "k%d" % n, "x")
+        wire.cards["k10"]["delete_at"] = wire.cards["k0"]["delete_at"] = now()
+        def status(**options):
+            with patch.object(wire, "published", **options) as published:
+                b.incoming(wire.get(wire.post("!glad status")))
+            return wire.out[-1][1], published.call_count
+        text, calls = status(wraps=wire.published)
+        self.assertEqual(calls, 3)
+        self.assertIn("fehlt Antwort 11.", text)
+        self.assertIn("3 von 11 Threads", text)
+        # One timeout is enough. The next commands must not wait for more.
+        text, calls = status(side_effect=TimeoutError)
+        self.assertEqual(calls, 1)
+        self.assertIn("nicht prüfbar", text)
+
     def test_channel_help_describes_the_topic(self):
         def local(*args):
             return dict(id=args[1], jobs=[], material=dict(purpose="chat", project_revision=
@@ -1755,6 +1916,103 @@ class Test(unittest.TestCase):
         wire, b, root = self.linked(local)
         b.incoming(wire.get(wire.post("!glad stop", root)))
         self.assertIn("geschlossen", wire.out[-1][1])
+
+    def test_answer_names_questions_without_a_turn(self):
+        job = dict(job="turn", seat="a", state="done", answer="@B? Which port?", unasked=["b", "b"])
+        wire, b, root = self.linked(lambda *args: dict(id="room", jobs=[job]))
+        b.track(wire.get(root), root, [job], "publish")
+        b.tick()
+        self.assertEqual(str(wire.out).count("Kein Zug für die Frage an B."), 1)
+
+
+    def test_partly_delivered_answer_keeps_its_cuts(self):
+        """Neither the notes of a newer bridge nor a later change of the text moves a cut."""
+        import addressing
+        for origin in ("older bridge", "this bridge"):
+            for size in (3335, 3365, 3395):
+                with self.subTest(origin=origin, size=size):
+                    text = ("word "*700)[:3300] + "\n" + "y"*(size-3301)
+                    jobs = [dict(job="long", seat="a", state="done", answer=text, sources=[dict(label="notes.txt")]*12),
+                            dict(job="short", seat="b", state="done", answer="Short")]
+                    wire, b, root = self.linked(lambda *args: dict(id="room", jobs=jobs))
+                    b.track(wire.get(root), root, jobs, "publish")
+                    count = [0]
+                    def lose(*args):
+                        count[0] += 1
+                        if count[0] == 2:
+                            Wire.reply(wire, *args)
+                            raise Blocked("Mattermost HTTP 502")
+                        return Wire.reply(wire, *args)
+                    with patch.object(wire, "reply", side_effect=lose):
+                        b.tick()
+                    self.assertEqual(count[0], 2)
+                    if origin == "older bridge":
+                        b.db.execute("DROP TABLE IF EXISTS drafts")
+                        b.db.execute("CREATE TABLE drafts(prefix TEXT PRIMARY KEY,msg TEXT,posts TEXT)")
+                    before = list(wire.out)
+                    jobs[0].update(unasked=["b"], native=dict(models=["other"], model_note="x"))
+                    for _ in range(3):
+                        b.tick()
+                    self.assertIsNone(b.one("SELECT 1 FROM pending"))
+                    self.assertEqual(wire.out[:2], before[:2])
+                    whole = "".join(re.sub(r"^.*?Teil \d von \d\n\n", "", body, flags=re.S) for _, body in wire.out if "Teil" in body)
+                    self.assertEqual(whole, addressing.safe(text) + addressing.details(dict(sources=jobs[0]["sources"])))
+                    self.assertEqual(sum("Short" in body for _, body in wire.out), 1)
+                    # No second copy of an answer stays behind.
+                    self.assertIsNone(b.one("SELECT 1 FROM drafts"))
+
+    def test_partly_delivered_terminal_answer_keeps_its_cuts(self):
+        for older in (True, False):
+            with self.subTest(older=older):
+                job = dict(job="turn", seat="a", state="done", question="Q", answer=("word "*700)[:3300]+"\n"+"y"*60,
+                           delivery_status="queued", sources=[dict(label="notes.txt")]*12)
+                receipts = []
+                scope = [None]
+                def local(*args):
+                    if args[0] == "chat-queue":
+                        return [] if receipts else [dict(room="room", job="turn")]
+                    if args[0] == "chat-receipt":
+                        return receipts.append(args[-1])
+                    return dict(id="room", jobs=[job], mattermost=scope[0])
+                wire, b, root = self.linked(local)
+                b.desktop, scope[0] = True, b.scope
+                b.db.execute("INSERT INTO desktop_origins VALUES('room',?,?)", (root, bridge_module.signature(wire.get(root))))
+                count = [0]
+                def lose(*args):
+                    count[0] += 1
+                    if count[0] == 2:
+                        raise Blocked("Mattermost HTTP 502")
+                    return Wire.reply(wire, *args)
+                with patch.object(wire, "reply", side_effect=lose):
+                    b.publish_desktop()
+                self.assertFalse(receipts)
+                if older:
+                    b.db.execute("DROP TABLE IF EXISTS drafts")
+                    b.db.execute("CREATE TABLE drafts(prefix TEXT PRIMARY KEY,msg TEXT,posts TEXT)")
+                cuts = [key for key, in b.db.execute("SELECT id FROM outbox WHERE id GLOB 'parts-*'")]
+                job.update(unasked=["b"], native=dict(models=["other"], model_note="x"))
+                # The second part never arrived. The search says so instead of failing on another cut.
+                with patch.object(wire, "recover", side_effect=lambda root, key, text: Wire.reply(wire, root, text, key)):
+                    b.publish_desktop()
+                self.assertEqual(receipts, ["sent"])
+                self.assertEqual(cuts, [key for key, in b.db.execute("SELECT id FROM outbox WHERE id GLOB 'parts-*'")][:len(cuts)])
+                self.assertNotIn("Gemeldetes Modell", str(wire.out))
+                self.assertIsNone(b.one("SELECT 1 FROM drafts"))
+
+    def test_read_code_from_an_older_bridge_shows_what_was_previewed(self):
+        import addressing
+        job = dict(job="turn", seat="a", state="done", answer="Answer", unasked=["b"])
+        view = dict(id="room", revision="r", jobs=[job], checkpoint=1, step="answer", deadline=0, paused=False)
+        wire, b, root = self.linked(lambda *args: view)
+        old = addressing.safe("A · Answer")
+        for shown in (old, old+"\nKein Zug für die Frage an B. Grenze je Nachricht oder Zugbudget erreicht."):
+            key = wire.post("!glad watch CODE")
+            b.db.execute("INSERT INTO mobile VALUES(?,?,?,?,?,?,0)", (key, "room", now(), bridge_module.digest(["r", "turn", shown]),
+                         key, bridge_module.signature(wire.get(key))))
+            said = []
+            b.mobile(wire.get(wire.post("!glad read", key)), key, "read", "", said.append)
+            self.assertFalse(said)
+            self.assertEqual(wire.out[-1], (key, shown))
 
     def test_quote_needs_an_answer_from_this_thread(self):
         import addressing
@@ -2690,6 +2948,37 @@ class Test(unittest.TestCase):
         b.incoming(wire.get(inquiry))
         self.assertIn("✅",wire.out[-1][1])
         self.assertEqual(reply_action(b,thread,"Let's continue"),"next")
+
+    def test_context_tells_what_history_the_copies_hold(self):
+        revision = "a"*40
+        view = dict(id="room", jobs=[], material=dict(purpose="review", project_revision=revision),
+                    launch=dict(pair=["a","b"], source="home", project=dict(name="demo", revision=revision)))
+        full = dict(path=str(Path.cwd()), revision=revision)
+        single = dict(full, github_snapshot="org/demo", reserve_mib=128)
+        texts = {None: "Je eine Git-Kopie · demo", "full": "mit Historie · demo", "single": "ohne frühere Historie · demo"}
+        for start, spec in ((None, None), ("full", full), ("single", single)):
+            with self.subTest(start=start):
+                wire = Wire()
+                b = Bridge(wire, dict(desktop=False, projects=dict(demo=full)), ":memory:", lambda *args: view)
+                self.addCleanup(b.db.close)
+                root = wire.post("Room")
+                b.bind(root, "room", bridge_module.signature(wire.get(root)), False, **(dict(spec=spec) if spec else {}))
+                # What the name stands for later says nothing about this room.
+                b.projects["demo"] = full if start == "single" else single
+                self.assertIn(texts[start], b.context("room", detailed=True)[0])
+
+    def test_started_review_records_its_history(self):
+        for snapshot in (False, True):
+            with self.subTest(snapshot=snapshot):
+                spec = dict(path=str(Path.cwd()), revision="a"*40, **(dict(github_snapshot="org/demo", reserve_mib=128) if snapshot else {}))
+                def local(*args):
+                    if args[0] == "github-snapshot":
+                        return dict(approval="plan", download=False, host="host")
+                    return dict(id="new" if args[0] == "--send-id" else "room", jobs=[dict(job="turn"+s, seat=s, state="reserved") for s in "ab"] if args[0] == "--send-id" else [])
+                wire, b, root = self.linked(local, projects=dict(demo=spec))
+                b.incoming(wire.get(wire.post("!glad source demo Check startup", root)))
+                b.incoming(wire.get(wire.post(approve(wire.out[-1][1]), root)))
+                self.assertEqual(b.one("SELECT history FROM checkouts WHERE room='new'"), int(not snapshot))
 
     def test_repository_selection(self):
         from bridge import signature
@@ -3643,6 +3932,13 @@ class Test(unittest.TestCase):
         view["points"] = [dict(check_job="later", material="argument", input_revision=None,
                                past=[dict(check_job="again", basis=dict(commit=new))])]
         self.assertIn(new[:12], b.turn_material(b.launched(view), jobs[1]))
+
+    def test_reported_model(self):
+        import addressing
+        run = dict(models=["claude-sonnet-5-6"], family_mismatch=False)
+        self.assertEqual(addressing.details(dict(native=run)), "")
+        run["model_note"] = "answered by claude-sonnet-5-6"
+        self.assertEqual(addressing.details(dict(native=run)), "\nGemeldetes Modell · claude-sonnet-5-6")
 
     def test_independent_forseti_material(self):
         choice = dict(revision="a"*40, inputs={})

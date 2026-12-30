@@ -149,9 +149,9 @@ and approve the new preview.
 After reveal, each project review shows what the reviewer says it checked
 and what it left out. Use `!glad waiting` before deciding and `!glad why`
 for the record. Missing coverage never prevents a decision.
-After reveal, `gladsheim usage ROOM` lists the model names each client
-reported and warns about a different family. The tally keeps the requested
-profile.
+If a client reports a different model name, the answer shows it. A different
+family triggers a warning. After reveal, `gladsheim usage ROOM` lists the
+names too. The tally keeps the requested profile.
 
 The equivalent CLI for an ordered Git discussion is
 `gladsheim project-chat --repo PATH --revision SHA --order d20 -- QUESTION`.

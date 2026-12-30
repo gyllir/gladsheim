@@ -136,12 +136,20 @@ def coverage_text(item):
     ))
 
 
-def details(job):
+def details(job, *, notes=True):
+    """What a reader needs to know beside the answer. `notes` stays off for an answer that began without them."""
     lines = [model_note(job)]
+    run = job.get("native") or {}
+    # The engine adds its note only for another name than the requested one.
+    if notes and run.get("model_note") and not lines[0]:
+        lines.append(t("Reported model · ") + ", ".join(run["models"]))
     if job.get("sources"):
         lines.append(t("For this message only · ") + ", ".join(s["label"] for s in job["sources"]))
     if (job.get("native") or {}).get("compacted"):
         lines.append(t("Session compacted."))
+    if notes and job.get("unasked"):
+        lines.append(t("No turn for the question to {seats}. Limit per message or turn budget reached.",
+                       seats=", ".join(seat.upper() for seat in dict.fromkeys(job["unasked"]))))
     # The answer itself ends with its coverage. Only a missing one needs a word.
     if job.get("coverage") == {}:
         lines.append(coverage_text(job))

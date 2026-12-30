@@ -70,6 +70,8 @@ commands only.
   withholds any replies it has yet to post. You can ask again once the round ends.
   If the opening post changes or disappears, start a new topic with
   `!glad chat Question`. You can still stop the current room with `!glad stop`.
+  For an edited project proposal use `!glad refresh` in its thread instead.
+  Messages sent there before the refresh stay invalid.
 - Use `!glad chat` with a question to start fresh. Use `!glad review` for
   independent answers. A plain message never reveals a blind review.
   A closed or exhausted topic needs an explicit new start.
@@ -317,6 +319,8 @@ the terminal. The bridge can recover a lost acknowledgement by matching
 one unedited post in the same thread. If it finds none, it says so in the
 thread and continues with the other answers. It never silently reposts a missing
 answer. This check covers answers tracked since this bridge upgrade.
+In the channel, `!glad status` checks the three threads of the topic with
+the newest answers and says so when there are more.
 
 For uncertain delivery, check the client first. If seat A received no
 answer and its client has ended, use `!glad pass A`, then `!glad resume`.
