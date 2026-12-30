@@ -24,7 +24,7 @@ To ask one participant about several open points, press **j**, select a
 point and choose **Mark points to ask together**. Use **Space** to mark
 up to five points. Press **Enter** and choose the participant. Leave the
 question empty to keep each point's question. A shared question applies
-to every selected paragraph.
+to every selected paragraph. **Esc** in the preview returns to your question.
 
 ```sh
 gladsheim check ID P1,P3,P4 b "What supports each claim?"

@@ -1254,6 +1254,9 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
         }
         if delivery::ran_in_vm(db, item["job"].as_str().unwrap())? {
             item["vm"] = json!(true);
+            if delivery::vm_failed(db, item["job"].as_str().unwrap())? {
+                item["vm_failed"] = json!(true);
+            }
         }
         if let Some(reason) = db
             .query_row(
@@ -1479,9 +1482,10 @@ fn markdown(view: &Value, reader: bool) -> String {
             "# Decision {}\n\nRevision {}\n\nIsolation: trusted local account, separate Git clones, {}.\n\n## Question\n\n{}\n## Decision\n\n{}\n## Evidence\n\n{}\n",
             view["id"].as_str().unwrap(),
             view["revision"].as_str().unwrap(),
-            match view["jobs"]
-                .as_array()
-                .map_or(0, |jobs| jobs.iter().filter(|j| j["vm"] == true).count())
+            match view["jobs"].as_array().map_or(0, |jobs| jobs
+                .iter()
+                .filter(|j| j["vm"] == true && j["vm_failed"] != true)
+                .count())
             {
                 0 => "no sandbox".into(),
                 n => format!("{n} turns in disposable virtual machines"),

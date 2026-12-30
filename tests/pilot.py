@@ -1037,6 +1037,28 @@ esac
                 (self.root/flag).unlink()
         self.assertFalse(calls.exists())
 
+    def test_export_counts_a_vm_whose_client_read_the_question(self):
+        calls=self.launch_fixture_pair()
+        self.fake_vm()
+        for flag,isolation in ((None,"1 turns in disposable virtual machines"),("no-vm","no sandbox")):
+            with self.subTest(flag):
+                if flag:
+                    (self.root/flag).touch()
+                # The login fails after the client took the question.
+                room=self.ok("new","expired-login-test")
+                rid=room["id"]
+                self.ok("vm",rid,"on")
+                a,b=[j["job"] for j in room["jobs"]]
+                self.ok("run",a,"claude","--model","fixture","--effort","low")
+                self.reject("wait",rid,"--seconds","8")
+                self.assertIn("not_sent",self.ok("show",rid)["jobs"][0])
+                self.assertEqual(calls.read_text().splitlines().count(a),0 if flag else 1)
+                self.ok("pass",a)
+                self.ok("pass",b)
+                self.ok("reveal",rid)
+                self.ok("decide",rid,"Keep","Tests")
+                self.assertIn(isolation,str(self.ok("export",rid)))
+
     def test_second_opinion_in_vm(self):
         self.launch_fixture_pair()
         log=self.fake_vm()
@@ -11472,9 +11494,13 @@ b="Entwicklung"
             step(b"Point action",b"\x1b[B"*5+b"\r")
             step(b"choose open points",b" \x1b[B \r")
             step(b"Ask one participant",b"\r")
-            step(b"Ask about the marked points",b"\r")
+            step(b"Ask about the marked points",b"Which proof?\r")
             page=step(b"quoted material only",b"\x1b")
             self.assertIn(b"P2",page)
+            # Esc goes back to the question, as the preview says. A second one leaves.
+            step((b"Ask about the marked points",b"Which proof?"),b" Name it\r")
+            step((b"quoted material only",b"Which proof? Name it"),b"\x1b")
+            step((b"Ask about the marked points",b"Which proof? Name it"),b"\x1b")
             step(b"[j] Points",b"q")
             step(b"Leave active thread?",b"k")
             self.assertEqual(wait_terminal(ui,master),0)

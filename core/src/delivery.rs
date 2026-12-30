@@ -29,6 +29,18 @@ pub fn ran_in_vm(db: &Connection, job: &str) -> Result<bool> {
         .unwrap_or(false))
 }
 
+/// Every attempt in a VM failed while creating it. Any other end is no proof that
+/// the client never got its question: a login can fail after it was read.
+pub(super) fn vm_failed(db: &Connection, job: &str) -> Result<bool> {
+    Ok(!db
+        .prepare_cached(
+            "SELECT 1 FROM events v WHERE job=?1 AND kind='vm' AND coalesce((SELECT kind FROM events
+             WHERE job=?1 AND seq>v.seq AND kind IN ('reserved','claimed','vm','sandbox_failed')
+             ORDER BY seq LIMIT 1),'')!='sandbox_failed'",
+        )?
+        .exists([job])?)
+}
+
 /// Whether this room's next turns run in a VM. Like the order, the latest event is the setting.
 pub fn vm(db: &Connection, id: &str) -> Result<bool> {
     Ok(vm_setting(db, id)?.unwrap_or(false))
