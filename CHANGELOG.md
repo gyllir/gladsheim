@@ -13,6 +13,7 @@ Changes to know about:
 - Stopping a room also cancels its assignments. Pausing it holds the next assignment step until you resume.
 - A new version waits until open turns and assignments are finished. It keeps the acceptance criteria.
 - Assignments with the default text-only scope refuse binary changes.
+- Adoption previews that are open during the update must be requested again. An approval is void if the steps shown in the preview have changed.
 - A reviewer reply with malformed JSON or a repeated field holds the assignment instead of passing it.
 
 Speed
@@ -37,6 +38,14 @@ Mattermost
 - If preparing files, issues or a follow-up fails, the thread says why. Your approval or proposal is kept for another try.
 - Links to an assignment open the thread where you can act. Its controls ignore capitalization.
 - Downloading a public repository for the first time may take up to 100 seconds. Add larger ones with `!glad repo add` first.
+- In the channel, `!glad next`, `!glad d20` and `!glad help` follow the current topic, also if its correction or review sits in another thread.
+- Only answers posted in the same thread can be quoted there.
+- Links to a conversation find reviews inside another thread. The inbox leaves out deleted rooms.
+- Assignment notices wait for a short outage. After your check mark the proposal's card becomes the status post, and a check mark that gets no reply in time says so.
+- Revealing the available answers from another thread ends the waiting round. The project test result still appears if the first answer was left out.
+- `!glad stop` in a closed room says that it is closed. A closing phrase links the assignment that still waits for you.
+- If a client is signed out, the proposal stays and `!glad refresh` continues after you sign in.
+- A diff that would need more than four posts appears as a file list.
 
 Assignments and points
 
@@ -57,6 +66,9 @@ Assignments and points
 - Your checks and decisions go ahead of participant questions that nobody has started.
 - Stopped reviews keep their published answers readable and refuse late manual ones. After a client ends, `pass` settles its uncertain turn.
 - Decision options named “Cancel” or “Abbrechen” can be chosen by name.
+- A verdict on a carried point names the new commit only if a reviewer answered there, otherwise the last commit it was checked on.
+- Repeating a check with the two statements swapped asks for confirmation.
+- Cancelling an assignment, or reaching its deadline, also interrupts the running Codex turn. A new assignment can start after an earlier one expired.
 
 Repositories and handover
 
@@ -68,6 +80,10 @@ Repositories and handover
 - Work can be adopted in a shallow checkout after its target branch moved. Suggested pushes send no tags.
 - Previews of adoptions and new versions mask recognized secrets. A provider token used as the user name in a Git address is masked too.
 - Removing a source is refused while it still holds submodule repositories. A branch switch names a remote branch that is in the way.
+- Adoption uses the branch when a tag has the same name, and the approval command keeps `--ticket`. The preview refuses a branch name Git cannot create next to an existing one.
+- The handover shows how many earlier commits the target branch lacks.
+- Repositories such as `.github` work for issues, links and handovers. Issues with control characters can be attached, and the preview counts what was removed or left out.
+- A source counts as newer only if its branch is ahead. A missing copy is reported with the command that removes it.
 
 Terminal and second opinions
 
@@ -83,6 +99,8 @@ Terminal and second opinions
 - Without frames, pasted text keeps its first line break and Tab inserts spaces. With NO_COLOR the selection stays visible.
 - New conversations keep the saved speaking order and profiles.
 - Calling an unfinished second opinion again warns before the other agent would read your answer.
+- The `voice` preview names the `--client` needed for sending.
+- Changing the group of a room from the channel explains a problem with the directory.
 
 Clients, VMs and maintenance
 
@@ -99,6 +117,8 @@ Clients, VMs and maintenance
 - Codex answers are saved before its session is cleaned up. Notebook access is checked again before each prompt.
 - Retirement skips checkouts it cannot archive. A failed backup names the room and path.
 - Expiring evidence also removes the prompts of later rechecks, and works in restored homes.
+- `gladsheim turn` names the turn its prompt belongs to, even if a newer message replaced it. Shutdown is refused while an answer is still starting the turn it asked for.
+- An unreadable `config.toml` refuses a note change and keeps the answer. Revealing with a missing answer saves the automatic checkpoint.
 
 ## v0.1.0-alpha.3
 
