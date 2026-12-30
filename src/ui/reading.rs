@@ -264,6 +264,10 @@ pub(super) fn guidance(view: &Value, native: bool) -> (&'static str, &'static st
             "Compare answers",
             "Use [ and ] to jump between answers. Ask A or B a question, or press c to have one check the other's answer. Press d to record your decision.",
         ),
+        '!' => (
+            "No turns left",
+            "Press l to add turns and answer the open decision step. Use ! to stop the step or d to record a decision.",
+        ),
         'd' => (
             "No turns left",
             "Press l to add turns here or d to record a decision. A reply uses one turn, a shared round uses one per person.",
@@ -311,6 +315,18 @@ mod tests {
             prose("# Title\n**Result** in `a ** b`\n```\n# example\n```"),
             "Title\nResult in a ** b\n    \n    # example\n"
         );
+    }
+    #[test]
+    fn a_decision_step_without_turns_is_explained() {
+        let view = json!({"phase":"open","purpose":"chat","remaining":0,"paused":false,
+            "deadline":u64::MAX,"jobs":[{"job":"step","state":"done","shared":true,
+            "forseti":"step","question":"Step\n{}","answer":"FACT: Why?"}]});
+        assert_eq!(room::commands(&view, true)[0].0, '!');
+        let (title, text) = guidance(&view, true);
+        assert_eq!(title, "No turns left");
+        for key in ["Press l", "! ", "d "] {
+            assert!(text.contains(key), "{text}");
+        }
     }
     #[test]
     fn stopped_overrides_legacy_pause() {

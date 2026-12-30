@@ -217,6 +217,16 @@ pub fn reported_at(point: &Value) -> &Value {
     }
 }
 
+/// The commit a point was last looked at on. Only another one than the
+/// reported commit can hold a fix.
+pub fn seen_at<'a>(view: &'a Value, point: &'a Value) -> &'a Value {
+    if point["version"].as_u64() > Some(1) {
+        &point["revision"]
+    } else {
+        &view["revision"]
+    }
+}
+
 /// The commit and material a point was last checked on. A later check that was
 /// passed or lost is named apart: nobody looked at what it asked about.
 pub(super) fn checked(point: &Value, view: &Value) -> Value {

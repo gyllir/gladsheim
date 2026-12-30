@@ -83,6 +83,15 @@ fn approval(home: &Path, op: approvals::Op) -> Result<Value> {
     call(home, Action::Approval { op })
 }
 
+/// Stops where an approval was refused because its question may be on its way.
+fn unused(refused: &anyhow::Error) -> Result<()> {
+    ensure!(
+        !refused.to_string().contains("already used"),
+        "This code was used before, so the question may have been sent. Do not ask again. Find the room with gladsheim list"
+    );
+    Ok(())
+}
+
 /// The first turn of this seat, after `after` if given. Later turns are not ours.
 fn turn<'a>(view: &'a Value, seat: &str, after: Option<&str>) -> Result<&'a Value> {
     let jobs = view["jobs"].as_array().context("missing jobs")?;
@@ -430,10 +439,23 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
     let mut setup = gladsheim_core::meeting::Setup::default();
     if !issues.is_empty() {
         if let Some(code) = &code {
-            setup.sources = serde_json::from_value(approval(
-                home,
-                approvals::Op::ReadSources { code: code.clone() },
-            )?)?;
+            let sources = approval(home, approvals::Op::ReadSources { code: code.clone() })
+                .or_else(|error| {
+                    // The sources expire with the code. A used one must not lead to a second send.
+                    let state = approval(
+                        home,
+                        approvals::Op::Redeem {
+                            code: code.clone(),
+                            scope: SCOPE.into(),
+                            binding: String::new(),
+                            check: true,
+                            again: false,
+                        },
+                    );
+                    state.map_or_else(|e| unused(&e), |_| Ok(()))?;
+                    Err(error)
+                })?;
+            setup.sources = serde_json::from_value(sources)?;
         } else {
             gladsheim_core::sources::attach_issues(&mut setup, issues)?;
         }
@@ -537,10 +559,7 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
     if let Err(first) = approval(home, redeem(false))
         && approval(home, redeem(true)).is_err()
     {
-        ensure!(
-            !first.to_string().contains("already used"),
-            "This code was used before, so the question may have been sent. Do not ask again. Find the room with gladsheim list"
-        );
+        unused(&first)?;
         return Err(first.context("Nothing sent. Preview again"));
     }
     // Only what was approved is written to the owner's repository.

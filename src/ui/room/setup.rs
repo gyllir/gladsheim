@@ -91,6 +91,7 @@ pub(super) struct Editor<'a> {
     pub jobs: &'a [Value],
     pub editable: bool,
     pub recipient: Option<&'a str>,
+    pub step: Option<&'a decide::Mode>,
     pub quote: Option<&'a str>,
     pub check: Option<Check>,
     pub native: bool,
@@ -401,6 +402,14 @@ pub(super) fn activity(profile: &str) -> Result<()> {
 pub(super) fn confirm_review(label: String, text: String) -> Result<bool> {
     scroll("Confirm review", &Source { label, text }, View::FollowUp)
 }
+/// A new revision queues its turns. The owner starts them from the room.
+pub(super) fn confirm_revision(label: String, text: String, keys: &'static str) -> Result<bool> {
+    scroll(
+        "Confirm review",
+        &Source { label, text },
+        View::Confirm(keys),
+    )
+}
 pub(super) fn confirm_check(label: String, text: String) -> Result<bool> {
     scroll(
         "Confirm request",
@@ -503,6 +512,7 @@ enum View {
     Work,
     Rehearsal,
     FollowUp,
+    Confirm(&'static str),
     Decision,
     Passage,
     ConfirmCheck,
@@ -562,6 +572,7 @@ fn scroll(title: &str, source: &Source, mode: View) -> Result<bool> {
                 View::FollowUp => {
                     "Enter open the room and start its first round   Esc cancel, nothing starts"
                 }
+                View::Confirm(keys) => keys,
                 View::ConfirmCheck => "Enter approve one turn   Esc back to edit",
                 View::Passage => "Enter attach to draft   Esc adjust lines or omit text",
                 View::Decision => "Enter options   Esc back to list",
@@ -585,6 +596,7 @@ fn scroll(title: &str, source: &Source, mode: View) -> Result<bool> {
                         | View::Channel
                         | View::Work
                         | View::FollowUp
+                        | View::Confirm(_)
                         | View::Rehearsal
                         | View::Attach
                         | View::Bookmark
@@ -975,6 +987,64 @@ impl Editor<'_> {
         Ok(())
     }
 }
+/// Who answers for a seat a session holds. The session can end before the send.
+pub(super) fn session_or(profile: &str) -> String {
+    let profile = if profile.is_empty() {
+        "no profile"
+    } else {
+        profile
+    };
+    format!("Running session · if it ends first: {profile}")
+}
+
+/// A decision step ends in one line of JSON. Its escapes can hide a secret, so
+/// each text is masked before it is written out again.
+fn masked_step(scan: &mut Scan, label: &str, step: &str) -> String {
+    fn mask(scan: &mut Scan, label: &str, value: &mut Value) {
+        match value {
+            Value::Array(all) => all.iter_mut().for_each(|v| mask(scan, label, v)),
+            Value::Object(all) => all.values_mut().for_each(|v| mask(scan, label, v)),
+            _ => {
+                // An excerpt cut at 240 characters can end inside a secret.
+                let cut = value
+                    .as_str()
+                    .is_some_and(|s| s.ends_with('…') && s.chars().count() == 241);
+                scan.field(label, value);
+                if let Some(s) = value.as_str().filter(|_| cut) {
+                    let end = s.rfind(char::is_whitespace).unwrap_or(0);
+                    *value = format!("{} …", &s[..end]).into();
+                }
+            }
+        }
+    }
+    let Some((brief, data)) = step.rsplit_once('\n') else {
+        return scan.redact(label, step);
+    };
+    let Ok(mut data) = serde_json::from_str::<Value>(data) else {
+        return scan.redact(label, step);
+    };
+    let brief = scan.redact(label, brief);
+    mask(scan, label, &mut data);
+    format!("{brief}\n{data}")
+}
+#[test]
+fn a_step_is_masked_before_it_is_escaped() {
+    let token = format!("ghp_{}", "Z9".repeat(18));
+    let data = json!({"trail":[{"answer":format!("a\t{token}")}],
+        "known":[{"ref":"P1","quote":format!("b\r{token}")}],"ask":format!("c\n{token}")});
+    let mut scan = Scan::default();
+    let shown = masked_step(&mut scan, "history", &format!("Brief\n{data}"));
+    assert!(!shown.contains("Z9"), "{shown}");
+    assert_eq!((shown.matches("[removed]").count(), scan.count), (3, 3));
+    let quote = format!("{} {}…", "word ".repeat(44).trim(), &token[..20]);
+    let data = json!({"known":[{"quote":quote}]});
+    assert!(!masked_step(&mut scan, "history", &format!("Brief\n{data}")).contains("Z9"));
+    // A message that only looks like a step is masked as a whole.
+    for text in [format!("Brief {token}\nno data"), token.clone()] {
+        assert!(!masked_step(&mut scan, "history", &text).contains("Z9"));
+    }
+}
+
 impl Editor<'_> {
     pub(super) fn held_profile(&self, field: usize) -> bool {
         if self.revision.is_none() {
@@ -1014,7 +1084,14 @@ impl Editor<'_> {
                 "Argument only · excerpt in BRIEF.md".into()
             };
             let delivery = if self.held(c.target) {
-                "A running session holds this seat and may remember earlier messages. Use i in the answer picker for a fresh client.".into()
+                format!(
+                    "A running session holds this seat and may remember earlier messages. Use i in the answer picker for a fresh client.\n{}",
+                    session_or(if self.native {
+                        &values[1]
+                    } else {
+                        "manual handoff"
+                    })
+                )
             } else if self.native {
                 format!(
                     "{} · Fresh session. No history or other attachments.",
@@ -1046,8 +1123,17 @@ impl Editor<'_> {
             (None, values[0].clone())
         };
         let recipient = addressed.map(|(_, seat)| seat).or(self.recipient);
+        // A decision step sends more than the typed answer.
+        let step = match (self.step, recipient) {
+            (Some(mode), Some(seat)) => decide::request(self.view, seat, mode, &message)?,
+            _ => None,
+        };
+        let message = step.clone().unwrap_or(message);
         let mut initial = Scan::default();
-        initial.inspect("question", &message);
+        // A step's data holds the typed text and is checked where it is shown.
+        if step.is_none() {
+            initial.inspect("question", &message);
+        }
         if self.purpose == "review" && self.revision.is_some() {
             crate::second::scan_review(self.home, self.view, &mut initial)?;
         }
@@ -1094,6 +1180,7 @@ impl Editor<'_> {
                 if recipient.is_some_and(|r| r != *key) {
                     continue;
                 }
+                let held = self.revision.is_some() && self.held(i);
                 let profile = if self.native {
                     values[if self.recipient.is_some() { 1 } else { i + 1 }].as_str()
                 } else {
@@ -1103,7 +1190,11 @@ impl Editor<'_> {
                 rows.push(format!(
                     "{}   {}   ·   {}",
                     key.to_uppercase(),
-                    profile,
+                    if held {
+                        session_or(profile)
+                    } else {
+                        profile.into()
+                    },
                     role.as_ref()
                         .map_or("No assigned role", |r| r.name.as_str())
                 ));
@@ -1112,7 +1203,6 @@ impl Editor<'_> {
                 }
                 // Changing the room setup invalidates the notebook grants.
                 if let Some((rights, access, saved)) = &notebook
-                    && !self.held(i)
                     && saved == &self.plan
                     && saved.history_start == from
                 {
@@ -1123,16 +1213,25 @@ impl Editor<'_> {
                         .filter(|g| {
                             g["seat"] == *key
                                 && g["profile"] == profile
-                                && g["permission"] != "disabled"
+                                // Disabled while a session holds the seat, active again after it.
+                                && (held || g["permission"] != "disabled")
                         })
                     {
                         let note = field(&grant["note"]);
-                        let (body, _) = access.original(&access.path(Path::new(note), false)?)?;
-                        scan.inspect(note, &body);
-                        rows.extend(wrap(
-                            &format!("Notebook   {note}   ·   {}", field(&grant["permission"])),
-                            w,
-                        ));
+                        let body = access
+                            .path(Path::new(note), false)
+                            .and_then(|path| access.original(&path));
+                        match body {
+                            Ok((body, _)) => scan.inspect(note, &body),
+                            Err(e) if !held => return Err(e),
+                            Err(_) => (),
+                        }
+                        let permission = if held {
+                            "only if a fresh client starts"
+                        } else {
+                            field(&grant["permission"])
+                        };
+                        rows.extend(wrap(&format!("Notebook   {note}   ·   {permission}"), w));
                     }
                 }
             }
@@ -1160,6 +1259,11 @@ impl Editor<'_> {
                     self.purpose
                 }
             ));
+            if let Some(step) = &step {
+                let step = masked_step(&mut scan, "decision context", step);
+                let data = step.rsplit_once('\n').map_or("", |(_, data)| data);
+                rows.extend(wrap(&format!("Decision context   {data}"), w));
+            }
             if self.revision.is_some() && matches!(self.purpose, "review" | "topic") {
                 if let Some(base) = self.view["base"].as_str() {
                     rows.push(format!("Base · {base}"));
@@ -1253,6 +1357,8 @@ impl Editor<'_> {
                             w,
                         ));
                     }
+                } else if j["forseti"] == "step" {
+                    history.extend(wrap(&masked_step(&mut scan, "history", ask), w));
                 } else {
                     history.extend(wrap(&scan.redact("history", ask), w));
                 }

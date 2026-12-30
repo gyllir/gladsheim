@@ -67,8 +67,11 @@ pub(super) fn ask(view: &Value, message: &str) -> Result<Option<String>> {
         return Ok(None);
     };
     let seat = people[i]["seat"].as_str().context("missing seat")?;
-    let (_, question) = address::resolve(view, message)?;
-    Ok(Some(format!("@{} {question}", seat.to_uppercase())))
+    Ok(Some(format!(
+        "@{} {}",
+        seat.to_uppercase(),
+        address::message(message)
+    )))
 }
 
 /// The participant a typed `@name message` will go to, once it resolves.
@@ -950,7 +953,7 @@ pub(super) fn perform(
             let mut actions = vec![];
             if matches!(field(&point["status"]), "open" | "deferred") {
                 actions.extend(["Confirm", "Reject", "Defer"]);
-                if point["revision"] != view["revision"] || point["past"].is_array() {
+                if moderation::newer(view, point) {
                     actions.push("Fixed at a newer commit");
                 }
             }
@@ -1011,9 +1014,10 @@ pub(super) fn perform(
                 let repeat =
                     gladsheim_core::recheck::repeated_review(view, Some(number), None, &sha);
                 if let Some(n) = repeat
-                    && !setup::confirm_review(
+                    && !setup::confirm_revision(
                         "Review again?".into(),
                         format!("Nothing changed since turn {n}."),
+                        "Enter review again, s starts the queued turns   Esc cancel",
                     )?
                 {
                     return Ok(None);
@@ -1042,7 +1046,7 @@ pub(super) fn perform(
                 let Some(code) = result["code"].as_str() else {
                     return Ok(Some((field(&result["id"]).to_owned(), empty())));
                 };
-                if !setup::confirm_review(
+                if !setup::confirm_revision(
                     field(&result["preview"]).into(),
                     format!(
                         "{}\n{}\n{}\n{}",
@@ -1051,6 +1055,7 @@ pub(super) fn perform(
                         field(&result["question"]),
                         field(&result["context"])
                     ),
+                    "Enter replace this review and queue its turns, s starts them   Esc cancel",
                 )? {
                     return Ok(None);
                 }

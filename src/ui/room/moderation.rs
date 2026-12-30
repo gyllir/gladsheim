@@ -454,23 +454,24 @@ pub(super) fn waiting(home: &Path, native_enabled: bool) -> Result<Option<(Strin
                     );
                 }
                 Some(2) => {
-                    if let Some(fields) = form(
+                    retry_form(
                         "Change date",
                         "Leave blank to clear the date.",
-                        &[("Revisit YYYY-MM-DD", String::new())],
-                    )? {
-                        call(
-                            home,
-                            Action::Revisit {
-                                id,
-                                date: if fields[0].is_empty() {
-                                    "none".into()
-                                } else {
-                                    fields[0].clone()
+                        &mut [("Revisit YYYY-MM-DD", String::new())],
+                        |fields| {
+                            call(
+                                home,
+                                Action::Revisit {
+                                    id: id.clone(),
+                                    date: if fields[0].is_empty() {
+                                        "none".into()
+                                    } else {
+                                        fields[0].clone()
+                                    },
                                 },
-                            },
-                        )?;
-                    }
+                            )
+                        },
+                    )?;
                 }
                 _ => (),
             }
@@ -498,16 +499,18 @@ pub(super) fn waiting(home: &Path, native_enabled: bool) -> Result<Option<(Strin
             continue;
         }
         if evidence(&view, p, true)? {
-            decide(home, item)?;
+            decide(home, item, &view, p)?;
         }
     }
 }
 
-fn decide(home: &Path, item: &Value) -> Result<()> {
-    use gladsheim_core::{Verdict, inbox::Cause};
-    let id = field(&item["id"]).to_string();
-    let number = item["number"].as_u64().context("missing point")? as usize;
-    let guard = Some(field(&item["guard"]).to_string());
+/// The engine accepts "fixed" only for a point seen on another commit than the reported one.
+pub(super) fn newer(view: &Value, point: &Value) -> bool {
+    use gladsheim_core::recheck::{reported_at, seen_at};
+    reported_at(point) != seen_at(view, point)
+}
+
+fn verdicts(ready: bool, newer: bool) -> Vec<(&'static str, &'static str)> {
     let mut options = vec![
         ("Back to list", "Leave this point unchanged."),
         (
@@ -515,7 +518,7 @@ fn decide(home: &Path, item: &Value) -> Result<()> {
             "Record who needs to act and why. No message or model call.",
         ),
     ];
-    if item["ready"] == true {
+    if ready {
         options.extend([
             ("Confirm", "Accept this claim and remove only this item."),
             (
@@ -523,11 +526,42 @@ fn decide(home: &Path, item: &Value) -> Result<()> {
                 "Record why the claim fails and remove only this item.",
             ),
             ("Defer", "Keep this item here and explain what is missing."),
-            ("Fixed", "Record how the newer commit fixes it."),
         ]);
+        if newer {
+            options.push(("Fixed", "Record how the newer commit fixes it."));
+        }
     } else {
         options[0].1 = "Finish or resume the round before deciding.";
     }
+    options
+}
+#[test]
+fn fixed_needs_a_newer_commit() {
+    let fixed = |view: &Value, point: &Value| {
+        verdicts(true, newer(view, point))
+            .iter()
+            .any(|(name, _)| *name == "Fixed")
+    };
+    let view = json!({"revision":"new"});
+    assert!(!fixed(&view, &json!({"revision":"new"})));
+    assert!(fixed(&view, &json!({"revision":"old"})));
+    // A recheck on the reported commit is no newer one, whatever it asked.
+    let mut again = json!({"revision":"new","version":2,"past":[{"revision":"new"}]});
+    assert!(!fixed(&view, &again));
+    again["past"][0]["revision"] = json!("old");
+    assert!(fixed(&view, &again));
+    // Still checked on the old commit only, although the room moved on.
+    again["revision"] = json!("old");
+    assert!(!fixed(&view, &again));
+    assert_eq!(verdicts(false, true).len(), 2);
+}
+
+fn decide(home: &Path, item: &Value, view: &Value, point: &Value) -> Result<()> {
+    use gladsheim_core::{Verdict, inbox::Cause};
+    let id = field(&item["id"]).to_string();
+    let number = item["number"].as_u64().context("missing point")? as usize;
+    let guard = Some(field(&item["guard"]).to_string());
+    let options = verdicts(item["ready"] == true, newer(view, point));
     let Some(i) = setup::choose(
         "What needs to happen?",
         options
@@ -562,45 +596,49 @@ fn decide(home: &Path, item: &Value) -> Result<()> {
             return Ok(());
         };
         let (title, cause) = causes[k];
-        if let Some(fields) = form(
+        retry_form(
             title,
             cause.route().1,
-            &[("Reason or evidence", String::new())],
-        )? {
-            call(
-                home,
-                Action::Flag {
-                    id,
-                    number,
-                    cause,
-                    reason: fields[0].clone(),
-                    guard,
-                },
-            )?;
-        }
-    } else if let Some(fields) = form(
-        options[i].0,
-        options[i].1,
-        &[
-            ("Reason or evidence", String::new()),
-            ("Revisit YYYY-MM-DD (optional)", String::new()),
-        ][..if i == 4 { 2 } else { 1 }],
-    )? {
-        call(
-            home,
-            Action::Resolve {
-                revisit: fields.get(1).filter(|s| !s.is_empty()).cloned(),
-                id,
-                number,
-                guard,
-                verdict: [
-                    Verdict::Confirmed,
-                    Verdict::Rejected,
-                    Verdict::Deferred,
-                    Verdict::Fixed,
-                ][i - 2],
-                evidence: fields[0].clone(),
-                objection: None,
+            &mut [("Reason or evidence", String::new())],
+            |fields| {
+                call(
+                    home,
+                    Action::Flag {
+                        id: id.clone(),
+                        number,
+                        cause,
+                        reason: fields[0].clone(),
+                        guard: guard.clone(),
+                    },
+                )
+            },
+        )?;
+    } else {
+        retry_form(
+            options[i].0,
+            options[i].1,
+            &mut [
+                ("Reason or evidence", String::new()),
+                ("Revisit YYYY-MM-DD (optional)", String::new()),
+            ][..if i == 4 { 2 } else { 1 }],
+            |fields| {
+                call(
+                    home,
+                    Action::Resolve {
+                        revisit: fields.get(1).filter(|s| !s.is_empty()).cloned(),
+                        id: id.clone(),
+                        number,
+                        guard: guard.clone(),
+                        verdict: [
+                            Verdict::Confirmed,
+                            Verdict::Rejected,
+                            Verdict::Deferred,
+                            Verdict::Fixed,
+                        ][i - 2],
+                        evidence: fields[0].clone(),
+                        objection: None,
+                    },
+                )
             },
         )?;
     }

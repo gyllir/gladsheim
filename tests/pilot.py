@@ -2504,6 +2504,36 @@ esac
         self.assertEqual((len(jobs),jobs[-1]["seat"],jobs[-1]["question"]),(3,"b","Question"))
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_picker_corrects_address_before_the_message(self):
+        self.answered_chat()
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        ui,step,master=self.open_room()
+        step(b"Esc commands",b"\x1b@")
+        step(b"Ask one participant",b"\x1b[B\r")
+        step(b"@B ",b"\x1b@")
+        step(b"Ask one participant",b"\r")
+        self.assertNotIn(b"Error",step((b"@A ",b"Esc commands"),b"check"))
+        step(b"@A check")
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_form_address_needs_one_profile(self):
+        # Only B's client starts. A has never had a profile and needs none.
+        self.launch_fixture_pair()
+        (self.home/"config.toml").write_text('[profiles]\nb="codex:fixture:low"\n')
+        room=self.ok("chat","hello","--order","together")
+        i=room["id"]
+        for job in room["jobs"]:
+            self.ok("reply",job["job"],"x")
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        ui,step,master=self.open_room()
+        step(b"Esc commands",b"\x1bOQ")
+        step(b"F6 context",b"@B check this\r")
+        step(b"Esc commands")
+        self.ok("wait",i,"--seconds","8")
+        jobs=self.ok("show",i)["jobs"]
+        self.assertEqual((len(jobs),jobs[-1]["seat"],jobs[-1]["native"]["provider"]),(3,"b","codex"))
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_review_draft_history(self):
         i=self.answered_chat()
         del self.env["GLADSHEIM_ROOM_INPUT"]
@@ -3284,11 +3314,20 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         args=["second","lineup-receipt: question","--client","codex:fixture:low","--issue",url+"3"]
         pin=self.ok(*args)
         self.assertIn("last updated 2026-01-02T03:04:05Z",pin["sources"][0]["text"])
+        unused=self.ok(*args[:-1],url+"5")["code"]
         curl.write_text("#!/bin/sh\nexit 22\n")
         self.reject(*args[:-1],url+"4","--approve",pin["code"])
         answer=self.ok(*args,"--approve",pin["code"])
         self.assertIn("Frozen evidence",(self.root/(answer["job"]+".receipt")).read_text())
         self.assertEqual(self.ok(*args,"--approve",pin["code"]),answer)
+        # The sources are gone after ten minutes. The used code still says so.
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db, db:
+            db.execute("UPDATE approvals SET expires=1")
+        late=self.exec(*args,"--approve",pin["code"])
+        self.assertIn("used before",late.stderr)
+        self.assertNotIn("Preview again",late.stderr)
+        # A code that was never used only needs a new preview.
+        self.assertIn("Preview again",self.exec(*args[:-1],url+"5","--approve",unused).stderr)
 
     def test_second_replay(self):
         calls=self.launch_fixture_pair()
@@ -4528,6 +4567,43 @@ exec "{git}" "$@"
         self.assertIn(b"codex:fixture:low",step(b"Profile for this check"))
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_recheck_keeps_a_refused_form(self):
+        i=self.platforms()
+        ui,step,master=self.open_room()
+        step(b"[j] Points",b"j")
+        step(b"select a claim",b"\x1b[B\r")
+        step(b"Point action",b"\x1b[B\r")
+        step(b"Update P2",b"\tWindows\r\rHEAD\r\x15/missing/checkout\r")
+        step((b"No such file",b"Windows",b"/missing/checkout"),b"\r\r\r\x15unknown-revision\r\x15"+os.fsencode(self.repo)+b"\r")
+        step((b"Update P2",b"Windows",b"unknown-revision"),b"\r\r\r\x15\r\r")
+        page=step(b"Enter approve one turn",b"\x1b")
+        self.assertIn(b"Changed criterion",page)
+        self.assertEqual(len(self.ok("show",i)["jobs"]),4)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_new_revision_names_what_enter_does(self):
+        i=self.platforms()
+        source=self.ok("show",i)["jobs"][1]["job"]
+        job=self.ok("check",i,source,"a","Again?","--material","argument")["jobs"][-1]["job"]
+        self.ok("start",job)
+        self.ok("answer",job,"Evidence")
+        self.ok("resolve",i,"3","rejected","Wrong")
+        ui,step,master=self.open_room()
+        step(b"[j] Points",b"j")
+        step(b"select a claim",b"\r")
+        step(b"Point action",b"\x1b[A\r")
+        step(b"Fresh independent review",b"\r\r\r")
+        page=step(b"Nothing changed since",b"\r")
+        self.assertIn(b"s starts the queued turns",page)
+        self.assertNotIn(b"start its first round",page)
+        page=step(b"Enter replace this review and queue its turns",b"\r")
+        self.assertNotIn(b"start its first round",page)
+        step(b"Awaiting start")
+        new=self.ok("list")[0]["id"]
+        self.assertNotEqual(new,i)
+        self.assertEqual({j["state"] for j in self.ok("show",new)["jobs"]},{"ready"})
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_recheck_draft(self):
         i=self.platforms()
         ui,step,master=self.open_room()
@@ -4547,6 +4623,23 @@ exec "{git}" "$@"
         self.assertEqual([p["status"] for p in v["points"]],["confirmed","open"])
         self.assertEqual(v["points"][1]["criterion"],"Windows")
         self.assertEqual(len(v["jobs"]),5)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_waiting_keeps_a_refused_reason(self):
+        i=self.platforms()
+        source=self.ok("show",i)["jobs"][1]["job"]
+        job=self.ok("check",i,source,"a","Again?","--material","argument")["jobs"][-1]["job"]
+        self.ok("start",job)
+        self.ok("answer",job,"Evidence")
+        ui,step,master=self.open_room()
+        step(b"[p] Pause",b"7")
+        step(b"Waiting for me",b"\r")
+        step(b"Again?",b"\r")
+        step(b"What needs",b"\t\t\t\t\r")
+        step(b"Reason or evidence",b"Need logs\rFriday\r")
+        step((b"2030-01-15",b"Need logs",b"Friday"),b"\t\x15\r")
+        step(b"Waiting for me")
+        self.assertEqual(self.ok("show",i)["points"][-1]["status"],"deferred")
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_waiting_for_me(self):
@@ -5049,6 +5142,37 @@ exec "{git}" "$@"
         self.assertGreater(self.ok("show",rid)["unread"],0)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_chat_keeps_its_place(self):
+        room=self.ok("chat","Long history","--order","together")
+        rid=room["id"]
+        for job in room["jobs"]:
+            self.ok("reply",job["job"],"First "+job["seat"]+"\n"+"line\n"*60+"Final "+job["seat"])
+        self.ok("catch-up",rid,"--through",room["jobs"][-1]["job"])
+        self.ok("chat","newest","--order","together")
+        # Nothing unread: the list opens the chat at its end.
+        ui,step,master=self.open_room()
+        step(b"newest",b"\x1b[B")
+        step((b"> ",b"Long history"),b"\r")
+        step((b"Final b",b"m or Enter to write"),b"p")
+        # A change without a new turn leaves the page where it was.
+        step((b"[u] Resume",b"Final b"),b"u")
+        step((b"[p] Pause",b"Final b"),b"O")
+        step((b"Applies to every shared question",b"Final b"),b"\x1b[H")
+        # A sent reply shows the new turn, also from the top.
+        step(b"First a",b"r")
+        step(b"Reply to author",b"\r")
+        step(b"Follow-up question",b"What follows?\r")
+        page=step(b"Pass turn")
+        self.assertIn(b"What follows?",page[page.rindex(b"GLADSHEIM   ROOM"):])
+        self.assertEqual(len(self.ok("show",rid)["jobs"]),3)
+        ui.kill()
+        ui.wait(timeout=3)
+        # The ID opens the same place as the list.
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        ui,step,master=self.open_room("--review",rid)
+        step((b"What follows?",b"Esc commands"))
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_blocked_enter(self):
         del self.env["GLADSHEIM_ROOM_INPUT"]
         rid=self.answered_chat()
@@ -5169,6 +5293,34 @@ exec "{git}" "$@"
         return room["id"]
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_context_names_a_running_session(self):
+        calls=self.launch_fixture_pair()
+        (self.home/"config.toml").write_text('[profiles]\na="claude:fixture:low"\nb="codex:fixture:low"\n[knowledge]\nroot='+json.dumps(str(self.repo))+'\nread=true\n')
+        (self.repo/"note.md").write_text("Shared note")
+        room=self.ok("chat","hello","--order","together")
+        i=room["id"]
+        for job in room["jobs"]:
+            self.ok("reply",job["job"],"x")
+        self.ok("knowledge","grant",i,"b","codex:fixture:low","note.md","read")
+        self.ok("seat",i,"b")
+        ui,step,master=self.open_room()
+        step(b"Ask both",b"m")
+        step(b"F6 context",b"Next\x1b[17~")
+        page=step((b"what leaves this room",b"B   Running session"))
+        self.assertIn(b"A   claude:fixture:low",page)
+        self.assertNotIn(b"no fresh client",page)
+        self.assertIn("B   Running session · if it ends first: codex:fixture:low".encode(),page)
+        self.assertIn("Notebook   note.md   ·   only if a fresh client starts".encode(),page)
+        # The session ends while the form is open: the named client starts.
+        self.ok("seat",i,"b","--release")
+        os.write(master,b"\x1b")
+        step(b"F6 context",b"\r")
+        self.ok("wait",i,"--seconds","8")
+        last=self.ok("show",i)["jobs"][-1]
+        self.assertEqual((last["seat"],last["native"]["provider"]),("b","codex"))
+        self.assertTrue(calls.exists())
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_pass_keeps_profile(self):
         rid=self.native_conversation()
         (self.home/"config.toml").write_text('[profiles]\nb="claude:fixture:low"\n')
@@ -5208,6 +5360,7 @@ exec "{git}" "$@"
         step(b"Your question",b"\x1b[17~")
         page=step(b"Check preview")
         self.assertIn(b"running session",page)
+        self.assertIn(b"if it ends first: ",page)
         self.assertNotIn(b"Fresh session",page)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
@@ -9947,6 +10100,20 @@ b="Entwicklung"
         self.assertEqual(wait_terminal(ui,master),0)
         self.assertFalse(dest.exists())
         self.assertFalse(self.ok("list"))
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_snapshot_error_is_shown(self):
+        # The copy cannot be planned. The project list itself was readable.
+        self.root.chmod(0o700)
+        spec=dict(path=str(self.root/"missing"/"public"),revision="a"*40,github_snapshot="example/docs",reserve_mib=128)
+        (self.home/"mattermost.json").write_text(json.dumps(dict(projects=dict(sample=spec))))
+        ui,step,master=self.open_room()
+        step(b"Git review",b"n")
+        step(b"F8 repos",b"Keep this\x1b[19~")
+        step(b"GitHub snapshot",b"\r")
+        page=step((b"Cannot use this repository",b"No such file"),b"\x1b")
+        self.assertNotIn(b"Check the bridge",page)
+        step((b"F8 repos",b"Keep this"))
 
     def edit_review_path(self):
         import hashlib

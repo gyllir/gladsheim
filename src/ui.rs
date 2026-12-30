@@ -140,6 +140,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
     let mut waiting = None;
     let mut jump_latest = false;
     let mut jump_unread = false;
+    let mut turns_before = None::<usize>;
     let mut search = browse::Search::default();
     let mut anchor: Option<(usize, usize)> = None;
     loop {
@@ -228,7 +229,6 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
         if selection.is_some() {
             // A conversation opens ready to write: at the first unread reply, else at the end.
             if std::mem::take(&mut opening)
-                && !reading
                 && view["phase"] == "open"
                 && matches!(field(&view["purpose"]), "chat" | "brainstorm")
             {
@@ -363,6 +363,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 rows["newest"].as_u64().unwrap_or_default(),
                 selection.as_deref(),
                 !pending.is_empty(),
+                notify::stuck(&view),
             ) {
                 notify::desktop(message);
             }
@@ -417,7 +418,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             bottom = usize::MAX;
             jump_unread = false;
             // Search historically opens the latest answer when the user has
-            // never bookmarked this room. The index starts at the top instead.
+            // never bookmarked this room.
             let target = first_unread(&view).or_else(|| {
                 if !search.returning || view["last_read"].is_string() {
                     return None;
@@ -432,7 +433,15 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             {
                 focus = Some(i);
                 offset = line.saturating_sub(1);
+            } else {
+                // A conversation without unread replies opens at its end, a review at the top.
+                follow |= entry;
             }
+        }
+        // The last action added a turn to this room: show it.
+        if turns_before.take().is_some_and(|n| turns.len() > n) {
+            jump_latest = true;
+            follow = false;
         }
         if jump_latest {
             focus = view["jobs"].as_array().and_then(|js| {
@@ -512,11 +521,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
         let help = if owner && view.is_null() {
             "Press a shortcut or Tab then Enter   ? actions   q leave"
         } else if owner && w < 108 {
-            if reading {
-                "[ ] answers  PgUp/Dn read  / search  Tab actions  Esc back  q leave"
-            } else {
-                "Up/Down thread  Enter open  / search, delete  g new chat  Tab actions  q leave"
-            }
+            narrow_help(entry && typing, room::unframed(), reading)
         } else {
             help
         };
@@ -1032,22 +1037,28 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                     selected_answer,
                 ) {
                     Ok(Some((id, message))) => {
-                        jump_latest = !quick
-                            && matches!(key, 'a' | 'b' | 'f' | 'c' | 'm' | 'w' | 'h' | '!')
-                            || (key == 's' && view["phase"] == "open");
-                        if selection.as_ref() != Some(&id) {
+                        let same = selection.as_ref() == Some(&id);
+                        turns_before = (same && !quick && key != '!').then_some(turns.len());
+                        jump_latest = key == '!' || (key == 's' && view["phase"] == "open");
+                        if !same {
                             search.returning = false;
+                        }
+                        // Pausing or renaming keeps the page. Revealed answers start at the
+                        // top, and a point's new status is shown there.
+                        if !(same && reading) || view["phase"] == "blind" || key == 'j' {
+                            offset = 0;
+                            follow = false;
+                            focus = None;
                         }
                         selection = Some(id);
                         notice = message;
                         reading = true;
-                        offset = 0;
-                        follow = quick || key == '!';
+                        follow = follow && key != 's' || quick || key == '!';
                         if quick {
                             // Started with the command keys: back to them after each message.
                             typing = typing_default;
+                            focus = None;
                         }
-                        focus = None;
                     }
                     Ok(None) => (),
                     Err(e) => notice = format!("Error  {e:#}"),
@@ -1185,6 +1196,19 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 _ => {}
             }
         }
+    }
+}
+
+/// The footer below 108 columns. While typing, letters belong to the message.
+fn narrow_help(typing: bool, unframed: bool, reading: bool) -> &'static str {
+    if typing && unframed {
+        "Enter review, then F2 sends  PgUp/Dn read  Ctrl+P actions  Esc commands"
+    } else if typing {
+        "Enter send  @name asks one  PgUp/Dn read  F2 full form  Esc commands"
+    } else if reading {
+        "[ ] answers  PgUp/Dn read  / search  Tab actions  Esc back  q leave"
+    } else {
+        "Up/Down thread  Enter open  / search, delete  g new chat  Tab actions  q leave"
     }
 }
 
@@ -1714,6 +1738,18 @@ mod tests {
             {"job":"c","state":"done","omission":"passed","answer_seq":3}
         ]});
         assert_eq!(last_answer(&view).unwrap()["job"], "a");
+    }
+
+    #[test]
+    fn narrow_footer_matches_the_keys_that_work() {
+        assert!(narrow_help(false, false, true).contains("q leave"));
+        for unframed in [false, true] {
+            let typing = narrow_help(true, unframed, true);
+            assert!(typing.contains("Esc commands"), "{typing}");
+            assert!(!typing.contains("q leave") && !typing.contains("/ search"));
+            assert!(typing.len() <= 78);
+        }
+        assert!(narrow_help(true, true, true).contains("F2 sends"));
     }
 
     #[test]
