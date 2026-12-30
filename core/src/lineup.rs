@@ -236,7 +236,7 @@ impl send::Submission {
             members: vec![],
             setup: None,
             advice: false,
-            brainstorm: false,
+            brainstorm: group["purpose"] == "brainstorm",
             order: Order::RoundRobin,
             root: None,
             budget: limits.turns,
@@ -281,6 +281,29 @@ impl send::Submission {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn change_group_keeps_a_brainstorm() -> Result<()> {
+        for purpose in ["brainstorm", "chat"] {
+            let catalog = json!([{"name":"Team","version":"v","complete":true,"size":1,
+                "purpose":purpose,"roles":{},"profiles":{"a":"claude:x:low"}}]);
+            let view = json!({"phase":"open","question":"First?",
+                "jobs":[{"state":"done","seat":"a","question":"First?","answer":"Public"}]});
+            let (send, _) = send::Submission::change_group(
+                &view,
+                &catalog,
+                "Team".into(),
+                defaults::Limits::default(),
+                "send".into(),
+                None,
+            )?;
+            let Action::Chat { brainstorm, .. } = send.message else {
+                panic!()
+            };
+            assert_eq!(brainstorm, purpose == "brainstorm");
+        }
+        Ok(())
+    }
+
     #[test]
     fn change_group_previews_only_the_history_it_sends() -> Result<()> {
         let catalog = json!([{"name":"Team","version":"v","complete":true,"size":1,

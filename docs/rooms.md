@@ -163,8 +163,8 @@ running session [reports](second-opinion.md#seat-a-running-agent-session), an as
 becomes complete, held or uncertain, or a decision or answer needs you.
 Alerts give only the occasion and the number of rooms waiting for you.
 Opening a room clears it from that count. Existing activity is quiet at
-startup. The displayed room alerts only for finished native replies and
-reports. The terminal uses notify-send on Linux, Notification Center on macOS and a taskbar alert on Windows.
+startup. The displayed room alerts only for finished native replies,
+reports and a client that ended without an answer. The terminal uses notify-send on Linux, Notification Center on macOS and a taskbar alert on Windows.
 Over SSH it rings the terminal bell instead.
 
 While a started client works, the room shows its current step, such as the

@@ -86,6 +86,33 @@ class Choices(pilot.Pilot):
         self.assertIn("Settled: How long may recovery take? → two hours", spent["text"])
         self.assertEqual(len(self.ok("show", i)["jobs"]), 5)
 
+    @unittest.skipUnless(os.name == "posix", "requires PTY")
+    def test_step_preview_shows_what_the_request_adds(self):
+        view = self.ok("new", "test discussion", "--budget", "5")
+        i = view["id"]
+        for job in view["jobs"]:
+            self.ok("start", job["job"])
+            self.ok("answer", job["job"], "evidence-" + job["seat"])
+        self.ok("reveal", i)
+        ui, step, master = self.open_room()
+        step(b"Ask A", b"!")
+        step((b"choose a moderator", b"Decide step by step"), b"\x1b[B\x1b[B\r")
+        step(b"choose the moderator", b"\r")
+        step(b"One step per turn. You decide.", b"Is https://me:Pc8tPc8tPc8t@example.invalid up?\r")
+        step(b"Pass turn")
+        job = self.ok("show", i)["jobs"][-1]["job"]
+        self.ok("start", job)
+        self.ok("answer", job, "unusable")
+        step(b"[!] Forseti", b"!")
+        step((b"choose a moderator", b"Decide step by step"), b"\x1b[B\x1b[B\x1b[B\r")
+        step(b"choose the moderator", b"\r")
+        # Left empty, the request takes over the earlier question.
+        step(b"One step per turn. You decide.", b"\x1b[17~")
+        page = step(b"Decision context")
+        page = page[page.rindex(b"Decision context"):]
+        self.assertIn(b'"ask":"Is https://me:[removed]@', page)
+        self.assertNotIn(b"Pc8t", page)
+
     def test_channel_steps(self):
         from unittest.mock import patch
         sys.path.insert(0, str(ROOT / "integrations/mattermost"))

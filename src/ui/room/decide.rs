@@ -107,6 +107,17 @@ pub(super) fn draft(seat: &str, mode: &Option<Mode>) -> String {
     }
 }
 
+/// The text a step would send. Nothing for a stop or an answer still missing.
+pub(super) fn request(view: &Value, seat: &str, mode: &Mode, text: &str) -> Result<Option<String>> {
+    if matches!(mode, Mode::Answer(_)) && text.trim().is_empty() {
+        return Ok(None);
+    }
+    Ok(match action(view, seat, mode, text)? {
+        Ok(Action::Challenge { question, .. }) => Some(question),
+        _ => None,
+    })
+}
+
 /// The request to send, or the notice for a stop, which sends nothing.
 pub(super) fn action(
     view: &Value,

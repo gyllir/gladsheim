@@ -510,9 +510,16 @@ pub(super) fn edit_fields(
                 warning = Some("Enter a message first.");
                 continue;
             }
+            // An address starts one client. The other profiles stay unused.
+            let only = editor
+                .as_ref()
+                .filter(|e| e.mentions)
+                .and_then(|e| address::resolve(e.view, &values[0]).ok()?.0)
+                .map(|(seat, _)| seat + 1);
+            let unused = |i| held(i) || only.is_some_and(|n| n != i);
             if (start.is_some() || sending)
                 && let Some((i, reason)) =
-                    invalid_launch_field(fields, &values, seats, &skipped, held)
+                    invalid_launch_field(fields, &values, seats, &skipped, unused)
             {
                 selected = i;
                 pos = values[i].chars().count();
@@ -574,10 +581,10 @@ pub(super) fn edit_fields(
                     pos = values[selected].chars().count();
                 }
                 Ok(None) => (),
-                Err(_) => {
-                    warning =
-                        Some("Cannot read project list. Check the bridge or enter a local path.")
-                }
+                Err(error) => tell(
+                    "Cannot use this repository",
+                    &format!("{error:#}\nChoose another one or enter a local path."),
+                )?,
             }
             continue;
         }

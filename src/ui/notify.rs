@@ -73,7 +73,17 @@ impl Monitor {
         }
         self.newest = Some(newest);
         if self.running && !running && self.active.as_deref() == shown && shown.is_some() {
-            occasions.push("Replies are complete");
+            // A lost or stopped client pauses the room and leaves its turn open.
+            let stuck = items.iter().any(|row| {
+                row["id"].as_str() == shown
+                    && row["paused"] == true
+                    && row["notice"]["complete"].is_null()
+            });
+            occasions.push(if stuck {
+                "The open room needs you"
+            } else {
+                "Replies are complete"
+            });
         }
         self.running = running;
         self.active = shown.map(str::to_owned);
@@ -126,6 +136,25 @@ pub(super) fn desktop(message: String) {
             .stderr(Stdio::null())
             .status();
     });
+}
+#[test]
+fn a_lost_reply_is_not_complete() {
+    use serde_json::json;
+    let mut m = Monitor::default();
+    let mut room = json!({"id":"a","phase":"open","cursor":1,"paused":false,"notice":{}});
+    m.changes(&[room.clone()], 1, Some("a"), true);
+    room["paused"] = json!(true);
+    assert_eq!(
+        m.changes(&[room.clone()], 1, Some("a"), false),
+        ["The open room needs you · 0 rooms wait"]
+    );
+    // An answer that arrives during a pause still counts as one.
+    m.changes(&[room.clone()], 1, Some("a"), true);
+    room["notice"]["complete"] = json!(4);
+    assert_eq!(
+        m.changes(&[room], 1, Some("a"), false),
+        ["Replies are complete · 0 rooms wait"]
+    );
 }
 #[test]
 fn notify_once_on_transition() {

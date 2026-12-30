@@ -625,6 +625,7 @@ pub(super) fn write(
         editable: can_edit,
         native,
         recipient,
+        step: step.as_ref(),
         quote: selected,
         check: if key == 'c' {
             let seats = &gladsheim_core::participants::SEATS[..count];
@@ -686,10 +687,8 @@ pub(super) fn write(
         })
         .collect();
     let bridge = (!opening).then(|| view["mattermost"].as_str()).flatten();
-    let label = if bridge.is_some() && key == '!' && step.is_none() {
-        "Focus   ·   optional   ·   brief and reply go to the original Mattermost thread"
-    } else if bridge.is_some() {
-        "Shared · question and replies go to the original Mattermost thread"
+    let label = if bridge.is_some() {
+        channel_label(key, &step)
     } else {
         label
     };
@@ -1226,13 +1225,7 @@ pub(super) fn write(
         Ok(reply)
     })()
     .with_context(|| {
-        let shortcut = if saved.is_some() {
-            'z'
-        } else if point.is_some() {
-            'j'
-        } else {
-            key
-        };
+        let shortcut = reopen(key, saved, point);
         if key == 'h' {
             return "Press h to preview again".to_owned();
         }
@@ -1246,9 +1239,61 @@ pub(super) fn write(
     Ok(Some((field(&result["id"]).to_owned(), notice)))
 }
 
+/// The message field of a room that posts to its Mattermost thread.
+fn channel_label(key: char, step: &Option<decide::Mode>) -> &'static str {
+    match step {
+        None if key == '!' => {
+            "Focus   ·   optional   ·   brief and reply go to the original Mattermost thread"
+        }
+        Some(decide::Mode::Begin) => {
+            "Your question   ·   optional   ·   step and reply go to the original Mattermost thread"
+        }
+        _ => "Shared · question and replies go to the original Mattermost thread",
+    }
+}
+
+/// The key that leads back to a kept draft.
+fn reopen(key: char, group: Option<&Value>, point: Option<&Value>) -> char {
+    match (group, point) {
+        // Only a changed group carries the room it came from.
+        (Some(g), _) if g["from"].is_string() => '2',
+        (Some(_), _) => 'z',
+        // Highlights bring their own text.
+        (_, Some(p)) if p["draft"].is_string() => ';',
+        (_, Some(_)) => 'j',
+        _ => key,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_send_names_the_key_that_reopens_the_draft() {
+        let group = json!({"size":1,"roles":{}});
+        let changed = json!({"size":1,"roles":{},"from":"room"});
+        let point = json!({"number":1});
+        let highlight = json!({"number":"Question · A","draft":"Why?"});
+        assert_eq!(reopen('g', Some(&group), None), 'z');
+        assert_eq!(reopen('o', Some(&changed), None), '2');
+        assert_eq!(reopen('m', None, Some(&point)), 'j');
+        assert_eq!(reopen('m', None, Some(&highlight)), ';');
+        assert_eq!(reopen('m', None, None), 'm');
+    }
+
+    #[test]
+    fn a_linked_decision_step_keeps_its_question_optional() {
+        // The editor accepts an empty field by this word.
+        assert!(channel_label('!', &None).contains("optional"));
+        assert!(channel_label('!', &Some(decide::Mode::Begin)).contains("optional"));
+        for label in [
+            channel_label('m', &None),
+            channel_label('!', &Some(decide::Mode::Answer(String::new()))),
+        ] {
+            assert!(!label.contains("optional"));
+        }
+    }
 
     #[test]
     fn one_late_draft_per_send() {

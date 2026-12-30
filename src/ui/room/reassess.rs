@@ -71,10 +71,13 @@ pub(super) fn start(
             .unwrap_or_else(|| config.profile(seat, String::new()));
         fields.push(("Profile for this check", profile));
     }
+    let mut refused = None::<String>;
     loop {
         let Some(v) = form(
             &format!("Update P{number}   ·   {reviewer}"),
-            "Only this claim will reopen. Tab changes fields. Review the changes before sending.",
+            refused.as_deref().unwrap_or(
+                "Only this claim will reopen. Tab changes fields. Review the changes before sending.",
+            ),
             &fields,
         )?
         else {
@@ -83,6 +86,7 @@ pub(super) fn start(
         for ((_, value), input) in fields.iter_mut().zip(&v) {
             value.clone_from(input);
         }
+        refused = None;
         let git = git && !v[3].trim().is_empty();
         let mut req = Request {
             id: id.clone(),
@@ -93,16 +97,25 @@ pub(super) fn start(
             question: Some(v[0].clone()),
             criterion: Some(v[1].clone()),
             material: Some(v[2].clone()),
-            repo: if git {
-                Some(Path::new(&v[4]).canonicalize()?)
-            } else {
-                None
-            },
+            repo: git.then(|| v[4].clone().into()),
             revision: git.then(|| v[3].clone()),
             again: false,
             approve: None,
         };
-        let preview = call(home, Action::Recheck(Box::new(req.clone())))?;
+        // A wrong path or revision goes back to the form with everything typed.
+        let checked = (|| {
+            if let Some(repo) = &mut req.repo {
+                *repo = repo.canonicalize().context("Cannot open repository")?;
+            }
+            call(home, Action::Recheck(Box::new(req.clone())))
+        })();
+        let preview = match checked {
+            Ok(preview) => preview,
+            Err(error) => {
+                refused = Some(format!("{error:#}"));
+                continue;
+            }
+        };
         let Some(hash) = preview["approve"].as_str() else {
             return Ok(Some((id, "No change to the claim. No turn spent.".into())));
         };
@@ -120,19 +133,7 @@ pub(super) fn start(
         if let Some(other) = preview.get("against").filter(|p| p.is_object()) {
             body += &format!("Opposing statement\n{}\n\n", field(&other["excerpt"]));
         }
-        for key in ["question", "criterion", "material", "commit"] {
-            let before = &preview["previous"][key];
-            let after = &preview["proposed"][key];
-            if before != after {
-                body += &format!(
-                    "Changed {key}\nBefore   {}\nAfter    {}\n\n",
-                    field(before),
-                    field(after)
-                );
-            } else if after.is_string() && !field(after).is_empty() {
-                body += &format!("{key}   {}\n", field(after));
-            }
-        }
+        body += &changes(&preview);
         if preview["proposed"]["commit"].is_null() {
             body += "No Git checkout included.\n";
         }
@@ -168,4 +169,38 @@ pub(super) fn start(
         )?;
         return Ok(Some((id, field(&reply["notice"]).to_owned())));
     }
+}
+
+/// What the check would change. The engine compared the original text, the
+/// preview may show two different secrets as the same mask.
+fn changes(preview: &Value) -> String {
+    let mut body = String::new();
+    for key in ["question", "criterion", "material", "commit"] {
+        let before = &preview["previous"][key];
+        let after = &preview["proposed"][key];
+        let changed = preview["changed"].as_array();
+        if changed.is_some_and(|keys| keys.iter().any(|k| k == key)) {
+            body += &format!(
+                "Changed {key}\nBefore   {}\nAfter    {}\n",
+                field(before),
+                field(after)
+            );
+            if before == after {
+                body += "The change is in the hidden part.\n";
+            }
+            body.push('\n');
+        } else if after.is_string() && !field(after).is_empty() {
+            body += &format!("{key}   {}\n", field(after));
+        }
+    }
+    body
+}
+#[test]
+fn a_changed_secret_counts_as_a_change() {
+    let same = json!({"question":"Why?","material":"https://me:[removed]@host"});
+    let preview = json!({"previous":same,"proposed":same,"changed":["material"]});
+    let text = changes(&preview);
+    assert!(text.contains("Changed material"), "{text}");
+    assert!(text.contains("hidden"), "{text}");
+    assert!(text.contains("question   Why?"), "{text}");
 }

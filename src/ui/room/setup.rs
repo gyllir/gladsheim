@@ -91,6 +91,7 @@ pub(super) struct Editor<'a> {
     pub jobs: &'a [Value],
     pub editable: bool,
     pub recipient: Option<&'a str>,
+    pub step: Option<&'a decide::Mode>,
     pub quote: Option<&'a str>,
     pub check: Option<Check>,
     pub native: bool,
@@ -401,6 +402,14 @@ pub(super) fn activity(profile: &str) -> Result<()> {
 pub(super) fn confirm_review(label: String, text: String) -> Result<bool> {
     scroll("Confirm review", &Source { label, text }, View::FollowUp)
 }
+/// A new revision queues its turns. The owner starts them from the room.
+pub(super) fn confirm_revision(label: String, text: String, keys: &'static str) -> Result<bool> {
+    scroll(
+        "Confirm review",
+        &Source { label, text },
+        View::Confirm(keys),
+    )
+}
 pub(super) fn confirm_check(label: String, text: String) -> Result<bool> {
     scroll(
         "Confirm request",
@@ -503,6 +512,7 @@ enum View {
     Work,
     Rehearsal,
     FollowUp,
+    Confirm(&'static str),
     Decision,
     Passage,
     ConfirmCheck,
@@ -562,6 +572,7 @@ fn scroll(title: &str, source: &Source, mode: View) -> Result<bool> {
                 View::FollowUp => {
                     "Enter open the room and start its first round   Esc cancel, nothing starts"
                 }
+                View::Confirm(keys) => keys,
                 View::ConfirmCheck => "Enter approve one turn   Esc back to edit",
                 View::Passage => "Enter attach to draft   Esc adjust lines or omit text",
                 View::Decision => "Enter options   Esc back to list",
@@ -585,6 +596,7 @@ fn scroll(title: &str, source: &Source, mode: View) -> Result<bool> {
                         | View::Channel
                         | View::Work
                         | View::FollowUp
+                        | View::Confirm(_)
                         | View::Rehearsal
                         | View::Attach
                         | View::Bookmark
@@ -1046,6 +1058,12 @@ impl Editor<'_> {
             (None, values[0].clone())
         };
         let recipient = addressed.map(|(_, seat)| seat).or(self.recipient);
+        // A decision step sends more than the typed answer.
+        let step = match (self.step, recipient) {
+            (Some(mode), Some(seat)) => decide::request(self.view, seat, mode, &message)?,
+            _ => None,
+        };
+        let message = step.clone().unwrap_or(message);
         let mut initial = Scan::default();
         initial.inspect("question", &message);
         if self.purpose == "review" && self.revision.is_some() {
@@ -1094,7 +1112,10 @@ impl Editor<'_> {
                 if recipient.is_some_and(|r| r != *key) {
                     continue;
                 }
-                let profile = if self.native {
+                let held = self.revision.is_some() && self.held(i);
+                let profile = if held {
+                    "Running session · no fresh client starts"
+                } else if self.native {
                     values[if self.recipient.is_some() { 1 } else { i + 1 }].as_str()
                 } else {
                     "manual handoff"
@@ -1112,7 +1133,7 @@ impl Editor<'_> {
                 }
                 // Changing the room setup invalidates the notebook grants.
                 if let Some((rights, access, saved)) = &notebook
-                    && !self.held(i)
+                    && !held
                     && saved == &self.plan
                     && saved.history_start == from
                 {
@@ -1160,6 +1181,10 @@ impl Editor<'_> {
                     self.purpose
                 }
             ));
+            if let Some((_, data)) = step.as_ref().and_then(|s| s.rsplit_once('\n')) {
+                let data = scan.redact("question", data);
+                rows.extend(wrap(&format!("Decision context   {data}"), w));
+            }
             if self.revision.is_some() && matches!(self.purpose, "review" | "topic") {
                 if let Some(base) = self.view["base"].as_str() {
                     rows.push(format!("Base · {base}"));
