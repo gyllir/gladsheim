@@ -221,8 +221,9 @@ before each command, so a change applies at once and needs no new approval.
 
 If the configuration or a rule is invalid, the assignment holds before the
 writer starts and costs no call. Codex must also confirm that it trusts this
-hook and that no other hook would run. The rules complement the sandbox. A command
-they miss still has no network and no way into your home.
+hook and that no other hook would run. If it does not, the assignment holds
+before the prompt, but the call counts. The rules complement the sandbox. A
+command they miss still has no network and no way into your home.
 
 ## Prepare a fresh checkout
 

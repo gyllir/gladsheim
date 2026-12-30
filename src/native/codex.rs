@@ -523,7 +523,7 @@ fn listed(p: &mut Process, dir: &Path, checkout: &Path, greet: bool) -> Result<V
             && own.iter().all(|h| h["enabled"] == true)
             && other
                 .iter()
-                .all(|h| h["enabled"] != true || h["trustStatus"] == "untrusted"),
+                .all(|h| h["enabled"] == false || h["trustStatus"] == "untrusted"),
         "unexpected hooks"
     );
     Ok(own)

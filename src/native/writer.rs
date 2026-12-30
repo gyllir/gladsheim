@@ -246,12 +246,20 @@ mod tests {
                 rules.then_some("/rules.toml"),
             )?;
             let seen: Value = serde_json::from_slice(&fs::read(root.join("claude-writer"))?)?;
-            let shell = i < 2;
+            let shell = i < 2 && !Path::new("/etc/claude-code").exists();
             assert_eq!(seen["shell"], shell);
             assert_eq!(seen["secret"], !shell);
             assert_eq!(seen["settings"]["sandbox"]["enabled"] == true, shell);
             assert_eq!(seen["settings"]["hooks"]["PreToolUse"].is_array(), rules);
         }
+        fs::write(
+            root.join("gjallarhorn"),
+            "#!/bin/sh\necho '{\"hooks\":{\"PreToolUse\":[{}]}}'\n",
+        )?;
+        assert!(
+            hooks("claude", "/rules.toml").is_err(),
+            "an entry without a command"
+        );
         Ok(())
     }
 }

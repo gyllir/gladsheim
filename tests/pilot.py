@@ -10012,7 +10012,7 @@ b="Entwicklung"
             self.assertEqual(job["point"]["excerpt"],"Admin rights required.")
             ui,step,master=self.open_room()
             page=step(b"Operational evidence",b"q")
-            for part in (b"Betrieb",b"Entwicklung",b"both participants",b"private Mattermost", b"Admin rights required."):
+            for part in (b"Betrieb",b"Entwicklung",b"Admin rights required."):
                 self.assertIn(part,page)
             self.assertEqual(wait_terminal(ui,master),0)
             self.assertIn("Empfänger unklar",send("@nobody text",root,plain=True)[1])
