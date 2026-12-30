@@ -137,6 +137,7 @@ pub(super) fn people(db: &Connection, id: &str) -> Result<Vec<(String, String, O
     let mut q = db.prepare(
         "SELECT seat,label,(SELECT provider FROM native_runs n JOIN jobs j USING(job)
             JOIN deliveries d USING(job) WHERE j.state='done' AND d.state='done'
+            AND n.job NOT IN (SELECT job FROM omissions)
             AND j.review=p.review AND j.seat=p.seat ORDER BY n.rowid DESC LIMIT 1)
          FROM participants p WHERE review=? ORDER BY seat",
     )?;
@@ -381,7 +382,8 @@ pub fn startable(db: &Connection, answer: &Value) -> Result<Vec<(String, String)
     let mut q = db.prepare(&format!(
         "SELECT j.job,(SELECT provider||':'||model||':'||effort FROM native_runs n JOIN jobs o USING(job)
             JOIN deliveries d USING(job) WHERE o.review=j.review AND o.seat=j.seat
-            AND o.state='done' AND d.state='done' ORDER BY n.rowid DESC LIMIT 1) AS profile
+            AND o.state='done' AND d.state='done'
+            AND n.job NOT IN (SELECT job FROM omissions) ORDER BY n.rowid DESC LIMIT 1) AS profile
          FROM jobs j JOIN participants p ON p.review=j.review AND p.seat=j.seat
          JOIN reviews r ON r.id=j.review
          JOIN jobs source ON source.review=j.review AND source.job=?1

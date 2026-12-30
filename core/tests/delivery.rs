@@ -2550,8 +2550,10 @@ fn the_owner_never_waits_for_an_unstarted_question() -> Result<()> {
 
 #[test]
 fn failed_attempt_changes_neither_profile_nor_alias() -> Result<()> {
-    let (_dir, mut db, id, [a, _]) = fixture()?;
-    db.execute_batch("UPDATE reviews SET phase='open',remaining=10;
+    // An uncertain delivery, and a client that ended without an answer.
+    for lost in [false, true] {
+        let (_dir, mut db, id, [a, _]) = fixture()?;
+        db.execute_batch("UPDATE reviews SET phase='open',remaining=10;
         INSERT OR REPLACE INTO purposes SELECT id,'chat' FROM reviews;
         UPDATE jobs SET state='done',answer='ok' WHERE seat='b';
         INSERT INTO native_runs(job,provider,model,effort) SELECT job,'claude','fixture','low' FROM jobs WHERE seat='b';
@@ -2559,38 +2561,43 @@ fn failed_attempt_changes_neither_profile_nor_alias() -> Result<()> {
         INSERT INTO jobs SELECT 'later',review,seat,path,'second','done',NULL FROM jobs WHERE seat='b';
         INSERT INTO native_runs(job,provider,model,effort) VALUES('later','codex','other','high');
         INSERT INTO deliveries VALUES('later','codex','x','uncertain');")?;
-    let answer = apply(
-        &mut db,
-        Respond {
-            job: a,
-            text: "@Claude? next".into(),
-        },
-    )?;
-    let ready = gladsheim_core::mention::startable(&db, &answer)?;
-    assert_eq!(ready.len(), 1);
-    assert_eq!(ready[0].1, "claude:fixture:low");
-    let hear = apply(
-        &mut db,
-        Hear {
-            id: id.clone(),
-            seat: "b".into(),
-        },
-    )?;
-    let recipients = serde_json::from_value::<Vec<(String, String)>>(hear["recipients"].clone())?;
-    let notes = gladsheim_core::mention::parse("@Claude check", &recipients, "a");
-    assert_eq!(notes, [("b".into(), false, "check".into())]);
-    // Neither an unrelated answer here nor one in a different room retries it.
-    db.execute_batch(
-        "INSERT INTO reviews(id,question,revision,remaining,deadline)
+        if lost {
+            db.execute_batch("UPDATE deliveries SET state='done' WHERE job='later'; INSERT INTO omissions VALUES('later','missing');")?;
+        }
+        let answer = apply(
+            &mut db,
+            Respond {
+                job: a,
+                text: "@Claude? next".into(),
+            },
+        )?;
+        let ready = gladsheim_core::mention::startable(&db, &answer)?;
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].1, "claude:fixture:low");
+        let hear = apply(
+            &mut db,
+            Hear {
+                id: id.clone(),
+                seat: "b".into(),
+            },
+        )?;
+        let recipients =
+            serde_json::from_value::<Vec<(String, String)>>(hear["recipients"].clone())?;
+        let notes = gladsheim_core::mention::parse("@Claude check", &recipients, "a");
+        assert_eq!(notes, [("b".into(), false, "check".into())]);
+        // Neither an unrelated answer here nor one in a different room retries it.
+        db.execute_batch(
+            "INSERT INTO reviews(id,question,revision,remaining,deadline)
         VALUES('other','other','x',1,unixepoch()+60);
         INSERT INTO jobs(job,review,seat,state,answer) VALUES('outside','other','b','done','ok');",
-    )?;
-    for trigger in ["later", "outside"] {
-        let other = serde_json::json!({"job":trigger,"asked":[]});
-        assert!(gladsheim_core::mention::startable(&db, &other)?.is_empty());
+        )?;
+        for trigger in ["later", "outside"] {
+            let other = serde_json::json!({"job":trigger,"asked":[]});
+            assert!(gladsheim_core::mention::startable(&db, &other)?.is_empty());
+        }
+        let view = apply(&mut db, Show { id })?;
+        assert_eq!(view["jobs"][3]["question"], "next");
     }
-    let view = apply(&mut db, Show { id })?;
-    assert_eq!(view["jobs"][3]["question"], "next");
     Ok(())
 }
 
