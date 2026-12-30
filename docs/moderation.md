@@ -176,10 +176,11 @@ Each step shows one of three things:
   up again.
 
 Answer with a number, an option's name, `ok` for the recommendation, or a
-short text of your own. A number must match an option. An invalid number
-leaves the question open and spends no turn. For a missing fact, give it or
+short text of your own. A number must match an option. An invalid number, also
+one with a sign such as `-1`, leaves the question open and spends no turn. For a missing fact, give it or
 answer `unknown`. The replies `don't know`, `keine Ahnung`, `weiss nicht` and
-`weiß nicht` also leave the fact open. Your
+`weiß nicht` also leave the fact open. If the next step asks for another
+fact, the dialogue returns to you. After a decision it can ask for one again. Your
 answer is carried into the next step and changes what is asked. Earlier
 answers are not asked again. A participant cannot add an answer to your
 decision steps by quoting a request. Each step checks citations against

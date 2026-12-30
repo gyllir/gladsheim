@@ -98,10 +98,16 @@ fn text(v: &Value) -> &str {
 }
 pub(super) fn clean(value: &str) -> Result<()> {
     ensure!(
-        !value.trim().is_empty()
-            && value.len() <= 4096
-            && !value.chars().any(|c| c.is_control() && c != '\n'),
+        !value.trim().is_empty() && value.len() <= 4096,
         "use 1–4096 bytes of text"
+    );
+    // A lone carriage return could cover earlier text in the preview.
+    ensure!(
+        !value
+            .replace("\r\n", "\n")
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t')),
+        "use text without control characters. Tabs and line breaks are fine"
     );
     Ok(())
 }
@@ -538,7 +544,11 @@ pub fn visibility_question(phrase: &str) -> bool {
     });
     phrase.trim_end().ends_with('?')
         && (sees || holds)
-        && w.iter().any(|x| object(x))
+        // "Do you have a source?" asks for evidence, "seht ihr die Quellen?" for access.
+        && w.iter().any(|x| {
+            object(x)
+                && (sees || !["source", "sources", "quelle", "quellen"].contains(&x.as_str()))
+        })
         && pure
         && w.len() <= 16
 }
@@ -647,12 +657,19 @@ pub fn intent(phrase: &str) -> bool {
         let found: Vec<(usize, Role)> = (0..clause.len())
             .filter_map(|i| role(&clause, i).map(|r| (i, r)))
             .collect();
+        // "Codex finished implementing it": the work is over.
+        let over = |i: usize| {
+            i > 0
+                && clause[i].ends_with("ing")
+                && ["finished", "completed", "done"].contains(&clause[i - 1].as_str())
+        };
         let verbs: Vec<&str> = found.iter().map(|(i, _)| clause[*i].as_str()).collect();
         let report = !SEQUENCE.contains(&clause[0].as_str())
             && !verbs.is_empty()
             && ((clause.iter().any(|x| AUXILIARY.contains(&x.as_str()))
                 && verbs.iter().all(|v| PAST.contains(v)))
-                || verbs.iter().all(|v| PRETERITE.contains(v)));
+                || verbs.iter().all(|v| PRETERITE.contains(v))
+                || found.iter().all(|(i, _)| over(*i)));
         if report {
             continue;
         }
@@ -1213,10 +1230,12 @@ pub(super) fn acceptances(db: &Connection, id: &str) -> Result<String> {
             out += &format!("Owner answer\n{}\n", super::block(&json!(answer)));
         }
     }
-    let mut q = db.prepare("SELECT result->>'accepted', result->>'acceptance_reason',plan,result FROM work_orders WHERE review=? AND state IN ('complete','accepted') ORDER BY rowid")?;
+    let mut q = db.prepare("SELECT result->>'accepted', result->>'acceptance_reason',plan,result,state FROM work_orders WHERE review=? AND state IN ('complete','accepted','held','cancelled') ORDER BY rowid")?;
     let mut rows = q.query([id])?;
     while let Some(row) = rows.next()? {
-        let result: Value = serde_json::from_str(&row.get::<_, String>(3)?)?;
+        // A cancelled draft has no result.
+        let result = row.get::<_, Option<String>>(3)?;
+        let result: Value = serde_json::from_str(result.as_deref().unwrap_or("null"))?;
         if let Some(table) =
             criterion_table(&serde_json::from_str(&row.get::<_, String>(2)?)?, &result)
         {
@@ -1228,6 +1247,10 @@ Assignment criterion verdicts
 ",
                 super::block(&json!(table))
             );
+            let state: String = row.get(4)?;
+            if matches!(state.as_str(), "held" | "cancelled") {
+                out += &format!("Assignment state · {state}\n");
+            }
         }
         if let Some(commit) = row.get::<_, Option<String>>(0)? {
             out += &format!(
@@ -1278,10 +1301,30 @@ pub(super) fn notice(plan: &Value, result: &Value) -> Value {
             review["reason"] = json!(question_reason(record).0);
         }
     }
-    let reason = text(&result["message"])
-        .split(['.', ':'])
-        .next()
-        .unwrap_or_default();
+    // A dot or colon inside a word is part of a file name.
+    let message = text(&result["message"]);
+    let mut ends = message
+        .match_indices(['.', ':'])
+        .map(|(i, _)| i)
+        .filter(|i| {
+            message[i + 1..]
+                .chars()
+                .next()
+                .is_none_or(char::is_whitespace)
+        });
+    let mut end = ends.next();
+    if end.is_some_and(|i| !message[..i].contains(char::is_whitespace) && i + 1 < message.len()) {
+        // "data.json: JSON validation failed" starts with the file alone.
+        end = ends.next();
+    }
+    let reason =
+        crate::secrets::Scan::default().redact("reason", &message[..end.unwrap_or(message.len())]);
+    // A test without a verdict did not fail.
+    let finished = !matches!(
+        text(&writer["test_status"]),
+        "timeout" | "stopped" | "unavailable"
+    );
+    let passed = finished.then(|| writer["tests_passed"].clone());
     // For a point the excerpt and evidence follow the first line.
     let mut task = plan["task"].clone();
     crate::secrets::Scan::default().field("task", &mut task);
@@ -1292,8 +1335,20 @@ pub(super) fn notice(plan: &Value, result: &Value) -> Value {
         "writer":plan["writer"],"reviewer":plan["reviewer"],"reviews":required,
         "project_test":plan["policy"]["test"].as_array().is_some_and(|t| !t.is_empty()),
         "base_failed":result["base_test"]["test_status"]=="failed",
-        "awaiting_answer":result["awaiting_answer"]==true,
-        "red_green":writer["red_green"],"passed":writer["tests_passed"],"reason":reason})
+        "awaiting_answer":result["awaiting_answer"]==true && answerable(plan,result).is_ok(),
+        "red_green":writer["red_green"],"passed":passed,"reason":reason})
+}
+
+/// Whether an answer to the open question leaves enough calls to continue.
+fn answerable(plan: &Value, result: &Value) -> Result<()> {
+    let mut answered = result.clone();
+    if let Some(question) = answered["history"]
+        .as_array_mut()
+        .and_then(|h| h.last_mut())
+    {
+        question["answer"] = json!("");
+    }
+    next(plan, &answered).map(drop)
 }
 
 fn needs_correction(plan: &Value, h: &Value) -> bool {
@@ -1499,6 +1554,17 @@ pub fn next(plan: &Value, result: &Value) -> Result<Option<Value>> {
     }))
 }
 
+fn working_copy(db: &Connection, id: &str, commit: &str) -> Result<Option<String>> {
+    Ok(db
+        .query_row(
+            "SELECT j.path FROM jobs j JOIN job_inputs USING(job)
+             WHERE j.review=? AND input_sha=? AND path<>'' ORDER BY j.rowid LIMIT 1",
+            params![id, commit],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 pub fn apply(db: &Connection, id: &str, cmd: Command, policy: Option<Value>) -> Result<Value> {
     apply_with_policy(db, id, cmd, |_| Ok(policy.clone()))
 }
@@ -1587,11 +1653,8 @@ pub fn apply_with_policy(
                 );
                 if data["base"] != view["revision"] {
                     let base = text(&data["base"]);
-                    let path: String = db.query_row(
-                        "SELECT j.path FROM jobs j JOIN job_inputs USING(job)
-                         WHERE j.review=? AND input_sha=? AND path<>'' ORDER BY j.rowid LIMIT 1",
-                        params![id,base], |r| r.get(0),
-                    ).context("This room has no working copy for the point commit. Choose the room commit.")?;
+                    let path = working_copy(db, id, base)?.context("This room has no working copy for the point commit. Choose the room commit.",
+                    )?;
                     crate::verify_checkout(std::path::Path::new(&path), base)
                         .context("Check the working copy for the point commit before approval.")?;
                 }
@@ -1862,7 +1925,14 @@ pub fn apply_with_policy(
             description.push_str("\nProject test already fails on the base.");
         }
         if result["awaiting_answer"] == true {
-            description.push_str("\nUse answer TEXT to continue. This uses one call.");
+            if let Err(e) = answerable(&data, &result) {
+                description.push_str(&format!(
+                    "\n{e}. An answer cannot continue this assignment. Stop it and plan again."
+                ));
+                result["awaiting_answer"] = json!(false);
+            } else {
+                description.push_str("\nUse answer TEXT to continue. This uses one call.");
+            }
         }
         if let Some(reason) = result["acceptance_reason"].as_str() {
             description.push_str(&format!("\nAcceptance reason · {reason}"));
@@ -1987,6 +2057,9 @@ pub fn apply_with_policy(
             order["summary"] = json!(format!("{}\n{WAITING}", text(&order["summary"])));
         }
         order["seat_profiles"] = json!(seat_profiles(&state(db, id)?));
+        if let Some(commit) = data["choices"][text(&data["reference"])]["revision"].as_str() {
+            order["point_copy"] = json!(working_copy(db, id, commit)?.is_some());
+        }
         crate::secrets::Scan::default().assignment_preview(&mut order);
     } else {
         crate::secrets::Scan::default().assignment(&mut order["plan"]);
@@ -2171,7 +2244,101 @@ mod tests {
         assert!(order["summary"].as_str().unwrap().contains("Owner note"));
         let export = acceptances(&db, "r")?;
         assert!(export.contains("Criterion | primary | extra\n    C2 | not met | not checked"));
-        assert!(!export.contains("old"));
+        assert!(!export.contains("old") && !export.contains("Assignment state"));
+        for state in ["held", "cancelled"] {
+            db.execute("UPDATE work_orders SET state=?", [state])?;
+            let export = acceptances(&db, "r")?;
+            assert!(export.contains("C2 | not met | not checked"), "{state}");
+            assert!(export.contains(&format!("Assignment state · {state}")));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn status_offers_an_answer_only_with_calls_left() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = crate::open(&dir.path().join("db"))?;
+        db.execute_batch("INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','abc',0,0,'decided');")?;
+        let result = json!({"started":1,"revision":"abc","awaiting_answer":true,"answer_stamp":"a",
+            "history":[{"role":"writer","profile":"w","revision":"abc","verdict":"question","finding":"Which?"}]});
+        for (budget, possible) in [(2, false), (3, true)] {
+            let plan = json!({"follow_up":true,"transport":"native","writer":"w","reviewer":"r","budget":budget,"fixes":0,"choices":{}});
+            db.execute("INSERT OR REPLACE INTO work_orders(ticket,review,state,plan,stamp,result) VALUES('t','r','held',?,'s',?)",
+                params![plan.to_string(), result.to_string()])?;
+            let order = apply(&db, "r", Command::Status, None)?;
+            let shown = text(&order["summary"]);
+            assert_eq!(shown.contains("Use answer TEXT"), possible, "{shown}");
+            assert_eq!(shown.contains("Need 2 calls, 1 left"), !possible, "{shown}");
+            assert_eq!(order["result"]["awaiting_answer"], possible);
+            assert_eq!(notice(&plan, &result)["awaiting_answer"], possible);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_notice_names_the_hold_reason_and_no_failure_without_a_verdict() {
+        for (message, reason) in [
+            (
+                "src/config.yml is outside the permitted files. Does the owner authorize it?",
+                "src/config.yml is outside the permitted files",
+            ),
+            (
+                "x.json: JSON validation failed",
+                "x.json: JSON validation failed",
+            ),
+            (
+                "Binary change outside the text-only scope: a.bin",
+                "Binary change outside the text-only scope",
+            ),
+            (
+                "Owner decision required. Private text",
+                "Owner decision required",
+            ),
+            ("Reviewed.", "Reviewed"),
+        ] {
+            let told = notice(&json!({}), &json!({"message":message}));
+            assert_eq!(told["reason"], reason);
+        }
+        for (status, passed) in [
+            ("failed", json!(false)),
+            ("timeout", Value::Null),
+            ("stopped", Value::Null),
+            ("unavailable", Value::Null),
+        ] {
+            let result =
+                json!({"history":[{"role":"writer","tests_passed":false,"test_status":status}]});
+            assert_eq!(notice(&json!({}), &result)["passed"], passed, "{status}");
+        }
+    }
+
+    #[test]
+    fn pasted_tabs_and_windows_line_ends_are_text() {
+        for text in ["\tlet a = 1;", "one\r\ntwo"] {
+            clean(text).unwrap();
+        }
+        for text in ["a\rb", "a\u{1b}[2J"] {
+            let err = clean(text).unwrap_err().to_string();
+            assert!(err.contains("control characters"), "{err}");
+        }
+        assert!(clean(" ").is_err() && clean(&"a".repeat(4097)).is_err());
+    }
+
+    #[test]
+    fn a_draft_tells_whether_the_point_commit_has_a_working_copy() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = crate::open(&dir.path().join("db"))?;
+        db.execute_batch("INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','room',0,0,'decided');
+            INSERT INTO jobs(job,review,seat,path,question,state) VALUES('j','r','a','/copy','q','done');")?;
+        let mut plan = draft("fix it", &json!("room"));
+        plan["choices"] = json!({"p1":{"task":"Fix P1","revision":"point"}});
+        choose(&mut plan, "p1")?;
+        db.execute(
+            "INSERT INTO work_orders(ticket,review,state,plan,stamp) VALUES('t','r','draft',?,'s')",
+            [plan.to_string()],
+        )?;
+        assert_eq!(apply(&db, "r", Command::Status, None)?["point_copy"], false);
+        db.execute("UPDATE reviews SET revision='point'", [])?;
+        assert_eq!(apply(&db, "r", Command::Status, None)?["point_copy"], true);
         Ok(())
     }
 
@@ -2445,6 +2612,7 @@ mod tests {
         for phrase in [
             "Codex do not implement this, Claude review it.",
             "Codex don't fix this, Claude review it.",
+            "Codex should not implement this and Claude should not review it.",
             "Codex implementiere das nicht, Claude prüft.",
             "Kein Auftrag: Codex implementiert, Claude prüft.",
         ] {
@@ -2522,6 +2690,7 @@ mod tests {
             "Do you have the repo?",
             "Welche Quellen seht ihr?",
             "Könnt ihr eigentlich den Installationscode von Gjallarhorn sehen?",
+            "Habt ihr Zugriff auf die Quellen?",
         ] {
             assert!(visibility_question(q), "{q}");
         }
@@ -2544,6 +2713,10 @@ mod tests {
             "What do you see in the code?",
             "Was seht ihr im Code?",
             "Seht ihr den Fehlercode?",
+            "Do you have sources for that?",
+            "Do you have a source?",
+            "Habt ihr eine Quelle?",
+            "Habt ihr Quellen für das?",
         ] {
             assert!(!visibility_question(q), "{q}");
         }
@@ -2573,6 +2746,8 @@ mod tests {
             "Codex implementiert, Claude reviewt, was Codex geschrieben hat.",
             "Codex implementiert das und Claude reviewt es, das hat Zeit bis morgen.",
             "Claude prüft, nachdem Codex es implementiert hat.",
+            "Claude, review it once Codex finished implementing it.",
+            "After Codex finished implementing it, Claude reviews it.",
         ] {
             assert!(intent(sentence), "{sentence}");
         }
@@ -2589,6 +2764,8 @@ mod tests {
             "Codex has fixed it and Claude reviewed it already.",
             "Codex hat es implementiert, Claude hat es reviewt.",
             "Claude fixed the bug and Codex tested it.",
+            "Codex finished implementing the fix and Claude finished reviewing it yesterday.",
+            "Codex is done implementing the change and Claude completed testing it.",
             "Ich teste gerade Claude, schreibe dir später.",
             "Claude reviewt den Code, den Codex geschrieben hat.",
             "Lass uns feiern, Codex hat es gebaut und Claude hat es geprüft.",

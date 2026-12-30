@@ -108,7 +108,9 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
             ) {
                 return Ok(format!("Assignment · {state}"));
             }
-            let question = order["result"]["answer_stamp"].as_str();
+            let question = order["result"]["answer_stamp"]
+                .as_str()
+                .filter(|_| order["result"]["awaiting_answer"] == true);
             let hint = match state {
                 "held" if order["continuation"].is_object() => {
                     "cancel removes the scheduled continuation · Esc back"
@@ -214,31 +216,34 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
             if keys.iter().any(|k| k == "base") {
                 let plan = &order["plan"];
                 let point = &plan["choices"][field(&plan["reference"])];
-                let commits = [&point["revision"], &plan["room_revision"]];
-                let Some(i) = setup::choose(
-                    "Choose the assignment base",
-                    vec![
+                let mut commits = vec![
+                    ("Point commit  ", &point["revision"]),
+                    ("Room commit   ", &plan["room_revision"]),
+                ];
+                // Approval needs a working copy of the base in this room.
+                if order["point_copy"] == false {
+                    commits.remove(0);
+                }
+                let mut options: Vec<_> = commits
+                    .iter()
+                    .map(|(name, commit)| {
                         (
-                            format!("Point commit   {}", field(commits[0])),
+                            format!("{name} {}", field(commit)),
                             field(&plan["task"]).into(),
-                        ),
-                        (
-                            format!("Room commit    {}", field(commits[1])),
-                            field(&plan["task"]).into(),
-                        ),
-                        ("Discard draft".into(), "No assignment will start.".into()),
-                    ],
-                )?
-                else {
+                        )
+                    })
+                    .collect();
+                options.push(("Discard draft".into(), "No assignment will start.".into()));
+                let Some(i) = setup::choose("Choose the assignment base", options)? else {
                     return Ok("Draft saved. Press 8 to return.".into());
                 };
-                if i == 2 {
+                if i == commits.len() {
                     work(Command::Cancel { stamp })?;
                     return Ok("Assignment cancelled.".into());
                 }
                 order = work(Command::Set {
                     field: "base".into(),
-                    value: field(commits[i]).into(),
+                    value: field(commits[i].1).into(),
                     expected: Some(stamp),
                 })?;
                 continue;

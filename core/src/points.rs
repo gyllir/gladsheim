@@ -714,14 +714,30 @@ fn criterion_lines_need_one_clear_verdict_and_reason() {
 
 pub fn coverage(answer: &str) -> Value {
     let mut result = json!({});
+    // A keyword without a value on its line can head a list.
+    let mut list: Option<(&str, Vec<&str>)> = None;
     for line in answer.lines() {
-        let line = line.trim_start_matches([' ', '\t', '*', '-', '_']);
-        for (prefix, key) in [("CHECKED:", "checked"), ("NOT CHECKED:", "not_checked")] {
-            if let Some(value) = line.strip_prefix(prefix) {
-                let value = value.trim_start_matches(['*', '_']).trim();
-                if !value.is_empty() {
-                    result[key] = json!(value);
-                }
+        let plain = line.trim_start_matches([' ', '\t', '*', '-', '_', '#', '>']);
+        let stated = [("CHECKED", "checked"), ("NOT CHECKED", "not_checked")]
+            .into_iter()
+            .find_map(|(prefix, key)| {
+                let rest = plain.strip_prefix(prefix)?.trim_start_matches(['*', '_']);
+                let value = rest.strip_prefix(':')?.trim_start_matches(['*', '_']);
+                Some((key, value.trim()))
+            });
+        if let Some((key, value)) = stated {
+            list = value.is_empty().then(|| (key, vec![]));
+            if !value.is_empty() {
+                result[key] = json!(value);
+            }
+        } else if let Some((key, items)) = &mut list
+            && !line.trim().is_empty()
+        {
+            if let Some(item) = line.trim_start().strip_prefix(['-', '*', '•']) {
+                items.push(item.trim());
+                result[*key] = json!(items.join("; "));
+            } else {
+                list = None;
             }
         }
     }
@@ -752,6 +768,17 @@ fn coverage_only_uses_explicit_lines() {
     assert_eq!(
         coverage("NOT CHECKED: nothing"),
         json!({"not_checked":"nothing"})
+    );
+    for text in [
+        "**CHECKED**: x\n**NOT CHECKED**: y",
+        "### CHECKED: x\n> __NOT CHECKED__: y",
+        "CHECKED:\n- x\n\n**NOT CHECKED:**\n* y\n\nThat is all.\n- other",
+    ] {
+        assert_eq!(coverage(text), json!({"checked":"x","not_checked":"y"}));
+    }
+    assert_eq!(
+        coverage("CHECKED:\n- a.rs\n- b.rs\nNOT CHECKED:\nText"),
+        json!({"checked":"a.rs; b.rs"})
     );
 }
 
@@ -861,8 +888,7 @@ pub(super) fn collect(db: &Connection, id: &str) -> Result<()> {
         .optional()?;
     let mut rejected = std::collections::HashMap::new();
     if let Some(previous) = previous {
-        let old = state(db, &previous)?;
-        for p in self::rejected(db, &old)? {
+        for p in &self::rejected(db, state(db, &previous)?)? {
             if let Some((path, line, _)) =
                 tally::location(p["excerpt"].as_str().unwrap_or_default())
             {
@@ -970,8 +996,37 @@ pub fn unresolved(view: &Value) -> Vec<&Value> {
         .collect()
 }
 
+/// The owner's rejections in this version and the ones before it, newest first.
+/// If a later version has a point at the same place, that one counts.
+pub(super) fn rejected(db: &Connection, mut view: Value) -> Result<Vec<Value>> {
+    let place = |p: &Value| {
+        let (path, line, _) = tally::location(p["excerpt"].as_str()?)?;
+        Some((path, line))
+    };
+    let mut list = vec![];
+    let mut later = std::collections::HashSet::new();
+    loop {
+        let own = rejected_here(db, &view)?.into_iter();
+        list.extend(
+            own.filter(|p| place(p).is_none_or(|at| !later.contains(&at)))
+                .cloned(),
+        );
+        later.extend(
+            view["points"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(place),
+        );
+        let Some(previous) = view["previous"]["id"].as_str() else {
+            return Ok(list);
+        };
+        view = state(db, previous)?;
+    }
+}
+
 /// Decision order can differ from point number order.
-pub(super) fn rejected<'a>(db: &Connection, view: &'a Value) -> Result<Vec<&'a Value>> {
+fn rejected_here<'a>(db: &Connection, view: &'a Value) -> Result<Vec<&'a Value>> {
     let by_number: std::collections::HashMap<_, _> = view["points"]
         .as_array()
         .into_iter()
@@ -1201,13 +1256,6 @@ pub(super) fn report(
         } else {
             out += "Evidence expired.\n\n";
         }
-        for link in p["replies"].as_array().into_iter().flatten() {
-            out += &format!("Answer · Turn {}", link["turn"]);
-            if let Some(n) = link["paragraph"].as_u64() {
-                out += &format!(" · paragraph {n}");
-            }
-            out += "\n\n";
-        }
         if let Some(note) = p["place_note"].as_str() {
             out += &format!("{note}\n\n");
         }
@@ -1280,6 +1328,17 @@ pub(super) fn report(
                         out += "Supplement omitted from reader copy.\n\n";
                     }
                 }
+            }
+            // Versions start again in each review, replies belong to this one.
+            let own = record["review"].is_null() || record["review"] == view["id"];
+            for link in p["replies"].as_array().into_iter().flatten().filter(|l| {
+                own && l["version"].as_u64() == Some(record["version"].as_u64().unwrap_or(1))
+            }) {
+                out += &format!("Answer · Turn {}", link["turn"]);
+                if let Some(n) = link["paragraph"].as_u64() {
+                    out += &format!(" · paragraph {n}");
+                }
+                out += "\n\n";
             }
             for d in record["decisions"].as_array().into_iter().flatten() {
                 out += &format!(

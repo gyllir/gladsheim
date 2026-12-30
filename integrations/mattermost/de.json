@@ -263,6 +263,7 @@
 "passed": "bestanden",
 "(unsandboxed)": "(ohne Sandbox)",
 "Possible secrets removed": "Mögliche Zugangsdaten entfernt",
+"Long lines removed": "Lange Zeilen entfernt",
 "See reasons above.\n": "Begründungen siehe oben.\n",
 "See verdicts and reasons above.\n": "Urteile und Begründungen siehe oben.\n",
 "See criterion verdicts above.\n": "Urteile je Kriterium siehe oben.\n",

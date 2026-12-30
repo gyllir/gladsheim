@@ -2142,6 +2142,32 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
+    fn local_edits_follow_the_owners_ignore_list() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let (config, list) = (home.path().join("config"), home.path().join("ignore"));
+        fs::write(&list, ".idea/\n")?;
+        fs::write(
+            &config,
+            format!("[core]\nexcludesFile = {}\n", list.display()),
+        )?;
+        if !alone(
+            "local_edits_follow_the_owners_ignore_list",
+            &[("GIT_CONFIG_GLOBAL", config.to_str().unwrap())],
+        ) {
+            return Ok(());
+        }
+        let repo = home.path().join("repo");
+        fs::create_dir_all(repo.join(".idea"))?;
+        workspace::git(&repo, &["init", "-q"])?;
+        fs::write(repo.join(".idea/x"), "x")?;
+        assert_eq!(workspace::local_edits(&repo)?, 0);
+        fs::write(repo.join("new"), "x")?;
+        assert_eq!(workspace::local_edits(&repo)?, 1);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn push_urls_use_the_checkout_and_the_owners_settings() -> Result<()> {
         let home = tempfile::tempdir()?;
         let other = home.path().join(".git");

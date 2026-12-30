@@ -458,7 +458,7 @@ The room and all reviewers get the same command, result and quoted last
 lines of output. Before saving or sharing test output, Gladsheim replaces
 likely secrets with `[removed]` and records the removal in the result.
 This also applies during an assignment. Lines longer than 64 KiB are
-removed before the output is shortened. A failed test still starts the review. The room and
+removed before the output is shortened and counted apart from likely secrets. A failed test still starts the review. The room and
 client time limits start after the test.
 
 Pause or interrupt ends the test and pauses the room. Stop closes it.
@@ -542,7 +542,8 @@ and keep that flag when approving. In the terminal use **Omit rejected
 points** under **Review at a new revision**. The choice is part of the approval.
 
 This block quotes the claim, place when known and reason for up to twelve
-rejections, newest first. Long fields are shortened. The block reports
+rejections, newest first, including those from earlier versions. A newer
+point at the same path and line replaces an older rejection. Long fields are shortened. The block reports
 how many points did not fit. Reviewers should name the earlier point and
 bring new evidence to raise it again. Without rejections the review opens
 as before.

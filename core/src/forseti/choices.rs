@@ -262,12 +262,13 @@ fn entries(context: &Value) -> Vec<Entry> {
 }
 
 /// Letters, digits and single spaces in lower case: the same question in
-/// another case or punctuation is the same question.
+/// another case or punctuation is the same question. C, C++ and C# differ.
 // ponytail: a reworded question passes. Compare meaning once owners see loops.
 fn plain(text: &str) -> String {
     let lower = text.to_lowercase();
-    let words = lower.split(|c: char| !c.is_alphanumeric());
+    let words = lower.split(|c: char| !c.is_alphanumeric() && !matches!(c, '+' | '#'));
     words
+        .map(|w| w.trim_start_matches(['+', '#']))
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
@@ -346,7 +347,8 @@ pub(crate) fn next_brief(view: &Value, answer: &str) -> Result<Move<String>> {
             ..
         } => {
             let number = word.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
-            if word.chars().all(char::is_numeric) {
+            let digits = word.strip_prefix(['-', '+']).unwrap_or(&word);
+            if !digits.is_empty() && digits.chars().all(char::is_numeric) {
                 ensure!(
                     number.is_some_and(|i| i < options.len()),
                     "Choose an option from 1 to {} or write your own answer",
@@ -581,7 +583,7 @@ fn read_step(view: &Value, job: &str) -> Read<Step> {
             };
             let question = one_question(question)?;
             let blocks = text(blocks)?;
-            if let Some(gap) = trail.iter().find(|e| e.answer.is_none()) {
+            if let Some(gap) = trail.last().filter(|e| e.answer.is_none()) {
                 return Ok(Step::Handback {
                     by: "engine",
                     reason: format!(
@@ -744,9 +746,10 @@ pub fn read(view: &Value, job: Option<&str>) -> Result<Value> {
     if let Some(voice) = turn.get("voice") {
         out["voice"] = voice.clone();
     }
-    // The owner's answer is due while nothing followed the step in the room.
+    // The owner's answer is due while nothing followed the step in the open room.
     out["open"] = json!(
-        jobs.last().is_some_and(|j| j["job"] == id)
+        view["phase"] == "open"
+            && jobs.last().is_some_and(|j| j["job"] == id)
             && turn["answer"].is_string()
             && turn["step_stopped"] != true
     );
@@ -962,8 +965,8 @@ mod tests {
             assert_eq!(data["ask"], "Which queue do I pick?");
             entries(&data)
         };
-        for invalid in ["0", " 3 ", "9999999999999999999999999999"] {
-            assert!(next_brief(&view, invalid).is_err());
+        for invalid in ["0", " 3 ", "9999999999999999999999999999", "-1", "+3"] {
+            assert!(next_brief(&view, invalid).is_err(), "{invalid}");
         }
         // A number, a name and "ok" for the recommendation name the same option.
         let first = trail(next(&view, "1"));
@@ -1070,6 +1073,11 @@ mod tests {
         // Under the open fact the moderator may still recommend.
         let weighed = answered(view.clone(), next(&view, "unknown"), Some(DECISION));
         assert_eq!(read(&weighed, None)?["kind"], "decision");
+        // After a decision another fact can be asked. The old gap is no repetition.
+        let later = answered(weighed.clone(), next(&weighed, "1"), Some(again));
+        assert_eq!(read(&later, None)?["kind"], "fact");
+        let same = answered(weighed.clone(), next(&weighed, "1"), Some(FACT));
+        assert_eq!(read(&same, None)?["kind"], "handback");
         Ok(())
     }
 
@@ -1130,6 +1138,45 @@ mod tests {
         let voiced = answered(voiced.clone(), begin(&voiced, "b", None)?, Some(DECISION));
         assert_eq!(read(&voiced, None)?["kind"], "unusable");
         Ok(())
+    }
+
+    #[test]
+    fn a_step_closes_with_its_room() -> Result<()> {
+        let mut view = started(DECISION);
+        assert_eq!(read(&view, None)?["open"], true);
+        view["phase"] = json!("decided");
+        assert_eq!(read(&view, None)?["open"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn closing_emphasis_before_the_colon_is_read() -> Result<()> {
+        let bold = DECISION
+            .replace("**DECISION:**", "DECISION:")
+            .lines()
+            .map(|line| match line.split_once(": ") {
+                Some((tag, rest)) if tag.chars().all(|c| c.is_ascii_uppercase()) => {
+                    format!("**{tag}**: {rest}\n")
+                }
+                _ => format!("{line}\n"),
+            })
+            .collect::<String>();
+        assert!(bold.contains("**RECOMMEND**: "));
+        for text in [bold.clone(), bold.replace("**", "__")] {
+            let shown = read(&started(&text), None)?;
+            assert_eq!(shown["kind"], "decision", "{shown}");
+            assert_eq!(shown["options"][0]["name"], "Test first");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_technical_name_makes_another_question() {
+        let asked = "Do we support C?";
+        for other in ["Do we support C++?", "Do we support C#?"] {
+            assert_ne!(plain(asked), plain(other));
+        }
+        assert_eq!(plain(asked), plain("# do we support: **C**"));
     }
 
     #[test]

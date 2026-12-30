@@ -7,6 +7,9 @@ pub struct Scan {
     pub count: usize,
     pub places: Vec<Place>,
     pub committed: bool,
+    /// Lines of a test output dropped for their length. Included in `count`.
+    #[serde(skip)]
+    pub long: usize,
 }
 
 #[derive(Clone, Serialize)]
@@ -116,15 +119,18 @@ impl Scan {
         }
         let mut hidden = Scan::default();
         hidden.field("instruction", &mut plan["instruction"]);
+        // Without a reference the summary lists every choice. Later the task holds the selected one.
+        let listed = plan["reference"].as_str().is_none_or(str::is_empty);
+        let choices = if listed { &mut *self } else { &mut hidden };
         for choice in plan["choices"]
             .as_object_mut()
             .into_iter()
             .flat_map(|m| m.values_mut())
         {
             if choice.is_object() {
-                hidden.field("choice", &mut choice["task"]);
+                choices.field("choice", &mut choice["task"]);
             } else {
-                hidden.field("choice", choice);
+                choices.field("choice", choice);
             }
         }
         self.commands(plan);
@@ -452,6 +458,7 @@ pub(crate) fn test_tail(log: impl std::io::Read) -> std::io::Result<(String, Sca
             reader.skip_until(b'\n')?;
             tail.push_str("[removed]\n");
             scan.count += 1;
+            scan.long += usize::from(!key && self::scan("test", &line).count == 0);
         } else if key {
             key = !line.contains("-----END ");
         } else {
@@ -631,5 +638,22 @@ mod tests {
         let (tail, scan) = test_tail(bytes.as_bytes()).unwrap();
         assert_eq!(scan.count, 1);
         assert_eq!(tail, "[removed]\nlast\n");
+        assert_eq!(scan.long, 1);
+        let bytes = format!("{token}{}\nlast\n", "ü".repeat(33000));
+        let (tail, scan) = test_tail(bytes.as_bytes()).unwrap();
+        assert_eq!((scan.count, scan.long), (1, 0));
+        assert_eq!(tail, "[removed]\nlast\n");
+    }
+
+    #[test]
+    fn a_draft_counts_the_choices_it_lists() {
+        let token = format!("ghp_{}", "Ab7k".repeat(9));
+        for (reference, task, count) in [("", "", 1), ("p1", token.as_str(), 1)] {
+            let mut data = serde_json::json!({"summary":"","plan":{"reference":reference,"task":task,
+                "choices":{"p1":{"task":token},"p2":{"task":"plain"}}}});
+            Scan::default().assignment_preview(&mut data);
+            assert_eq!(data["secrets"]["count"], count, "{reference}");
+            assert!(!data.to_string().contains(&token));
+        }
     }
 }
