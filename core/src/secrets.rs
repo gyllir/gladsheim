@@ -215,7 +215,67 @@ fn private_key(s: &str) -> Option<usize> {
         return None;
     }
     let close = format!("-----END {label}-----");
-    Some(s.find(&close).map_or(s.len(), |i| i + close.len()))
+    if let Some(i) = s.find(&close) {
+        return Some(i + close.len());
+    }
+    // Someone may only name the header, or the key was cut off. Take what can belong to
+    // a key and leave the text behind it.
+    let start = "-----BEGIN -----".len() + label.len();
+    let mut lines = s[start..].split_inclusive('\n');
+    let first = lines.next().unwrap_or_default();
+    // Escaped, a whole key and the text behind it stand in one line.
+    let data = key_data(first);
+    if data < first.trim_end().len() {
+        return Some(start + data);
+    }
+    let rest = lines
+        .take_while(|line| key_line(line))
+        .map(str::len)
+        .sum::<usize>();
+    // A row that was cut off can be short and have text behind it.
+    let row = s[start..].trim_start_matches(|c: char| c.is_whitespace() || c == '\\');
+    let cut = row.bytes().take_while(|b| key_byte(*b)).count();
+    let cut = if cut < 12 {
+        0
+    } else {
+        s.len() - start - row.len() + cut
+    };
+    Some(start + cut.max(first.len() + rest))
+}
+
+fn key_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')
+}
+
+/// Where the key data of a line ends, whatever stands before it. 0 if there is none.
+fn key_data(line: &str) -> usize {
+    let bytes = line.as_bytes();
+    let (mut end, mut run) = (0, 0);
+    for (i, b) in bytes.iter().enumerate() {
+        run = if key_byte(*b) { run + 1 } else { 0 };
+        if run >= 40 {
+            end = i + 1;
+        }
+    }
+    if end > 0 {
+        // The last row of a key is shorter.
+        end += bytes[end..]
+            .iter()
+            .take_while(|b| key_byte(**b) || **b == b'\\')
+            .count();
+    }
+    end
+}
+
+/// Whether a line can stand inside a key block.
+fn key_line(line: &str) -> bool {
+    let text =
+        line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '>' | '|' | '"' | '\''));
+    key_data(line) > 0
+        || text.bytes().all(|b| key_byte(b) || b == b'\\')
+        || ["Proc-Type:", "DEK-Info:", "Version:", "Comment:"]
+            .iter()
+            .any(|field| text.starts_with(field))
 }
 
 fn placeholder(s: &str) -> bool {
@@ -451,6 +511,8 @@ pub(crate) fn test_tail(log: impl std::io::Read) -> std::io::Result<(String, Sca
             break;
         }
         let line = String::from_utf8_lossy(&buf);
+        // Without its last line a key ends where other text begins.
+        key &= key_line(&line) || line.contains("-----END ");
         if n == 65536 && !buf.ends_with(b"\n") {
             key |= line
                 .match_indices("-----BEGIN ")
@@ -574,6 +636,37 @@ mod tests {
             assert_eq!(found.places[0].kind, kind);
             assert_eq!(scan("input", &miss).count, 0);
         }
+    }
+
+    #[test]
+    fn a_key_without_an_end_leaves_the_text_behind_it() {
+        let begin = "-----BEGIN PRIVATE KEY-----";
+        let row = "Ab7k".repeat(16);
+        let clean = |text: &str| Scan::default().redact("input", text);
+        assert_eq!(
+            clean(&format!(
+                "It looks for `{begin}` in line 3.\n\nMore text.\n"
+            )),
+            "It looks for `[removed]` in line 3.\n\nMore text.\n"
+        );
+        for key in [
+            format!("{begin}\n{row}\n{row}\nAb7k==\n"),
+            format!("{begin}\nProc-Type: 4,ENCRYPTED\n\n{row}\n"),
+            format!("{begin}\n12 | {row}\n13 | {row}\n"),
+            format!("{begin}\\n{row}\\n{row}\\nAb7k==\\n"),
+            format!("{begin}\nMIIEvQIBADAN"),
+        ] {
+            let text = clean(&format!("a {key}\", then two more words.\nLast"));
+            assert!(!text.contains("Ab7k") && !text.contains("MIIE"), "{text}");
+            assert!(text.ends_with("Last"), "{text}");
+        }
+        let log = format!("{begin}\n{row}\n{row}\nerror: 3 tests failed\n");
+        let (tail, scan) = test_tail(log.as_bytes()).unwrap();
+        assert_eq!(scan.count, 1);
+        assert!(
+            !tail.contains("Ab7k") && tail.ends_with("error: 3 tests failed\n"),
+            "{tail}"
+        );
     }
 
     #[test]

@@ -707,7 +707,11 @@ else:
         else:
             send(method="turn/completed", params=dict(threadId=sid,turn=dict(id="turn",status="failed",error=error)))
         sys.exit()
-    if "codex-window-block" in prompt or "codex-unknown-limit" in prompt:
+    reset=(Path(os.environ["CALL_LOG"]).parent/"reset").exists()
+    if "codex-window-block" in prompt and not reset and prompt.startswith("Gladsheim assignment · writer"):
+        Path("example").write_text("half an edit")
+        Path("half").touch()
+    if "codex-window-block" in prompt and not reset or "codex-unknown-limit" in prompt:
         send(method="turn/completed", params=dict(threadId=sid, turn=dict(
             id="turn", status="failed", error=dict(codexErrorInfo="usageLimitExceeded",
                                                    message="private-provider-text"))))

@@ -407,8 +407,9 @@ pub(super) fn prompt(
             && !delivery::testing(db, id)?
             && db
                 .prepare(
-                    "SELECT 1 FROM jobs WHERE review=?1 AND job=?2 AND rowid=(
-                 SELECT min(j.rowid) FROM jobs j WHERE j.review=?1 AND j.seat=jobs.seat)",
+                    "SELECT 1 FROM jobs WHERE review=?1 AND job=?2 AND (rowid=(
+                 SELECT min(j.rowid) FROM jobs j WHERE j.review=?1 AND j.seat=jobs.seat)
+                 OR EXISTS(SELECT 1 FROM repeats WHERE job=?2))",
                 )?
                 .exists(params![id, job])?
         {

@@ -719,6 +719,10 @@ fn tick(home: &Path, db: &mut Connection, stopping: &Mutex<bool>) -> Result<()> 
             if r["revision"].is_null() {
                 r["revision"] = json!(s.base);
             }
+            if s.role == "writer" {
+                // The next call starts clean, without half an edit or files of the setup.
+                r["preparing"] = json!(true);
+            }
             r["message"] = json!("Usage limit reached. The call counts.");
             "held"
         }

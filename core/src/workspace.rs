@@ -1334,14 +1334,11 @@ pub fn writer_result(
             let mut modes = meta.trim_start_matches(':').split(' ');
             let old_mode = modes.next().unwrap_or_default();
             let new_mode = modes.next().unwrap_or_default();
-            // Deleting a link counts like adding one.
-            let mode = if new_mode == "000000" {
-                old_mode
-            } else {
-                new_mode
-            };
+            // Deleting or replacing a link counts like adding one.
             ensure!(
-                !matches!(mode, "120000" | "160000"),
+                ![old_mode, new_mode]
+                    .iter()
+                    .any(|mode| matches!(*mode, "120000" | "160000")),
                 "{name}: links and submodules need the owner's decision"
             );
             if meta.ends_with(" M") && normalization(dir, name)? {
@@ -3157,7 +3154,7 @@ mod tests {
             format!("{e:#}").contains("bad.json: JSON validation failed"),
             "{e:#}"
         );
-        // R16: a committed link replaced by a broken regular file is checked too.
+        // R16: replacing a committed link by a regular file needs the owner.
         let (dir, _) = repo();
         let p = dir.path();
         std::os::unix::fs::symlink("a.txt", p.join("s.json")).unwrap();
@@ -3182,7 +3179,7 @@ mod tests {
         std::fs::write(p.join("s.json"), "{broken").unwrap();
         let e = commit(p, head.trim(), &plan).unwrap_err();
         assert!(
-            format!("{e:#}").contains("s.json: JSON validation failed"),
+            format!("{e:#}").contains("s.json: links and submodules"),
             "{e:#}"
         );
     }

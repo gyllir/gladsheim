@@ -185,6 +185,21 @@ class Limits(pilot.Pilot):
         self.assertEqual(self.wait_work("complete")["started"], 3)
         self.assertNotIn("continuation", self.ok(*args, "status"))
 
+    def test_assignment_reset_after_half_an_edit(self):
+        args = self.implementation("codex-window-block", budget=3)
+        self.ok(*args, "approve", self.stamp)
+        self.assertEqual(self.wait_work("held")["started"], 1)
+        self.future_reset(self.work_id)
+        self.ok(*args, "resume", "--at-reset")
+        (self.root / "reset").touch()
+        self.due(self.work_id)
+        for _ in range(100):
+            if self.ok(*args, "status")["state"] != "held":
+                break
+            time.sleep(.05)
+        self.assertEqual(self.wait_work("complete")["started"], 3)
+        self.assertEqual([f["path"] for f in self.ok(*args, "status")["diff"]["files"]], ["example"])
+
     def test_reset_requires_native_and_known_time(self):
         room = self.single("claude-window-week")["id"]
         self.assertIn("No reset time", self.exec("resume", room, "--at-reset").stderr)

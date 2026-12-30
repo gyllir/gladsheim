@@ -974,6 +974,25 @@ pub fn open(path: &Path) -> Result<Connection> {
         tx.pragma_update(None, "user_version", SCHEMA)?;
         tx.commit()?;
     }
+    if !db
+        .prepare("SELECT 1 FROM sqlite_master WHERE name='shared_turns' AND sql LIKE '%repeats%'")?
+        .exists([])?
+    {
+        db.execute_batch(
+            "BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS repeats(
+                job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE);
+            DROP VIEW IF EXISTS shared_turns;
+            CREATE VIEW shared_turns AS
+                SELECT j.job FROM jobs j WHERE
+                    EXISTS(SELECT 1 FROM round_turns WHERE job=j.job)
+                    OR EXISTS(SELECT 1 FROM room_replies WHERE job=j.job)
+                    OR EXISTS(SELECT 1 FROM repeats WHERE job=j.job)
+                    OR (NOT EXISTS(SELECT 1 FROM direct_replies WHERE job=j.job)
+                        AND NOT EXISTS(SELECT 1 FROM jobs k WHERE k.review=j.review AND k.seat=j.seat AND k.rowid<j.rowid));
+            COMMIT;",
+        )?;
+    }
     // Also install these tables in homes already on this schema.
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS rejected_context(
@@ -1173,7 +1192,8 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
     (SELECT min(seq) FROM events e WHERE e.job=j.job AND
         (kind IN ('done','manual_recovery') OR kind='asked by '||j.seat)),
     EXISTS(SELECT 1 FROM reassessments a WHERE a.job=j.job),
-    EXISTS(SELECT 1 FROM events e WHERE e.job=j.job AND e.kind='step stopped')
+    EXISTS(SELECT 1 FROM events e WHERE e.job=j.job AND e.kind='step stopped'),
+    EXISTS(SELECT 1 FROM repeats p WHERE p.job=j.job)
     FROM jobs j WHERE review=? ORDER BY j.rowid")?;
     let jobs=q.query_map([id],|r|{
         let mut item=json!({"job":r.get::<_,String>(0)?,"seat":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,"question":r.get::<_,String>(3)?});
@@ -1183,6 +1203,8 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
         if r.get::<_,bool>(12)? {item["reassessment"]=json!(true);}
         if r.get::<_,bool>(13)? {item["step_stopped"]=json!(true);}
         if r.get::<_,bool>(8)? {item["room_reply"]=json!(r.get::<_,bool>(9)?);}
+        // An opening answer given again after a usage limit, see continuation::repeat.
+        if r.get::<_,bool>(14)? {item["repeat"]=json!(true);}
         if public {
             item["answer"]=json!(r.get::<_,Option<String>>(4)?);
             if let Some(seq) = r.get::<_,Option<i64>>(11)? {
@@ -1378,7 +1400,7 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
                 && (job["reassessment"] == true
                     || job["point"]["material"] == "original"
                     || (view["purpose"] == "review"
-                        && i < people.len()
+                        && (i < people.len() || job["repeat"] == true)
                         && (job["discussion"].is_null()
                             || discussion::second_review(db, id, job["job"].as_str().unwrap())?)))
             {
@@ -1387,9 +1409,14 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
             }
         }
         if let Some(text) = jobs.first().and_then(|j| j["setup"]["criteria"].as_str()) {
-            let reviewers: Vec<_> = jobs
-                .iter()
-                .take(people.len())
+            let mut openings: Vec<_> = jobs.iter().take(people.len()).collect();
+            for again in jobs.iter().filter(|j| j["repeat"] == true) {
+                if let Some(first) = openings.iter_mut().find(|j| j["seat"] == again["seat"]) {
+                    *first = again;
+                }
+            }
+            let reviewers: Vec<_> = openings
+                .into_iter()
                 .filter(|j| j["shared"] == true)
                 .map(|j| {
                     (
@@ -3161,7 +3188,7 @@ fn apply_room(
                     queue::withdraw(&tx, id)?;
                     tx.execute("UPDATE work_orders SET state='cancelled',changed=unixepoch(),
                         result=json_set(result,'$.message','Room stopped. Existing files are retained. External work may continue.')
-                        WHERE review=? AND state IN ('running','queued','paused')", [id])?;
+                        WHERE review=? AND state IN ('running','queued','paused','held','complete','draft')", [id])?;
                     "stop"
                 }
                 Reveal { .. } => {

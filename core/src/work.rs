@@ -2226,19 +2226,26 @@ mod tests {
     }
 
     #[test]
-    fn stopping_room_cancels_running_assignment() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let mut db = crate::open(&dir.path().join("db"))?;
-        db.execute_batch(r#"INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','abc',1,0,'open');
-            INSERT INTO participants VALUES('r','a','p','A','local-owner');
-            INSERT INTO jobs(job,review,seat,state,question,path) VALUES('j','r','a','done','q','');
-            INSERT INTO work_orders(ticket,review,state,plan,stamp,result) VALUES
-            ('t','r','running','{"ticket":"t","reference":"direct"}','s','{}');"#)?;
-        crate::apply(&mut db, crate::Action::Stop { id: "r".into() })?;
-        assert_eq!(
-            apply(&db, "r", Command::Status, None)?["state"],
-            "cancelled"
-        );
+    fn stopping_room_cancels_its_assignment() -> Result<()> {
+        for (before, after) in [
+            ("running", "cancelled"),
+            ("held", "cancelled"),
+            ("complete", "cancelled"),
+            ("draft", "cancelled"),
+            ("uncertain", "uncertain"),
+        ] {
+            let dir = tempfile::tempdir()?;
+            let mut db = crate::open(&dir.path().join("db"))?;
+            db.execute_batch(r#"INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','abc',1,0,'open');
+                INSERT INTO participants VALUES('r','a','p','A','local-owner');
+                INSERT INTO jobs(job,review,seat,state,question,path) VALUES('j','r','a','done','q','');
+                INSERT INTO work_orders(ticket,review,state,plan,stamp,result) VALUES
+                ('t','r','running','{"ticket":"t","reference":"direct"}','s','{}');"#)?;
+            db.execute("UPDATE work_orders SET state=?", [before])?;
+            crate::apply(&mut db, crate::Action::Stop { id: "r".into() })?;
+            let state: String = db.query_row("SELECT state FROM work_orders", [], |r| r.get(0))?;
+            assert_eq!(state, after);
+        }
         Ok(())
     }
 

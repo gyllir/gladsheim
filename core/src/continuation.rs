@@ -246,11 +246,18 @@ fn repeat(db: &Connection, old: &str) -> Result<String> {
     for sql in [
         "INSERT INTO direct_replies SELECT ? FROM direct_replies WHERE job=?",
         "INSERT INTO room_replies SELECT ? FROM room_replies WHERE job=?",
+        // An opening answer has no record of its own. It is shared as the first turn of
+        // its seat, which the repeat no longer is.
+        "INSERT INTO repeats SELECT ?1 WHERE NOT EXISTS(SELECT 1 FROM direct_replies WHERE job=?2)
+            AND NOT EXISTS(SELECT 1 FROM round_turns WHERE job=?2)",
         "INSERT INTO turn_sources SELECT ?,body FROM turn_sources WHERE job=?",
         "INSERT INTO voices SELECT ?,kind,profile,template,role FROM voices WHERE job=?",
         "INSERT INTO check_material SELECT ?,kind,sha FROM check_material WHERE job=?",
         "INSERT INTO counter_statements SELECT ?,source,paragraph,excerpt FROM counter_statements WHERE job=?",
         "UPDATE points SET check_job=? WHERE check_job=?",
+        "UPDATE point_questions SET job=? WHERE job=?",
+        "UPDATE amendments SET job=? WHERE job=?",
+        "UPDATE events SET job=? WHERE job=? AND kind LIKE 'asked by %'",
         "UPDATE reassessments SET job=? WHERE job=?",
         "UPDATE round_turns SET job=? WHERE job=?",
         "INSERT INTO chat_dispatch(job) SELECT ? FROM chat_dispatch WHERE job=?",
@@ -394,6 +401,57 @@ mod tests {
                 view["continuation_reason"]
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_repeated_opening_counts_as_the_answer_of_its_seat() -> Result<()> {
+        let mut db = limited()?;
+        db.execute_batch(
+            r#"UPDATE reviews SET phase='blind',remaining=2;
+            INSERT INTO jobs(job,review,seat,path,question,state,answer)
+                VALUES('k','r','b','','q','done','C1 not met: b
+C2 met: b');
+            INSERT INTO participants VALUES('r','b','seat-b','B','local-owner');
+            INSERT INTO room_settings VALUES('r',0,'{"criteria":"one\ntwo"}');"#,
+        )?;
+        arm(&mut db)?;
+        db.execute("UPDATE continuations SET due=unixepoch()-1", [])?;
+        let (new, _) = check(&mut db, "r", |_, _| Ok(None))?.context("no repeat")?;
+        db.execute(
+            "UPDATE jobs SET state='done',answer='C1 met: a\nC2 met: a' WHERE job=?",
+            [&new],
+        )?;
+        assert!(!state(&db, "r")?.to_string().contains("C1 met"));
+        db.execute("UPDATE reviews SET phase='open'", [])?;
+        let view = state(&db, "r")?;
+        let job = &view["jobs"][2];
+        assert_eq!(
+            (&job["shared"], &job["repeat"]),
+            (&json!(true), &json!(true))
+        );
+        assert!(job["room_reply"].is_null() && view["jobs"][0]["repeat"].is_null());
+        let table = view["criterion_table"].to_string();
+        assert!(table.contains("Criterion | A | B"), "{table}");
+        assert!(!table.contains("not checked"), "{table}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_repeated_check_keeps_its_points() -> Result<()> {
+        let mut db = limited()?;
+        db.execute_batch(
+            "INSERT INTO direct_replies VALUES('j'); INSERT INTO room_replies VALUES('j');
+            INSERT INTO point_questions VALUES('j',1,1);",
+        )?;
+        event(&db, "r", "asked by b", Some("j"), "engine")?;
+        arm(&mut db)?;
+        db.execute("UPDATE continuations SET due=unixepoch()-1", [])?;
+        let (new, _) = check(&mut db, "r", |_, _| Ok(None))?.context("no repeat")?;
+        let job: String = db.query_row("SELECT job FROM point_questions", [], |r| r.get(0))?;
+        assert_eq!(job, new);
+        assert_eq!(mention::asked_by(&db, &new)?.as_deref(), Some("b"));
+        assert_eq!(state(&db, "r")?["jobs"][1]["room_reply"], true);
         Ok(())
     }
 

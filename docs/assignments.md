@@ -349,6 +349,8 @@ deadline. Pausing an open room delays queued handovers until the room resumes.
 Stopping cannot recall a remote request.
 If a [usage limit](reviews.md#provider-limits) holds a step, use
 `gladsheim work REVIEW resume --at-reset` for one more call after reset.
+A writer then starts again from the last recorded version, without the edits
+of the interrupted call.
 Use `gladsheim work REVIEW resume --cancel` to cancel the scheduled call.
 If sign-in fails before the client receives the prompt, status shows the
 cause and the assignment stays on hold. If the database is busy when a
