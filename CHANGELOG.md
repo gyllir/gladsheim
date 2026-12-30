@@ -114,10 +114,10 @@ Terminal and second opinions
 - Calling an unfinished second opinion again warns before the other agent would read your answer.
 - The `voice` preview names the `--client` needed for sending.
 - Changing the group of a room from the channel explains a problem with the directory.
-- **F6** names a running session that holds a seat. For a decision step it also shows and checks the points, sources and earlier answers added to the request.
-- `@Codex` and `@Claude` address the seat that client last answered for. The @ picker replaces an address you already chose.
+- **F6** and the message form name the running session that holds a seat, and the client profile that starts if it ends before you send. For a decision step it also shows and checks the points, sources and earlier answers added to the request.
+- `@Codex` and `@Claude` address the seat whose last answer came from that client. The @ picker replaces an address you already chose.
 - Chats open at the first unread reply or at the end. The view jumps to a new turn and otherwise stays where you were reading.
-- Refused dates and verdicts, and rechecks with a wrong path or revision, keep the filled form. “Fixed” is offered only when a newer commit is involved.
+- Refused dates and verdicts, and rechecks with a wrong path or revision, keep the filled form. “Fixed” is offered only when the point was checked on another commit.
 - The desktop alert no longer reports complete replies when a client failed.
 - The full form asks only for the profile of the participant you address. In narrow terminals the footer shows the typing keys while you write.
 - Repeating an approved second opinion with `--issue` after ten minutes says that the code was already used.
