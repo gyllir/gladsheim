@@ -1255,10 +1255,7 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
         {
             item["login_required"] = json!(true);
         }
-        if db
-            .prepare_cached("SELECT 1 FROM events WHERE job=? AND kind='vm'")?
-            .exists([item["job"].as_str()])?
-        {
+        if delivery::ran_in_vm(db, item["job"].as_str().unwrap())? {
             item["vm"] = json!(true);
         }
         if let Some(reason) = db
@@ -2849,7 +2846,8 @@ fn apply_room(
                 )?;
             }
             if let Some(text) = answer {
-                if worker {
+                // A VM worker still has to remove its sandbox after booking.
+                if worker && !delivery::ran_in_vm(&tx, job)? {
                     tx.execute(
                         "UPDATE local_workers SET status='finished' WHERE job=?",
                         [job],

@@ -176,7 +176,8 @@ Esc to leave the input field, then **v** to read more. Scroll up to hold
 your place. **End** follows the latest text.
 
 The engine keeps the last 4,000 characters in memory until the turn ends.
-A new text block replaces an earlier remark. Only the final answer enters
+A new text block replaces an earlier remark. The preview stops at the
+first line starting with `NOTE-CHANGE-`. Only the final answer enters
 history, prompts, points and exports. `gladsheim show ROOM` includes the
 unfinished text in `progress.partial` when the step is visible. Blind
 reviews keep both hidden. `wait` keeps its completion report. `second`

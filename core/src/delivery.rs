@@ -16,6 +16,19 @@ pub fn in_vm(db: &Connection, job: &str) -> Result<()> {
     record_problem(db, job, "vm")
 }
 
+/// A new reservation or claim starts another attempt on the same job.
+pub fn ran_in_vm(db: &Connection, job: &str) -> Result<bool> {
+    use rusqlite::OptionalExtension;
+    Ok(db
+        .prepare_cached(
+            "SELECT kind='vm' FROM events WHERE job=? AND kind IN ('reserved','claimed','vm')
+             ORDER BY seq DESC LIMIT 1",
+        )?
+        .query_row([job], |row| row.get(0))
+        .optional()?
+        .unwrap_or(false))
+}
+
 /// Whether this room's next turns run in a VM. Like the order, the latest event is the setting.
 pub fn vm(db: &Connection, id: &str) -> Result<bool> {
     use rusqlite::OptionalExtension;
@@ -65,11 +78,15 @@ fn record_problem(db: &Connection, job: &str, kind: &str) -> Result<()> {
 pub struct Ticket {
     job: String,
     adapter: String,
+    in_vm: bool,
     revision: String,
 }
 
 pub trait Adapter {
     fn name(&self) -> &str;
+    fn in_vm(&self) -> bool {
+        false
+    }
     /// Local capability checks only. Must not start a turn.
     fn ready(&self, job: &str, revision: &str) -> Result<()>;
     /// Return only after a matching start event.
@@ -86,6 +103,7 @@ pub fn prepare(db: &Connection, job: &str, adapter: &impl Adapter) -> Result<Tic
     Ok(Ticket {
         job: job.into(),
         adapter: adapter.name().into(),
+        in_vm: adapter.in_vm(),
         revision,
     })
 }
@@ -123,7 +141,7 @@ fn reserve_inner(db: &mut Connection, t: &Ticket, profile: Option<(&str, &str)>)
         params![t.job, t.revision],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    if phase != "ready" {
+    if phase != "ready" || (profile.is_some() && vm(&tx, &id)? != t.in_vm) {
         return Ok(false);
     }
     enabled(&tx, &id)?;

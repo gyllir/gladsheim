@@ -14,6 +14,7 @@ struct Seen {
     at: Instant,
     item: String,
     partial: VecDeque<char>,
+    marker: Option<usize>,
 }
 static RUNNING: Mutex<Option<HashMap<String, Seen>>> = Mutex::new(None);
 
@@ -40,6 +41,7 @@ fn update(job: &str, change: impl FnOnce(&mut Seen)) {
                 at: Instant::now(),
                 item: String::new(),
                 partial: VecDeque::new(),
+                marker: Some(0),
             }),
         };
         change(seen);
@@ -58,10 +60,18 @@ pub fn step(job: &str, what: &str) {
     });
 }
 
+pub const NOTE_CHANGE: &str = "NOTE-CHANGE-";
+
 /// Keep a rolling tail. A new text block replaces any remark before a tool call.
 pub fn partial(job: &str, item: &str, text: &str, start: bool) {
     update(job, |seen| {
+        // Change blocks end the public part of the answer. Keep this state
+        // even after the marker would have left the rolling tail.
+        if seen.marker == Some(NOTE_CHANGE.len()) {
+            return;
+        }
         if start || seen.item != item {
+            seen.marker = Some(0);
             seen.partial.clear();
             item.clone_into(&mut seen.item);
         }
@@ -70,7 +80,18 @@ pub fn partial(job: &str, item: &str, text: &str, start: bool) {
             seen.last = "Writing".into();
         }
         for c in text.chars().filter(|c| *c == '\n' || !c.is_control()) {
-            if seen.partial.len() == 4000 {
+            if let Some(n) = seen.marker {
+                if NOTE_CHANGE[n..].starts_with(c) {
+                    seen.marker = Some(n + 1);
+                    if n + 1 == NOTE_CHANGE.len() {
+                        break;
+                    }
+                    continue;
+                }
+                seen.partial.extend(NOTE_CHANGE[..n].chars());
+            }
+            seen.marker = (c == '\n').then_some(0);
+            while seen.partial.len() >= 4000 {
                 seen.partial.pop_front();
             }
             seen.partial.push_back(c);
@@ -121,6 +142,18 @@ mod tests {
         assert!(view("p", false, true)["last"].is_null());
         end("p");
         assert!(view("p", true, true).is_null());
+    }
+
+    #[test]
+    fn notebook_changes_stay_private() {
+        partial("notes", "item", "Public answer\nNOTE-CH", true);
+        assert_eq!(view("notes", true, true)["partial"], "Public answer\n");
+        partial("notes", "item", "ANGE-nonce private.md\n", false);
+        partial("notes", "item", &"private".repeat(900), false);
+        assert_eq!(view("notes", true, true)["partial"], "Public answer\n");
+        partial("notes", "item", "\nEND-NOTE-CHANGE-nonce", false);
+        assert_eq!(view("notes", true, true)["partial"], "Public answer\n");
+        end("notes");
     }
 
     #[test]

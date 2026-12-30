@@ -21,23 +21,33 @@ COMMIT=$(git rev-parse HEAD)
 git diff --quiet "$COMMIT" || { echo "rollout: uncommitted changes, commit first" >&2; exit 1; }
 REV=$(git rev-parse --short=7 "$COMMIT")
 if [ "${1:-}" = --detach ]; then
+    options=()
+    for name in CARGO_TARGET_DIR GLADSHEIM_ROLLOUT_WAIT; do
+        if [[ -v $name ]]; then
+            options+=("--setenv=$name=${!name}")
+        fi
+    done
     exec systemd-run --user --collect --unit "gladsheim-rollout-$REV-$(date +%H%M%S)" \
         --setenv=PATH="$PATH" --setenv=GLADSHEIM_LIB="$LIB" --setenv=GLADSHEIM_DATA="$DATA" \
-        --working-directory="$ROOT" "$ROOT/scripts/rollout.sh"
+        "${options[@]}" --working-directory="$ROOT" "$ROOT/scripts/rollout.sh"
 fi
 OUT=$HOME/.local/state/gladsheim-rollouts/$REV-$(date +%Y%m%dT%H%M%S)
 export GLADSHEIM_HOME=$DATA/home
 
 # A Nix build needs its store paths. The link in $OUT below protects them from
 # garbage collection for as long as this rollout's backup is kept.
+NEXT=$(mktemp -d "$LIB.next.XXXXXX")
+trap 'rm -rf "$NEXT"' EXIT
+NEW=$NEXT/gladsheim
 STORE=
 if command -v nix >/dev/null; then
     STORE=$(nix --extra-experimental-features "nix-command flakes" build --no-link \
         --print-out-paths "git+file://$ROOT?rev=$COMMIT")
-    NEW=$STORE/bin/gladsheim
+    install -m 755 "$STORE/bin/gladsheim" "$NEW"
 else
-    cargo build --release --locked
-    NEW=$ROOT/target/release/gladsheim
+    target=${CARGO_TARGET_DIR:-$ROOT/target}
+    cargo build --release --locked --target-dir "$target"
+    install -m 755 "$target/release/gladsheim" "$NEW"
 fi
 "$NEW" --version | grep -q "$REV" || { echo "rollout: binary is not $REV" >&2; exit 1; }
 
@@ -49,6 +59,7 @@ for unit in "$ENGINE" "$BRIDGE"; do
 done
 previous=
 restore() {
+    rm -rf "$NEXT"
     if [[ -n $previous && -d $previous ]]; then
         # A signal can arrive just after the new directory was installed.
         [[ ! -e $LIB ]] || return 0
@@ -75,11 +86,12 @@ done
 systemctl --user stop "$ENGINE"
 
 umask 077
-mkdir -p "$OUT"
+mkdir -p "${OUT%/*}"
+mkdir "$OUT"
 [ -z "$STORE" ] || nix-store --realise "$STORE" --add-root "$OUT/program" >/dev/null
-mkdir "$OUT/before"
-cp -a "$LIB" "$OUT/before/lib"
-python3 -I - "$DATA" "$OUT/before" <<'PY'
+mkdir "$OUT/pending"
+cp -a "$LIB" "$OUT/pending/lib"
+python3 -I - "$DATA" "$OUT/pending" <<'PY'
 from contextlib import ExitStack, closing
 from pathlib import Path
 import sqlite3
@@ -102,6 +114,7 @@ with ExitStack() as locks:
             if copy.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                 raise SystemExit(f"rollout: {name} backup failed its integrity check")
 PY
+mv "$OUT/pending" "$OUT/before"
 
 # The service can start approved work before its socket opens.
 # Rehearse the migration without native work and leave the backup intact.
@@ -147,14 +160,18 @@ with tempfile.TemporaryDirectory(prefix="glad-") as home:
             engine.wait()
 PY
 
-NEXT=$(mktemp -d "$LIB.next.XXXXXX")
-install -m 755 "$NEW" "$NEXT/gladsheim"
 git ls-tree -z --name-only "$COMMIT:integrations/mattermost" |
     while IFS= read -r -d '' file; do
         [[ $file == *.py || $file == [a-z][a-z].json ]] || continue
         git cat-file blob "$COMMIT:integrations/mattermost/$file" > "$NEXT/$file"
         chmod 644 "$NEXT/$file"
     done
+# Keep local translations. Catalogs in the commit take precedence.
+for file in "$LIB"/[a-z][a-z].json; do
+    if [[ -f $file && ! -e $NEXT/${file##*/} ]]; then
+        cp "$file" "$NEXT/"
+    fi
+done
 previous=$NEXT.before
 mv "$LIB" "$previous"
 mv "$NEXT" "$LIB"
@@ -163,7 +180,8 @@ rm -rf "$previous"
 
 start_engine() {
     systemctl --user start "$ENGINE" || return 1
-    for _ in {1..20}; do
+    # Recovery can wait up to 30 seconds for a sandbox before opening the socket.
+    for _ in {1..120}; do
         "$LIB/gladsheim" --json list >/dev/null 2>&1 && break
         sleep 0.5
     done
@@ -210,11 +228,22 @@ if ! start_bridge; then
     echo "Fix the cause, then run systemctl --user start $BRIDGE. Do not restore $OUT/before." >&2
     exit 1
 fi
-# Keep the newest five backups. Only touch directories named like $OUT.
+# Keep the last five runs and the last five complete backups.
 (
     cd "${OUT%/*}"
+    runs=0
+    backups=0
     find . -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
         -regex '\./[0-9a-f]{7,40}-[0-9]{8}T[0-9]{6}' -printf '%f\n' |
-        sort -t- -k2 | head -n -5 | xargs -r rm -rf --
+        sort -t- -k2r |
+        while read -r dir; do
+            ((++runs))
+            if [[ -d $dir/before ]]; then
+                ((++backups))
+                (( backups > 5 )) || continue
+            fi
+            (( runs > 5 )) || continue
+            rm -rf -- "$dir" || exit 1
+        done
 ) || echo "rollout: could not remove old backups in ${OUT%/*}" >&2
 echo "rollout: $("$LIB/gladsheim" --version) is live, previous state in $OUT/before"

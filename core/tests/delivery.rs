@@ -3281,3 +3281,25 @@ fn dated_verdict_and_decision_survive_reopening() -> Result<()> {
     assert_eq!(apply(&mut db, waiting())?["items"], json!([]));
     Ok(())
 }
+
+#[test]
+fn vm_switch_invalidates_preparation() -> Result<()> {
+    let (_dir, mut db, id, [job, _]) = fixture()?;
+    let adapter = Fake {
+        calls: 0,
+        fail: false,
+    };
+    let ticket = prepare(&db, &job, &adapter)?;
+    let room = apply(
+        &mut db,
+        Vm {
+            id: id.clone(),
+            state: gladsheim_core::Switch::On,
+        },
+    )?;
+    assert!(!reserve_native(&mut db, &ticket, "fixture", "low")?);
+    let after = apply(&mut db, Show { id })?;
+    assert_eq!(room["remaining"], after["remaining"]);
+    assert_eq!(after["jobs"][0]["state"], "ready");
+    Ok(())
+}

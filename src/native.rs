@@ -29,6 +29,7 @@ struct Process {
     written: Receiver<()>,
     lines: Receiver<Result<Value>>,
     until: Instant,
+    renew_idle: bool,
     poll: Instant,
     check_at: Instant,
     sent: i64,
@@ -143,6 +144,7 @@ impl Process {
             lines,
             // The review deadline and stop state are checked separately in next().
             until: Instant::now() + IDLE_TIMEOUT,
+            renew_idle: true,
             poll: Instant::now() + POLL,
             check_at: Instant::now(),
             sent: 0,
@@ -268,16 +270,25 @@ impl Process {
             let wait = live.map_or(POLL, |_| {
                 self.poll.saturating_duration_since(Instant::now())
             });
+            let wait = wait.min(self.until.saturating_duration_since(Instant::now()));
             match self.lines.recv_timeout(wait) {
                 Ok(Err(error)) => {
                     delivery::too_large(db, job)?;
                     return Err(error);
                 }
                 Ok(Ok(msg)) => {
-                    if msg["type"] != "stream_event" && msg["method"] != "item/agentMessage/delta" {
+                    // turn_id checks stop with the acknowledgement still in hand.
+                    let start_reply =
+                        client.is_none() && msg["id"] == 4 && msg["result"].is_object();
+                    if !start_reply
+                        && msg["type"] != "stream_event"
+                        && msg["method"] != "item/agentMessage/delta"
+                    {
                         self.active(db, job)?;
                     }
-                    self.until = Instant::now() + IDLE_TIMEOUT;
+                    if self.renew_idle && !start_reply {
+                        self.until = Instant::now() + IDLE_TIMEOUT;
+                    }
                     if let Some((session, turn)) = client {
                         let claude = turn.is_empty();
                         if claude && msg["type"] == "system" && msg["subtype"] == "api_retry" {
@@ -383,6 +394,7 @@ impl Process {
             }
             return Err(stopped);
         }
+        self.until = Instant::now() + IDLE_TIMEOUT;
         Ok(reply?["turn"]["id"]
             .as_str()
             .filter(|id| !id.is_empty())
@@ -913,6 +925,9 @@ impl Adapter for Native {
     fn name(&self) -> &str {
         &self.provider
     }
+    fn in_vm(&self) -> bool {
+        self.in_vm.is_some()
+    }
     fn ready(&self, _: &str, _: &str) -> Result<()> {
         validate_profile(&self.provider, &self.model, &self.effort)?;
         if self.in_vm.is_some() {
@@ -1090,15 +1105,15 @@ pub fn launch(home: &Path, db: &mut Connection, cmd: Action) -> Result<Value> {
         b,
     } = cmd
     {
-        let (id,seat): (String,String) = db
+        let (id,seat,together): (String,String,bool) = db
             .query_row(
-                "SELECT j.review,j.seat FROM round_turns d JOIN jobs j ON j.job=d.first_job
+                "SELECT j.review,j.seat,k.state='ready' FROM round_turns d JOIN jobs j ON j.job=d.first_job
              JOIN jobs k ON k.job=d.job JOIN reviews r ON j.review=r.id
-             WHERE d.first_job=? AND d.job=? AND d.position=1 AND (SELECT count(*) FROM participants WHERE review=j.review)=2 AND j.state='ready' AND k.state='waiting'
+             WHERE d.first_job=? AND d.job=? AND d.position=1 AND (SELECT count(*) FROM participants WHERE review=j.review)=2 AND j.state='ready' AND k.state IN ('waiting','ready')
              AND k.review=j.review AND r.phase='open' AND r.paused=0 AND r.remaining>=2
              AND r.deadline>unixepoch() AND NOT EXISTS(SELECT 1 FROM round_profiles WHERE job=k.job)",
                 params![first, second],
-                |r| Ok((r.get(0)?,r.get(1)?)),
+                |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
             )
             .context("round already started or unavailable")?;
         let people = gladsheim_core::participants::list(db, &id)?;
@@ -1111,6 +1126,25 @@ pub fn launch(home: &Path, db: &mut Connection, cmd: Action) -> Result<Value> {
                 .map(|(_, spec)| spec.as_str()),
         )?;
         let i = usize::from(seat == "b");
+        if together {
+            let start = |db: &mut Connection, job: &str, index: usize| {
+                if people[index]["session"] == true {
+                    return Ok(json!({"job":job,"state":"ready"}));
+                }
+                launch(home, db, run_request(job, &profiles[index], None)?)
+            };
+            let left = start(db, &first, i)?;
+            let right = start(db, &second, 1 - i).map_err(|error| {
+                if left["state"] == "queued" {
+                    // The client receives only the outer error message.
+                    let message = format!("{}\n{error}", pair_hint(&id));
+                    error.context(message)
+                } else {
+                    error
+                }
+            })?;
+            return Ok(json!({"id":id,"a":left,"b":right}));
+        }
         if people[i]["session"] == true {
             gladsheim_core::send::approve_round(db, &id, &profiles)?;
             return Ok(json!({"job":first,"state":"ready"}));
@@ -1206,6 +1240,7 @@ pub fn launch_one(
         gladsheim_core::forseti::carried(&question, continue_from)
     };
     let session = if let Some(previous) = &continue_from {
+        let requirement = "continuation requires the last completed native job on this seat, run outside a VM, and unchanged scope";
         let session:String=db.query_row(
             "SELECT n.session FROM jobs current JOIN reviews r ON r.id=current.review
              JOIN jobs prior ON prior.review=current.review AND prior.seat=current.seat
@@ -1218,7 +1253,8 @@ pub fn launch_one(
              AND NOT EXISTS(SELECT 1 FROM room_settings s WHERE s.review=r.id AND s.offset>=(SELECT count(*) FROM jobs k WHERE k.review=r.id AND k.rowid<=prior.rowid))
              AND NOT EXISTS(SELECT 1 FROM amendments a JOIN jobs j ON a.job=j.job WHERE a.review=r.id AND j.rowid>prior.rowid)",
              params![job,previous,provider,model,effort], |row|row.get(0))
-             .context("continuation requires the last completed native job on this seat and unchanged scope")?;
+             .context(requirement)?;
+        ensure!(!delivery::ran_in_vm(db, previous)?, requirement);
         uuid::Uuid::parse_str(&session).context("invalid previous session")?;
         session
     } else {
@@ -1255,7 +1291,7 @@ pub fn launch_one(
     let mut worker = open(&path)?;
     ensure!(
         delivery::reserve_native(db, &t, &adapter.model, &adapter.effort)?,
-        "Turn already reserved or seat held by a running session."
+        "Turn already reserved, seat held by a running session or VM setting changed."
     );
     if adapter.provider == "codex" && in_vm.is_none() {
         match codex::prepare(home, &id, &seat, &checkout, false) {
@@ -1318,6 +1354,12 @@ pub fn launch_one(
         if matches!(state.as_deref(), Ok("released_before_start")) {
             return;
         }
+        let finish_worker = |db: &Connection| {
+            db.execute(
+                "UPDATE local_workers SET status='finished' WHERE job=? AND status='active'",
+                [&job],
+            )
+        };
         let result = (|| -> Result<()> {
             // The client can reject the prompt in the reply to turn/start.
             if let Some(profiles) = pair
@@ -1337,7 +1379,14 @@ pub fn launch_one(
                 bail!("Answer exceeds 64 KiB");
             }
             let saved = answers::Answer::store(&home, &id, &job, &text)?;
-            match saved.book(&mut worker) {
+            let booked = saved.book(&mut worker);
+            if let Some(vm) = adapter.vm.take() {
+                drop(vm);
+                if let Err(error) = finish_worker(&worker) {
+                    eprintln!("Could not mark worker {job} finished: {error}");
+                }
+            }
+            match booked {
                 Ok(Some(answer)) => start_asked(&home, &mut worker, &answer),
                 Ok(None) => bail!("native turn no longer active"),
                 // Leave the reservation intact for startup recovery.
@@ -1362,10 +1411,7 @@ pub fn launch_one(
                 return;
             }
             let _ = gladsheim_core::lost_native(&mut worker, job.clone());
-            let _ = worker.execute(
-                "UPDATE local_workers SET status='finished' WHERE job=? AND status='active'",
-                [job],
-            );
+            let _ = finish_worker(&worker);
         }
     });
     Ok(reply)
@@ -1818,6 +1864,34 @@ print(json.dumps(request),flush=True)
             request["params"],
             json!({"threadId":"thread","turnId":"late"})
         );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_during_start_reply() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = open(&dir.path().join("db"))?;
+        db.execute_batch(
+            "INSERT INTO reviews(id,question,revision,phase,remaining,deadline)
+             VALUES('r','q','x','stopped',1,unixepoch()+60);
+             INSERT INTO jobs(job,review,state) VALUES('j','r','reserved');",
+        )?;
+        let mut p = Process::spawn(Command::new("python3").args([
+            "-c",
+            r#"
+print('{"id":4,"result":{"turn":{"id":"received"}}}',flush=True)
+request = input()
+print('{"id":5,"result":{}}',flush=True)
+print(request,flush=True)
+"#,
+        ]))?;
+        // Stop committed after the last poll, just before the reply.
+        p.check_at = Instant::now() + Duration::from_secs(5);
+        assert!(p.turn_id(&db, "j", "thread").is_err());
+        let request = p.lines.recv_timeout(Duration::from_secs(1))??;
+        assert_eq!(request["method"], "turn/interrupt");
+        assert_eq!(request["params"]["turnId"], "received");
         Ok(())
     }
 

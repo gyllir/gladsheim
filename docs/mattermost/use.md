@@ -192,7 +192,8 @@ the file it reads or the command it runs. When Claude Code retries after
 an overload, the status shows the attempt number. A blind review shows only the
 number of steps. Status follows the engine on a roughly three-second poll.
 In an open room the status quotes the last 600 characters as the participant
-writes. The quote is unfinished. It can change completely after a tool call.
+writes. The quote stops before any notebook change blocks.
+The quote is unfinished. It can change completely after a tool call.
 The bridge edits it only when it changes and at most once every three
 seconds. It posts the answer separately and clears the quote. Everyone
 in the channel can read it. Mattermost may retain earlier edits.

@@ -238,7 +238,16 @@ exec """ + shutil.which("mv") + ' "$@"')
             (home/"state.sqlite3").write_bytes(b"not a database"*100)
         executable(root/"sleep", "exit 0")
         executable(root/"cc", "exit 0")
-        executable(root/"cargo", "exit 0")
+        executable(root/"cargo", """
+echo cargo >> "$HOME/log"
+target=${CARGO_TARGET_DIR:-target}
+while (( $# )); do
+    if [[ $1 == --target-dir ]]; then shift; target=$1; fi
+    shift
+done
+mkdir -p "$target/release"
+cp "$HOME/fixture" "$target/release/gladsheim"
+""")
         # Never the host's Nix. A build there hands over a finished store path.
         executable(root/"nix", """
 echo "nix ${*: -1}" >> "$HOME/log"
@@ -278,13 +287,30 @@ while not Path("stop").exists():
     exit
 fi
 echo list >> "$HOME/log"
+if [[ $CASE == recovery ]]; then
+    [[ $(grep -c '^list$' "$HOME/log") -ge 41 ]] || exit 1
+fi
 [[ $CASE != engine && ! -e $HOME/disconnected ]]
 """)
+        if scenario in ("cargo-dir","rebuild"):
+            # Only the tools used by the rollout, without Nix.
+            (root/"nix").unlink()
+            for name in "bash git dirname date mkdir cp python3 grep mktemp chmod install mv rm stat find sort head xargs touch test".split():
+                (root/name).symlink_to(shutil.which(name))
+            env["PATH"]=str(root)
+            (source/"target/release/gladsheim").rename(root/"fixture")
+            if scenario=="cargo-dir":
+                env["CARGO_TARGET_DIR"]=str(root/"custom")
+        if scenario=="language":
+            (lib/"fr.json").write_text('{"hello":"bonjour"}')
         executable(root/"systemctl", """
 shift
 echo "$*" >> "$HOME/log"
 case "$1" in
     stop)
+        if [[ $CASE == rebuild ]]; then
+            echo "exit 1" > "$HOME/source/target/release/gladsheim"
+        fi
         if [[ $* == *engine.service* ]]; then
             case "$CASE" in
                 interrupt) kill -INT "$PPID" ;;
@@ -320,8 +346,16 @@ for path in sys.argv[1:]:
         ;;
 esac
 """)
+        args = ["bash", script]
+        if scenario.startswith("detach"):
+            executable(root/"systemd-run", 'printf "%s\\n" "$@" > "$HOME/log"')
+            args.append("--detach")
+            if scenario=="detach-target":
+                env["CARGO_TARGET_DIR"]=str(root/"custom target")
+            if scenario=="detach-wait":
+                env["GLADSHEIM_ROLLOUT_WAIT"]="43"
         # A test run in the background ignores SIGINT, and Bash cannot trap an ignored signal.
-        result = sp.run(["bash", script], env=env, text=True, capture_output=True, timeout=20,
+        result = sp.run(args, env=env, text=True, capture_output=True, timeout=20,
                         preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
         return result, root, (root/"log").read_text().splitlines()
 
@@ -387,6 +421,56 @@ esac
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(log[-1], "stop gladsheim-mattermost.service")
                 self.assertTrue((root/"lib/bridge.py").is_file())
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux user units")
+    def test_rollout_detach(self):
+        for scenario in ("detach-target","detach-wait"):
+            with self.subTest(scenario):
+                result, root, log = self.rollout(scenario)
+                self.assertEqual(result.returncode,0,result.stderr)
+                options=[arg for arg in log if arg.startswith(
+                    ("--setenv=CARGO_TARGET_DIR","--setenv=GLADSHEIM_ROLLOUT_WAIT"))]
+                if scenario=="detach-target":
+                    self.assertEqual(options,[f"--setenv=CARGO_TARGET_DIR={root}/custom target"])
+                else:
+                    self.assertEqual(options,["--setenv=GLADSHEIM_ROLLOUT_WAIT=43"])
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux user units")
+    def test_rollout_cargo(self):
+        for scenario in ("cargo-dir","rebuild"):
+            with self.subTest(scenario):
+                result, root, log = self.rollout(scenario)
+                self.assertEqual(result.returncode,0,result.stderr)
+                self.assertIn("copy --json show 123",log)
+                self.assertEqual((root/"lib/gladsheim").read_bytes(),(root/"fixture").read_bytes())
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux user units")
+    def test_rollout_language_and_recovery(self):
+        for scenario in ("language","recovery"):
+            with self.subTest(scenario):
+                result, root, log = self.rollout(scenario)
+                self.assertEqual(result.returncode,0,result.stderr)
+                self.assertIn("start gladsheim-mattermost.service",log)
+                if scenario=="language":
+                    self.assertEqual((root/"lib/fr.json").read_text(),'{"hello":"bonjour"}')
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux user units")
+    def test_rollout_failed_backup_rotation(self):
+        result, root, _ = self.rollout("backup")
+        self.assertNotEqual(result.returncode,0)
+        backups=root/".local/state/gladsheim-rollouts"
+        saved=self.root/"rotation/.local/state/gladsheim-rollouts"
+        failed=saved/"1234567-20240101T000000"
+        for path in backups.iterdir():
+            shutil.copytree(path,saved/("1234567-"+path.name.split("-",1)[1]),symlinks=True)
+            shutil.copytree(path,failed,symlinks=True)
+        old=[saved/f"abcdef0-2025010{i}T000000" for i in range(1,5)]
+        for path in old:
+            (path/"before").mkdir(parents=True)
+        result, _, _ = self.rollout("rotation")
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertTrue(all(path.exists() for path in old))
+        self.assertFalse(failed.exists())
 
     @unittest.skipUnless(sys.platform == "linux", "Linux user units")
     def test_rollout_installs_committed_bridge(self):
@@ -777,6 +861,7 @@ class Pilot(unittest.TestCase):
 echo "$*" >> '{log}'
 case "$1" in
 create) test ! -e '{self.root}/no-vm';;
+rm) while test -e '{self.root}/hold-rm'; do sleep .05; done;;
 ls) test ! -e '{self.root}/no-sbx' && cat '{self.root}/vms' 2>/dev/null; test ! -e '{self.root}/no-sbx';;
 exec) while [ "$1" != -- ]; do
     case "$1" in --env) export "$2";; --workdir) cd "$2";; esac; shift
@@ -793,6 +878,73 @@ esac
 """)
         stub.chmod(0o700)
         return log
+
+    def test_vm_continuation_after_switch(self):
+        self.launch_fixture_pair()
+        self.fake_vm()
+        room=self.ok("chat","First","--member","A")
+        i=room["id"]
+        previous=room["jobs"][0]["job"]
+        self.ok("vm",i,"on")
+        profile=("claude","--model","fixture","--effort","low")
+        self.ok("run",previous,*profile)
+        self.ok("wait",i,"--seconds","8")
+        self.ok("vm",i,"off")
+        view=self.ok("challenge",i,"a","Next")
+        job=view["jobs"][-1]["job"]
+        self.reject("run",job,*profile,"--continue-from",previous)
+        after=self.ok("show",i)
+        self.assertEqual(after["remaining"],view["remaining"])
+        self.assertEqual(after["jobs"][-1]["state"],"ready")
+
+    def test_host_retry_after_vm_failure(self):
+        self.launch_fixture_pair()
+        self.fake_vm()
+        room=self.ok("chat","First","--member","A")
+        i=room["id"]
+        previous=room["jobs"][0]["job"]
+        profile=("claude","--model","fixture","--effort","low")
+        self.ok("vm",i,"on")
+        (self.root/"no-vm").touch()
+        self.ok("run",previous,*profile)
+        self.reject("wait",i,"--seconds","8")
+        self.assertEqual(self.ok("show",i)["jobs"][0]["failure"],"sandbox")
+        self.ok("vm",i,"off")
+        self.ok("run",previous,*profile)
+        self.ok("wait",i,"--seconds","8")
+        view=self.ok("challenge",i,"a","Next")
+        job=view["jobs"][-1]["job"]
+        self.ok("run",job,*profile,"--continue-from",previous)
+        self.ok("wait",i,"--seconds","8")
+        self.assertEqual(self.ok("trace",job)["session"],self.ok("trace",previous)["session"])
+        self.assertNotIn("vm",view["jobs"][0])
+
+    def test_vm_cleanup_before_completion(self):
+        self.launch_fixture_pair()
+        log=self.fake_vm()
+        room=self.ok("chat","First","--member","A")
+        i=room["id"]
+        self.ok("vm",i,"on")
+        hold=self.root/"hold-rm"
+        hold.touch()
+        try:
+            self.ok("run",room["jobs"][0]["job"],"claude","--model","fixture","--effort","low")
+            for _ in range(160):
+                if "rm --force" in log.read_text():
+                    break
+                time.sleep(.05)
+            self.assertIn("rm --force",log.read_text())
+            self.reject("shutdown")
+            self.assertEqual(self.ok("show",i)["jobs"][0]["answer"],"Claude fixture")
+        finally:
+            hold.unlink()
+        self.ok("wait",i,"--seconds","8")
+        for _ in range(100):
+            if self.ok("trace",room["jobs"][0]["job"])["local_worker"]=="finished":
+                break
+            time.sleep(.05)
+        else:
+            self.fail("worker still active after VM removal")
 
     def test_answers_in_vms(self):
         calls=self.launch_fixture_pair()
@@ -2480,6 +2632,31 @@ esac
         step(b"D20 each round")
         self.assertEqual(self.ok("show",i)["order"],"d20")
 
+    def test_watcher_questions_and_names(self):
+        import select
+        room=self.ok("chat","hello","--order","together")
+        i=room["id"]
+        self.ok("exchanges",i,"1")
+        watch=sp.Popen([BIN,"turn",i,"b","--follow"],env=self.env,stdout=sp.PIPE,bufsize=0)
+        self.addCleanup(watch.wait)
+        self.addCleanup(watch.stdout.close)
+        self.addCleanup(watch.kill)
+        def line():
+            self.assertTrue(select.select([watch.stdout],[],[],5)[0],"watcher did not report")
+            return json.loads(watch.stdout.readline())
+        self.ok("reply",line()["job"],"ready")
+        self.ok("reply",room["jobs"][0]["job"],"@B? first\n\n@B? second\n\n@Dana old\n\n@B end")
+        self.assertEqual(line()["question"],"first")
+        notes=[]
+        while (note:=line()["note"])["text"]!="end":
+            notes.append(note)
+        with self.subTest("questions"):
+            self.assertEqual([(n["text"],n["limit_reached"]) for n in notes],[("second",True)])
+        self.ok("name",i,"b","Dana")
+        self.ok("seat",i,"a")
+        self.ok("report",i,"a","@Dana new")
+        self.assertEqual(line()["note"]["text"],"new")
+
     def test_private_notes_and_client_alias(self):
         import select
         self.launch_fixture_pair()
@@ -2955,6 +3132,38 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         self.ok("resume",i)
         self.ok("wait",i,"--seconds","8")
         self.assertEqual(calls.read_text().splitlines(),[second["job"]])
+
+    def test_pair_discussion(self):
+        self.launch_fixture_pair()
+        for order in ("together","round-robin"):
+            with self.subTest(order):
+                room=self.ok("new","base")
+                i=room["id"]
+                for j in room["jobs"]:
+                    self.ok("reply",j["job"],"base")
+                self.ok("reveal",i)
+                self.ok("discuss",i,"Next","--order",order)
+                if order=="round-robin":
+                    self.ok("seat",i,"b")
+                    self.ok("report",i,"b","Another point")
+                self.ok("pair",i,"--a","claude:fixture:low","--b","codex:fixture:low")
+                if order=="round-robin":
+                    self.ok("reply",self.ok("turn",i,"b","--seconds","8")["job"],"session")
+                self.ok("wait",i,"--seconds","8")
+                jobs=self.ok("show",i)["jobs"][2:4]
+                self.assertEqual([j["answer"] for j in jobs],
+                                 ["Claude fixture","Codex fixture" if order=="together" else "session"])
+
+    def test_pair_together_failed_second_checkout(self):
+        self.launch_fixture_pair()
+        room=self.ok("chat","Start","--order","together")
+        i=room["id"]
+        path=Path(self.ok("prompt",i,"b")["path"])
+        (path/"extra").touch()
+        result=self.exec("pair",i,"--a","claude:fixture:low","--b","codex:fixture:low")
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn('checkout differs from HEAD at "extra"',result.stderr)
+        self.assertIn(f"seat A submitted; check both seats with gladsheim show {i}",result.stderr)
 
     def test_pair_failed_first_checkout(self):
         calls=self.launch_fixture_pair()

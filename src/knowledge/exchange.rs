@@ -1,5 +1,6 @@
 //! Voluntary access through the owner engine. No OS isolation is implied.
 use super::*;
+use gladsheim_core::progress::NOTE_CHANGE as BEGIN;
 use rusqlite::{Connection, OptionalExtension, params};
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
@@ -359,7 +360,6 @@ pub fn serve(
     }
 }
 
-const BEGIN: &str = "NOTE-CHANGE-";
 const END: &str = "END-NOTE-CHANGE-";
 
 /// What a started job was shown: the marker nonce for its change blocks and the

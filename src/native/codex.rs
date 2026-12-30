@@ -109,6 +109,8 @@ fn hello(p: &mut Process, db: &Connection, job: &str, refresh: bool) -> Result<(
 }
 
 fn account(p: &mut Process, db: &Connection, job: &str, refresh: bool) -> Result<()> {
+    // A refresh holds the login lock for the whole handshake.
+    p.renew_idle = !refresh;
     hello(p, db, job, refresh)?;
     let acct = p.rpc(db, job, 2, "account/read", json!({"refreshToken":refresh}))?;
     if acct["account"]["type"] != "chatgpt" {
@@ -626,6 +628,33 @@ mod tests {
         );
         cleanup(&home)?;
         assert!(!dir.join("auth.json").exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refresh_deadline_survives_initialize() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = open(&dir.path().join("db"))?;
+        db.execute_batch(
+            "INSERT INTO reviews(id,question,revision,remaining,deadline)
+             VALUES('r','q','x',1,unixepoch()+7200);
+             INSERT INTO jobs(job,review,state) VALUES('j','r','reserved');",
+        )?;
+        let mut p = Process::spawn(Command::new("python3").args([
+            "-c",
+            r#"
+input()
+print('{"id":1,"result":{}}',flush=True)
+input()
+input()
+print('{"id":2,"result":{"account":{"type":"chatgpt"}}}',flush=True)
+"#,
+        ]))?;
+        let end = Instant::now() + Duration::from_secs(30);
+        p.until = end;
+        account(&mut p, &db, "j", true)?;
+        assert!(p.until <= end);
         Ok(())
     }
 

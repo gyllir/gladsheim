@@ -164,14 +164,22 @@ run the rollout script. It is only available in the source tree.
     scripts/rollout.sh
 
 It builds the checkout with Nix if the host has it, otherwise with Cargo.
-It stops the bridge and waits up to 15 minutes for
-the engine to become idle. With both units stopped, it saves the programs
+With Cargo it uses `CARGO_TARGET_DIR` if set. It checks a private copy
+of the engine and uses that same copy for the trial and installation.
+It stops the bridge and waits up to 15 minutes for the engine to become idle.
+Set `GLADSHEIM_ROLLOUT_WAIT` to change this limit in seconds.
+With both units stopped, it saves the programs
 and checks SQLite backups of both databases under
 `~/.local/state/gladsheim-rollouts/`. The new engine opens each room on a
 copy of the backup with native work disabled. If this fails, the previous
 services restart. Otherwise the script installs the new engine and the
-bridge files from the commit. After a successful rollout it keeps the
-newest five of its backups and removes older ones. For a Nix build, `program`
+bridge files from the commit. It keeps local `xx.json` language files
+unless the commit supplies a file with the same name. The script allows
+a minute for the engine to recover before checking the bridge.
+After a successful rollout it keeps the newest five completed backups.
+It removes incomplete backups outside the five most recent runs.
+A new backup counts only after both databases pass their checks and
+the `pending` directory becomes `before`. For a Nix build, `program`
 beside each backup protects that build from garbage collection.
 
 The engine service can start approved turns immediately. If either service
@@ -181,7 +189,8 @@ recovery steps](../update.md#recover-from-a-failed-rollout).
 
 With `--detach` the script runs as its own user
 unit, so a turn inside the engine can ask for the rollout and end before
-the engine restarts. Clients that wait with `turn --follow` keep waiting.
+the engine restarts. The unit inherits `CARGO_TARGET_DIR` and
+`GLADSHEIM_ROLLOUT_WAIT` if set. Clients that wait with `turn --follow` keep waiting.
 
 ## One settings file for the terminal and chat
 

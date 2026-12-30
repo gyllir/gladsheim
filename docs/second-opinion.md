@@ -242,6 +242,9 @@ that answered successfully for that seat in this room. If the start fails,
 start the turn by hand.
 A running session that takes the seat before the handoff answers it instead.
 A watcher on `turn --follow` gets a `note` line for what others address
-to its seat without a turn. It keeps waiting while the engine restarts.
+to its seat without a turn. It flags only the questions that got no turn
+when the limit was reached. It reads each shared answer once, so a later
+name change cannot redirect an old note. It keeps waiting while the engine
+restarts.
 A seat also answers to the name of its last successful client. For example,
 `@Codex` reaches seat B after Codex answers for it.

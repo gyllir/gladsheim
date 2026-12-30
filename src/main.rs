@@ -1353,13 +1353,14 @@ fn run_request(job: &str, spec: &str, continue_from: Option<String>) -> Result<A
 }
 fn run_discussion(home: &Path, view: &Value, a: &str, b: &str) -> Result<Value> {
     let jobs = view["jobs"].as_array().context("missing turns")?;
-    let [.., first, second] = jobs.as_slice() else {
-        bail!("missing round")
-    };
+    let mut round = jobs.iter().rev().filter(|j| j["discussion"].is_object());
+    let second = round.next().context("missing round")?;
+    let first = round.next().context("missing round")?;
     ensure!(
         first["discussion"]["first"] == true
             && first["state"] == "ready"
-            && second["state"] == "waiting",
+            && second["discussion"]["first"] == false
+            && matches!(second["state"].as_str(), Some("ready" | "waiting")),
         "expected a pending discussion round"
     );
     call(
@@ -1374,6 +1375,10 @@ fn run_discussion(home: &Path, view: &Value, a: &str, b: &str) -> Result<Value> 
             b: b.into(),
         },
     )
+}
+
+fn pair_hint(id: &str) -> String {
+    format!("seat A submitted; check both seats with gladsheim show {id}")
 }
 
 fn run_pair(home: &Path, view: &Value, a: &str, b: &str) -> Result<Value> {
@@ -1409,8 +1414,7 @@ fn run_pair(home: &Path, view: &Value, a: &str, b: &str) -> Result<Value> {
     )?;
     let left = call(home, first)
         .with_context(|| format!("check seat A with gladsheim show {id} before retrying"))?;
-    let right = call(home, second)
-        .with_context(|| format!("seat A submitted; check both seats with gladsheim show {id}"))?;
+    let right = call(home, second).with_context(|| pair_hint(id))?;
     Ok(json!({"id":id,"a":left,"b":right}))
 }
 /// Ask a device over SSH for its own report. "legacy" when its client predates
@@ -2146,7 +2150,6 @@ fn run() -> Result<()> {
                 }
                 // A watcher also hears what others address to this seat without a turn.
                 if follow {
-                    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
                     let people: Vec<(String, String)> =
                         serde_json::from_value(view["recipients"].clone())?;
                     for j in view["jobs"].as_array().into_iter().flatten() {
@@ -2157,24 +2160,37 @@ fn run() -> Result<()> {
                         else {
                             continue;
                         };
+                        if !seen.insert(format!("answer:{}", j["job"])) || !primed {
+                            continue;
+                        }
                         let notes = gladsheim_core::mention::parse(answer, &people, from);
-                        for (n, (to, ask, body)) in notes.into_iter().enumerate() {
-                            // A question that became a turn arrives as that turn.
-                            let declined = j["unasked"]
-                                .as_array()
-                                .is_some_and(|u| u.iter().any(|s| s == seat.as_str()));
-                            if to == seat
-                                && (!ask || declined)
-                                && seen.insert(format!("{}:{n}", text(&j["job"])))
-                                && primed
-                            {
-                                let name = people.iter().find(|(s, _)| s == from);
-                                println!(
-                                    "{}",
-                                    json!({"room":id,"note":{"from":name.map(|(_, l)| l),"text":body,"limit_reached":ask}})
-                                );
-                                io::stdout().flush()?;
+                        // Delivery grants turns in paragraph order until the limit is reached.
+                        let declined = j["unasked"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|s| **s == seat)
+                            .count();
+                        let mut questions = notes
+                            .iter()
+                            .filter(|(to, ask, _)| to == &seat && *ask)
+                            .count();
+                        for (to, ask, body) in notes {
+                            if to != seat {
+                                continue;
                             }
+                            if ask {
+                                questions -= 1;
+                                if questions >= declined {
+                                    continue;
+                                }
+                            }
+                            let name = people.iter().find(|(s, _)| s == from);
+                            println!(
+                                "{}",
+                                json!({"room":id,"note":{"from":name.map(|(_, l)| l),"text":body,"limit_reached":ask}})
+                            );
+                            io::stdout().flush()?;
                         }
                     }
                     primed = true;

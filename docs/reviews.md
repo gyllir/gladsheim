@@ -190,7 +190,9 @@ machine (VM) both may run them. This is optional and chosen per room. It uses
    empty folder and enter `/login`. The VMs only get placeholders. Keep the
    normal logins of both clients too. Gladsheim checks them before a turn.
 
-**Switch it on for a room.** Turns that start from then on run in a VM.
+**Switch it on for a room.** Turns reserved from then on run in a VM.
+If the setting changes during a client check, the turn stays ready for a
+manual start.
 
 ```sh
 gladsheim vm "$REVIEW" on
@@ -212,15 +214,19 @@ answers its first question without one.
   reviewed commit and only then hands over the question.
 - The VM can read the reviewer's private checkout, never the original
   repository, your home or another reviewer's draft.
-- After the answer the VM is deleted, with every change made there. If the
+- The engine records the answer before removing the VM. Shutdown waits
+  for removal to finish.
+  Removing the VM discards every change made there. If the
   engine was killed, its next start removes the VMs it left behind.
 - If the VM does not start, holds another commit or lacks a login, the
   reviewer never receives the question. Nothing runs without a VM instead.
 
 **Limits**
 
-- A turn in a VM cannot be [continued](#continue-one-reviewers-session). Start
-  a fresh client, it reads the room's history.
+- A turn in a VM cannot be [continued](#continue-one-reviewers-session),
+  even after you switch VMs off. Start a fresh client to read the room's history.
+  If the VM failed before the prompt was sent and you ran the same turn
+  on the host, you can continue that host session.
 - [Assignments](assignments.md) run without a VM. The project test and its
   setup always run on the engine host, also in a room with VMs. An agent in
   a VM starts without the installed dependencies.
@@ -626,7 +632,11 @@ Omit `--order` to use the room's switch (`gladsheim order "$REVIEW" d20`),
 or round robin in a review when none is set. Round robin alternates the
 starting seat. D20 chooses it by rolling. In either sequential mode, the
 second job stays locked until the first answer is recorded. With
-`--order together` both can answer immediately. In manual mode use
+`--order together`, `pair` starts both free seats immediately. If it submits
+A and cannot start B, it shows the error and tells you to check both seats
+with `gladsheim show "$REVIEW"`. A seat held by
+a running session waits for that session. A report from a participant
+leaves the pending round available to `pair`. In manual mode use
 `prompt`, `start` and `answer` in the displayed order. Inspect `show` after
 an interruption. If the first working copy fails its check, fix it and
 retry `pair`. The second seat has no automatic start from that attempt.
