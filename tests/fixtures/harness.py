@@ -430,6 +430,11 @@ if Path(sys.argv[0]).name == "claude":
         assert uuid.UUID(addition["uuid"]).version == 4
         assert addition["type"] == "user" and addition["message"]["role"] == "user"
         assert addition["message"]["content"] == "The owner added this while the turn was running.\nboth"
+        if "hold-late" in prompt:
+            for _ in range(250):
+                if (Path(os.environ["CALL_LOG"]).parent/"release-late").exists():
+                    break
+                time.sleep(.04)
         if not late:
             send(**addition,isReplay=True,session_id=sid)
     used = "claude-opus-5-6" if model=="sonnet" and "family fixture" in prompt else "claude-sonnet-5-6"

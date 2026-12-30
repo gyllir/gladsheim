@@ -11,7 +11,7 @@ pub(in crate::ui) fn form(
 
 pub(super) enum Submit<'a, 'b> {
     Save(usize),
-    Addition(&'a mut bool),
+    Addition(&'a mut bool, &'a Value),
     Start(&'a str),
     Fresh(&'static str, &'a mut bool),
     Message(&'static str, Option<&'a mut setup::Editor<'b>>),
@@ -25,10 +25,12 @@ pub(super) fn edit_fields(
 ) -> Result<Option<Vec<String>>> {
     let mut selected = 0;
     let mut add = None;
+    let mut adding = None;
     let mut keep = None;
     let (send_help, start, mut editor) = match submit {
-        Submit::Addition(now) => {
+        Submit::Addition(now, view) => {
             add = Some(now);
+            adding = Some(view);
             (
                 "Enter keep draft   F5 send now   Tab seat   Ctrl-N newline   Esc cancel".into(),
                 None,
@@ -162,6 +164,26 @@ pub(super) fn edit_fields(
             format!("Enter send to {names}   {keys}")
         });
         let send_help = audience_help.as_ref().unwrap_or(&send_help);
+        // The first label names whoever the text reaches as it stands now.
+        let addressed = editor
+            .as_ref()
+            .filter(|e| e.mentions)
+            .and_then(|e| addressee(e.view, &values[0]));
+        let to_one = addressed.as_ref().map(|_| {
+            let keys = send_help.split_once("   ").map_or("", |(_, keys)| keys);
+            format!("Enter send   {keys}")
+        });
+        let send_help = to_one.as_ref().unwrap_or(send_help);
+        let addressed = adding
+            .map(|view| {
+                let seat = Some(values[1].trim()).filter(|s| !s.is_empty());
+                let to = address::shown(view, &values[0], seat);
+                format!(
+                    "Addition for {}",
+                    to.as_deref().unwrap_or("all running clients")
+                )
+            })
+            .or(addressed);
         let alternate;
         let send_help = if unframed && composing {
             alternate = send_help
@@ -216,6 +238,12 @@ pub(super) fn edit_fields(
             }
         } else if editor.as_ref().is_some_and(|e| !e.plan.sources.is_empty()) {
             "Snapshots go to all participants and stay attached for future turns."
+        } else if let Some(e) = editor.as_ref().filter(|_| to_one.is_some()) {
+            if address::recipient(e.view, &values[0], None).is_ok_and(|to| to.seat.is_some()) {
+                "Only this participant replies. Everyone sees the exchange on their next turn."
+            } else {
+                "Write @ with one name or seat letter, then the message."
+            }
         } else if !skipped.is_empty() {
             "Empty seats at the end stay out of this chat. Tab to add someone."
         } else {
@@ -264,6 +292,10 @@ pub(super) fn edit_fields(
                 .and_then(|e| e.target.as_ref())
                 .and_then(|t| t.label(i));
             let label = &live_label.unwrap_or(label);
+            let label = match &addressed {
+                Some(to) if i == 0 => &to.as_str(),
+                _ => label,
+            };
             if composing && i > 0 {
                 let row = y + 6 + extra + i;
                 if row + 2 >= height {
@@ -513,7 +545,7 @@ pub(super) fn edit_fields(
             let only = editor
                 .as_ref()
                 .filter(|e| e.mentions)
-                .and_then(|e| address::resolve(e.view, &values[0]).ok()?.0)
+                .and_then(|e| address::recipient(e.view, &values[0], None).ok()?.seat)
                 .map(|(seat, _)| seat + 1);
             let unused = |i| held(i) || only.is_some_and(|n| n != i);
             if (start.is_some() || sending)

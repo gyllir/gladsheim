@@ -1118,11 +1118,15 @@ impl Editor<'_> {
         }
         let audience = self.audience_size(values);
         let (addressed, message) = if self.mentions {
-            address::resolve(self.view, &values[0])?
+            let to = address::recipient(self.view, &values[0], None)?;
+            (to.seat, to.text)
         } else {
             (None, values[0].clone())
         };
-        let recipient = addressed.map(|(_, seat)| seat).or(self.recipient);
+        let recipient = addressed
+            .as_ref()
+            .map(|(_, seat)| seat.as_str())
+            .or(self.recipient);
         // A decision step sends more than the typed answer.
         let step = match (self.step, recipient) {
             (Some(mode), Some(seat)) => decide::request(self.view, seat, mode, &message)?,

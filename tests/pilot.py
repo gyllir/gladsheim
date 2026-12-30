@@ -3793,28 +3793,49 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         self.assertEqual(wait_terminal(ui,master),0)
         self.assertEqual(calls.read_text().splitlines(),[job])
 
+    def both_working(self,text,a="claude",b="codex",budget=7):
+        i=self.ok("chat",text,"--order","together","--budget",str(budget))["id"]
+        self.start_both(i,a,b)
+        return i
+
+    def start_both(self,i,a,b):
+        jobs=[j["job"] for j in self.ok("show",i)["jobs"][-2:]]
+        for job,client in zip(jobs,(a,b)):
+            self.ok("run",job,client,"--model","fixture","--effort","low")
+        for _ in range(100):
+            if all(j.get("native",{}).get("state")=="started" for j in self.ok("show",i)["jobs"][-2:]):return
+            time.sleep(.05)
+        self.fail("not started")
+
+    def settled(self,i,count):
+        for _ in range(100):
+            jobs=self.ok("show",i)["jobs"]
+            if len(jobs)==count and all(j["state"]=="done" for j in jobs):return jobs[-1]
+            time.sleep(.05)
+        self.fail(jobs)
+
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_late_additions_stay_apart(self):
         # Two late additions and a message in progress: three drafts, each with its own recipient.
         del self.env["GLADSHEIM_ROOM_INPUT"]
         self.launch_fixture_pair()
-        i=self.ok("chat","live-add-late","--order","together","--budget","7")["id"]
-        a,b=[j["job"] for j in self.ok("show",i)["jobs"]]
-        self.ok("run",a,"claude","--model","fixture","--effort","low")
-        self.ok("run",b,"codex","--model","fixture","--effort","low")
-        for _ in range(100):
-            if all(j.get("native",{}).get("state")=="started" for j in self.ok("show",i)["jobs"]):break
-            time.sleep(.05)
+        i=self.both_working("hold-late live-add-late","codex","claude")
+        states=lambda:[[a["state"] for a in j.get("additions",[])] for j in self.ok("show",i)["jobs"]]
         ui,step,master=self.open_room()
-        step(b"Enter send",b"@a own words")
-        step(("› @a own words".encode(),b"Message to Claude (A)"),b"\x1b")
+        step(b"Enter send",b"@b own words")
+        step(("› @b own words".encode(),b"Message to Claude (B)"),b"\x1b")
         step(b"[+] Add detail",b"+")
         # The address of the message is the seat, unless another one is entered.
-        for seat,keys in ((b"A",b"\x15both"),(b"B",b"\x15both\t\x15B")):
-            step(b"F5 send now",keys+b"\x1b[15~")
-            step((b"Addition too late for "+seat,"› @a own words".encode()),b"+" if seat==b"A" else b"")
-            self.assertEqual([[a["state"] for a in j.get("additions",[])] for j in self.ok("show",i)["jobs"]],
-                             [["too late"],["too late"] if seat==b"B" else []])
+        step((b"F5 send now",b"Addition for Claude (B)"),b"\x15both\x1b[15~")
+        step(b"Addition waiting for confirmation",b"+")
+        self.assertEqual(states(),[[],["waiting"]])
+        step(b"F5 send now",b"\x15both\t\x15A")
+        step(b"Addition for Codex (A)",b"\x1b[15~")
+        # The second one comes back first. The list keeps the order of sending.
+        step((b"Addition too late for A","› @b own words".encode()))
+        self.assertEqual(states(),[["too late"],["waiting"]])
+        (self.root/"release-late").touch()
+        step((b"Addition too late for B","› @b own words".encode()))
         self.ok("wait",i,"--seconds","6")
         os.write(master,b"m")
         page=step((b"Addition for Codex",b"Addition for Claude",b"Your message"),b"\r")
@@ -3823,20 +3844,14 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         # Plain Enter in the input field sends the message shown there and nothing else.
         step(b"[m] Review draft",b"\r")
         step(b"Enter send",b"\r")
-        def settled(count):
-            for _ in range(100):
-                jobs=self.ok("show",i)["jobs"]
-                if len(jobs)==count and all(j["state"]=="done" for j in jobs):return jobs[-1]
-                time.sleep(.05)
-            self.fail(jobs)
-        last=settled(3)
-        self.assertEqual((last["seat"],last["question"]),("a","own words"))
+        last=self.settled(i,3)
+        self.assertEqual((last["seat"],last["question"]),("b","own words"))
         step(b"Enter send",b"\x1b")
         step(b"[m] Review draft",b"m")
         step((b"Addition for Claude",b"Addition for Codex"),b"\x1b[B\r")
         step(b"Addition   \xc2\xb7   Codex",b"\r")
-        last=settled(4)
-        self.assertEqual((last["seat"],last["question"]),("b","both"))
+        last=self.settled(i,4)
+        self.assertEqual((last["seat"],last["question"]),("a","both"))
         step(b"[m] Review draft",b"m")
         # The last one opens at once and can be dropped.
         step(b"Addition   \xc2\xb7   Claude",b"\x04")
@@ -3850,39 +3865,96 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         # An address nobody has is neither sent nor saved for everyone.
         del self.env["GLADSHEIM_ROOM_INPUT"]
         self.launch_fixture_pair()
-        i=self.ok("chat","live-add-late","--order","together","--budget","3")["id"]
-        jobs=[j["job"] for j in self.ok("show",i)["jobs"]]
-        for job,client in zip(jobs,("claude","codex")):
-            self.ok("run",job,client,"--model","fixture","--effort","low")
-        for _ in range(100):
-            if all(j.get("native",{}).get("state")=="started" for j in self.ok("show",i)["jobs"]):break
-            time.sleep(.05)
+        i=self.both_working("live-add-late",budget=3)
         ui,step,master=self.open_room()
         step(b"Enter send",b"\x1b")
         step(b"[+] Add detail",b"+")
-        step(b"F5 send now",b"@QA both\x1b[15~")
+        step((b"F5 send now",b"Addition for all running clients"),b"@QA both\x1b[15~")
         step((b"Recipient unclear",b"@QA both"),b"\r")
-        step((b"Recipient unclear",b"@QA both"))
+        step((b"Recipient unclear",b"Addition for an unclear recipient",b"@QA both"))
         self.assertFalse(any("additions" in j for j in self.ok("show",i)["jobs"]))
         os.write(master,b"\x15both\x1b[15~")
         step(b"Addition too late for A, B")
         self.ok("wait",i,"--seconds","6")
         # One turn is left: enough for one participant.
         os.write(master,b"m")
-        step((b"Addition   \xc2\xb7   everyone",b"too few turns left to ask everyone"),b"\r")
+        step((b"Message to everyone",b"too few turns left to ask everyone"),b"\r")
         step(b"Your text stays here",b"m")
         step(b"too few turns left to ask everyone",b"\x15@QA both\r")
         step(b"Unknown participant",b"m")
-        step((b"an unclear recipient",b"@QA both"),b"\x15@A both\r")
-        step(b"You to Claude (A)")
-        for _ in range(100):
-            jobs=self.ok("show",i)["jobs"]
-            if len(jobs)==3 and jobs[-1]["state"]=="done":break
-            time.sleep(.05)
-        self.assertEqual([(j["seat"],j["question"]) for j in jobs[2:]],[("a","both")])
+        # The form names whoever the text reaches now, also in a kept draft.
+        step((b"Message to an unclear recipient",b"Write @ with one name or seat letter",b"@QA both"),b"\x15@A both")
+        step(b"Message to Claude (A)",b"\x1b")
+        step(b"[m] Review draft",b"m")
+        step(b"Message to Claude (A)",b"\x15both")
+        step(b"Message to everyone",b"\x15@B both")
+        step((b"Message to Codex (B)",b"Only this participant replies"),b"\r")
+        step(b"You to Codex (B)")
+        last=self.settled(i,3)
+        self.assertEqual((last["seat"],last["question"]),("b","both"))
         os.write(master,b"q")
         step(b"Leave active thread?",b"k")
         self.assertEqual(wait_terminal(ui,master),0)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_addition_reaches_the_client_working_now(self):
+        # Claude answered for A before. Now it works for B.
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        self.launch_fixture_pair()
+        i=self.ok("chat","hello","--order","together","--budget","7")["id"]
+        for job,client in zip([j["job"] for j in self.ok("show",i)["jobs"]],("claude","codex")):
+            self.ok("run",job,client,"--model","fixture","--effort","low")
+        self.settled(i,2)
+        self.ok("discuss",i,"live-add-late","--order","together")
+        self.start_both(i,"codex","claude")
+        ui,step,master=self.open_room()
+        step(b"Enter send",b"\x1b")
+        step(b"[+] Add detail",b"+")
+        step(b"F5 send now",b"@Claude both")
+        step(b"Addition for Claude (B)",b"\x1b[15~")
+        step(b"Addition too late for B")
+        self.assertEqual([len(j.get("additions",[])) for j in self.ok("show",i)["jobs"]],[0,0,0,1])
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_names_changed_while_writing(self):
+        # Another terminal swaps two names. Nothing goes out before a second look.
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        self.launch_fixture_pair()
+        i=self.both_working("live-add-late")
+        def name(a,b):
+            for seat,label in (("a","Spare"),("b",b),("a",a)):self.ok("name",i,seat,label)
+        name("Ada","Bo")
+        ui,step,master=self.open_room()
+        step((b"Enter send",b"Ada"),b"\x1b")
+        step(b"[+] Add detail",b"+")
+        step(b"F5 send now",b"@Ada both")
+        step(b"Addition for Ada")
+        name("Bo","Ada")
+        os.write(master,b"\x1b[15~")
+        step((b"Names changed",b"Addition for Ada",b"@Ada both"))
+        self.assertFalse(any("additions" in j for j in self.ok("show",i)["jobs"]))
+        os.write(master,b"\x1b[15~")
+        step(b"Addition too late for B")
+        self.assertEqual([len(j.get("additions",[])) for j in self.ok("show",i)["jobs"]],[0,1])
+        self.ok("add",i,"both","--seat","A")
+        self.ok("wait",i,"--seconds","6")
+        # The same for the form of the returned draft, whose recipient is fixed.
+        step(b"[m] Review draft",b"m")
+        step(b"Addition   \xc2\xb7   Ada")
+        name("Ada","Bo")
+        os.write(master,b"\r")
+        step(b"Names changed",b"m")
+        step(b"Addition   \xc2\xb7   Bo",b"\x1bOQ")
+        step(b"Addition   \xc2\xb7   Bo",b"\x1b")
+        step(b"[m] Review draft",b"\r")
+        # And for a message typed in the form.
+        step(b"Enter send",b"\x1bOQ")
+        step(b"F6 context",b"@Ada next")
+        step(b"Message to Ada")
+        name("Bo","Ada")
+        os.write(master,b"\r")
+        step(b"Names changed")
+        self.assertEqual(len(self.ok("show",i)["jobs"]),2)
 
     def test_running_steps(self):
         # While a client works the room shows its current step, before a reveal only the count.

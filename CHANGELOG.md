@@ -112,6 +112,7 @@ Terminal and second opinions
 - Esc in the preview for marked points returns to the question and keeps the text and the selection.
 - An addition the running client did not take in returns as its own draft for the participant who missed it. **m** lists such drafts with their recipients and sends one only after you confirm. The message you are writing stays as it is, and Enter sends only that message.
 - **+** keeps the seat of an addition that was saved or refused, and takes it from an `@name` at the start of the text. An unknown seat or an unclear name keeps the form open instead of reaching everyone.
+- The message form and **+** show who gets the text while you type. If the participant you address is renamed in another window meanwhile, you are asked to check the recipient before anything is sent.
 - Switching chats keeps the first unread answer. Enter in a paused or expired chat explains how to go on.
 - Passing a turn keeps the seat's client. Saved brainstorms keep their purpose and size.
 - Rejected decisions and assignments keep your text. Cross-checks and Git reviews keep separate drafts with their test setting.
@@ -123,7 +124,7 @@ Terminal and second opinions
 - The `voice` preview names the `--client` needed for sending.
 - Changing the group of a room from the channel explains a problem with the directory.
 - **F6** and the message form name the running session that holds a seat, and the client profile that starts if it ends before you send. For a decision step it also shows and checks the points, sources and earlier answers added to the request.
-- `@Codex` and `@Claude` address the seat whose last answer came from that client. The @ picker replaces an address you already chose.
+- `@Codex` and `@Claude` address the seat that client is working for, otherwise the seat it answered for last. The @ picker replaces an address you already chose.
 - Chats open at the first unread reply or at the end. The view jumps to a new turn and otherwise stays where you were reading.
 - Refused dates and verdicts, and rechecks with a wrong path or revision, keep the filled form. “Fixed” is offered only when the point was checked on another commit.
 - The desktop alert no longer reports complete replies when a client failed.

@@ -74,10 +74,19 @@ pub(super) fn ask(view: &Value, message: &str) -> Result<Option<String>> {
     )))
 }
 
-/// The participant a typed `@name message` will go to, once it resolves.
+/// The heading over a text that starts with an address. None means everyone.
 pub(super) fn addressee(view: &Value, text: &str) -> Option<String> {
-    let (_, seat) = address::resolve(view, text).ok()?.0?;
-    Some(reading::name(view, seat))
+    let linked = view["mattermost"].is_string();
+    // Until a message follows, a linked room keeps the heading that names its thread.
+    if linked && address::message(text).is_empty() {
+        return None;
+    }
+    let to = address::shown(view, text, None)?;
+    Some(if linked {
+        format!("Posts to Mattermost thread · Message to {to}")
+    } else {
+        format!("Message to {to}")
+    })
 }
 
 fn free_seat(view: &Value, job: &Value) -> bool {

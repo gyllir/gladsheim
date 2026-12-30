@@ -13,9 +13,16 @@ pub(super) fn message(text: &str) -> &str {
         })
 }
 
-/// The client that last answered for a seat. A pass keeps it, a lost answer does not.
-/// The form proposes its profile, and the seat answers to its name.
+/// The client working for a seat now, otherwise the one that last answered for it.
+/// A pass keeps it, a lost answer does not. The form proposes its profile, and the
+/// seat answers to its name.
 pub(super) fn client<'a>(jobs: &'a [Value], seat: &str) -> Option<&'a Value> {
+    if let Some(job) = jobs.iter().rev().find(|j| j["seat"] == seat)
+        && job["state"] == "reserved"
+        && job["native"]["provider"].is_string()
+    {
+        return Some(job);
+    }
     let last = jobs
         .iter()
         .rposition(|j| j["seat"] == seat && j["state"] == "done" && j["omission"] != "passed")?;
@@ -70,6 +77,66 @@ pub(super) fn resolve<'a>(
         }
     }
     bail!("Unknown participant. Check the name or use a seat letter")
+}
+/// Who gets a text, under which name, and what they get. Sending, saving and every
+/// display read a recipient here. No seat means everyone.
+#[derive(Debug, PartialEq)]
+pub(super) struct Recipient {
+    pub seat: Option<(usize, String)>,
+    pub name: Option<String>,
+    pub text: String,
+}
+
+/// With a chosen seat the text goes there as it is. Otherwise its address decides.
+pub(super) fn recipient(view: &Value, text: &str, chosen: Option<&str>) -> Result<Recipient> {
+    let (seat, text) = if let Some(chosen) = chosen {
+        let chosen = chosen.to_lowercase();
+        let people = view["participants"].as_array().context("missing roster")?;
+        let i = people
+            .iter()
+            .position(|p| p["seat"] == chosen)
+            .context("Nobody has that seat")?;
+        (Some((i, chosen)), text.to_owned())
+    } else {
+        let (seat, text) = resolve(view, text)?;
+        (seat.map(|(i, seat)| (i, seat.to_owned())), text)
+    };
+    let name = seat.as_ref().map(|(_, seat)| reading::name(view, seat));
+    Ok(Recipient { seat, name, text })
+}
+
+/// The recipient as the owner reads it before sending. None means everyone.
+pub(super) fn shown(view: &Value, text: &str, chosen: Option<&str>) -> Option<String> {
+    // A complete name counts before the message follows. Sending still needs one.
+    let named = format!("{} …", text.trim_end());
+    let text = if message(text).is_empty() {
+        &named
+    } else {
+        text
+    };
+    recipient(view, text, chosen).map_or(Some("an unclear recipient".into()), |to| to.name)
+}
+
+#[test]
+fn a_working_client_gives_its_seat_the_name() {
+    let turn = |seat: &str, provider: &str, state: &str, native: &str| json!({"seat":seat,"state":state,"native":{"provider":provider,"state":native}});
+    let mut v = json!({"participants":[{"seat":"a","label":"A"},{"seat":"b","label":"B"}],"jobs":[
+        turn("a", "claude", "done", "done"), turn("b", "codex", "done", "done"),
+        turn("a", "codex", "reserved", "started"), turn("b", "claude", "reserved", "started")]});
+    let to = recipient(&v, "@Claude check", None).unwrap();
+    assert_eq!(to.seat, Some((1, "b".into())));
+    assert_eq!(to.name.as_deref(), Some("Claude (B)"));
+    // Two seats show the name. Neither is a guess.
+    v["jobs"].as_array_mut().unwrap().remove(2);
+    assert!(recipient(&v, "@Claude check", None).is_err());
+    assert_eq!(
+        shown(&v, "@Claude check", None).as_deref(),
+        Some("an unclear recipient")
+    );
+    assert_eq!(shown(&v, "@all check", None), None);
+    assert_eq!(shown(&v, "", None), None);
+    assert_eq!(shown(&v, "@B ", None).as_deref(), Some("Claude (B)"));
+    assert!(recipient(&v, "@B ", None).is_err());
 }
 #[test]
 fn unique_only() {

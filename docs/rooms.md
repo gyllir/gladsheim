@@ -373,8 +373,11 @@ a room is open, the window says so, tries again every second and keeps
 what you typed. **Shift+N** saves all names at once, so you can swap two
 names. Use distinct names of up to 24 characters. Avoid `all`, another
 participant's seat letter and trailing colons or commas. Names replace
-the seat letters in the history and work in `@name`. Set
-`GLADSHEIM_ROOM_INPUT=commands` to open conversations with the command keys
+the seat letters in the history and work in `@name`. If the participant you
+address is renamed in another window while the form is open, you are asked
+to check the recipient before anything is sent.
+
+Set `GLADSHEIM_ROOM_INPUT=commands` to open conversations with the command keys
 active. Reviews are unchanged: **m** opens the form and keeps the speaking order.
 
 ## Add to a running turn
@@ -383,7 +386,9 @@ While a fresh client is working, press **+** and type the addition.
 **F5** sends it to every fresh client working in this room. Use **Tab**
 to enter one seat first if only that participant needs it, or start the
 text with `@name`. If nobody or several have that name, the form stays open
-until you enter a seat or start with `@all`. In a blind review, leave the
+until you enter a seat or start with `@all`. The form shows who gets the
+text while you type. `@Claude` and `@Codex` mean the client that is working
+now, otherwise the one that answered last. In a blind review, leave the
 seat blank to keep all active reviewers equally informed.
 A participant who has yet to start gets no live addition.
 
@@ -399,12 +404,13 @@ in the meantime.
 
 The terminal keeps late text as its own draft for the participants who
 missed it, apart from the message you are writing. After the round, press
-**Esc** then **m**. The form names the recipient and sends only when you
-confirm. A draft for everyone can go to one participant instead: start it
-with `@name`, for example when only one turn is left. If several drafts
-wait, a list shows each with its recipient in the order you sent them, and
-your own message last. **Esc** keeps a draft and **Ctrl-D** discards it.
-**Enter** in the input field sends only the message shown there.
+**Esc** then **m**. The form names the recipient, also while you edit the
+address, and sends only when you confirm. A draft for everyone can go to
+one participant instead: start it with `@name`, for example when only one
+turn is left. If several drafts wait, a list shows each with its recipient
+in the order you sent them, and your own message last. **Esc** keeps a
+draft and **Ctrl-D** discards it. **Enter** in the input field sends only
+the message shown there.
 
 In the Mattermost thread use `!glad add Text` or `!glad add B Text`.
 

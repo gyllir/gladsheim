@@ -651,10 +651,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 _ => "Message to all",
             };
             let to = match room::addressee(&view, drafts.message(&room_id)) {
-                Some(name) if view["mattermost"].is_string() => {
-                    format!("Posts to Mattermost thread · Message to {name}")
-                }
-                Some(name) => format!("Message to {name}"),
+                Some(to) => to,
                 None if view["mattermost"].is_string() => {
                     "Shared · question and replies go to the original Mattermost thread".into()
                 }

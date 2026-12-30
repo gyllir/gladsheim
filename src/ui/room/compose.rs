@@ -179,17 +179,20 @@ impl Drafts {
     }
 }
 
-/// The seat and text of an addition. No seat means everyone. An address that names
-/// nobody or several is refused, so such text never reaches everyone.
-fn destination(view: &Value, text: &str, seat: &str) -> Result<(String, String)> {
-    let seat = seat.trim().to_lowercase();
-    if seat.is_empty() {
-        let (to, text) = address::resolve(view, text)?;
-        return Ok((to.map_or("", |(_, seat)| seat).to_owned(), text));
+const CHANGED: &str = "Names changed in this room. Check who gets it, then send again.";
+
+/// Whether the text still reaches whom the owner saw. Another terminal may have
+/// renamed someone since `view` was read.
+// ponytail: a rename in the moment between this and the send still slips through.
+// Closing that needs the engine to compare the name together with the seat.
+fn same_recipient(fresh: &Value, view: &Value, text: &str, chosen: Option<&str>) -> bool {
+    match (
+        address::recipient(fresh, text, chosen),
+        address::recipient(view, text, chosen),
+    ) {
+        (Ok(now), Ok(seen)) => now == seen,
+        _ => false,
     }
-    let people = view["participants"].as_array().context("missing roster")?;
-    ensure!(people.iter().any(|p| p["seat"] == seat), "Unknown seat");
-    Ok((seat, text.to_owned()))
 }
 
 pub(super) fn supplement(
@@ -200,10 +203,14 @@ pub(super) fn supplement(
     let id = field(&view["id"]).to_owned();
     // An address in the message field names the seat.
     let own = drafts.message(&id).to_owned();
-    let initial = destination(view, &own, "").unwrap_or((String::new(), own));
-    let mut values = vec![initial.1.clone(), initial.0.to_uppercase()];
+    let (seat, before) = match address::recipient(view, &own, None) {
+        Ok(to) => (to.seat.map_or(String::new(), |(_, seat)| seat), to.text),
+        Err(_) => (String::new(), own),
+    };
+    let mut values = vec![before.clone(), seat.to_uppercase()];
     let mut hint = "F5 sends to running fresh clients. No turn used. Leave the seat blank for all.";
-    let (to, now) = loop {
+    let mut current = view.clone();
+    let (to, now, seen) = loop {
         let mut now = false;
         let Some(edited) = edit_fields(
             "Add detail",
@@ -212,40 +219,50 @@ pub(super) fn supplement(
                 ("Addition", values[0].clone()),
                 ("Seat (A to H, optional)", values[1].clone()),
             ],
-            Submit::Addition(&mut now),
+            Submit::Addition(&mut now, &current),
         )?
         else {
             return Ok(None);
         };
         values = edited;
-        if let Ok(to) = destination(view, &values[0], &values[1]) {
-            break (to, now);
-        }
-        hint = if values[1].trim().is_empty() {
-            "Recipient unclear. Enter a seat, or start the text with @all for everyone."
-        } else {
-            "Nobody has that seat. Tab changes it. Leave it blank for all."
+        let chosen = Some(values[1].trim()).filter(|s| !s.is_empty());
+        hint = match address::recipient(&current, &values[0], chosen) {
+            Ok(to) => match call(home, Action::Show { id: id.clone() }) {
+                Ok(fresh) if !same_recipient(&fresh, &current, &values[0], chosen) => {
+                    current = fresh;
+                    CHANGED
+                }
+                // Without a second look nothing is sent, but the text is kept.
+                seen => break (to, now, seen),
+            },
+            Err(_) if chosen.is_none() => {
+                "Recipient unclear. Enter a seat, or start the text with @all for everyone."
+            }
+            Err(_) => "Nobody has that seat. Tab changes it. Leave it blank for all.",
         };
     };
-    let (seat, text) = &to;
+    let seat = &to.seat.map_or(String::new(), |(_, seat)| seat);
+    let text = &to.text;
     let sent = if now {
-        call(
-            home,
-            Action::Add {
-                id: id.clone(),
-                text: text.clone(),
-                seat: (!seat.is_empty()).then(|| seat.clone()),
-                after: view["jobs"]
-                    .as_array()
-                    .and_then(|jobs| jobs.last())
-                    .map(|j| field(&j["job"]).to_owned()),
-            },
-        )
+        seen.and_then(|_| {
+            call(
+                home,
+                Action::Add {
+                    id: id.clone(),
+                    text: text.clone(),
+                    seat: (!seat.is_empty()).then(|| seat.clone()),
+                    after: view["jobs"]
+                        .as_array()
+                        .and_then(|jobs| jobs.last())
+                        .map(|j| field(&j["job"]).to_owned()),
+                },
+            )
+        })
         .map(Some)
     } else {
         Ok(None)
     };
-    let number = drafts.supplemented(&id, seat, text, &initial.1, matches!(sent, Ok(Some(_))));
+    let number = drafts.supplemented(&id, seat, text, &before, matches!(sent, Ok(Some(_))));
     if let Some(reply) = sent? {
         drafts.additions.push(Addition {
             number,
@@ -292,19 +309,11 @@ pub(super) fn review(
     let mut rows = Vec::new();
     let mut picks = Vec::new();
     for (key, seat, text) in drafts.waiting(id) {
-        let to = if !seat.is_empty() {
-            name(view, seat)
-        } else {
-            // The owner may have addressed one participant in the form since.
-            match address::resolve(view, text) {
-                Ok((None, _)) => "everyone".into(),
-                Ok((Some((_, seat)), _)) => name(view, seat),
-                Err(_) => "an unclear recipient".into(),
-            }
-        };
-        rows.push((format!("Addition for {to}"), text.to_owned()));
         let seat = (!seat.is_empty()).then_some(seat);
-        picks.push(Some(json!({"key":key,"seat":seat,"to":to})));
+        // The owner may have addressed one participant in the form since.
+        let to = address::shown(view, text, seat).unwrap_or("everyone".into());
+        rows.push((format!("Addition for {to}"), text.to_owned()));
+        picks.push(Some(json!({"key":key,"seat":seat})));
     }
     let own = drafts.message(id);
     if !own.trim().is_empty() {
@@ -557,12 +566,12 @@ pub(super) fn write(
         RETURNED if one_only => (
             "Addition",
             "Use @name to ask one participant. There are too few turns left to ask everyone.",
-            "Message",
+            "Message to everyone",
         ),
         RETURNED if recipient.is_none() => (
             "Addition",
             "Everyone replies to this message. Start with @name to ask one participant.",
-            "Message to all",
+            "Message to everyone",
         ),
         RETURNED => (
             "Addition",
@@ -615,14 +624,7 @@ pub(super) fn write(
             "Follow-up question",
         ),
     };
-    let audience = recipient
-        .map(|seat| name(view, seat))
-        .or_else(|| {
-            point
-                .filter(|_| key == RETURNED)
-                .map(|p| field(&p["to"]).to_owned())
-        })
-        .map(|to| format!("{title}   ·   {to}"));
+    let audience = recipient.map(|seat| format!("{title}   ·   {}", name(view, seat)));
     let purpose = match key {
         'n' | 'G' => "review",
         't' => "topic",
@@ -1137,7 +1139,8 @@ pub(super) fn write(
             key != '@' || v[0].trim_start().starts_with('@'),
             "Start with @ and the participant name"
         );
-        address::resolve(view, &v[0])?
+        let to = address::recipient(view, &v[0], None)?;
+        (to.seat, to.text)
     } else {
         (None, v[0].clone())
     };
@@ -1160,8 +1163,13 @@ pub(super) fn write(
         .check
         .as_ref()
         .map(|c| gladsheim_core::participants::SEATS[c.target])
-        .or_else(|| addressed.map(|(_, seat)| seat))
+        .or(addressed.as_ref().map(|(_, seat)| seat.as_str()))
         .or(recipient);
+    if !opening && recipient.is_some() {
+        let fresh = call(home, Action::Show { id: id.clone() })?;
+        let chosen = recipient.filter(|_| addressed.is_none());
+        ensure!(same_recipient(&fresh, view, &v[0], chosen), CHANGED);
+    }
     let material = editor.check.as_ref().map(|c| {
         if c.original {
             gladsheim_core::MaterialChoice::Original
@@ -1381,7 +1389,7 @@ pub(super) fn write(
             message: action,
             token: String::new(),
             profiles: if native {
-                if let Some((i, _)) = addressed {
+                if let Some((i, _)) = &addressed {
                     vec![v[i + 1].clone()]
                 } else {
                     v[1..=if recipient.is_some() { 1 } else { count }].to_vec()
@@ -1588,12 +1596,16 @@ mod tests {
     fn an_unclear_address_never_means_everyone() {
         let view = json!({"participants":[{"seat":"a","label":"Ada"},{"seat":"b","label":"Bo"}],
             "setup":{"a":"QA","b":"QA"}});
-        let to = |text, seat| destination(&view, text, seat).ok();
+        let to = |text: &str, seat: &str| {
+            let chosen = Some(seat).filter(|s| !s.is_empty());
+            let to = address::recipient(&view, text, chosen).ok()?;
+            Some((to.seat.map_or(String::new(), |(_, seat)| seat), to.text))
+        };
         let some = |seat: &str, text: &str| Some((seat.to_owned(), text.to_owned()));
         assert_eq!(to("check", ""), some("", "check"));
         assert_eq!(to("@all check", ""), some("", "check"));
         assert_eq!(to("@bo check", ""), some("b", "check"));
-        assert_eq!(to("check", " B"), some("b", "check"));
+        assert_eq!(to("check", "B"), some("b", "check"));
         assert_eq!(to("@QA check", "a"), some("a", "@QA check"));
         for (text, seat) in [
             ("@QA check", ""),
