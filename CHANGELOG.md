@@ -110,6 +110,8 @@ Terminal and second opinions
 - A second opinion can be fetched after the room stopped or a session took the seat. Cancelled turns are reported at once.
 - Independent checks, moderators and decision steps keep your text after Esc or a failed send, and warn about a possible secret the first time.
 - Esc in the preview for marked points returns to the question and keeps the text and the selection.
+- An addition the running client did not take in returns as its own draft for the participant who missed it. **m** lists such drafts with their recipients and sends one only after you confirm. The message you are writing stays as it is, and Enter sends only that message.
+- **+** keeps the seat of an addition that was saved or refused, and takes it from the `@name` in the input field. An unknown seat keeps the form open.
 - Switching chats keeps the first unread answer. Enter in a paused or expired chat explains how to go on.
 - Passing a turn keeps the seat's client. Saved brainstorms keep their purpose and size.
 - Rejected decisions and assignments keep your text. Cross-checks and Git reviews keep separate drafts with their test setting.

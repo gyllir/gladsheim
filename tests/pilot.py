@@ -3780,13 +3780,64 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         self.ok("run",job,"claude","--model","fixture","--effort","low")
         ui,step,master = self.open_room()
         step((b"[+] Add detail",b"Working"),b"+")
-        step(b"F5 send now",b"both\tA\x1b[15~")
-        step(b"Addition too late",b"m")
-        step(b"both",b"\x1b")
+        step(b"F5 send now",b"both\tC\x1b[15~")
+        step((b"Nobody has that seat",b"both"),b"\t\x15A\x1b[15~")
+        step(b"Addition too late for A",b"m")
+        step((b"Unsent draft",b"both"),b"\x1b")
         step(b"[m] Review draft",b"q")
         step(b"Leave active thread?",b"k")
         self.assertEqual(wait_terminal(ui,master),0)
         self.assertEqual(calls.read_text().splitlines(),[job])
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_late_additions_stay_apart(self):
+        # Two late additions and a message in progress: three drafts, each with its own recipient.
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        self.launch_fixture_pair()
+        i=self.ok("chat","live-add-late","--order","together","--budget","7")["id"]
+        a,b=[j["job"] for j in self.ok("show",i)["jobs"]]
+        self.ok("run",a,"claude","--model","fixture","--effort","low")
+        self.ok("run",b,"codex","--model","fixture","--effort","low")
+        for _ in range(100):
+            if all(j.get("native",{}).get("state")=="started" for j in self.ok("show",i)["jobs"]):break
+            time.sleep(.05)
+        ui,step,master=self.open_room()
+        step(b"Enter send",b"@a own words")
+        step(("› @a own words".encode(),b"Message to Claude (A)"),b"\x1b")
+        step(b"[+] Add detail",b"+")
+        for seat in (b"B",b"A"):
+            # The address of the message moves to the seat field.
+            step(b"F5 send now",b"\x15both\t\x15"+seat+b"\x1b[15~")
+            step((b"Addition too late for "+seat,"› @a own words".encode()),b"+" if seat==b"B" else b"")
+        self.assertEqual([j["additions"][0]["state"] for j in self.ok("show",i)["jobs"]],["too late"]*2)
+        self.ok("wait",i,"--seconds","6")
+        os.write(master,b"m")
+        step((b"Addition for Codex",b"Addition for Claude",b"Your message"),b"\r")
+        step((b"Addition   \xc2\xb7   Codex",b"Only this participant replies",b"both"),b"\x1b")
+        # Plain Enter in the input field sends the message shown there and nothing else.
+        step(b"[m] Review draft",b"\r")
+        step(b"Enter send",b"\r")
+        def settled(count):
+            for _ in range(100):
+                jobs=self.ok("show",i)["jobs"]
+                if len(jobs)==count and all(j["state"]=="done" for j in jobs):return jobs[-1]
+                time.sleep(.05)
+            self.fail(jobs)
+        last=settled(3)
+        self.assertEqual((last["seat"],last["question"]),("a","own words"))
+        step(b"Enter send",b"\x1b")
+        step(b"[m] Review draft",b"m")
+        step((b"Addition for Codex",b"Addition for Claude"),b"\r")
+        step(b"Addition   \xc2\xb7   Codex",b"\r")
+        last=settled(4)
+        self.assertEqual((last["seat"],last["question"]),("b","both"))
+        step(b"[m] Review draft",b"m")
+        # The last one opens at once and can be dropped.
+        step(b"Addition   \xc2\xb7   Claude",b"\x04")
+        step(b"[m] Ask both",b"q")
+        step(b"Leave active thread?",b"k")
+        self.assertEqual(wait_terminal(ui,master),0)
+        self.assertEqual(len(self.ok("show",i)["jobs"]),4)
 
     def test_running_steps(self):
         # While a client works the room shows its current step, before a reveal only the count.

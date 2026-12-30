@@ -16,7 +16,7 @@ mod reassess;
 mod repositories;
 mod setup;
 mod sources;
-pub(super) use compose::Drafts;
+pub(super) use compose::{Drafts, RETURNED};
 use crossterm::event::{KeyEventKind, KeyModifiers};
 
 /// Choose one participant. Returns the mention to put before the message.
@@ -588,6 +588,7 @@ pub(super) fn perform(
             return Ok(Some((id, message)));
         }
         '+' => return compose::supplement(home, view, drafts),
+        RETURNED => return compose::review(home, view, native_enabled, drafts),
         '7' => return moderation::waiting(home, native_enabled),
         'R' => {
             repositories::manage(home)?;

@@ -684,14 +684,13 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             {
                 keys.insert(1, ('M', "Share to Mattermost"));
             }
-            if drafts.pending(&view) {
-                for (key, label) in &mut keys {
-                    if *key == 'm' {
-                        *label = "Review draft";
-                    }
-                    if *key == '+' {
-                        *label = "Edit draft";
-                    }
+            let pending = drafts.pending(&view);
+            for (key, label) in &mut keys {
+                if *key == 'm' && (pending || drafts.returned(&room_id)) {
+                    *label = "Review draft";
+                }
+                if *key == '+' && pending {
+                    *label = "Edit draft";
                 }
             }
             keys
@@ -967,6 +966,13 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                     (KeyCode::Enter, None)
                         if reading && commands.iter().any(|(c, _)| *c == 'm') =>
                     {
+                        if entry && drafts.returned(&room_id) {
+                            if !drafts.pending(&view) {
+                                typing = true;
+                                continue;
+                            }
+                            form = true;
+                        }
                         KeyCode::Char('m')
                     }
                     (KeyCode::Esc, Some(_)) => {
@@ -986,7 +992,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 previous.clear();
                 match room::palette(native_enabled, &listed, &shortcuts)? {
                     // As F2: the form opens with the typed text. Nothing is sent from here.
-                    Some('m') if entry => {
+                    Some('m') if entry && !drafts.returned(&room_id) => {
                         form = true;
                         KeyCode::Char('m')
                     }
@@ -1010,6 +1016,17 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 }
                 continue;
             }
+            // Additions that came back have their own form. Enter and F2 stay with the message field.
+            let code = if !quick
+                && !form
+                && code == KeyCode::Char('m')
+                && drafts.returned(&room_id)
+                && commands.iter().any(|(c, _)| *c == 'm')
+            {
+                KeyCode::Char(room::RETURNED)
+            } else {
+                code
+            };
             // A pending draft is reviewed in the form, as its label says.
             if entry && !quick && !form && code == KeyCode::Char('m') && !drafts.pending(&view) {
                 typing = true;
@@ -1019,7 +1036,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             if owner
                 && let KeyCode::Char(key) = code
                 // Keep the old 3 shortcut and user-defined aliases working.
-                && (key == '3' || commands.iter().any(|(c, _)| *c == key))
+                && (matches!(key, '3' | room::RETURNED) || commands.iter().any(|(c, _)| *c == key))
             {
                 active = None;
                 previous.clear();

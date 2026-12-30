@@ -392,8 +392,17 @@ gladsheim add ROOM "Check the empty list too." --seat B
 
 This opens no turn and costs no turn. Each turn shows **waiting** until
 the client confirms **taken in** or the addition is **too late**. Nothing
-is sent again. The terminal keeps late text as a draft. After the round,
-use **m** to check the recipients and send it as a new question if needed.
+is sent again by itself. You can write to others or send further additions
+in the meantime.
+
+The terminal keeps late text as its own draft for the participants who
+missed it, apart from the message you are writing. After the round, press
+**Esc** then **m**. The form names the recipient and sends only when you
+confirm. If several drafts wait, a list shows each with its recipient, the
+oldest first, and your own message last. **Esc** keeps a draft and
+**Ctrl-D** discards it. **Enter** in the input field sends only the message
+shown there.
+
 In the Mattermost thread use `!glad add Text` or `!glad add B Text`.
 
 The room, history, export and `why` show the status per turn. In a blind
@@ -405,8 +414,11 @@ a new correction or check with the updated text.
 
 To save a correction for the next round without sending it, press **+**
 and use **Enter** in the message field (**F2** on Windows). This keeps
-a local draft even if a reply arrives while you type. Leaving the terminal
-discards the draft. **p** pauses new starts and lets the active reply finish.
+a local draft even if a reply arrives while you type. With a seat, the draft
+stays addressed to that participant. If the input field holds another
+message, that message stays and the correction waits as its own draft.
+Leaving the terminal discards the drafts. **p** pauses new starts and lets
+the active reply finish.
 
 In an open discussion **x** interrupts the current round after confirmation.
 Outstanding replies become missing. A turn no client has claimed yet returns
