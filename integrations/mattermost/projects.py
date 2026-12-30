@@ -560,7 +560,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
                 verify_posts(bridge,ticket,root,destination,p,row,vote,signature)
                 # After a check mark the card itself becomes the status of the round.
                 bridge.start_material(ticket,original,root,p,say,None if reaction is None else
-                                      lambda text: bridge.update(p["id"],root,signature(p),text,set()))
+                                      lambda text: bridge.update(p["id"],root,signature(p),text,set()) or say(text))
             except (Blocked,OSError,ValueError,subprocess.SubprocessError):
                 say(t("Start unconfirmed. Check status before trying again."))
             return

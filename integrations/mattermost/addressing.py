@@ -116,10 +116,9 @@ def secret_notice(data):
 
 def model_note(job):
     run = job.get("native") or {}
-    if run.get("family_mismatch"):
-        return t("Warning: different model family · ") + ", ".join(run["models"])
-    # The engine adds its note only for another name than the requested one.
-    return t("Reported model · ") + ", ".join(run["models"]) if run.get("model_note") else ""
+    if not run.get("family_mismatch"):
+        return ""
+    return t("Warning: different model family · ") + ", ".join(run["models"])
 
 
 def coverage_text(item):
@@ -143,9 +142,6 @@ def details(job):
         lines.append(t("For this message only · ") + ", ".join(s["label"] for s in job["sources"]))
     if (job.get("native") or {}).get("compacted"):
         lines.append(t("Session compacted."))
-    if job.get("unasked"):
-        lines.append(t("No turn for the question to {seats}. Limit per message or turn budget reached.",
-                       seats=", ".join(seat.upper() for seat in dict.fromkeys(job["unasked"]))))
     # The answer itself ends with its coverage. Only a missing one needs a word.
     if job.get("coverage") == {}:
         lines.append(coverage_text(job))

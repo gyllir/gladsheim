@@ -1088,9 +1088,7 @@ class Bridge:
             role = re.sub(r"[^\w .-]", "_", role)
             lines.append(f"{seat.upper()} · {profile} · {role}")
         if revision:
-            lines.append(t("One Git working copy each of this commit, no earlier history · {label}{revision}", label=label, revision=revision)
-                         if "github_snapshot" in self.projects.get(name, {}) else
-                         t("One Git working copy each with history · {label}{revision}", label=label, revision=revision))
+            lines.append(t("One Git working copy each with history · {label}{revision}", label=label, revision=revision))
         else:
             lines.append(t("Only conversation text and shared sources. No project checked out."))
         count = (material or {}).get("shared_sources",0)
@@ -1264,27 +1262,22 @@ class Bridge:
         self.send(root,key,body)
 
     def publication_status(self,root,room,view):
-        """Answers of this room in one thread, without a root in all its threads."""
-        threads={}
-        for thread,job,receipt in self.db.execute(
-                "SELECT s.root,s.job,o.receipt FROM sent_answers s JOIN outbox o ON o.id=s.key "
-                "WHERE s.room=?1 AND (?2 IS NULL OR s.root=?2)",(room,root)):
-            threads.setdefault(thread,[]).append((job,receipt))
+        rows=self.db.execute("SELECT s.job,o.receipt FROM sent_answers s JOIN outbox o ON o.id=s.key "
+                             "WHERE s.root=? AND s.room=?",(root,room)).fetchall()
+        if not rows:
+            return ""
         positions={j["job"]:str(i) for i,j in enumerate(view["jobs"],1)}
-        rows,available,unverified=[],set(),""
-        for thread,posts in threads.items():
-            try:
-                available|=self.channel.published(thread)
-                rows+=posts
-            except (Blocked,OSError,ValueError):
-                unverified=t("\nCannot verify thread history. No automatic retry.")
+        try:
+            available=self.channel.published(root)
+        except (Blocked,OSError,ValueError):
+            return t("\nCannot verify thread history. No automatic retry.")
         missing={positions.get(job,"?") for job,id in rows if id and id not in available}
         lines=[]
         if missing:
             lines.append(t("Missing answer in the thread: ")+", ".join(sorted(missing))+t(". Check locally. No repost."))
         if any(not receipt for _,receipt in rows):
             lines.append(t("Delivery uncertain. No resend without confirmation."))
-        return "".join("\n"+line for line in lines)+unverified
+        return "".join("\n"+line for line in lines)
 
     def correction(self,room,root,view,*,channel=False):
         """The engine keeps the draft and refuses it after a newer answer;
@@ -1338,16 +1331,6 @@ class Bridge:
         if ((first["user_id"] != self.channel.owner and not self.desktop_origin(first)) or first.get("root_id")
                 or (original and original != signature(first))):
             raise ChangedTopic("Changed thread")
-
-    def relink(self, root):
-        """Accept the owner's edit of a proposal that continued the topic from the channel."""
-        try:
-            stamp = signature(self.channel.get(root))
-        except InvalidPost:
-            return False
-        return self.db.execute("""UPDATE links SET stamp=?1 WHERE root=?2
-            AND root IN (SELECT root FROM proposals WHERE json_extract(data,'$.origin')=root)
-            AND root NOT IN (SELECT root FROM pending)""", (stamp, root)).rowcount
 
     @staticmethod
     def seated(choice, view):
@@ -1512,12 +1495,10 @@ class Bridge:
                 self.send(root, "notice-"+msg, t("Round unknown. Resend the command."))
                 return
 
-        def check_message(*, relinked=False):
+        def check_message():
             try:
                 self.checked(root, msg, signature(p))
             except ChangedTopic:
-                if not plain and op == "refresh" and not relinked and self.relink(root):
-                    return check_message(relinked=True)
                 if deferred or not target:
                     raise
                 if not plain and op == "stop" and not question and not attached:
@@ -2215,7 +2196,7 @@ class Bridge:
                 checkpoint = self.checkpoint(self.call("progress",room))
                 if (test := view.get("project_test")) and not test.get("running"):
                     details += "\n" + self.test_status(test)
-                details+=self.publication_status(root if msg != root else None,room,view)
+                details+=self.publication_status(root,room,view)
                 try:
                     draft=self.correction(room,root,view,channel=msg == root)
                     if draft:
@@ -2957,7 +2938,9 @@ class Bridge:
         view = self.call("round", room, *selected)
         failed = view["round"]["state"] == "failed"
         finished = view["round"]["state"] == "finished"
-        test = view.get("project_test") if view["jobs"][0]["job"] in selected else None
+        # The test belongs to the first round, also when its first opinion was left out.
+        opening = view["jobs"][:1] + [j for j in view["jobs"][:len(view["participants"])] if not j.get("omission")][:1]
+        test = view.get("project_test") if any(j["job"] in selected for j in opening) else None
         # No answer of this round will follow the test.
         asked = stage == "asked"
         test_only = stage == "test" or bool(test and test.get("interrupted") and (view.get("paused") or view["phase"] == "stopped"))

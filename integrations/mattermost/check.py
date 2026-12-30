@@ -838,6 +838,18 @@ class Test(unittest.TestCase):
         self.assertEqual(len(wire.out), 1)
         self.assertIn("startet", wire.get(card)["message"])
 
+    def test_start_warning_survives_a_failed_card_edit(self):
+        import projects
+        wire, b, root = self.material_card("!glad chat Question")
+        wire.votes["notice-"+root] = now()
+        view = dict(id="new", phase="open", jobs=[dict(job="turn", seat="a", state="reserved")],
+                    notice="Start uncertain", can=dict(unrequest="no"))
+        with patch.object(b, "open_room", return_value=view), \
+             patch.object(wire, "progress", side_effect=Blocked("Mattermost HTTP 502")):
+            projects.reactions(b, bridge_module.signature)
+            projects.reactions(b, bridge_module.signature)
+        self.assertEqual(sum("Start unklar" in text for _, text in wire.out), 1)
+
     def test_group_project_removed(self):
         wire, b, root = self.material_card("!glad group-review app Team | Question")
         b.projects.clear()
@@ -1691,33 +1703,6 @@ class Test(unittest.TestCase):
                 self.assertEqual(sent, ["Consider Windows"])
                 self.assertFalse(draft)
 
-    def test_channel_status_covers_every_thread_of_the_topic(self):
-        view = dict(id="room", jobs=[dict(job="one", seat="a", state="done", answer="First"),
-                                     dict(job="two", seat="b", state="done", answer="Second")])
-        wire, b, root = self.linked(lambda *args: None if args[0] == "correction" else view)
-        b.checkpoint = lambda data: ""
-        other = wire.post("Second thread")
-        b.handled(other)
-        b.db.execute("INSERT INTO links VALUES(?,?,?)", (other, root, bridge_module.signature(wire.get(other))))
-        b.publish_answer(root, "room", "one", "first", "First")
-        b.publish_answer(other, "room", "two", "second", "Second")
-        def status(thread=""):
-            b.incoming(wire.get(wire.post("!glad status", thread)))
-            return wire.out[-1][1]
-        self.assertNotIn("fehlt", status())
-        wire.cards["second"]["delete_at"] = now()
-        self.assertIn("fehlt Antwort 2", status())
-        self.assertNotIn("fehlt", status(root))
-        published = wire.published
-        def partly(thread):
-            if thread == root:
-                raise Blocked("Mattermost HTTP 404")
-            return published(thread)
-        with patch.object(wire, "published", side_effect=partly):
-            text = status()
-            self.assertIn("fehlt Antwort 2", text)
-            self.assertIn("nicht prüfbar", text)
-
     def test_channel_help_describes_the_topic(self):
         def local(*args):
             return dict(id=args[1], jobs=[], material=dict(purpose="chat", project_revision=
@@ -1727,27 +1712,6 @@ class Test(unittest.TestCase):
         for thread, revision in ((root, True), ("", False)):
             b.incoming(wire.get(wire.post("!glad help", thread)))
             self.assertEqual("c"*12 in wire.out[-1][1], revision)
-
-    def test_edited_proposal_in_the_channel_can_be_refreshed(self):
-        wire, b, root = self.linked(lambda *args: dict(id="room", jobs=[]),
-                                    projects=dict(demo=dict(path=str(Path.cwd()), revision="a"*40)))
-        key = wire.post("!glad source demo Check startup")
-        b.incoming(wire.get(key))
-        first = approve(wire.out[-1][1])
-        wire.posts[key].update(message="!glad source demo Check shutdown", edit_at=now())
-        with patch.object(b, "start_review") as start:
-            b.incoming(wire.get(wire.post(first, key)))
-            self.assertIn("geändert", wire.out[-1][1])
-            b.incoming(wire.get(wire.post("!glad refresh", key)))
-            self.assertIn("Check shutdown", wire.out[-1][1])
-            second = approve(wire.out[-1][1])
-            b.incoming(wire.get(wire.post(first, key)))
-            start.assert_not_called()
-            b.incoming(wire.get(wire.post(second, key)))
-            start.assert_called_once()
-        wire.posts[key]["delete_at"] = now()
-        b.incoming(wire.get(wire.post("!glad refresh", key)))
-        self.assertIn("geändert oder gelöscht", wire.out[-1][1])
 
     def test_busy_project_approval_names_the_refresh(self):
         import projects
@@ -1791,13 +1755,6 @@ class Test(unittest.TestCase):
         wire, b, root = self.linked(local)
         b.incoming(wire.get(wire.post("!glad stop", root)))
         self.assertIn("geschlossen", wire.out[-1][1])
-
-    def test_answer_names_questions_without_a_turn(self):
-        job = dict(job="turn", seat="a", state="done", answer="@B? Which port?", unasked=["b", "b"])
-        wire, b, root = self.linked(lambda *args: dict(id="room", jobs=[job]))
-        b.track(wire.get(root), root, [job], "publish")
-        b.tick()
-        self.assertEqual(str(wire.out).count("Kein Zug für die Frage an B."), 1)
 
     def test_quote_needs_an_answer_from_this_thread(self):
         import addressing
@@ -2543,6 +2500,35 @@ class Test(unittest.TestCase):
         b.incoming(wire.get(wire.post(confirm, other)))
         self.assertEqual(b.db.execute("SELECT root,jobs FROM pending").fetchall(), [(other, '["one"]')])
 
+    def test_partial_reveal_keeps_the_project_test(self):
+        for thread in ("same", "other"):
+            with self.subTest(thread=thread):
+                people = [dict(seat=s, label=s.upper()) for s in "ab"]
+                view = dict(id="room", phase="blind", can=dict(partial=True), participants=people,
+                            jobs=[dict(job="one", seat="a", state="ready"),
+                                  dict(job="two", seat="b", state="done", answer="Second")],
+                            project_test=dict(command=["cargo","test"], passed=False, output="", summary="failed"))
+                def local(*args):
+                    if args[0] == "reveal-partial":
+                        view["jobs"][0].update(state="done", omission="missing")
+                        view.update(phase="open", can=dict(partial=False))
+                    return view
+                wire, b, root = self.linked(local)
+                b.track(wire.get(root), root, view["jobs"], "blind")
+                place = root
+                if thread == "other":
+                    place = wire.post("Second thread")
+                    b.handled(place)
+                    b.db.execute("INSERT INTO links VALUES(?,?,?)", (place, root, bridge_module.signature(wire.get(place))))
+                b.incoming(wire.get(wire.post("!glad reveal partial", place)))
+                confirm = re.search(r"!glad reveal teil jetzt \w+", wire.out[-1][1])[0]
+                b.incoming(wire.get(wire.post(confirm, place)))
+                for _ in range(3):
+                    b.tick()
+                self.assertEqual(sum("nicht bestanden" in text for _, text in wire.out), 1)
+                self.assertEqual(sum("Second" in text for where, text in wire.out if where == place), 1)
+                self.assertIsNone(b.one("SELECT 1 FROM pending"))
+
     def test_tally(self):
         wire=Wire()
         calls=[]
@@ -2704,18 +2690,6 @@ class Test(unittest.TestCase):
         b.incoming(wire.get(inquiry))
         self.assertIn("✅",wire.out[-1][1])
         self.assertEqual(reply_action(b,thread,"Let's continue"),"next")
-
-    def test_context_of_a_single_commit(self):
-        for spec in (dict(), dict(github_snapshot="org/demo", reserve_mib=128)):
-            with self.subTest(spec=spec):
-                view = dict(id="room", jobs=[], material=dict(purpose="review", project_revision="a"*40),
-                            launch=dict(pair=["a","b"], source="home", project=dict(name="demo", revision="a"*40)))
-                wire, b, root = self.linked(lambda *args: view,
-                                            projects=dict(demo=dict(path=str(Path.cwd()), revision="a"*40, **spec)))
-                b.incoming(wire.get(wire.post("!glad context", root)))
-                self.assertIn("a"*40, wire.out[-1][1])
-                self.assertEqual("mit Historie" in wire.out[-1][1], not spec)
-                self.assertEqual("ohne frühere Historie" in wire.out[-1][1], bool(spec))
 
     def test_repository_selection(self):
         from bridge import signature
@@ -3669,13 +3643,6 @@ class Test(unittest.TestCase):
         view["points"] = [dict(check_job="later", material="argument", input_revision=None,
                                past=[dict(check_job="again", basis=dict(commit=new))])]
         self.assertIn(new[:12], b.turn_material(b.launched(view), jobs[1]))
-
-    def test_reported_model(self):
-        import addressing
-        run = dict(models=["claude-sonnet-5-6"], family_mismatch=False)
-        self.assertEqual(addressing.details(dict(native=run)), "")
-        run["model_note"] = "answered by claude-sonnet-5-6"
-        self.assertEqual(addressing.details(dict(native=run)), "\nGemeldetes Modell · claude-sonnet-5-6")
 
     def test_independent_forseti_material(self):
         choice = dict(revision="a"*40, inputs={})
