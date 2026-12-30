@@ -306,15 +306,18 @@ tied to approved material, prepare a new correction or check.
 
 Use `!glad d20 Question` to roll once.
 The progress post shows the rolls and actual speaking order. A draft belongs
-to the current thread and last turn. Changing or deleting its source or
-advancing the room invalidates it. A draft is visible to channel members.
-Use the separate private notes in the terminal for personal material.
+to the current thread and last turn. A command in the channel uses the
+draft of the current topic, whichever thread it came from. Changing or
+deleting its source or advancing the room invalidates it. A draft is
+visible to channel members. Use the separate private notes in the terminal
+for personal material.
 
 If a reply vanishes, status reports its position. Check the original in
 the terminal. The bridge can recover a lost acknowledgement by matching
 one unedited post in the same thread. If it finds none, it says so in the
 thread and continues with the other answers. It never silently reposts a missing
 answer. This check covers answers tracked since this bridge upgrade.
+In the channel, `!glad status` checks every thread of the current topic.
 
 For uncertain delivery, check the client first. If seat A received no
 answer and its client has ended, use `!glad pass A`, then `!glad resume`.
@@ -355,9 +358,10 @@ group version, checkout, commit and recipients again.
 
 In that thread use `!glad quote Operations 2.1` to preview the first paragraph
 of answer 2. `!glad quote Operations` picks the first paragraph of the latest
-answer. A seat letter works if two roles have the same name. The preview
-shows the exact text, participant and audience. The selection takes effect
-only for questions posted after the preview. If delivery is uncertain,
+answer. The answer must be posted in that same thread. A seat letter works
+if two roles have the same name. The preview shows the exact text,
+participant and audience. The selection takes effect only for questions
+posted after the preview. If delivery is uncertain,
 the bridge checks for one exact copy of the preview. Until it finds one,
 a plain reply starts no turn. No turn is spent on previews.
 Use `!glad ask What is your evidence?`, or simply write the question as a

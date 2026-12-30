@@ -333,6 +333,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
     ):
         say(
             t("Round in progress. Wait for answers before changing projects.")
+            + (t(" Check again with !glad refresh.") if reaction is not None else "")
         )
         return
     if op in ("renew-d20","renew-next"):
@@ -557,7 +558,9 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
                 return
             try:
                 verify_posts(bridge,ticket,root,destination,p,row,vote,signature)
-                bridge.start_material(ticket,original,root,p,say)
+                # After a check mark the card itself becomes the status of the round.
+                bridge.start_material(ticket,original,root,p,say,None if reaction is None else
+                                      lambda text: bridge.update(p["id"],root,signature(p),text,set()))
             except (Blocked,OSError,ValueError,subprocess.SubprocessError):
                 say(t("Start unconfirmed. Check status before trying again."))
             return

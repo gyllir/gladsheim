@@ -102,6 +102,21 @@ class Test(unittest.TestCase):
             self.assertRaises(Blocked, handle, wire.post("Lost?", root))
         self.assertFalse(b.one("SELECT count(*) FROM continuations"))
 
+    def test_links_find_a_review_inside_a_thread(self):
+        import successor
+        from bridge import signature
+        wire = check.Wire()
+        root, child = wire.post("Topic"), wire.post("Follow-up")
+        b = Bridge(wire, dict(profiles=PAIR, desktop=False), ":memory:",
+                   lambda *args: dict(origin=dict(id="review"), successors=[]))
+        self.addCleanup(b.db.close)
+        b.bind(root, "topic", signature(wire.get(root)), False)
+        b.bind(root, "review", "", True)
+        b.bind(child, "child", signature(wire.get(child)), False)
+        said = []
+        successor.links(b, child, "child", {}, said.append)
+        self.assertEqual(said, ["Ausgang (Beschluss): " + wire.permalink(root)])
+
     def test_continue_from_a_decision(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

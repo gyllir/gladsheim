@@ -1,6 +1,7 @@
 """One approval on the exact assignment in its original private thread."""
 import hashlib
 import re
+import subprocess
 import time
 
 from addressing import command_words, criterion_table, SEATS, safe, limit_text, model_note, coverage_text, secret_notice, step_text
@@ -396,7 +397,7 @@ def acceptance(b, room, root, post, signature, order, say, explanation):
         note+="```\n"+tests+"\n```\n" if len(tests)<=500 else t("See changed test files above.\n")
     if red_green(writer):
         note+=red_green(writer)+"\n"
-    if len(text)>4*3500:
+    if len(text)>4*3500 or len(list(b.parts("diff-"+msg,text,block="diff")))>4:
         note+=(t(
             "**Incomplete diff.** Only the file list is shown. Lines omitted: {lines}. Press **8** in the "
             "terminal for the full diff.\n",
@@ -584,6 +585,7 @@ def request(b, room, root, post, op, question, signature, say, order=None):
             order=work(question)
         elif op=="work" and question=="stop":
             order=work("cancel",order["stamp"])
+            b.db.execute("DELETE FROM work_cards WHERE room=?",(room,))
         elif op=="adjust" and order["state"]=="draft":
             key, _, value=question.partition(" ")
             if key.lower() in ("writer","reviewer"):
@@ -598,6 +600,7 @@ def request(b, room, root, post, op, question, signature, say, order=None):
             order=work("set","--expected",order["stamp"],"--",key.lower(),value)
         elif op=="drop" and order["state"]=="draft":
             order=work("cancel",order["stamp"])
+            b.db.execute("DELETE FROM work_cards WHERE room=?",(room,))
     if order["state"]!="draft":
         notice = limit_text(order.get("limits", []))
         result=order.get("result") or {}
@@ -749,7 +752,7 @@ def reactions(b, signature):
                 b.work_posts[room] = (msg, root, stamp, order["plan"]["ticket"], body)
             else:
                 b.send(root, "approved-"+card, body)
-        except Blocked:
+        except (Blocked, subprocess.SubprocessError):
             try:
                 b.checked(root,msg,stamp)
                 b.send(root,"held-"+card,t("Approval unconfirmed. Check !glad work."))

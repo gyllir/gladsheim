@@ -116,9 +116,10 @@ def secret_notice(data):
 
 def model_note(job):
     run = job.get("native") or {}
-    if not run.get("family_mismatch"):
-        return ""
-    return t("Warning: different model family · ") + ", ".join(run["models"])
+    if run.get("family_mismatch"):
+        return t("Warning: different model family · ") + ", ".join(run["models"])
+    # The engine adds its note only for another name than the requested one.
+    return t("Reported model · ") + ", ".join(run["models"]) if run.get("model_note") else ""
 
 
 def coverage_text(item):
@@ -142,6 +143,9 @@ def details(job):
         lines.append(t("For this message only · ") + ", ".join(s["label"] for s in job["sources"]))
     if (job.get("native") or {}).get("compacted"):
         lines.append(t("Session compacted."))
+    if job.get("unasked"):
+        lines.append(t("No turn for the question to {seats}. Limit per message or turn budget reached.",
+                       seats=", ".join(seat.upper() for seat in dict.fromkeys(job["unasked"]))))
     # The answer itself ends with its coverage. Only a missing one needs a word.
     if job.get("coverage") == {}:
         lines.append(coverage_text(job))
@@ -210,7 +214,15 @@ def describe(bridge):
     return safe("\n".join(rows + [hint]))
 
 
-def published(bridge, job):
+def published(bridge, job, root=None):
+    """Whether this answer reached the channel, with a root also that very thread."""
+    if root:
+        threads = {thread for (thread,) in bridge.db.execute(
+            "SELECT s.root FROM sent_answers s JOIN outbox o ON o.id=s.key WHERE s.job=? AND o.receipt IS NOT NULL",
+            (job.get("job"),))}
+        # Answers from an older bridge have no recorded thread.
+        if threads and root not in threads:
+            return False
     return (
         job.get("answer")
         and not job.get("omission")
@@ -255,7 +267,7 @@ def preview(bridge, root, view, op, text, say, post, signature):
     source = view["jobs"][pin["answer"] - 1]
     # Only this channel knows which answers its readers have seen.
     other = pin.get("against")
-    if not published(bridge, source) or (other and not published(bridge, view["jobs"][other["answer"] - 1])):
+    if not published(bridge, source, root) or (other and not published(bridge, view["jobs"][other["answer"] - 1], root)):
         refuse(t("Only answers posted here can be quoted."))
         return
     body = preview_text(bridge, view, pin)
@@ -328,7 +340,7 @@ def request(bridge, root, view, question):
     pin = bridge.call("cite", "show", "--thread", bridge.thread(root))
     if pin.get("refused") or pin["room"] != view["id"]:
         return None
-    if any(not published(bridge, view["jobs"][item["answer"]-1]) for item in (pin, pin.get("against")) if item):
+    if any(not published(bridge, view["jobs"][item["answer"]-1], root) for item in (pin, pin.get("against")) if item):
         return None
     post, _, stamp = pin["origin"].partition(":")
     try:

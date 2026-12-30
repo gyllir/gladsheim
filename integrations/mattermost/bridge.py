@@ -914,8 +914,9 @@ class Bridge:
                 if not stamp or self.one("SELECT room FROM active_threads WHERE root=?",root)!=room:
                     raise Blocked("Thread changed")
                 self.checked(root,root,stamp)
-            except Blocked:
-                self.call("chat-receipt",self.scope,key,"held")
+            except (Blocked,OSError) as error:
+                if not transient(error):
+                    self.call("chat-receipt",self.scope,key,"held")
                 return
         text=self.call_owner(assignment.notice(item))
         # Claim this occasion before either post. A lost reply must never repeat it.
@@ -1087,7 +1088,9 @@ class Bridge:
             role = re.sub(r"[^\w .-]", "_", role)
             lines.append(f"{seat.upper()} · {profile} · {role}")
         if revision:
-            lines.append(t("One Git working copy each with history · {label}{revision}", label=label, revision=revision))
+            lines.append(t("One Git working copy each of this commit, no earlier history · {label}{revision}", label=label, revision=revision)
+                         if "github_snapshot" in self.projects.get(name, {}) else
+                         t("One Git working copy each with history · {label}{revision}", label=label, revision=revision))
         else:
             lines.append(t("Only conversation text and shared sources. No project checked out."))
         count = (material or {}).get("shared_sources",0)
@@ -1109,8 +1112,9 @@ class Bridge:
 
     def guide(self, root, channel, *, current=True):
         """What fits this conversation now. Everything else is in manual_groups()."""
-        topic = projects.current_topic(self) if channel and self.conversation else root
-        room = self.one("SELECT room FROM active_threads WHERE root=?",topic)
+        channel = channel and self.conversation
+        topic = projects.current_topic(self) if channel else root
+        room = self.one(f"SELECT room FROM {'rooms' if channel else 'active_threads'} WHERE root=?",topic)
         title, here = "**Gladsheim**", []
         if current and room:
             try:
@@ -1260,30 +1264,40 @@ class Bridge:
         self.send(root,key,body)
 
     def publication_status(self,root,room,view):
-        rows=self.db.execute("SELECT s.job,o.receipt FROM sent_answers s JOIN outbox o ON o.id=s.key "
-                             "WHERE s.root=? AND s.room=?",(root,room)).fetchall()
-        if not rows:
-            return ""
+        """Answers of this room in one thread, without a root in all its threads."""
+        threads={}
+        for thread,job,receipt in self.db.execute(
+                "SELECT s.root,s.job,o.receipt FROM sent_answers s JOIN outbox o ON o.id=s.key "
+                "WHERE s.room=?1 AND (?2 IS NULL OR s.root=?2)",(room,root)):
+            threads.setdefault(thread,[]).append((job,receipt))
         positions={j["job"]:str(i) for i,j in enumerate(view["jobs"],1)}
-        try:
-            available=self.channel.published(root)
-        except (Blocked,OSError,ValueError):
-            return t("\nCannot verify thread history. No automatic retry.")
+        rows,available,unverified=[],set(),""
+        for thread,posts in threads.items():
+            try:
+                available|=self.channel.published(thread)
+                rows+=posts
+            except (Blocked,OSError,ValueError):
+                unverified=t("\nCannot verify thread history. No automatic retry.")
         missing={positions.get(job,"?") for job,id in rows if id and id not in available}
         lines=[]
         if missing:
             lines.append(t("Missing answer in the thread: ")+", ".join(sorted(missing))+t(". Check locally. No repost."))
         if any(not receipt for _,receipt in rows):
             lines.append(t("Delivery uncertain. No resend without confirmation."))
-        return "".join("\n"+line for line in lines)
+        return "".join("\n"+line for line in lines)+unverified
 
-    def correction(self,room,root,view):
+    def correction(self,room,root,view,*,channel=False):
         """The engine keeps the draft and refuses it after a newer answer;
         the bridge only checks that the Mattermost post it came from is unchanged."""
         draft=self.call("correction","show",room)
         if not draft:
             return None
         msg,_,stamp=draft["origin"].partition(":")
+        if channel:
+            # A channel command means the topic, so its draft may come from any of the threads.
+            root=self.channel.get(msg).get("root_id") or msg
+            if self.one("SELECT room FROM threads WHERE root=?",root)!=room:
+                raise InvalidPost("Draft of another topic")
         self.checked(root,msg,stamp)
         return draft["text"]
 
@@ -1324,6 +1338,16 @@ class Bridge:
         if ((first["user_id"] != self.channel.owner and not self.desktop_origin(first)) or first.get("root_id")
                 or (original and original != signature(first))):
             raise ChangedTopic("Changed thread")
+
+    def relink(self, root):
+        """Accept the owner's edit of a proposal that continued the topic from the channel."""
+        try:
+            stamp = signature(self.channel.get(root))
+        except InvalidPost:
+            return False
+        return self.db.execute("""UPDATE links SET stamp=?1 WHERE root=?2
+            AND root IN (SELECT root FROM proposals WHERE json_extract(data,'$.origin')=root)
+            AND root NOT IN (SELECT root FROM pending)""", (stamp, root)).rowcount
 
     @staticmethod
     def seated(choice, view):
@@ -1488,10 +1512,12 @@ class Bridge:
                 self.send(root, "notice-"+msg, t("Round unknown. Resend the command."))
                 return
 
-        def check_message():
+        def check_message(*, relinked=False):
             try:
                 self.checked(root, msg, signature(p))
             except ChangedTopic:
+                if not plain and op == "refresh" and not relinked and self.relink(root):
+                    return check_message(relinked=True)
                 if deferred or not target:
                     raise
                 if not plain and op == "stop" and not question and not attached:
@@ -1694,10 +1720,12 @@ class Bridge:
                     return
         if plain and op == "next" and not attached and heard.get("closing") and not deferred:
             # A thumbs up on "passt" must not look like approval of waiting work.
-            if target and self.one("SELECT 1 FROM work_threads WHERE room=? AND root=?",target,root):
+            thread = self.one("SELECT root FROM work_threads WHERE room=?",target)
+            if thread and (thread == root or msg == root):
                 order = self.call("work",target,"status")
                 if order["state"] in ("draft","complete","held","uncertain"):
-                    say(t("Nothing approved or accepted. ")+assignment.next_step(order))
+                    say(t("Nothing approved or accepted. ")+assignment.next_step(order)
+                        +(t("\nAssignment thread: ")+self.channel.permalink(thread) if thread != root else ""))
                     return
             if not target or not self.call("show", target).get("awaiting_answer"):
                 acknowledge = getattr(self.channel, "acknowledge", None)
@@ -2187,9 +2215,9 @@ class Bridge:
                 checkpoint = self.checkpoint(self.call("progress",room))
                 if (test := view.get("project_test")) and not test.get("running"):
                     details += "\n" + self.test_status(test)
-                details+=self.publication_status(root,room,view)
+                details+=self.publication_status(root if msg != root else None,room,view)
                 try:
-                    draft=self.correction(room,root,view)
+                    draft=self.correction(room,root,view,channel=msg == root)
                     if draft:
                         details+=t("\nDraft · ")+addressing.safe(draft[:600])+t("\n!glad next or !glad d20 sends to the group.")
                 except Blocked:
@@ -2266,6 +2294,9 @@ class Bridge:
                     t("Resumed. No new assignment started."))
                 return
             if op == "stop" and not question:
+                if can["edit"] != "ok":
+                    say(t("This room is closed."))
+                    return
                 missing = publish_finished()
                 self.call("stop", room)
                 if busy:
@@ -2337,7 +2368,7 @@ class Bridge:
                 op = "next"
             if op in ("next","d20") and not question:
                 try:
-                    question=self.correction(room,root,view)
+                    question=self.correction(room,root,view,channel=msg == root)
                 except Blocked:
                     say(t("Draft missing or changed. Save again with !glad correct Text."))
                     return
@@ -2608,7 +2639,7 @@ class Bridge:
                 print("Could not post the slow start notice.", file=sys.stderr)
         return self.call(*args, on_slow=slow)
 
-    def start_material(self, ticket, original, root, p, say):
+    def start_material(self, ticket, original, root, p, say, progress=None):
         pin = ticket["pin"]
         question = original["message"].strip()[-ticket["length"]:]
         args = ["--send-id", "mm-"+ticket["origin"], *ticket["args"], *([question]*ticket["copies"])]
@@ -2637,7 +2668,7 @@ class Bridge:
                 else t("Start unconfirmed. Check the engine before trying again."))
             return
         self.bind(root, view["id"], ticket["stamp"], False)
-        self.started(p, root, view, ticket["count"], say)
+        self.started(p, root, view, ticket["count"], progress or say)
 
     def start_review(self,approved,parent,root,p,say,*,order="round-robin"):
         path,pin,question,ticket=approved
@@ -2683,10 +2714,10 @@ class Bridge:
             return
         except (Blocked,OSError,ValueError,subprocess.SubprocessError) as error:
             if getattr(error, "login", ""):
-                say(error.login)
+                restore(error.login)
                 return
             if getattr(error, "detail", "") == assignment.codex_login():
-                say(assignment.codex_login())
+                restore(assignment.codex_login())
                 return
             # A missing CLI response may hide an accepted review. Never resend.
             view=None
@@ -3264,8 +3295,9 @@ class Bridge:
                 if signature(posted) != stamp:
                     raise Blocked("Changed thread")
                 when = time.strftime(t("%Y-%m-%d %H:%M %Z"),time.localtime(posted["create_at"]/1000))
-            except (Blocked,OSError,ValueError):
-                skipped += 1
+            except (Blocked,OSError,ValueError) as error:
+                # Nothing is missing when the owner deleted the room. Its thread stays.
+                skipped += "room was deleted" not in getattr(error, "detail", "")
                 continue
             # Owner decision 18.12.: the overview shows the occasion (question) of each point.
             # Claim, evidence and reasons stay in the thread.
@@ -3745,7 +3777,9 @@ class Bridge:
             return
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            self.db.execute("DELETE FROM pending WHERE root=? AND stage='blind'", (root,))
+            # The round may have started in another thread of this room.
+            self.db.execute("DELETE FROM pending WHERE stage='blind' AND root IN "
+                            "(SELECT root FROM active_threads WHERE room=?)", (view["id"],))
             self.track(p, root, [j for j in revealed["jobs"] if not j.get("omission")], "publish")
         say(t("Available answers revealed. Missing opinions omitted."))
 

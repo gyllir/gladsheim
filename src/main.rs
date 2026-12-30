@@ -1797,7 +1797,8 @@ fn run() -> Result<()> {
                 approve,
                 args.send_id.context("missing send ID")?,
                 args.channel_origin,
-            )?;
+            )
+            .inspect_err(|err| report_problem(err, args.json))?;
             print_value(data, args.json)
         }
         Cmd::RoomKeys
