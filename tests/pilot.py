@@ -5244,19 +5244,31 @@ exec "{git}" "$@"
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_context_names_a_running_session(self):
-        self.launch_fixture_pair()
-        (self.home/"config.toml").write_text('[profiles]\na="claude:fixture:low"\nb="codex:fixture:low"\n')
+        calls=self.launch_fixture_pair()
+        (self.home/"config.toml").write_text('[profiles]\na="claude:fixture:low"\nb="codex:fixture:low"\n[knowledge]\nroot='+json.dumps(str(self.repo))+'\nread=true\n')
+        (self.repo/"note.md").write_text("Shared note")
         room=self.ok("chat","hello","--order","together")
         i=room["id"]
         for job in room["jobs"]:
             self.ok("reply",job["job"],"x")
+        self.ok("knowledge","grant",i,"b","codex:fixture:low","note.md","read")
         self.ok("seat",i,"b")
         ui,step,master=self.open_room()
         step(b"Ask both",b"m")
         step(b"F6 context",b"Next\x1b[17~")
         page=step((b"what leaves this room",b"B   Running session"))
         self.assertIn(b"A   claude:fixture:low",page)
-        self.assertNotIn(b"B   codex",page)
+        self.assertNotIn(b"no fresh client",page)
+        self.assertIn("B   Running session · if it ends first: codex:fixture:low".encode(),page)
+        self.assertIn("Notebook   note.md   ·   only if a fresh client starts".encode(),page)
+        # The session ends while the form is open: the named client starts.
+        self.ok("seat",i,"b","--release")
+        os.write(master,b"\x1b")
+        step(b"F6 context",b"\r")
+        self.ok("wait",i,"--seconds","8")
+        last=self.ok("show",i)["jobs"][-1]
+        self.assertEqual((last["seat"],last["native"]["provider"]),("b","codex"))
+        self.assertTrue(calls.exists())
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_pass_keeps_profile(self):
@@ -5298,6 +5310,7 @@ exec "{git}" "$@"
         step(b"Your question",b"\x1b[17~")
         page=step(b"Check preview")
         self.assertIn(b"running session",page)
+        self.assertIn(b"if it ends first: ",page)
         self.assertNotIn(b"Fresh session",page)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")

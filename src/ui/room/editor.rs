@@ -273,10 +273,9 @@ pub(super) fn edit_fields(
                 let (short, value) = match *label {
                     "Hours" => ("Hours", values[i].clone()),
                     "Local Git repository" => ("Repository", values[i].clone()),
-                    other if other.starts_with("Profile ") && held(i) => (
-                        "Delivery",
-                        "Running session · selected profile unused".into(),
-                    ),
+                    other if other.starts_with("Profile ") && held(i) => {
+                        ("Delivery", setup::session_or(&values[i]))
+                    }
                     other if check.is_some() && other.starts_with("Profile ") => {
                         ("Profile", values[i].clone())
                     }

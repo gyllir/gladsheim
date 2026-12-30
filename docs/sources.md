@@ -105,7 +105,8 @@ present. The opening review question
 stays visible and is checked even when you exclude all earlier answers.
 For a decision step, F6 also shows the points, sources and earlier answers
 that Gladsheim adds to the request. If a running session holds a seat, F6
-names the session instead of a client profile.
+names the session and the client profile that starts if the session ends
+before you send, with the notes granted to that profile.
 The preview distinguishes the temporary text brief from a project
 checkout. In an editable draft,
 press **F4** there to select sources. Press **1** to **8** in the context

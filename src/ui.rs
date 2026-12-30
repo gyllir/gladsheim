@@ -363,6 +363,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 rows["newest"].as_u64().unwrap_or_default(),
                 selection.as_deref(),
                 !pending.is_empty(),
+                notify::stuck(&view),
             ) {
                 notify::desktop(message);
             }

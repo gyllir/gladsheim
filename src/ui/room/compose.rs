@@ -729,13 +729,7 @@ pub(super) fn write(
                 } else {
                     editor.config.profile(seat, profile_spec(&defaults[seat]))
                 }
-            } else if let Some(job) = jobs
-                .iter()
-                .rposition(|j| {
-                    j["seat"] == seat && j["state"] == "done" && j["omission"] != "passed"
-                })
-                .and_then(|i| previous_native(&jobs[..=i], seat))
-            {
+            } else if let Some(job) = address::client(jobs, seat) {
                 // A pass keeps the profile, but only the latest turn can be resumed.
                 if key != '!'
                     && recipient.is_some()

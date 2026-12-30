@@ -13,6 +13,15 @@ pub(super) fn message(text: &str) -> &str {
         })
 }
 
+/// The client that last answered for a seat. A pass keeps it, a lost answer does not.
+/// The form proposes its profile, and the seat answers to its name.
+pub(super) fn client<'a>(jobs: &'a [Value], seat: &str) -> Option<&'a Value> {
+    let last = jobs
+        .iter()
+        .rposition(|j| j["seat"] == seat && j["state"] == "done" && j["omission"] != "passed")?;
+    previous_native(&jobs[..=last], seat)
+}
+
 /// A mention selects one speaker in a public conversation. Ambiguous names
 /// must never fall back to broadcasting.
 pub(super) fn resolve<'a>(
@@ -41,15 +50,12 @@ pub(super) fn resolve<'a>(
     let people = view["participants"].as_array().context("missing roster")?;
     let jobs = view["jobs"].as_array().map_or(&[][..], Vec::as_slice);
     // As in the engine: a client's name counts only where nobody has it as their own.
-    for client in [false, true] {
+    for by_client in [false, true] {
         let mut found = None;
         for (i, p) in people.iter().enumerate() {
             let seat = p["seat"].as_str().context("missing seat")?;
-            let names = if client {
-                let last = jobs
-                    .iter()
-                    .rev()
-                    .find(|j| j["seat"] == seat && j["native"]["state"] == "done");
+            let names = if by_client {
+                let last = client(jobs, seat);
                 [last.map_or("", |j| field(&j["native"]["provider"])), "", ""]
             } else {
                 [seat, field(&p["label"]), field(&view["setup"][seat])]
@@ -85,6 +91,14 @@ fn unique_only() {
     assert!(resolve(&same, "@codex check").is_err());
     same["participants"][0]["label"] = json!("Codex");
     assert_eq!(resolve(&same, "@codex check").unwrap().0, Some((0, "a")));
+    // A client that ended without an answer gives no name. A pass keeps it.
+    let mut lost = v.clone();
+    lost["jobs"][1]["omission"] = json!("missing");
+    assert!(resolve(&lost, "@codex check").is_err());
+    let mut passed = v.clone();
+    let turn = json!({"seat":"b","state":"done","omission":"passed"});
+    passed["jobs"].as_array_mut().unwrap().push(turn);
+    assert_eq!(resolve(&passed, "@codex check").unwrap().0, Some((1, "b")));
 }
 #[test]
 fn message_drops_any_address() {

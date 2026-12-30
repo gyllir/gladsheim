@@ -11,6 +11,17 @@ pub(super) struct Monitor {
     newest: Option<u64>,
 }
 
+/// A lost or stopped client pauses the room. Its turn stays open or ends without
+/// an answer. Read from the same view as the running clients: the index can be older.
+pub(super) fn stuck(view: &Value) -> bool {
+    let jobs = view["jobs"].as_array().map_or(&[][..], Vec::as_slice);
+    let round = jobs.last().map(|j| &j["question"]);
+    view["paused"] == true
+        && jobs.iter().any(|j| {
+            j["state"] != "done" || j["omission"] == "missing" && Some(&j["question"]) == round
+        })
+}
+
 impl Monitor {
     pub fn changes(
         &mut self,
@@ -18,6 +29,7 @@ impl Monitor {
         newest: u64,
         shown: Option<&str>,
         running: bool,
+        stuck: bool,
     ) -> Vec<String> {
         let mut occasions = Vec::new();
         for row in items {
@@ -73,12 +85,6 @@ impl Monitor {
         }
         self.newest = Some(newest);
         if self.running && !running && self.active.as_deref() == shown && shown.is_some() {
-            // A lost or stopped client pauses the room and leaves its turn open.
-            let stuck = items.iter().any(|row| {
-                row["id"].as_str() == shown
-                    && row["paused"] == true
-                    && row["notice"]["complete"].is_null()
-            });
             occasions.push(if stuck {
                 "The open room needs you"
             } else {
@@ -140,21 +146,31 @@ pub(super) fn desktop(message: String) {
 #[test]
 fn a_lost_reply_is_not_complete() {
     use serde_json::json;
-    let mut m = Monitor::default();
-    let mut room = json!({"id":"a","phase":"open","cursor":1,"paused":false,"notice":{}});
-    m.changes(&[room.clone()], 1, Some("a"), true);
-    room["paused"] = json!(true);
+    let ends = |paused: bool, last: &str| {
+        let mut m = Monitor::default();
+        // The index can still show the room from before the last answer.
+        let rows = [json!({"id":"a","phase":"open","cursor":1,"paused":true,"notice":{}})];
+        m.changes(&rows, 1, Some("a"), true, false);
+        let view = json!({"paused":paused,"jobs":[{"state":"done"},{"state":last}]});
+        m.changes(&rows, 1, Some("a"), false, stuck(&view))
+    };
+    // A client that ended without an answer finishes its turn. It counts for its round only.
+    let mut view = json!({"paused":true,"jobs":[
+        {"state":"done","question":"now","omission":"missing"},{"state":"done","question":"now"}]});
+    assert!(stuck(&view));
+    view["jobs"][0]["question"] = json!("earlier");
+    assert!(!stuck(&view));
     assert_eq!(
-        m.changes(&[room.clone()], 1, Some("a"), false),
+        ends(true, "uncertain"),
         ["The open room needs you · 0 rooms wait"]
     );
     // An answer that arrives during a pause still counts as one.
-    m.changes(&[room.clone()], 1, Some("a"), true);
-    room["notice"]["complete"] = json!(4);
-    assert_eq!(
-        m.changes(&[room], 1, Some("a"), false),
-        ["Replies are complete · 0 rooms wait"]
-    );
+    for paused in [true, false] {
+        assert_eq!(
+            ends(paused, "done"),
+            ["Replies are complete · 0 rooms wait"]
+        );
+    }
 }
 #[test]
 fn notify_once_on_transition() {
@@ -164,45 +180,46 @@ fn notify_once_on_transition() {
         json!({"id":"a","phase":"open","cursor":2,"notice":{"complete":1,"reports":2}}),
         json!({"id":"b","phase":"open","cursor":1,"question":"private","notice":{"complete":3}}),
     ];
-    assert!(m.changes(&rooms, 2, Some("a"), false).is_empty());
+    assert!(m.changes(&rooms, 2, Some("a"), false, false).is_empty());
     rooms[1]["notice"]["complete"] = json!(4);
     assert_eq!(
-        m.changes(&rooms, 2, Some("a"), true),
+        m.changes(&rooms, 2, Some("a"), true, false),
         ["Replies are complete · 1 room waits"]
     );
-    assert!(m.changes(&rooms, 2, Some("a"), true).is_empty());
+    assert!(m.changes(&rooms, 2, Some("a"), true, false).is_empty());
     rooms[0]["notice"]["assignment"] = json!("t:held");
     rooms[0]["notice"]["reports"] = json!(3);
-    assert_eq!(m.changes(&rooms, 2, Some("a"), false).len(), 2);
-    assert!(m.changes(&rooms, 2, Some("b"), false).is_empty());
+    assert_eq!(m.changes(&rooms, 2, Some("a"), false, false).len(), 2);
+    assert!(m.changes(&rooms, 2, Some("b"), false, false).is_empty());
     rooms[0]["notice"]["assignment"] = json!("t:uncertain");
     assert_eq!(
-        m.changes(&rooms, 2, Some("b"), false),
+        m.changes(&rooms, 2, Some("b"), false, false),
         ["An assignment needs you · 1 room waits"]
     );
     rooms[0]["notice"]["decision"] = json!(6);
     rooms[1]["notice"]["complete"] = json!(7);
     rooms[1]["notice"]["answer"] = json!(true);
     assert_eq!(
-        m.changes(&rooms, 2, None, false),
+        m.changes(&rooms, 2, None, false, false),
         [
             "A decision waits for you · 2 rooms wait",
             "An answer is needed · 2 rooms wait"
         ]
     );
-    assert!(m.changes(&rooms, 2, None, false).is_empty());
+    assert!(m.changes(&rooms, 2, None, false, false).is_empty());
     assert!(
         m.changes(
             &[json!({"id":"old","cursor":0,"notice":{"reports":1}})],
             2,
             None,
+            false,
             false
         )
         .is_empty()
     );
     let new = json!({"id":"new","cursor":3,"phase":"open","notice":{"reports":0,"complete":8}});
     assert_eq!(
-        m.changes(&[new], 3, None, false),
+        m.changes(&[new], 3, None, false, false),
         ["Replies are complete · 3 rooms wait"]
     );
 }

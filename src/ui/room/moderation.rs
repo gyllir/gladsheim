@@ -504,9 +504,10 @@ pub(super) fn waiting(home: &Path, native_enabled: bool) -> Result<Option<(Strin
     }
 }
 
-/// Has anyone looked at this point on another commit than the reported one?
+/// The engine accepts "fixed" only for a point seen on another commit than the reported one.
 pub(super) fn newer(view: &Value, point: &Value) -> bool {
-    point["revision"] != view["revision"] || point["past"].is_array()
+    use gladsheim_core::recheck::{reported_at, seen_at};
+    reported_at(point) != seen_at(view, point)
 }
 
 fn verdicts(ready: bool, newer: bool) -> Vec<(&'static str, &'static str)> {
@@ -544,7 +545,14 @@ fn fixed_needs_a_newer_commit() {
     let view = json!({"revision":"new"});
     assert!(!fixed(&view, &json!({"revision":"new"})));
     assert!(fixed(&view, &json!({"revision":"old"})));
-    assert!(fixed(&view, &json!({"revision":"new","past":[{}]})));
+    // A recheck on the reported commit is no newer one, whatever it asked.
+    let mut again = json!({"revision":"new","version":2,"past":[{"revision":"new"}]});
+    assert!(!fixed(&view, &again));
+    again["past"][0]["revision"] = json!("old");
+    assert!(fixed(&view, &again));
+    // Still checked on the old commit only, although the room moved on.
+    again["revision"] = json!("old");
+    assert!(!fixed(&view, &again));
     assert_eq!(verdicts(false, true).len(), 2);
 }
 

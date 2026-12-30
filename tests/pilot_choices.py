@@ -94,11 +94,26 @@ class Choices(pilot.Pilot):
             self.ok("start", job["job"])
             self.ok("answer", job["job"], "evidence-" + job["seat"])
         self.ok("reveal", i)
+        # A tab before a token becomes a backslash and a letter in the request's data.
+        token = "ghp_" + "Z9" * 18
+        check = self.ok("check", i, view["jobs"][1]["job"], "a", "Is\t" + token + " valid?", "--material", "argument")
+        job = check["jobs"][-1]["job"]
+        self.ok("start", job)
+        self.ok("answer", job, "Checked")
         ui, step, master = self.open_room()
         step(b"Ask A", b"!")
         step((b"choose a moderator", b"Decide step by step"), b"\x1b[B\x1b[B\r")
         step(b"choose the moderator", b"\r")
-        step(b"One step per turn. You decide.", b"Is https://me:Pc8tPc8tPc8t@example.invalid up?\r")
+        step(b"One step per turn. You decide.", b"password=Tr7kq9Lm2xWv\x1b[17~")
+        page = step(b"Decision context")
+        page = page[page.rindex(b"what leaves this room"):]
+        self.assertNotIn(token.encode(), page)
+        self.assertNotIn(b"Tr7kq9Lm2xWv", page)
+        # The check question in the history and in the data, and the typed password once.
+        self.assertIn(b"possible secrets in 3 places", page)
+        self.assertEqual(page.count(b"literal credential"), 1)
+        os.write(master, b"\x1b")
+        step(b"One step per turn. You decide.", b"\x15Is https://me:Pc8tPc8tPc8t@example.invalid up?\r")
         step(b"Pass turn")
         job = self.ok("show", i)["jobs"][-1]["job"]
         self.ok("start", job)
@@ -111,6 +126,7 @@ class Choices(pilot.Pilot):
         page = step(b"Decision context")
         page = page[page.rindex(b"Decision context"):]
         self.assertIn(b'"ask":"Is https://me:[removed]@', page)
+        self.assertNotIn(token.encode(), page)
         self.assertNotIn(b"Pc8t", page)
 
     def test_channel_steps(self):

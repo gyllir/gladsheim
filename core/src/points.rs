@@ -1132,11 +1132,7 @@ pub(super) fn resolve(
     }
     if matches!(verdict, Verdict::Fixed) {
         let reported = recheck::reported_at(point);
-        let seen = if point["version"].as_u64() > Some(1) {
-            &point["revision"]
-        } else {
-            &view["revision"]
-        };
+        let seen = recheck::seen_at(&view, point);
         ensure!(
             reported != seen,
             "P{n} was reported on this commit. Commit the fix and review it with gladsheim revise first"
