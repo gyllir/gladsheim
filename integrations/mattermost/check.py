@@ -1969,19 +1969,24 @@ class Test(unittest.TestCase):
                 b.incoming(wire.get(key))
                 wire.posts[key].update(message="!glad source demo Check shutdown", edit_at=now())
                 refresh = wire.post("!glad refresh", key)
-                get, seen = wire.get, []
+                get, checked, passed = wire.get, b.checked, []
                 before = b.one("SELECT stamp FROM links WHERE root=?", key)
                 def check(readers=None):
                     self.assertFalse(b.db.in_transaction)
                 def read(post):
                     self.assertFalse(b.db.in_transaction)
-                    seen.append(post)
-                    if write and post == key and seen.count(key) == 3:
-                        b.db.execute(write, dict(key=key))
                     return get(post)
-                with patch.object(wire, "get", side_effect=read), patch.object(wire, "check", side_effect=check):
+                def then_write(*args, **options):
+                    checked(*args, **options)
+                    # The refresh passed every check. Only the comparison before the change is left.
+                    if options.get("opening"):
+                        passed.append(args)
+                        if write:
+                            b.db.execute(write, dict(key=key))
+                with patch.object(wire, "get", side_effect=read), patch.object(wire, "check", side_effect=check), \
+                     patch.object(b, "checked", side_effect=then_write):
                     b.incoming(wire.posts[refresh])
-                self.assertGreater(seen.count(key), 2)
+                self.assertEqual(len(passed), 1)
                 stamp = b.one("SELECT stamp FROM links WHERE root=?", key)
                 since = b.one("SELECT post FROM edits WHERE root=?", key)
                 if write:
@@ -2157,7 +2162,7 @@ class Test(unittest.TestCase):
             if args[0] == "chat-queue":
                 return [] if receipts else [dict(room="room", job="turn")]
             if args[0] == "chat-receipt":
-                return receipt(receipts) if receipt else receipts.append(args[-1])
+                return receipt(receipts, args[-1]) if receipt else receipts.append(args[-1])
             return dict(id="room", jobs=[job], mattermost=scope[0])
         wire, b, root = self.linked(local)
         b.desktop, scope[0] = True, b.scope
@@ -2210,10 +2215,11 @@ class Test(unittest.TestCase):
     def test_lost_reply_to_the_receipt_leaves_no_draft(self):
         for reached in (True, False):
             with self.subTest(reached=reached):
-                failing = [True]
-                def receipt(receipts):
+                failing, reported = [True], []
+                def receipt(receipts, status):
+                    reported.append(status)
                     if reached or not failing[0]:
-                        receipts.append("sent")
+                        receipts.append(status)
                     if failing[0]:
                         raise Blocked("Engine reply lost")
                 job = dict(job="turn", seat="a", state="done", question="Q", answer="word "*900, delivery_status="queued")
@@ -2232,6 +2238,7 @@ class Test(unittest.TestCase):
                 b.tick()
                 self.assertIsNone(b.one("SELECT 1 FROM drafts"))
                 self.assertEqual((wire.out, receipts), (posted, ["sent"]))
+                self.assertEqual(reported, ["sent"] if reached else ["sent", "sent"])
 
     def test_read_code_from_an_older_bridge_shows_what_was_previewed(self):
         import addressing
