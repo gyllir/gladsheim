@@ -515,12 +515,14 @@ fn without_key(text: &str) -> String {
     let mut inside = true;
     let mut out = String::new();
     for line in text.split_inclusive('\n') {
-        let last = line.split_whitespace().next_back().unwrap_or_default();
-        let last = last.trim_matches(|c| matches!(c, '"' | '\'' | ',' | ';'));
-        let mixed = last.bytes().any(|b| b.is_ascii_uppercase())
-            && last.bytes().any(|b| b.is_ascii_lowercase());
-        let row = (last.len() >= 16 && mixed || last.len() >= 4 && last.ends_with('='))
-            && last.bytes().all(|b| key_byte(b) || b == b'\\');
+        // A logger can put its own words before and behind the row.
+        let row = line.split_whitespace().any(|word| {
+            let word = word.trim_matches(|c| matches!(c, '"' | '\'' | ',' | ';'));
+            let mixed = word.bytes().any(|b| b.is_ascii_uppercase())
+                && word.bytes().any(|b| b.is_ascii_lowercase());
+            (word.len() >= 16 && mixed || word.len() >= 4 && word.ends_with('='))
+                && word.bytes().all(|b| key_byte(b) || b == b'\\')
+        });
         inside = row || inside && key_line(line);
         if !inside {
             out += line;
@@ -558,6 +560,9 @@ pub(crate) fn test_tail(log: impl std::io::Read) -> std::io::Result<(String, Sca
                 if held.len() > 65536 {
                     tail.push_str(&scan.redact("test", &without_key(&held)));
                     held.clear();
+                    if tail.len() > 16000 {
+                        tail.drain(..tail.ceil_char_boundary(tail.len() - 8000));
+                    }
                 }
                 if long {
                     scan.count += 1;
@@ -736,7 +741,9 @@ mod tests {
             "{tail}"
         );
         // Without it the rows go and the text between them stays.
-        let log = format!("{head}{at} 2 tests failed\n{at} {row}\n{at} other\n{at} Ab7kAb7k=\n");
+        let log = format!(
+            "{head}{at} 2 tests failed\n{at} {row}\n{at} other\n{at} {row} [stderr]\n{at} Ab7kAb7k=\n"
+        );
         let (tail, _) = test_tail(log.as_bytes()).unwrap();
         assert!(
             !tail.contains("Ab7k") && tail.contains("2 tests failed\n"),

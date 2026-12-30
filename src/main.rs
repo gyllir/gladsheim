@@ -2787,7 +2787,11 @@ fn run() -> Result<()> {
             // code is the send ID. Profiles and the bridge come from the caller.
             let follow_up = matches!(cmd, Action::Continue { .. } | Action::Linked { .. });
             let assignment = match &cmd {
-                Action::Work { id, .. } => Some(id.clone()),
+                // Status keeps the whole record: diff, test output and checkout path.
+                Action::Work {
+                    id,
+                    command: gladsheim_core::work::Command::Accept { .. },
+                } => Some(id.clone()),
                 _ => None,
             };
             match &mut cmd {

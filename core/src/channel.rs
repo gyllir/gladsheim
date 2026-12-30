@@ -458,7 +458,12 @@ pub(crate) fn preview(
     let original = text;
     let mut scan = crate::secrets::Scan::default();
     for message in &mut messages {
+        let before = scan.count;
         scan.field("history", &mut message["text"]);
+        if scan.count > before {
+            // A removed key can take the end of a code span with it.
+            message["text"] = json!(quiet(field(&message["text"])));
+        }
     }
     let text = messages
         .iter()

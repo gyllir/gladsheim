@@ -937,7 +937,9 @@ class Bridge:
                 return
             if shown!=room:
                 # After !glad back the thread belongs to the conversation again.
+                # Nothing can be accepted under the new post, so it names the room instead.
                 root=None
+                item={**item,"local":room[:8]}
         text=self.call_owner(assignment.notice(item))
         # Claim this occasion before either post. A lost reply must never repeat it.
         self.call("chat-receipt",self.scope,key,"uncertain")

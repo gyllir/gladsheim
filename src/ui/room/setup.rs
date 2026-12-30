@@ -1165,7 +1165,8 @@ impl Editor<'_> {
                 j["answer"].is_string()
                     && (j["discussion"].is_object()
                         || j["room_reply"] == true
-                        || (*i < audience && self.jobs[0]["discussion"].is_null()))
+                        || ((*i < audience || j["repeat"] == true)
+                            && self.jobs[0]["discussion"].is_null()))
             })
             .collect();
         let original = self.plan.clone();

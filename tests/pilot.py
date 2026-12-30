@@ -1832,7 +1832,10 @@ esac
         self.ok(*args,"approve",self.stamp)
         result=self.wait_work("complete")
         revision=result["revision"]
-        self.ok(*args,"accept",revision,self.stamp)
+        plain=lambda *command: sp.run([BIN,*command],cwd=self.repo,env=self.env,capture_output=True,text=True,timeout=30).stdout
+        accepted=plain(*args,"accept",revision,self.stamp)
+        self.assertIn("State: accepted\nStamp: ",accepted)
+        self.assertTrue(accepted.endswith("gladsheim adopt branch "+self.work_id+"\n"),accepted)
         def git(*words):
             return sp.run(["git",*words],cwd=self.repo,text=True,capture_output=True).stdout.strip()
         git("config","user.name","Olga")
@@ -1884,13 +1887,11 @@ esac
         preview=self.ok("adopt","branch",self.work_id,"--branch","second","--ticket",ticket)
         self.assertIn("--ticket "+ticket,preview["next"])
         # Without --json both print text for people.
-        plain=lambda *command: sp.run([BIN,*command],cwd=self.repo,env=self.env,capture_output=True,text=True,timeout=30).stdout
         shown=plain("adopt","branch",self.work_id,"--branch","second","--ticket",ticket)
         self.assertTrue(shown.startswith(preview["preview"]["summary"].splitlines()[0]),shown)
         self.assertIn("To approve, run:\n"+preview["next"],shown)
-        shown=plain("work",self.work_id,"status")
-        self.assertIn("State: accepted\nStamp: ",shown)
-        self.assertNotIn('"summary"',shown)
+        # Status without --json keeps the whole record, such as the checkout path.
+        self.assertIn('"checkout"',plain("work",self.work_id,"status"))
         self.reject("adopt","branch",self.work_id,"--branch","second","--approve","0"*12)
         self.assertEqual(git("rev-parse","--verify","-q","refs/heads/second"),"")
         self.assertIn("no remote named origin",self.ok("adopt","handover",self.work_id)["handover"]["missing"][0])

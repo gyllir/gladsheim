@@ -900,6 +900,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                         KeyCode::Char(_) if !palette_key(k) => continue,
                         KeyCode::Esc => {
                             typing = false;
+                            written = None;
                             continue;
                         }
                         KeyCode::Enter => {
@@ -1164,6 +1165,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             // A pending draft is reviewed in the form, as its label says.
             if entry && !quick && !form && code == KeyCode::Char('m') && !drafts.pending(&view) {
                 typing = true;
+                written = Some(room_id.clone());
                 active = None;
                 continue;
             }

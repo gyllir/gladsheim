@@ -1505,6 +1505,7 @@ class Test(unittest.TestCase):
         self.assertEqual(receipts, [("work-1", "uncertain"), ("work-1", "sent")])
         self.assertFalse([x for x in wire.out if x[0] == root])
         self.assertEqual(b.one("SELECT 1 FROM desktop_posts WHERE room='work-1'"), 1)
+        self.assertIn("Raum `review`", list(wire.posts.values())[-1]["message"])
         # A refused post is offered again, a deleted original holds it.
         receipts.clear()
         with patch.object(wire, "start_thread", side_effect=Blocked("Mattermost HTTP 429")), self.assertRaises(Blocked):
