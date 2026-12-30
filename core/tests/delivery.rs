@@ -2605,6 +2605,11 @@ fn a_skipped_check_is_no_evidence_and_a_quote_keeps_its_commit() -> Result<()> {
         let export = apply(&mut db, Export { id })?;
         let export = export.as_str().unwrap();
         assert!(export.contains(&format!("Source A at {old}")), "{export}");
+        assert_eq!(
+            export.contains(&format!("Current assessment at {new}\n\n")),
+            answered,
+            "{export}"
+        );
     }
 
     // A first check that nobody did leaves no checked commit at all.
@@ -2700,7 +2705,10 @@ fn delivery_pause_drops_the_waiting_question() -> Result<()> {
             apply(
                 &mut db,
                 Queue {
-                    op: Op::Take { room: id }
+                    op: Op::Take {
+                        room: id,
+                        origin: Some("next".into())
+                    }
                 }
             )?["ready"],
             false,
@@ -3319,8 +3327,9 @@ The queue is safe.' ELSE 'Nothing' END",
 }
 
 #[test]
-fn a_stored_order_keeps_its_approval_when_the_wording_changes() -> Result<()> {
-    use gladsheim_core::work::{Command, digest};
+fn an_earlier_wording_keeps_an_approval_but_not_a_draft() -> Result<()> {
+    use gladsheim_core::work::{Command, digest, verify_state};
+    use serde_json::json;
     let (_dir, mut db, id, [a, b]) = fixture()?;
     db.execute("UPDATE reviews SET remaining=8", [])?;
     db.execute(
@@ -3403,9 +3412,20 @@ fn a_stored_order_keeps_its_approval_when_the_wording_changes() -> Result<()> {
         "UPDATE work_orders SET plan=?,stamp=?",
         [&plan.to_string(), &stamp],
     )?;
+    // Approved work goes on. A draft needs both statements first.
+    plan["policy"] = json!({"profiles":["codex:fixture:low","claude:fixture:low"]});
+    verify_state(&db, &plan, &digest(&plan)?)?;
+    assert!(work(&mut db, Command::Approve { stamp }).is_err());
+    let again = Command::Set {
+        field: "reference".into(),
+        value: "p1".into(),
+        expected: None,
+    };
+    let order = work(&mut db, again)?;
+    assert_eq!(order["plan"]["task"], task);
+    let stamp = order["stamp"].as_str().unwrap().into();
     let approved = work(&mut db, Command::Approve { stamp })?;
     assert_eq!(approved["state"], "rehearsed");
-    assert_eq!(approved["plan"]["task"], old);
     Ok(())
 }
 

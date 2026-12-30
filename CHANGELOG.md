@@ -2,7 +2,72 @@
 
 ## Unreleased
 
+Restart the engine and the bridge together (protocol 27). No database migration is needed.
+
+Changes to know about:
+
+- Restoring a home clears project work permissions and waiting follow-up questions. Grant permissions again with `source allow`.
+- A draft assignment for a point that compares two statements must be chosen again before approval. Approved work goes on.
+- The private status feed with `--with-reply` no longer offers private exchanges.
+- A thread that already continues in another room refuses a further review until `!glad back`.
+
+Speed
+
 - Opening a room or a new version from a large repository no longer holds up other windows, agents and Mattermost. The history is fetched once and copied for each seat, so such rooms also open sooner. While a room is being prepared, `shutdown` is refused.
+
+Mattermost
+
+- When one participant fails, the finished answers of the others still appear, also if you decided the room in the terminal first.
+- Replies to `@Name?` appear in the thread, under the message that led to them. They are withheld if you edit or delete that message.
+- If Mattermost loses an answer or a test result and a search does not find it, the thread says so and the round goes on. An interrupted long answer continues where it stopped. Nothing is posted twice.
+- A waiting question keeps its place during a connection failure. It is dropped with a notice if its thread moves to another room.
+- A follow-up also waits for a round started in the terminal, and `!glad interrupt` ends such a round. `!glad interrupt` and `!glad discard` work as channel messages.
+- `!glad step` and `!glad step stop` work in a paused or expired room.
+- A question about a quote no longer reaches the whole group when it has files. Expired quotes and repository selections no longer hold back later questions.
+- `!glad work` posts a long report in full. Credentials in the task, criteria and scope stay masked after approval.
+- Editing or deleting the approval of a review with a project test no longer blocks its thread.
+- The result of a repository operation is posted later if the connection fails at the end.
+
+Assignments and points
+
+- Answers and usage counts are kept when the database is busy as a step finishes.
+- If a correction undoes the whole change, the assignment holds before a test or review.
+- Writer and reviewer follow the verb in each name's own clause and respect "not". Unclear sentences leave both fields open.
+- An assignment for a point that compares two statements includes both.
+- With `--red-green` you can choose between the point and room commits later. A budget you set stays.
+- Caches permitted with `--test-read` are found at their usual place in the home, so `cargo test --offline` works.
+- The list of changed tests no longer reports `.skip(1)` on a Rust iterator.
+- A decision no longer names a commit as checked if the check was skipped. Exports show the commit of the quotation and of the latest check separately.
+- Points carried into a revised review can be rechecked after the old room lost its working copies.
+- Forseti can cite a confirmed finding that is not fixed yet, and sources whose names contain commas. A decision step quotes the findings behind its point numbers. A reply that mixes a missing fact with a recommendation is shown in full.
+
+Repositories and handover
+
+- `adopt handover` follows a separate push address and names the owner of a fork in the pull request. Titles, texts and addresses hide local paths and recognized secrets.
+- Accepted work can be adopted for branches with umlauts or special characters, and a branch adopted again counts as the latest.
+- A registered checkout that lost its Git folder no longer passes its work permission to the repository around it.
+- Suggestions for GitHub repositories use no Git settings or login of this computer.
+- A downloaded source with an SSH address can be updated and removed after its remote branch was rewritten.
+
+Terminal and second opinions
+
+- **F6** shows what is really sent: the recipient of an addressed message, notebook grants, the opening question and the Git diff of a follow-up. It checks all of it for secrets. `second --room` checks the same material.
+- Changing the VM setting of a room requires a new preview of `second --room`. If a VM cannot start, the room pauses and the same command continues later.
+- A second opinion can be fetched after the room stopped or a session took the seat. Cancelled turns are reported at once.
+- Independent checks, moderators and decision steps keep your text after Esc or a failed send, and warn about a possible secret the first time.
+- Switching chats keeps the first unread answer. Enter in a paused or expired chat explains how to go on.
+- Passing a turn keeps the seat's client. Saved brainstorms keep their purpose and size.
+
+Clients, VMs and maintenance
+
+- Stopping a Codex turn while it starts reaches that turn. Shutdown waits for VM cleanup and for a cancelled base test.
+- An answer from a VM is saved before the VM is removed. A session from a deleted VM can no longer be continued by mistake.
+- Live answer previews stop before private notebook changes.
+- `pair` starts both seats of a discussion with `--order together`.
+- Interrupting a round returns turns that no client has claimed yet.
+- Quarantine and retirement keep every checkout that an unfinished assignment needs. Rescue also works while another room is busy and in a restored home.
+- Expiring evidence or decisions removes them from history and carried points too. Exports mark the gap.
+- `scripts/rollout.sh` installs exactly the build it checked, keeps local language files, uses `CARGO_TARGET_DIR` and no longer lets failed runs displace usable backups.
 
 ## v0.1.0-alpha.3
 

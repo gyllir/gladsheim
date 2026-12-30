@@ -92,7 +92,8 @@ pub fn is_step(question: &str) -> bool {
 }
 
 /// An earlier step's request as the shared history shows it. Its known list
-/// repeats text of turns the owner may have left out since.
+/// repeats text of turns the owner may have left out since. A message that only
+/// starts like a step stays as it is.
 pub(crate) fn past(question: String) -> String {
     if !is_step(&question) {
         return question;
@@ -103,6 +104,15 @@ pub(crate) fn past(question: String) -> String {
     let Ok(mut data) = serde_json::from_str::<Value>(data) else {
         return question;
     };
+    let step = ["trail", "known", "sources"]
+        .iter()
+        .all(|k| data[k].is_array())
+        && data["known"]
+            .as_array()
+            .is_some_and(|known| known.iter().all(|p| p["ref"].is_string()));
+    if !step {
+        return question;
+    }
     for item in data["known"].as_array_mut().into_iter().flatten() {
         if let Some(item) = item.as_object_mut() {
             item.remove("question");
@@ -1316,9 +1326,27 @@ mod tests {
         let known = data["known"].as_array().unwrap();
         assert_eq!(known.len(), 300);
         assert!(known[0]["quote"].is_null() && known[199]["quote"].is_string());
-        let quoted = known.iter().filter(|p| p["quote"].is_string()).count();
-        assert_eq!(data["quotes_left_out"], 300 - quoted);
+        let quotes = known.iter().filter(|p| p["quote"].is_string());
+        let sizes: Vec<usize> = quotes.map(|p| p["quote"].to_string().len()).collect();
+        let sum: usize = sizes.iter().sum();
+        assert!((16_000..=16_384).contains(&sum), "{sum}");
+        assert_eq!(data["quotes_left_out"], 300 - sizes.len());
         Ok(())
+    }
+
+    #[test]
+    fn a_message_that_only_looks_like_a_step_stays_unchanged() {
+        for data in [
+            "[]",
+            "3",
+            "{}",
+            r#"{"known":{}}"#,
+            r#"{"b":1,  "known":[{"quote":"mine"}]}"#,
+            r#"{"trail":[],"known":[{"quote":"mine"}, 1],"sources":[]}"#,
+        ] {
+            let question = format!("{TURN}{STEP}1.\n{data}");
+            assert_eq!(past(question.clone()), question);
+        }
     }
 
     #[test]

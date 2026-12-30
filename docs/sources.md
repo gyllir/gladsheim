@@ -95,8 +95,10 @@ private and preview again. A plain message has no extra step.
 While writing, press **F6** to inspect recipients, roles, source labels,
 byte counts, the selected quote and shared history. An address such as
 `@B` limits the preview to the immediate recipient. F6 lists applicable
-notebook grants and checks the current note text for secrets. Follow-ups
-include the pinned Git diff when present. The opening review question
+notebook grants and checks the current note text for secrets. In the
+moderator form (**h**), F6 omits grants because sending advances the
+guide and invalidates them. Follow-ups include the pinned Git diff when
+present. The opening review question
 stays visible and is checked even when you exclude all earlier answers.
 The preview distinguishes the temporary text brief from a project
 checkout. In an editable draft,

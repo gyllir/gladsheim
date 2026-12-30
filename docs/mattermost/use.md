@@ -61,6 +61,9 @@ commands only.
   including a round from the terminal.
   Pause or stop cancels that follow-up. Edits and deletions invalidate it.
   It keeps its place while Mattermost cannot be reached for the check.
+  An older correction does not affect it. A new correction or a new round
+  cancels it. If the thread has switched rooms, the bridge tells you it
+  discarded the question.
   If you edit or delete a question after the round starts, the bridge
   withholds any replies it has yet to post. You can ask again once the round ends.
 - Use `!glad chat` with a question to start fresh. Use `!glad review` for
@@ -247,7 +250,7 @@ with files get one refusal in the thread. The bridge replies in English by defau
 
 | Thread reply | Result |
 |---|---|
-| `!glad reveal` | Publish both initial reviews to this thread. Repeat it if revealed answers are missing here. |
+| `!glad reveal` | Publish only the initial reviews to this thread. Repeat it for answers the bridge has not yet tried to post. If it cannot identify the original reviews after a lost reply, it publishes nothing and tells you. |
 | `!glad next Which assumption would change your answer?` | Use the room order. Chats and brainstorms default to simultaneous replies, reviews to round robin. |
 | `!glad d20 What happens exactly at the boundary?` | Roll for speaking order. The second participant sees the first answer. |
 | `!glad order round-robin`, `!glad order together` or `!glad order d20` | Short forms include `rr`, `rotate` and `dice`. Set the order for every later question to the group, here and in the terminal, until you change it. `!glad order` and `!glad status` show it. `!glad d20 Question` stays a one-off. |
@@ -564,7 +567,8 @@ The shared message field tells you when your question and replies will go
 back to the original private Mattermost thread. Send once with Enter.
 If a participant's shared answer asks another one with `@Name?`, the reply
 appears in the thread too, also after a question sent from chat. It follows
-the answer that asked, under the same message.
+the answer that asked, under the same message. This also applies if you
+answer an uncertain turn manually or restart a client that failed to start.
 Keep the initial reveal in chat. CLI submissions, earlier jobs, hidden
 answers and other rooms are never automatically posted by this path.
 Use a separate home for unrelated private work. Shared room history can
@@ -578,7 +582,7 @@ It never automatically retries an ambiguous post. Check the thread before
 taking any manual action. This also applies to individual parts of long replies.
 
 [Upgrade the engine, clients and bridge together](../update.md).
-Check for protocol 26 and engine schema 16 with `gladsheim compatibility`.
+Check for protocol 27 and engine schema 16 with `gladsheim compatibility`.
 Stop the bridge, let outstanding work finish and stop the engine. Preserve
 the engine home and the separate `bridge.db` before restarting. Use matching
 backups for a rollback only before the new engine can start work. Upgrading alone

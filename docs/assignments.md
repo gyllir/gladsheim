@@ -59,7 +59,9 @@ claim, criterion and evidence. For a comparison it includes both statements
 with their seats and the numbers the checker was sent. Additional text stays
 in the room. The selected point must stay confirmed and unchanged through
 acceptance. Confirming another point or recording the room decision does not
-block the assignment. A direct task depends on no point or decision.
+block the assignment. A direct task depends on no point or decision. Approved
+work continues after an update that words the task differently. For a draft,
+choose the reference again and check the new text before approval.
 If the point and room commits differ,
 the preview shows both. Choose a full commit as the base before approval.
 The point commit needs a clean working copy in this room.
@@ -413,6 +415,7 @@ count, short questions and owner answers, and the acceptance reason when
 available. Only the accepted assignment supplies this evidence.
 The handover masks likely secrets, room IDs, IPv4 addresses, file URLs
 and common local paths in the pull request title and body.
+It hides the entire fetch or push address if it detects a secret in it.
 Check the warning and edit the text before running the command.
 
 In the work thread use `!glad work adopt` and `!glad work handover`. If the

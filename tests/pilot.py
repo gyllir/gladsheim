@@ -520,7 +520,7 @@ esac
         import runpy
         from unittest.mock import patch
         rehearse = runpy.run_path(str(ROOT/"scripts/check-update.py"))["rehearse"]
-        receipt = dict(protocol=26, schema=16, target="test")
+        receipt = dict(protocol=27, schema=16, target="test")
         turn = dict(job="turn", seat="a", state="done", question="test", answer="Keep reply a")
         room = dict(id="room", jobs=[turn], phase="open",
                     remaining=4, question="test", revision=None, deadline=None, paused=True)
@@ -2641,7 +2641,7 @@ esac
         self.assertEqual(self.ok("show",i)["order"],"d20")
 
     def test_watcher_questions_and_names(self):
-        import select
+        import threading
         room=self.ok("chat","hello","--order","together")
         i=room["id"]
         self.ok("exchanges",i,"1")
@@ -2650,8 +2650,13 @@ esac
         self.addCleanup(watch.stdout.close)
         self.addCleanup(watch.kill)
         def line():
-            self.assertTrue(select.select([watch.stdout],[],[],5)[0],"watcher did not report")
-            return json.loads(watch.stdout.readline())
+            # Windows cannot select on a pipe. A stopped watcher ends the read.
+            timer=threading.Timer(10,watch.kill)
+            timer.start()
+            raw=watch.stdout.readline()
+            timer.cancel()
+            self.assertTrue(raw,"watcher did not report")
+            return json.loads(raw)
         self.ok("reply",line()["job"],"ready")
         self.ok("reply",room["jobs"][0]["job"],"@B? first\n\n@B? second\n\n@Dana old\n\n@B end")
         self.assertEqual(line()["question"],"first")
@@ -2866,6 +2871,63 @@ esac
         self.reject(*send)
         for room in self.ok("list"):
             self.assertFalse(self.ok("show",room["id"])["project_test"].get("running"))
+        room,=self.ok("list")
+        self.assertTrue(room["paused"])
+        (self.root/"no-sbx").unlink()
+        self.ok("resume",room["id"])
+        self.assertEqual(self.ok(*send)["room"],room["id"])
+
+    def failed_vm_switch(self):
+        self.launch_fixture_pair()
+        self.fake_vm()
+        ask=["second","Check","--repo",".","--vm","--client","codex:fixture:low","--view","My answer"]
+        send=[*ask,"--approve",self.ok(*ask)["code"]]
+        (self.root/"no-sbx").touch()
+        self.reject(*send)
+        (self.root/"no-sbx").unlink()
+        room,=self.ok("list")
+        return room["id"],send
+
+    def test_second_vm_retry(self):
+        rid,send=self.failed_vm_switch()
+        self.assertEqual(self.ok(*send)["room"],rid)
+        a,b=self.ok("show",rid)["jobs"]
+        self.assertEqual(a["answer"],"My answer")
+        self.assertTrue(b["vm"])
+
+    def test_second_vm_off(self):
+        rid,send=self.failed_vm_switch()
+        self.ok("vm",rid,"off")
+        self.assertIn(f"gladsheim vm {rid} on",self.exec(*send).stderr)
+        self.assertEqual(self.ok("show",rid)["jobs"][1]["state"],"ready")
+        self.ok("vm",rid,"on")
+        self.assertEqual(self.ok(*send)["room"],rid)
+
+    def test_second_vm_cutoff(self):
+        send=self.tested_second("--vm")
+        # Lose the client before it gets the failed VM check and can pause the test.
+        sbx=self.root/"sbx"
+        sbx.write_text(f"""#!/bin/sh
+touch '{self.root}/checking'
+while test -e '{self.root}/checking'; do sleep .05; done
+exit 1
+""")
+        sbx.chmod(0o700)
+        with sp.Popen([BIN,*send],cwd=self.repo,env=self.env) as client:
+            try:
+                for _ in range(250):
+                    if (self.root/"checking").exists():break
+                    time.sleep(.02)
+                self.assertTrue((self.root/"checking").exists())
+            finally:
+                client.kill()
+                (self.root/"checking").unlink(missing_ok=True)
+        room,=self.ok("list")
+        self.assertTrue(self.ok("show",room["id"])["project_test"]["running"])
+        self.fake_vm()
+        self.assertEqual(self.ok(*send)["room"],room["id"])
+        self.assertTrue(self.ok("show",room["id"])["project_test"]["passed"])
+        self.ok("shutdown")
 
     def interrupted_second(self):
         self.launch_fixture_pair()
@@ -4458,8 +4520,11 @@ exec "{git}" "$@"
         step(b"Ask one participant",b"\x1b[B\x1b[B\r")
         step(b"@C",b"Your view?\r")
         # The frames while typing still show the button; wait for the sent turn first.
-        step(b"You to C")
-        step(b"[m] Ask all",b"q")
+        sent=step(b"You to C")
+        # The same repaint can already hold the button.
+        if b"[m] Ask all" not in sent[sent.rindex(b"You to C"):]:
+            step(b"[m] Ask all")
+        step(b"",b"q")
         step(b"Leave active thread?",b"k")
         self.assertEqual(wait_terminal(ui,master),0)
         self.assertEqual(len(calls.read_text().splitlines()),5)
@@ -4801,6 +4866,22 @@ exec "{git}" "$@"
         step(b"F6 context",b"\x15group\x1b[17~")
         step((b"note.md:1 GitHub",b"History   2/2"),b"\x1b[C")
         self.assertNotIn(b"note.md",step(b"History   1/2"))
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_guided_preview(self):
+        self.launch_fixture_pair()
+        (self.home/"config.toml").write_text('[knowledge]\nroot='+json.dumps(str(self.repo))+'\nread=true\n')
+        (self.repo/"note.md").write_text("For the current setup")
+        room=self.ok("--send-id","first","--profile","claude:fixture:low","--profile","codex:fixture:low",
+                     "new","Design","--template","Architecture")
+        rid=room["id"]
+        self.ok("wait",rid,"--seconds","8")
+        self.ok("reveal",rid)
+        self.ok("knowledge","grant",rid,"b","codex:fixture:low","note.md","read")
+        ui,step,master=self.open_room()
+        step(b"[h] Next question",b"h")
+        step(b"Suggested question",b"\x1b[17~")
+        self.assertNotIn(b"note.md",step(b"History   2/2"))
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_review_preview(self):
@@ -9008,7 +9089,9 @@ b="Entwicklung"
         self.ok("reveal",i)
         self.assertEqual(sum(n["text"]==proof for n in self.ok("notes",i)["items"]),1)
         for k in range(32):
-            last=self.ok("challenge",i,"b",f"Follow up {k}")["jobs"][-1]["job"]
+            # The last exchange stays between the owner and B. It is not offered to the phone.
+            shared=[] if k==31 else ["--shared-context"]
+            last=self.ok("challenge",i,"b",f"Follow up {k}",*shared)["jobs"][-1]["job"]
             self.ok("start",last)
             self.ok("answer",last,f"Public answer {k}")
         base=self.ok("progress",i)
@@ -9026,8 +9109,8 @@ b="Entwicklung"
         with patch.dict(os.environ,self.env):
             bridge=Bridge(wire,cfg,db)
             code,summary,preview=bridge.offer(i,True)
-            self.assertIn("Public answer 31",preview)
-            self.assertNotIn("Public answer 30",preview)
+            self.assertIn("Public answer 30",preview)
+            self.assertNotIn("Public answer 31",preview)
             root=wire.post("!glad watch "+code)
             bridge.tick()
             self.assertIn(base["checkpoint"],wire.out[-1][1])
@@ -9063,7 +9146,7 @@ b="Entwicklung"
             step(b"Status & evidence",b"q")
             self.assertEqual(wait_terminal(ui,master),0)
             self.assertEqual(scoped("job-status",job)["checkpoint"],base["checkpoint"])
-            newer=self.ok("challenge",i,"a","New question","--after",last)["jobs"][-1]["job"]
+            newer=self.ok("challenge",i,"a","New question","--after",last,"--shared-context")["jobs"][-1]["job"]
             self.reject("challenge",i,"a","New question","--after",last)
             self.ok("start",newer)
             self.ok("answer",newer,"Never forward this.")

@@ -50,7 +50,9 @@ as a criterion. The preview names the reviewer, shows the old and new
 values and quotes the one-turn cost. Esc returns to your edits. Leaving
 the revision empty keeps the previous scope. In a Git review a repository
 and revision add or update the checkout for this assessment. The original
-room revision stays pinned. The new assessment uses the excerpt, explicit
+room revision stays pinned. After an answered check on original code, the
+export shows the commit of the quotation under `Source` and the checked
+commit under `Current assessment`. The new assessment uses the excerpt, explicit
 additional text and current role in a fresh session. The question and
 reply are visible in the local room. Leave private information out.
 The local recheck does not post an update to a linked chat.

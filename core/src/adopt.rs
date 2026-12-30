@@ -812,7 +812,7 @@ fn steps(p: &Plan) -> Vec<String> {
                 Some(resolve) => format!(
                     "Resolve in a worktree of its own, so {branch} keeps the accepted work and your checkout with its local changes stays as it is: in {name} run `git worktree add ../{} -b {resolve} {branch}`, then in that new folder `git merge {}`, fix the listed files and commit.",
                     folder(resolve),
-                    quote(onto)
+                    quote(if onto == "@" { "refs/heads/@" } else { onto })
                 ),
                 None => format!(
                     "Resolve in a worktree and branch of its own, so {branch} keeps the accepted work and your checkout stays as it is. Choose the names yourself: the usual ones are taken."
@@ -1089,10 +1089,31 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
     };
     sources::valid_name(remote)?;
     // Read from the checkout's settings only. No remote is contacted.
-    let url = workspace::git(dir, &["config", "--get", &format!("remote.{remote}.url")])
+    let mut url = workspace::git(dir, &["config", "--get", &format!("remote.{remote}.url")])
         .ok()
         .filter(|u| !u.is_empty());
-    let pushed = workspace::push_urls(dir, remote)?;
+    let mut scan = crate::secrets::Scan::default();
+    let mut pushed = workspace::push_urls(dir, remote)?;
+    // Hide the whole address before deriving a repository or fork owner from it.
+    let mut checked = |address: &str| {
+        let masked = scan.redact("URL", address);
+        if masked == address {
+            masked
+        } else {
+            String::new()
+        }
+    };
+    if let Some(fetch) = &mut url {
+        let safe = checked(fetch);
+        for address in &mut pushed {
+            *address = if address == fetch {
+                safe.clone()
+            } else {
+                checked(address)
+            };
+        }
+        *fetch = safe;
+    }
     let slug = url.as_deref().and_then(sources::github_slug);
     // The branch as the pull request's repository finds it: its own or that of a fork.
     let head = slug.as_deref().and_then(|slug| {
@@ -1120,7 +1141,6 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
             argv(&["git", "log", "--stat", &range]),
         ),
     ];
-    let mut scan = crate::secrets::Scan::default();
     let task = scan.redact("pull request", &work.task);
     let title = public_text(task.lines().next().unwrap_or_default(), &work.room, 72);
     let task: Vec<_> = task
@@ -2440,6 +2460,36 @@ mod tests {
     }
 
     #[test]
+    fn handover_hides_secrets_in_remote_paths() -> Result<()> {
+        let mut w = World::accepted();
+        let code = w.code("topic");
+        w.branch("topic", Some(&code))?;
+        let work = accepted(&w.db, &w.room, None)?;
+        let target = sources::list(&w.db)?.remove(0);
+        let token = ["gh", "p_", &"Za7b".repeat(9)].concat();
+        let address = format!("https://github.com/acme/{token}");
+        let plain = "https://github.com/acme/app";
+        for (fetch, push) in [(plain, &address[..]), (&address[..], &address[..])] {
+            sh(&w.project, &["config", "remote.origin.url", fetch]);
+            sh(&w.project, &["config", "remote.origin.pushurl", push]);
+            let plan = super::handover(&work, &target, &work.adopted[0], "origin")?;
+            assert!(!plan.to_string().contains(&token));
+            let plan = &plan["handover"];
+            assert_eq!(plan["secrets"]["count"], 1);
+            assert_eq!(plan["url"].is_null(), fetch == address);
+            if fetch != push {
+                assert!(
+                    plan["summary"]
+                        .as_str()
+                        .unwrap()
+                        .contains("an address not shown here")
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_pull_request_names_the_repository_the_push_reaches() -> Result<()> {
         let mut w = World::accepted();
         let code = w.code("topic");
@@ -2455,6 +2505,9 @@ mod tests {
         for (address, head) in [
             ("git@github.com:ana/app.git", Some("ana:topic")),
             ("git@github.com:acme/app.git", Some("topic")),
+            ("ssh://git@github.com:22/acme/app.git", Some("topic")),
+            ("https://github.com:443/ana/app.git", Some("ana:topic")),
+            ("ssh://git@github.com:2222/acme/app.git", None),
             ("git@github.com:ana/other.git", None),
             ("https://git.example.org/ana/app.git", None),
             ("https://ana:hunter2@git.example.org/ana/app.git", None),
@@ -2530,6 +2583,18 @@ mod tests {
         assert_eq!(known.len(), 2);
         record(&w.db, &w.room, &known[1])?;
         assert_eq!(accepted(&w.db, &w.room, None)?.adopted, known);
+        Ok(())
+    }
+
+    #[test]
+    fn a_conflict_with_the_at_branch_names_its_full_ref() -> Result<()> {
+        let mut w = World::accepted();
+        sh(&w.project, &["checkout", "-qb", "@"]);
+        commit(&w.project, "f", "one\nthree\n");
+        let preview = w.branch("late", None)?["preview"].clone();
+        assert_eq!(preview["state"], "conflict");
+        let summary = preview["summary"].as_str().unwrap();
+        assert!(summary.contains("`git merge refs/heads/@`"), "{summary}");
         Ok(())
     }
 

@@ -328,8 +328,9 @@ named `gladsheim-fetch-*` before manual cleanup.
   cannot approve this replacement. `!glad cancel` drops the proposal.
   The private service polls reactions while previews are open.
 - Reviewers start fresh with the requested question. No earlier discussion
-  is copied. Use `!glad reveal` to compare both reviews. After delivery
-  `!glad back` returns to the parent conversation in that thread. Return
+  is copied. Use `!glad reveal` to compare both reviews. Wait for all replies,
+  including replies to `@Name?`, before using `!glad back` to return to the
+  parent conversation in that thread. Return
   before you open another review there or open it from the channel.
 
 ## Choose the same checkout in the terminal
@@ -379,7 +380,8 @@ with the full ID. A reply to the post only gets the same hint. The delegate prev
 shows when to expect this notice. Use `--quiet` on both calls to skip it.
 Other local assignments send no notice.
 
-A long report arrives in numbered parts.
+A long report arrives in numbered parts. The criteria table masks the same
+credentials as the assignment plan.
 While an assignment runs, `!glad work` shows the current step and how many
 seconds have passed since the client last reported activity. In a blind room
 only the step count appears. The bridge updates the status post in place.

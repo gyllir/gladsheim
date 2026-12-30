@@ -863,9 +863,13 @@ fn batch_ssh() -> bool {
 pub fn github_slug(url: &str) -> Option<String> {
     let rest = [
         "https://github.com/",
+        "https://github.com:443/",
         "http://github.com/",
+        "http://github.com:80/",
         "https://www.github.com/",
+        "https://www.github.com:443/",
         "ssh://git@github.com/",
+        "ssh://git@github.com:22/",
         "git@github.com:",
     ]
     .iter()
@@ -1378,10 +1382,9 @@ fn owned(sources: &Path, entry: &Entry) -> Result<()> {
         git(&["symbolic-ref", "--quiet", "HEAD"])? == local && current_or_fetched(entry)?,
         "{shown} has local commits or a different branch. Left untouched"
     );
-    // A reference that only points to another one, such as origin/HEAD, holds no commit.
     let refs = git(&[
         "for-each-ref",
-        "--format=%(if)%(symref)%(then)%(else)%(objectname) %(refname)%(end)",
+        "--format=%(objectname) %(refname)%(if)%(symref)%(then) %(symref)%(end)",
     ])?;
     let remote = entry.remote.as_deref().context("Missing remote")?;
     let kept: std::collections::HashSet<_> = refs
@@ -1389,8 +1392,15 @@ fn owned(sources: &Path, entry: &Entry) -> Result<()> {
         .filter_map(|line| line.split_once(" refs/gladsheim/kept/"))
         .filter_map(|(sha, key)| (sha == key).then_some(sha))
         .collect();
-    for line in refs.lines().filter(|l| !l.is_empty()) {
+    for line in refs.lines() {
         let (sha, name) = line.split_once(' ').context("Invalid Git reference")?;
+        if let Some((name, target)) = name.split_once(' ') {
+            ensure!(
+                name == "refs/remotes/origin/HEAD" && target.starts_with("refs/remotes/origin/"),
+                "{shown} has a local reference {name}. Left untouched"
+            );
+            continue;
+        }
         if name == local || name.strip_prefix("refs/gladsheim/kept/") == Some(sha) {
             continue;
         }
@@ -2092,6 +2102,39 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
+    fn push_urls_use_the_checkout_and_the_owners_settings() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let other = home.path().join(".git");
+        workspace::git(home.path(), &["init", "-q"])?;
+        workspace::git(home.path(), &["remote", "add", "origin", "other"])?;
+        fs::write(
+            home.path().join(".gitconfig"),
+            "[url \"git@github.com:ana/\"]\n\tpushInsteadOf = https://github.com/acme/\n",
+        )?;
+        if !alone(
+            "push_urls_use_the_checkout_and_the_owners_settings",
+            &[
+                ("HOME", home.path().to_str().unwrap()),
+                ("GIT_DIR", other.to_str().unwrap()),
+            ],
+        ) {
+            return Ok(());
+        }
+        let repo = tempfile::tempdir()?;
+        workspace::git(repo.path(), &["init", "-q"])?;
+        workspace::git(
+            repo.path(),
+            &["remote", "add", "origin", "https://github.com/acme/app"],
+        )?;
+        assert_eq!(
+            workspace::push_urls(repo.path(), "origin")?,
+            ["git@github.com:ana/app"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn suggestions_ignore_the_owners_git_settings() -> Result<()> {
         // The owner's own setup sends every address to a place that does not answer.
         let home = tempfile::tempdir()?;
@@ -2350,6 +2393,30 @@ mod tests {
         let w = world();
         w.add().unwrap();
         w
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn symbolic_refs_block_switch_and_removal() -> Result<()> {
+        let w = added();
+        w.side("next", "two");
+        let dir = w.one().path;
+        for alias in ["refs/heads/alias", "refs/remotes/origin/alias"] {
+            sh(&dir, &["symbolic-ref", alias, "refs/heads/trunk"]);
+            let remove = w.run(Op::Remove {
+                name: "g".into(),
+                approve: None,
+            });
+            for result in [w.switch("next", None), remove] {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains(alias), "{error}");
+            }
+            sh(&dir, &["symbolic-ref", "--delete", alias]);
+        }
+        Ok(())
     }
 
     #[test]

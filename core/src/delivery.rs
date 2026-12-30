@@ -31,6 +31,11 @@ pub fn ran_in_vm(db: &Connection, job: &str) -> Result<bool> {
 
 /// Whether this room's next turns run in a VM. Like the order, the latest event is the setting.
 pub fn vm(db: &Connection, id: &str) -> Result<bool> {
+    Ok(vm_setting(db, id)?.unwrap_or(false))
+}
+
+/// No setting yet is distinct from an explicit request to leave the VM off.
+pub fn vm_setting(db: &Connection, id: &str) -> Result<Option<bool>> {
     use rusqlite::OptionalExtension;
     let kind: Option<String> = db
         .query_row(
@@ -39,7 +44,7 @@ pub fn vm(db: &Connection, id: &str) -> Result<bool> {
             |r| r.get(0),
         )
         .optional()?;
-    Ok(kind.as_deref() == Some("vm on"))
+    Ok(kind.map(|k| k == "vm on"))
 }
 
 pub(super) fn switch_vm(db: &Connection, id: &str, on: bool) -> Result<()> {
@@ -48,7 +53,7 @@ pub(super) fn switch_vm(db: &Connection, id: &str, on: bool) -> Result<()> {
             .exists([id])?,
         "review closed"
     );
-    if vm(db, id)? != on {
+    if vm_setting(db, id)? != Some(on) {
         event(db, id, if on { "vm on" } else { "vm off" }, None, "owner")?;
     }
     Ok(())

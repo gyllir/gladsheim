@@ -306,11 +306,10 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         )
         return
     if op == "back":
-        if bridge.one("SELECT id FROM pending WHERE root=? AND stage!='asked'", root):
+        if bridge.one("SELECT id FROM pending WHERE root=?", root):
             say(t("Round in progress. Wait for it to finish or use !glad stop."))
             return
         if db.execute("DELETE FROM review_threads WHERE root=?", (root,)).rowcount:
-            db.execute("DELETE FROM pending WHERE root=?", (root,))
             db.execute("DELETE FROM proposals WHERE root=?", (root,))
             say(t("Back in the conversation. The review remains available in the terminal."))
         else:

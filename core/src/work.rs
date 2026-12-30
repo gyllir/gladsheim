@@ -357,14 +357,20 @@ fn words(phrase: &str) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
-fn clauses(phrase: &str) -> Vec<Vec<String>> {
+/// Each clause with the number of its sentence. The dot in "v1.2" ends none.
+fn clauses(phrase: &str) -> Vec<(usize, Vec<String>)> {
+    let (mut sentence, mut ended) = (0, false);
     phrase
-        .split([',', ';', ':', '.', '!'])
+        .split_inclusive([',', ';', ':', '.', '!', '?'])
         .flat_map(|part| {
+            if part.starts_with(char::is_whitespace) && std::mem::take(&mut ended) {
+                sentence += 1;
+            }
+            ended = part.ends_with(['.', '!', '?']);
             words(part)
                 .split(|x| ["und", "and", "aber", "but", "while", "während"].contains(&x.as_str()))
                 .filter(|clause| !clause.is_empty())
-                .map(<[String]>::to_vec)
+                .map(|clause| (sentence, clause.to_vec()))
                 .collect::<Vec<_>>()
         })
         .collect()
@@ -610,19 +616,23 @@ pub fn intent(phrase: &str) -> bool {
     let mut named = Vec::new();
     let mut roles = Vec::new();
     // "Codex should not review, only implement": the name carries over to the
-    // next verb unless a clause names somebody first.
-    let mut refused = Vec::new();
-    for clause in clauses(phrase) {
+    // next verb in the sentence unless a clause names somebody first.
+    let (mut refused, mut last) = (Vec::new(), 0);
+    for (sentence, clause) in clauses(phrase) {
         let names: Vec<String> = clause
             .iter()
             .filter(|x| MODELS.contains(&x.as_str()))
             .cloned()
             .collect();
-        if !names.is_empty() {
+        if !names.is_empty() || sentence != last {
             refused.clear();
         }
+        last = sentence;
         if negated(&clause) {
-            refused.extend(names);
+            // "Do not use Codex" refuses every role.
+            if (0..clause.len()).any(|i| role(&clause, i).is_some()) {
+                refused.extend(names);
+            }
             continue;
         }
         // "Ich teste Claude", "we tested Codex": the speaker acts, no assignment.
@@ -663,7 +673,7 @@ pub fn intent(phrase: &str) -> bool {
 /// Returns [writer, reviewer] or empty strings when the sentence is ambiguous.
 fn infer(view: &Value, phrase: &str) -> [String; 2] {
     let profiles = named(view);
-    let parts = clauses(phrase);
+    let (sentence, parts): (Vec<_>, Vec<_>) = clauses(phrase).into_iter().unzip();
     let w = parts.concat();
     let part: Vec<usize> = parts
         .iter()
@@ -694,8 +704,14 @@ fn infer(view: &Value, phrase: &str) -> [String; 2] {
             continue;
         };
         let own = verbs.iter().any(|(at, _)| part[*at] == part[i]);
+        // A refused role leaves the other one, but only in the same sentence.
+        let limited = negated(&parts[part[i]]);
+        if limited && !refused.iter().any(|(k, _)| part[*k] == part[i]) {
+            return Default::default();
+        }
         let fits = |at: usize| {
             !taken.contains(&at)
+                && (!limited || sentence[part[at]] == sentence[part[i]])
                 && if own {
                     part[at] == part[i]
                 } else {
@@ -905,7 +921,15 @@ fn calls(plan: &Value) -> u64 {
 fn change(view: &Value, plan: &mut Value, field: &str, value: &str) -> Result<()> {
     clean(value)?;
     match field {
-        "reference" => choose(plan, &value.to_lowercase())?,
+        "reference" => {
+            let reference = value.to_lowercase();
+            // The wording can come from an earlier release.
+            let current = &source(view)?[&reference];
+            if same_point(current, &plan["choices"][&reference]) {
+                plan["choices"][&reference] = current.clone();
+            }
+            choose(plan, &reference)?;
+        }
         "base" => {
             let checked = &plan["choices"][text(&plan["reference"])]["revision"];
             ensure!(
@@ -1149,7 +1173,8 @@ fn criterion_table(plan: &Value, result: &Value) -> Option<String> {
             )
         })
         .collect();
-    points::criterion_table(text(&plan["criteria"]), &reviewers)
+    let criteria = crate::secrets::Scan::default().redact("criteria", text(&plan["criteria"]));
+    points::criterion_table(&criteria, &reviewers)
 }
 
 pub(super) fn acceptances(db: &Connection, id: &str) -> Result<String> {
@@ -1524,8 +1549,13 @@ pub fn apply_with_policy(
             );
             if stage == "draft" {
                 let view = state(db, id)?;
+                let reference = text(&data["reference"]);
+                // Approved work keeps its wording. A draft needs the current one.
+                let current = reference == "direct"
+                    || source(&view)?[reference] == data["choices"][reference];
                 ensure!(
-                    digest(&data)? == stamp
+                    current
+                        && digest(&data)? == stamp
                         && (view["phase"] == "decided" || view["paused"] == false)
                         && matches!(text(&view["phase"]), "open" | "decided")
                         && current_source(&view, &data)?,
@@ -1956,22 +1986,25 @@ pub fn validate_targets(plan: &Value) -> Result<()> {
     }
     Ok(())
 }
+/// A point keeps its text for one assessment, so its version and basis tell
+/// whether it changed. The wording of the task can differ between releases.
+fn same_point(current: &Value, approved: &Value) -> bool {
+    approved.is_object()
+        && current.is_object()
+        && ["version", "revision", "fingerprint"]
+            .iter()
+            .all(|k| current[k] == approved[k])
+}
 fn current_source(view: &Value, plan: &Value) -> Result<bool> {
     let room = plan.get("room_revision").unwrap_or(&plan["base"]);
     let reference = text(&plan["reference"]);
     let approved = &plan["choices"][reference];
     let checked = &approved["revision"];
-    // A direct task depends on no decision in the room. A point keeps its text
-    // for one assessment, so its version and basis tell whether it changed. The
-    // wording of the task can differ between releases.
+    // A direct task depends on no decision in the room.
     let current = &source(view)?[reference];
     let unchanged = reference == "direct"
         || (!approved.is_null() && current == approved)
-        || (approved.is_object()
-            && current.is_object()
-            && ["version", "revision", "fingerprint"]
-                .iter()
-                .all(|k| current[k] == approved[k]));
+        || same_point(current, approved);
     Ok(*room == view["revision"]
         && unchanged
         && (plan["base"] == *room || (checked.is_string() && plan["base"] == *checked)))
@@ -2023,6 +2056,24 @@ mod tests {
         let export = acceptances(&db, "r")?;
         assert!(export.contains("Criterion | primary | extra\n    C2 | not met | not checked"));
         assert!(!export.contains("old"));
+        Ok(())
+    }
+
+    #[test]
+    fn long_criterion_table_masks_credentials() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = crate::open(&dir.path().join("state"))?;
+        let plan = json!({"reference":"direct","reviewer":"r",
+            "criteria":format!("{}\nUse password=hunter2secret here", "Check ".repeat(600))});
+        let result = json!({"history":[{"role":"writer"},{"role":"reviewer","verdict":"pass"}]});
+        db.execute_batch("INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','abc',0,0,'decided');")?;
+        db.execute("INSERT INTO work_orders(ticket,review,state,plan,stamp,result) VALUES('t','r','accepted',?,'s',?)",
+            params![plan.to_string(), result.to_string()])?;
+        let order = apply(&db, "r", Command::Status, None)?;
+        let table = text(&order["criterion_table"]);
+        assert!(table.len() > 3400);
+        assert!(table.contains("password=[removed]"));
+        assert!(!order.to_string().contains("hunter2secret"));
         Ok(())
     }
 
@@ -2448,9 +2499,16 @@ mod tests {
             "Codex should not implement. Review it with Claude and fix it.",
             "Codex shouldn't implement this, Claude review it.",
             "Codex should not implement, only review. Claude should not review.",
+            "Do not use Codex. Implement and review with Claude.",
+            "Do not use Codex, implement and review with Claude.",
+            "Codex should not review! Implement it and review it with Claude.",
+            "Nimm nicht Codex. Implementiere das und prüf es mit Claude.",
         ] {
             assert!(!intent(phrase), "{phrase}");
         }
+        assert!(intent(
+            "Codex should not review v1.2, only implement. Claude reviews."
+        ));
     }
 
     #[test]
@@ -2511,6 +2569,9 @@ mod tests {
             "Implement with Codex then review with Claude then fix.",
             "Implement the whole new parser module with Codex, review it and fix it with Claude.",
             "Codex should not implement. Review with Claude and fix.",
+            "Do not use Codex. Implement and review with Claude.",
+            "Do not use Codex, implement and review with Claude.",
+            "Codex should not review! Implement it and review it with Claude.",
         ] {
             assert_eq!(
                 infer(&v, phrase),

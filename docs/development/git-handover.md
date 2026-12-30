@@ -94,7 +94,8 @@ Guarantees:
   invalid. The fetched commit is compared with the previewed one again.
 - A copy with local edits, own commits, extra branches, tags, a stash,
   other local references, untracked or ignored files stays untouched.
-  This check also applies before removal.
+  This includes symbolic references you added. Git's own `origin/HEAD`
+  can point to a branch under `origin`. The same check applies before removal.
 - The engine accepts a switch only if nothing but `branch` and `head`
   differs. Pin and work permission stay as they are.
 - The copy keeps its folder, so earlier conversations still find their
@@ -190,7 +191,8 @@ Guarantees:
   acceptance covers it; `steps` name the way to a new review.
 - The conflict steps keep the resolution out of the checkout in use: they
   name a free branch and a folder next to it (`resolve`) for
-  `git worktree add`.
+  `git worktree add`. For a target branch named `@`, the merge command uses
+  `refs/heads/@` because `@` alone means the new worktree's `HEAD`.
 
 Lost engine answer: if the engine is unreachable after the branch exists,
 the branch stays and the error says so. The next preview with the same author
@@ -212,8 +214,9 @@ no surface shows it as a consequence of an adoption, the owner asks for it.
 Without `source` and `branch` it is the branch adopted last from this work. A
 branch adopted again after its deletion counts as the last one.
 
-The core reads the project's settings, for the push address together with the
-owner's own Git settings, and contacts no remote. It refuses if
+The core reads the registered checkout's settings even when a Git hook sets
+`GIT_DIR`. It also applies the owner's Git settings to the push address.
+It contacts no remote. It refuses if
 the branch was not adopted from this work or no longer names the adopted
 commit. It returns `handover` with:
 
@@ -226,10 +229,12 @@ commit. It returns `handover` with:
      remote branch and is refused if the remote already has a branch of that
      name, also for a fast-forward. Present only if the remote is configured.
      If the push goes to another address than `url`, `purpose` names it.
+     An address with a recognized secret is hidden in full.
   4. `gh pr create`, only for a GitHub remote and a known target branch. If
      the push goes to a repository of the same name under another owner, `head`
-     is `OWNER:BRANCH`. For any other separate push address the command is left
-     out and `missing` says so.
+     is `OWNER:BRANCH`. An explicit default port such as SSH port 22 or HTTPS
+     port 443 still identifies the same repository. If the push reaches
+     neither repository, the command is left out and `missing` says so.
 - `commit` and `revision`: the commit to publish and the reviewed commit with
   the same content. `summary` and the pull request text name both.
 - `pull_request`: `title`, `body`, `base`, `head` for other forges.

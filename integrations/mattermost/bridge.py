@@ -1294,7 +1294,8 @@ class Bridge:
         """Initial answers that are revealed but never reached the thread."""
         return [j for j in view["jobs"][:len(view["participants"])]
                 if j.get("answer") and not j.get("omission") and j.get("shared") is not False
-                and not self.one("SELECT 1 FROM sent_answers WHERE room=? AND job=?", view["id"], j["job"])
+                and not self.one("SELECT 1 FROM sent_answers s JOIN outbox o ON o.id=s.key "
+                                 "WHERE s.room=? AND s.job=?", view["id"], j["job"])
                 and not addressing.published(self, j)]
 
     def checked(self, root, post_id, stamp, readers=None):
@@ -2251,15 +2252,19 @@ class Bridge:
                     return
                 self.checked(root, msg, signature(p))
                 if not answers:
-                    try:
-                        view = self.call("reveal", room)
-                    except (Blocked, OSError, ValueError, subprocess.SubprocessError):
-                        # The reply may be lost after the reveal. The room knows.
-                        view = self.call("show", room)
-                        if view["can"]["reveal"] != "revealed":
-                            say(t("Reveal unconfirmed. Check `!glad status`."))
-                            return
-                    answers = [j for j in view["jobs"] if not j.get("omission")]
+                    initial = [j["job"] for j in view["jobs"][:len(view["participants"])]]
+                    # A lost reply can be checked without repeating the command.
+                    for command in ("reveal", "show"):
+                        try:
+                            view = self.call(command, room)
+                            break
+                        except (Blocked, OSError, ValueError, subprocess.SubprocessError):
+                            view = None
+                    if (not view or view["can"]["reveal"] != "revealed" or not initial
+                            or [j["job"] for j in view["jobs"][:len(initial)]] != initial):
+                        say(t("Reveal unconfirmed. Check `!glad status`."))
+                        return
+                    answers = [j for j in self.unpublished(view) if j["job"] in initial]
                 if answers:
                     self.track(p, root, answers, "publish")
                 else:
@@ -2742,41 +2747,38 @@ class Bridge:
         view = self.call("show", room)
         if self.busy(room, view):
             return
-        turns = len(view["jobs"])
-        turn = self.call("queue","take",room)
-        if turn and turn.get("waiting"):
-            return
-        self.db.execute("DELETE FROM queued WHERE room=?", (room,))
+        turn = self.call("queue", "peek", room)
         if not turn:
+            self.db.execute("DELETE FROM queued WHERE room=?", (room,))
+            return
+        if turn.get("waiting"):
             return
         msg, _, stamp = turn["origin"].partition(":")
         try:
             post = self.channel.get(msg)
-            if turn["ready"] and signature(post) == stamp:
-                self.checked(post.get("root_id") or msg, msg, stamp)
+            root = post.get("root_id") or msg
+            self.checked(root, msg, stamp)
         except InvalidPost:
-            print("Discarded changed follow-up.", file=sys.stderr)
-            return
+            post = None
         except (Blocked, OSError, ValueError):
-            # Nothing was sent. Take the same place again and read the post in the next pass.
-            if turn["ready"] and self.call("queue","put",room,"--origin",turn["origin"])["queued"]:
-                # The place was free for a moment. It must still belong to the same round.
-                if (len(self.call("show", room)["jobs"]) == turns
-                        and not self.call("correction", "show", room)):
-                    self.db.execute("INSERT OR IGNORE INTO queued VALUES(?)", (room,))
-                else:
-                    self.call("queue","take",room)
             print("Could not check the waiting question.", file=sys.stderr)
             return
+        turn = self.call("queue", "take", room, "--origin", turn["origin"])
+        if turn and turn.get("waiting"):
+            return
+        self.db.execute("DELETE FROM queued WHERE room=?", (room,))
+        if not turn or not post:
+            return
         try:
-            if signature(post) != stamp:
-                print("Discarded changed follow-up.", file=sys.stderr)
-            elif turn["ready"]:
-                self.incoming(post, deferred=True)
+            if self.one("SELECT room FROM active_threads WHERE root=?", root) != room:
+                reason = t("Follow-up discarded. The thread moved to another room.")
+            elif not turn["ready"]:
+                reason = t("Follow-up discarded. Round interrupted or incomplete.")
             else:
-                self.update(msg, post.get("root_id") or msg, stamp,
-                            t("Follow-up discarded. Round interrupted or incomplete."), set())
-                self.last.pop(msg, None)
+                self.incoming(post, deferred=True)
+                return
+            self.update(msg, root, stamp, reason, set())
+            self.last.pop(msg, None)
         except (Blocked, OSError, ValueError):
             print("Could not continue with the waiting question.", file=sys.stderr)
 
@@ -2970,8 +2972,9 @@ class Bridge:
                         break
         # What these answers asked other participants for follows under the same message.
         follow = self.led_to(view, jobs) if stage != "blind" else []
-        if asked and (running or not failed):
-            follow = [j for j in jobs if j["state"] != "done"] + follow
+        if asked and view["phase"] == "open":
+            # A failed start or an uncertain turn can still receive an answer.
+            follow = [j for j in jobs if j["state"] not in ("done", "cancelled")] + follow
         follow = [j["job"] for j in view["jobs"] if j in follow]
         if asked and not finished and (running or not failed):
             self.db.execute("UPDATE pending SET jobs=? WHERE id=?", (json.dumps(follow), msg))

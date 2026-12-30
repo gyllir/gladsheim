@@ -607,7 +607,8 @@ pub(super) fn write(
     let mut editor = setup::Editor {
         view,
         mentions: matches!(key, 'm' | 'w' | '@') && point.is_none(),
-        notebook: native && !opening && key != '!' && key != 'c',
+        // Sending a guided question advances the setup and invalidates grants.
+        notebook: native && !opening && !matches!(key, '!' | 'c' | 'h'),
         test: false,
         flexible_group: key == '3'
             && native

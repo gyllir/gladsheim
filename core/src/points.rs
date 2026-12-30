@@ -1122,13 +1122,7 @@ pub(super) fn resolve(
     );
     if point["version"].as_u64().unwrap_or_default() > 1 && !matches!(verdict, Verdict::Deferred) {
         ensure!(
-            view["jobs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|j| j["job"] == point["check_job"]
-                    && j["answer"].is_string()
-                    && j["omission"].is_null()),
+            check_answered(&view, point),
             "Missing reassessment. Defer the point until evidence is available."
         );
     }
@@ -1168,6 +1162,14 @@ pub(super) fn resolve(
         None,
         "owner",
     )
+}
+
+fn check_answered(view: &Value, point: &Value) -> bool {
+    view["jobs"].as_array().is_some_and(|jobs| {
+        jobs.iter().any(|j| {
+            j["job"] == point["check_job"] && j["answer"].is_string() && j["omission"].is_null()
+        })
+    })
 }
 
 pub(super) fn report(
@@ -1236,9 +1238,9 @@ pub(super) fn report(
                     "Earlier assessment at {previous}\n\n{}\n",
                     block(&record["answer"])
                 );
-            } else if let Some(commit) = record["input_revision"]
-                .as_str()
-                .filter(|_| record["material"] == "original")
+            } else if record["material"] == "original"
+                && let Some(commit) = record["input_revision"].as_str()
+                && check_answered(view, record)
             {
                 out += &format!("Current assessment at {commit}\n\n");
             } else {

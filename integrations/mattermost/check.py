@@ -237,7 +237,10 @@ def mocked(call, pair):
             if room not in waiting:
                 return None
             can = dress(call("show", room))["can"]["ask"]
-            return dict(waiting=True) if can == "busy" else dict(origin=waiting.pop(room), ready=can == "ok")
+            if can == "busy":
+                return dict(waiting=True)
+            origin = waiting[room] if args[1] == "peek" else waiting.pop(room)
+            return dict(origin=origin, ready=can == "ok")
         if args[0] == "round":
             view = dress(call("show", args[1]))
             jobs = [j for j in view["jobs"] if j["job"] in args[2:]]
@@ -246,7 +249,7 @@ def mocked(call, pair):
             finished = all(j["state"] == "done" for j in jobs)
             closed = view["phase"] not in ("blind", "open") and not (
                 finished and view["phase"] in ("decided", "superseded"))
-            failed = closed or any(j["state"] == "uncertain" for j in jobs)
+            failed = closed or any(j["state"] == "uncertain" or j.get("not_sent") for j in jobs)
             state = "failed" if failed else "finished" if finished else "running"
             return dict(view, round=dict(state=state, reason="incomplete",waiting=view.get("waiting")))
         options.pop("on_slow", None)
@@ -932,19 +935,27 @@ class Test(unittest.TestCase):
         self.assertEqual(starts, ["mm-"+root, "mm-"+msg])
 
     def test_waiting_question_stays_with_its_round(self):
-        for change in ("round", "correction", None):
+        for change in ("round", "running", "correction", "older", "stale", None):
             with self.subTest(change=change):
                 sent, place = [], {}
                 view = dict(id="room", jobs=[dict(job="first", seat="a", state="reserved")])
-                saved = []
+                saved = [dict(origin="", text="Older")] if change in ("older", "stale") else []
                 def local(*args):
                     if args[0] == "queue":
                         if args[1] == "put":
                             place.update(origin=args[-1], job=view["jobs"][-1]["job"])
                             return dict(queued=True)
-                        if place and view["jobs"][-1]["state"] != "done":
+                        if not place:
+                            return None
+                        ready = not place.get("dropped") and place["job"] == view["jobs"][-1]["job"]
+                        if ready and view["jobs"][-1]["state"] != "done":
                             return dict(waiting=True)
-                        return dict(origin=place["origin"], ready=place.pop("job") == view["jobs"][-1]["job"]) if place else None
+                        turn = dict(origin=place["origin"], ready=ready)
+                        if args[1] == "take":
+                            place.clear()
+                        return turn
+                    if args[0] == "correction" and change == "stale":
+                        raise Blocked("The correction belongs to an earlier answer")
                     if args[0] == "--send-id":
                         sent.append(args)
                         return dict(view, jobs=[dict(job="new"+s, seat=s, state="reserved") for s in "ab"])
@@ -959,17 +970,22 @@ class Test(unittest.TestCase):
                 def outage(key):
                     if key == msg:
                         # Meanwhile the owner goes on at the terminal.
-                        if change == "round":
-                            view["jobs"].append(dict(job="desktop", seat="a", state="done", answer="Other"))
-                        elif change:
+                        if change in ("round", "running"):
+                            state = "reserved" if change == "running" else "done"
+                            view["jobs"].append(dict(job="desktop", seat="a", state=state, answer="Other"))
+                        elif change == "correction":
                             saved.append(dict(origin="", text="Correct"))
+                            if place:
+                                place["dropped"] = True
                         raise Blocked("Mattermost HTTP 502")
                     return original(key)
                 with patch.object(wire, "get", side_effect=outage):
                     b.tick()
-                saved.clear()
+                if change == "correction":
+                    saved.clear()
                 b.tick()
-                self.assertEqual(len(sent), 0 if change else 1)
+                self.assertEqual(len(sent), 0 if change in ("round", "running", "correction") else 1)
+                self.assertFalse(place)
 
     def linked(self, call, **cfg):
         wire = Wire()
@@ -1076,6 +1092,110 @@ class Test(unittest.TestCase):
                 b.tick()
                 self.assertEqual(str(wire.out).count("Answer of a"), 1)
                 self.assertEqual(len(calls), 1 if lost == "reply" else 0)
+
+    def test_reveal_recovers_only_original_jobs(self):
+        for change in ("added", "replaced", "unavailable"):
+            with self.subTest(change=change):
+                view = dict(id="room", phase="blind", jobs=[
+                    dict(job=s, seat=s, state="done", answer="Review "+s) for s in "ab"])
+                def local(*args):
+                    if args[0] == "reveal":
+                        view["phase"] = "open"
+                        if change == "replaced":
+                            view["jobs"].pop()
+                        view["jobs"].append(dict(job="private", seat="b", state="done", answer="Private reply"))
+                        raise TimeoutError()
+                    if change == "unavailable" and args[0] == "show" and view["phase"] == "open":
+                        raise TimeoutError()
+                    return view
+                wire, b, root = self.linked(local)
+                b.incoming(wire.get(wire.post("!glad reveal", root)))
+                b.tick()
+                self.assertNotIn("Private reply", str(wire.out))
+                if change != "added":
+                    self.assertIn("nicht bestätigt", wire.out[-1][1])
+                    self.assertNotIn("Review a", str(wire.out))
+                else:
+                    self.assertEqual(str(wire.out).count("Review "), 2)
+
+    def test_reveal_after_failed_reply_check(self):
+        view = dict(id="room", jobs=[dict(job=s, seat=s, state="done", answer="Review "+s) for s in "ab"])
+        wire, b, root = self.linked(lambda *args: view)
+        msg = wire.post("!glad reveal", root)
+        b.incoming(wire.get(msg))
+        with patch.object(wire, "check_reply", side_effect=[None, TimeoutError()]):
+            b.tick()
+        wire.posts[msg]["edit_at"] = 1
+        b.tick()
+        b.incoming(wire.get(wire.post("!glad reveal", root)))
+        b.tick()
+        for seat in "ab":
+            self.assertEqual(str(wire.out).count("Review "+seat), 1)
+
+    def test_reveal_does_not_repeat_an_uncertain_post(self):
+        view = dict(id="room", jobs=[dict(job=s, seat=s, state="done", answer="Review "+s) for s in "ab"])
+        wire, b, root = self.linked(lambda *args: view)
+        msg = wire.post("!glad reveal", root)
+        b.incoming(wire.get(msg))
+        def lost(*args):
+            Wire.reply(wire, *args)
+            raise TimeoutError()
+        with patch.object(wire, "reply", side_effect=lost):
+            b.tick()
+        wire.posts[msg]["edit_at"] = 1
+        with patch.object(wire, "recover", side_effect=Uncertain("No match")):
+            b.tick()
+        b.incoming(wire.get(wire.post("!glad reveal", root)))
+        b.tick()
+        for seat in "ab":
+            self.assertEqual(str(wire.out).count("Review "+seat), 1)
+
+    def test_follow_up_after_back(self):
+        sent = []
+        view = dict(id="child", jobs=[dict(job="desktop", seat="a", state="reserved")])
+        def local(*args):
+            if args[0] == "--send-id":
+                sent.append(args)
+                return dict(view, jobs=[dict(job="new"+s, seat=s, state="reserved") for s in "ab"])
+            return dict(view, id=args[1]) if args[0] == "show" else None
+        wire, b, root = self.linked(local)
+        b.bind(root, "child", "", True)
+        msg = wire.post("And then?", root)
+        b.tick()
+        self.assertIn("nach dieser Runde", wire.out[-1][1])
+        b.incoming(wire.get(wire.post("!glad back", root)))
+        view["jobs"][0].update(state="done", answer="Done")
+        b.tick()
+        self.assertFalse(sent)
+        self.assertIn("verworfen", wire.cards["notice-"+msg]["message"])
+        self.assertFalse(b.one("SELECT 1 FROM queued"))
+
+    def test_participant_reply_after_recovery(self):
+        for failure in ("uncertain", "not_sent"):
+            with self.subTest(failure=failure):
+                job = dict(job="asked", seat="b", asked_by="a", question="Port?", state="uncertain")
+                if failure == "not_sent":
+                    job.update(state="ready", not_sent=dict(provider="client", host="local"))
+                wire, b, root = self.linked(lambda *args: dict(id="room", jobs=[job]))
+                b.track(wire.get(root), root, [job], "asked")
+                b.tick()
+                job.update(state="done", answer="Port 8065", not_sent=None)
+                b.tick()
+                b.tick()
+                self.assertEqual(str(wire.out).count("Port 8065"), 1)
+                self.assertFalse(b.one("SELECT 1 FROM pending"))
+
+    def test_back_waits_for_participant_reply(self):
+        job = dict(job="asked", seat="b", asked_by="a", question="Port?", state="done", answer="Port 8065")
+        wire, b, root = self.linked(lambda *args: dict(id="child", jobs=[job]))
+        b.bind(root, "child", "", True)
+        b.track(wire.get(root), root, [job], "asked")
+        b.incoming(wire.get(wire.post("!glad back", root)))
+        self.assertEqual(b.one("SELECT room FROM active_threads WHERE root=?", root), "child")
+        b.tick()
+        self.assertEqual(str(wire.out).count("Port 8065"), 1)
+        b.incoming(wire.get(wire.post("!glad back", root)))
+        self.assertEqual(b.one("SELECT room FROM active_threads WHERE root=?", root), "room")
 
     def test_unconfirmed_reveal_gets_a_reply(self):
         view = dict(id="room", phase="blind", jobs=[dict(job="a", seat="a", state="done")])

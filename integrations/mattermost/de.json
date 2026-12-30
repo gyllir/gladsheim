@@ -862,6 +862,7 @@
 "Assignment saved. Start uncertain. Check locally. No automatic restart.": "Auftrag gespeichert. Start unklar, bitte lokal prüfen. Kein automatischer Neustart.",
 "Project test running. Cancel with `!glad pause`, `!glad interrupt` or `!glad stop`.": "Projekttest läuft. Mit `!glad pause`, `!glad interrupt` oder `!glad stop` abbrechen.",
 "\nStay in this thread and reveal with !glad reveal.": "\nBitte hier im Thread bleiben und mit !glad reveal aufdecken.",
+"Follow-up discarded. The thread moved to another room.": "Rückfrage verworfen. Der Thread gehört jetzt zu einem anderen Raum.",
 "Follow-up discarded. Round interrupted or incomplete.": "Rückfrage verworfen. Die Runde wurde unterbrochen oder blieb unvollständig.",
 " of {window}": " von {window}",
 "One turn left": "Noch eine Antwort",

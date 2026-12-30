@@ -27,9 +27,13 @@ the engine copies only its matching session file from the owner's
 
 ## Check the versions before switching
 
-Expect **protocol 26 and schema 16** (`26/16`) from this build. The report
+Expect **protocol 27 and schema 16** (`27/16`) from this build. The report
 describes the binary. Use `gladsheim --json doctor` to inspect the selected
 home's database header. A new home may have no database yet.
+
+Protocol 27 lets the Mattermost bridge check a waiting question before it takes
+it. Restart the engine and the bridge together. An older engine refuses the
+request, and the question stays in place.
 
 Protocol 26 records the commit made when you [adopt accepted work](assignments.md#take-accepted-work-into-your-repository).
 Restart the engine before adopting. An older engine refuses the record, and the new branch is

@@ -44,7 +44,7 @@ It reports empty answers, oversized output, timeouts and sign-in failures when t
 warning to the answer and sets `tool_issue` in JSON. It never triggers a
 retry. If the code no longer fits by then, look
 for the room with `gladsheim list` before you ask again. This needs a running
-[native engine](reviews.md#start-two-local-reviewers) with protocol 26 under the same
+[native engine](reviews.md#start-two-local-reviewers) with protocol 27 under the same
 account and `GLADSHEIM_HOME`.
 
 | Add | Effect |
@@ -70,8 +70,14 @@ asking again. You can retrieve the answer even if a running session now
 holds B. Retrieval leaves seat, VM and exchange settings in place.
 If the room stops after the answer arrives, repeat the approved command
 while the code is valid to retrieve that answer. Other replies stay hidden.
+
+If a connection drops or Docker Sandboxes is unavailable before the VM
+is enabled, repeat the approved command when Docker Sandboxes is ready.
+Gladsheim enables the VM if the room has no VM setting and B is still
+ready. If you turned the VM off, run `gladsheim vm ROOM on` first.
 If enabling the VM fails before the project test starts, the room pauses
-and the pending test is cancelled.
+and the pending test is cancelled. To continue without the test, inspect
+the room and run `gladsheim resume ROOM` before repeating the command.
 
 The other agent knows your question, the room and nothing else from your
 session. State facts and constraints in the question. Your wording steers

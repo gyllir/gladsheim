@@ -345,6 +345,9 @@ pub(crate) fn owner_config(repo: &Path, kind: &str, key: &str) -> Result<String>
 pub(crate) fn push_urls(repo: &Path, remote: &str) -> Result<Vec<String>> {
     let value = Command::new("git")
         .current_dir(repo)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
         .args(["remote", "get-url", "--push", "--all", "--", remote])
         .output()?;
     Ok(String::from_utf8(value.stdout)?

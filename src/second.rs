@@ -599,34 +599,34 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
         })),
     )?;
     let id = opened["id"].as_str().context("missing room")?.to_owned();
-    // A receipt carries the engine's retry notice.
-    let fresh = opened["notice"].is_null();
-    if req.vm
-        && fresh
-        && let Err(error) = call(
-            home,
-            Action::Vm {
-                id: id.clone(),
-                state: gladsheim_core::Switch::On,
-            },
-        )
-    {
-        if opened["project_test"]["running"] == true {
-            call(home, Action::Pause { id: id.clone() })?;
+    let other = turn(&opened, "b", after.as_deref())?;
+    let job = other["job"].as_str().context("missing job")?;
+    if req.vm && other["state"] == "ready" {
+        // The room can have a receipt before the first VM switch.
+        let vm = gladsheim_core::delivery::vm_setting(&read_db(home)?, &id)?;
+        ensure!(
+            vm != Some(false),
+            "VM disabled in room {id}. Run gladsheim vm {id} on before trying again."
+        );
+        if vm.is_none()
+            && let Err(error) = call(
+                home,
+                Action::Vm {
+                    id: id.clone(),
+                    state: gladsheim_core::Switch::On,
+                },
+            )
+        {
+            if opened["project_test"]["running"] == true {
+                call(home, Action::Pause { id: id.clone() })?;
+            }
+            return Err(error.context(format!("Room {id} is open. No agent started")));
         }
-        return Err(error.context(format!("Room {id} is open. No agent started")));
     }
     let show = || call(home, Action::Show { id: id.clone() });
-    let job = turn(&opened, "b", after.as_deref())?["job"].clone();
-    let job = job.as_str().context("missing job")?;
     if req.room.is_none()
-        && (turn(&opened, "a", None)?["state"] != "done"
-            || turn(&opened, "b", None)?["state"] == "ready")
+        && (turn(&opened, "a", None)?["state"] != "done" || other["state"] == "ready")
     {
-        ensure!(
-            !req.vm || opened["vm"] == true || fresh,
-            "VM disabled in room {id}. Check the saved turn before starting it."
-        );
         open(home, &req, &id, job, &spec)
             .with_context(|| format!("Room {id} is open. Check it with gladsheim show {id}"))?;
     }

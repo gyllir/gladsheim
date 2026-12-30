@@ -14,10 +14,17 @@ pub enum Op {
         #[arg(long)]
         origin: String,
     },
+    /// Check the waiting message without taking it.
+    Peek { room: String },
     /// The waiting message once its round is over, given out exactly once.
     /// `ready` is false if it was dropped. `waiting` while the round still runs,
     /// null if nothing waits.
-    Take { room: String },
+    Take {
+        room: String,
+        /// Only take the message checked by the client.
+        #[arg(long)]
+        origin: Option<String>,
+    },
 }
 
 pub(super) fn withdraw(db: &Connection, room: &str) -> Result<()> {
@@ -39,13 +46,13 @@ pub(super) fn apply(
     op: Op,
     view: &dyn Fn(&str) -> Result<Value>,
 ) -> Result<Value> {
-    match op {
+    match &op {
         Op::Put { room, origin } => {
             ensure!(
                 (1..=512).contains(&origin.len()) && !origin.chars().any(char::is_control),
                 "invalid origin"
             );
-            let view = view(&room)?;
+            let view = view(room)?;
             let refused = |why: &str| Ok(json!({"queued":false,"reason":why}));
             if view["can"]["queue"] != "ok" {
                 return refused(view["can"]["queue"].as_str().unwrap_or("closed"));
@@ -59,18 +66,26 @@ pub(super) fn apply(
             }
             Ok(json!({"queued":true}))
         }
-        Op::Take { room } => {
+        Op::Peek { room } | Op::Take { room, .. } => {
             let row: Option<(String, String, bool)> = db
                 .query_row(
                     "SELECT origin,job,dropped FROM queued WHERE room=?",
-                    [&room],
+                    [room],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
             let Some((origin, job, dropped)) = row else {
                 return Ok(Value::Null);
             };
-            let view = view(&room)?;
+            if let Op::Take {
+                origin: Some(expected),
+                ..
+            } = &op
+                && expected != &origin
+            {
+                return Ok(json!({"waiting":true}));
+            }
+            let view = view(room)?;
             let right = view["can"]["ask"].as_str().unwrap_or("closed");
             let unsure = view["jobs"]
                 .as_array()
@@ -79,7 +94,9 @@ pub(super) fn apply(
             if current && right == "busy" {
                 return Ok(json!({"waiting":true}));
             }
-            db.execute("DELETE FROM queued WHERE room=?", [&room])?;
+            if matches!(op, Op::Take { .. }) {
+                db.execute("DELETE FROM queued WHERE room=?", [room])?;
+            }
             Ok(json!({"origin":origin,"ready":current && right == "ok"}))
         }
     }
@@ -113,12 +130,28 @@ mod tests {
                 &view,
             )
         };
-        let take = || apply(&db, Op::Take { room: "r".into() }, &view);
+        let take = || {
+            apply(
+                &db,
+                Op::Take {
+                    room: "r".into(),
+                    origin: None,
+                },
+                &view,
+            )
+        };
+        let peek = || apply(&db, Op::Peek { room: "r".into() }, &view);
         assert_eq!(take()?, Value::Null);
         assert_eq!(put("first")?["queued"], true);
         assert_eq!(put("second")?["reason"], "taken");
         assert_eq!(take()?, json!({"waiting":true}), "the round still runs");
         *now.borrow_mut() = ("ok", "ok", "j1");
+        assert_eq!(peek()?, json!({"origin":"first","ready":true}));
+        let other = Op::Take {
+            room: "r".into(),
+            origin: Some("second".into()),
+        };
+        assert_eq!(apply(&db, other, &view)?, json!({"waiting":true}));
         assert_eq!(take()?, json!({"origin":"first","ready":true}));
         assert_eq!(take()?, Value::Null, "given out once");
         // Another answer, a withdrawal or a closed room drops it.
@@ -126,6 +159,7 @@ mod tests {
         *now.borrow_mut() = ("ok", "busy", "j2");
         assert_eq!(take()?, json!({"origin":"late","ready":false}));
         put("paused")?;
+        assert_eq!(peek()?, json!({"waiting":true}));
         withdraw(&db, "r")?;
         assert_eq!(take()?, json!({"origin":"paused","ready":false}));
         put("unsure")?;
