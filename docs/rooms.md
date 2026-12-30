@@ -393,9 +393,10 @@ a local draft even if a reply arrives while you type. Leaving the terminal
 discards the draft. **p** pauses new starts and lets the active reply finish.
 
 In an open discussion **x** interrupts the current round after confirmation.
-Outstanding replies become missing. Spent turns stay spent. Late answers are
-rejected. Resume with **u** and send the correction. An unknown local worker
-blocks a resume. A remote provider may continue billing an interrupted turn.
+Outstanding replies become missing. A turn no client has claimed yet returns
+to the budget. Other spent turns stay spent. Late answers are rejected.
+Resume with **u** and send the correction. An unknown local worker blocks a
+resume. A remote provider may continue billing an interrupted turn.
 
 ## Leave, return or extend
 

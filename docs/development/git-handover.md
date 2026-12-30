@@ -125,7 +125,8 @@ Limits a surface must not hide:
   started from. With none or several it refuses and names them.
 - `branch`: the new branch, by default `accepted-` and the first eight
   characters of the commit. `onto`: the branch the work is meant for, by
-  default the one checked out in that project.
+  default the one checked out in that project. It can have any name Git
+  allows; the new branch needs a plain one.
 - `author`: author and committer as `Name <address>`, by default `user.name`
   and `user.email` as Git reads them in that project. If one is missing, the
   preview is refused and names both ways to set it. Neither a guess from the
@@ -208,9 +209,11 @@ branch names the reviewed commit itself. It can still be handed over.
 
 `Op::Handover { id, source, branch, remote, ticket }`. Explicit and separate:
 no surface shows it as a consequence of an adoption, the owner asks for it.
-Without `source` and `branch` it is the branch adopted last from this work.
+Without `source` and `branch` it is the branch adopted last from this work. A
+branch adopted again after its deletion counts as the last one.
 
-The core reads the project's settings and contacts no remote. It refuses if
+The core reads the project's settings, for the push address together with the
+owner's own Git settings, and contacts no remote. It refuses if
 the branch was not adopted from this work or no longer names the adopted
 commit. It returns `handover` with:
 
@@ -222,7 +225,11 @@ commit. It returns `handover` with:
   3. Push the adopted commit by ID to the named branch with `--force-with-lease=refs/heads/BRANCH:`. It creates the
      remote branch and is refused if the remote already has a branch of that
      name, also for a fast-forward. Present only if the remote is configured.
-  4. `gh pr create`, only for a GitHub remote and a known target branch.
+     If the push goes to another address than `url`, `purpose` names it.
+  4. `gh pr create`, only for a GitHub remote and a known target branch. If
+     the push goes to a repository of the same name under another owner, `head`
+     is `OWNER:BRANCH`. For any other separate push address the command is left
+     out and `missing` says so.
 - `commit` and `revision`: the commit to publish and the reviewed commit with
   the same content. `summary` and the pull request text name both.
 - `pull_request`: `title`, `body`, `base`, `head` for other forges.

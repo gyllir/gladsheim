@@ -179,12 +179,16 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
         basis += &format!("Named evidence: {}\n", named.join(", "));
     }
     for p in record["basis"]["points"].as_array().into_iter().flatten() {
-        basis += &format!(
-            "P{} checked on {} at {}\n",
-            p["point"],
-            p["material"].as_str().unwrap_or("original"),
-            p["revision"].as_str().unwrap_or("no commit")
-        );
+        let skipped = recheck::unanswered(p);
+        if p["revision"].is_string() || skipped.is_empty() {
+            basis += &format!(
+                "P{} checked on {} at {}\n",
+                p["point"],
+                p["material"].as_str().unwrap_or("original"),
+                p["revision"].as_str().unwrap_or("no commit")
+            );
+        }
+        basis += &skipped;
     }
     if !basis.is_empty() {
         basis += "Reference only. No checkout or file is attached.\n";

@@ -56,8 +56,10 @@ reply are visible in the local room. Leave private information out.
 The local recheck does not post an update to a linked chat.
 
 Only P2 reopens. P1 keeps its verdict. Use **Inspect source and replies**
-to see earlier versions. A missing answer can be deferred. Resolving the
-point requires evidence. In the CLI preview with
+to see earlier versions. The quotation keeps the commit it was written on.
+A missing answer can be deferred. A decision that names the point then
+records the last answered check and lists the unanswered one separately.
+Resolving the point requires evidence. In the CLI preview with
 `gladsheim recheck ID 2 --criterion Windows`. Repeat the command with
 `--approve HASH` to queue a manual turn. For a fresh client, add
 `--client provider:model:effort` to both commands. Put `--send-id ID`

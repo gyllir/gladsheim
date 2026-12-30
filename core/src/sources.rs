@@ -299,11 +299,7 @@ fn check(e: &Entry) -> Result<()> {
         if e.managed {
             valid_branch(b)?;
         } else {
-            workspace::git(
-                Path::new("."),
-                &["check-ref-format", &format!("refs/heads/{b}")],
-            )
-            .context("Invalid local branch name")?;
+            local_branch(b)?;
         }
     }
     if let Some(r) = &e.remote {
@@ -419,7 +415,7 @@ pub fn run(
                         "{slug} is not publicly reachable from this host. For a private repository add it with the host's Git login: !glad repo add {name} git@github.com:{slug}.git")}));
                     continue;
                 }
-                match plan(dir, &name, &url, None, reserve_mib) {
+                match plan(dir, &name, &url, None, reserve_mib, anonymous) {
                     Ok(p) => out.push(json!({"slug":slug,"name":name,"preview":p})),
                     Err(e) => out.push(json!({"slug":slug,"name":name,"error":format!("{e:#}")})),
                 }
@@ -437,7 +433,7 @@ pub fn run(
                 find(&name).is_err(),
                 "Source {name} exists. Choose another name or remove it first"
             );
-            let plan = plan(dir, &name, &url, branch, reserve_mib)?;
+            let plan = plan(dir, &name, &url, branch, reserve_mib, remote)?;
             let Some(code) = approve else {
                 return Ok(json!({"preview":plan,"download":true,
                     "next":format!("gladsheim source add {name} '{url}' --branch '{}' --reserve-mib {reserve_mib} --approve {}", plan.branch, plan.approval)}));
@@ -482,6 +478,7 @@ pub fn run(
                 restore(dir, &entry)?;
                 fast_forward(dir, &entry)?
             } else {
+                workspace::check_root(&entry.path)?;
                 entry.branch = branch_of(&entry.path);
                 workspace::resolve_commit(&entry.path, "HEAD")?
             };
@@ -495,6 +492,7 @@ pub fn run(
         Op::Pin { name, revision } => {
             let old = find(&name)?;
             let mut entry = old.clone();
+            workspace::check_root(&entry.path)?;
             let sha = workspace::resolve_commit(&entry.path, &revision)?;
             if entry.managed {
                 ensure!(
@@ -756,6 +754,16 @@ pub(crate) fn valid_branch(branch: &str) -> Result<()> {
                 .all(|c| c.is_ascii_alphanumeric() || b"._-/+".contains(&c)),
         "Use a plain branch name"
     );
+    Ok(())
+}
+
+/// A branch of the owner's own checkout can have any name Git allows.
+pub(crate) fn local_branch(branch: &str) -> Result<()> {
+    workspace::git(
+        Path::new("."),
+        &["check-ref-format", &format!("refs/heads/{branch}")],
+    )
+    .context("Invalid local branch name")?;
     Ok(())
 }
 
@@ -1118,19 +1126,31 @@ pub fn public_head(slug: &str) -> Result<String> {
 
 fn head(url: &str) -> Option<String> {
     let empty = tempfile::tempdir().ok()?;
+    let listing = anonymous(
+        empty.path(),
+        &["ls-remote", "--exit-code", "--", url, "HEAD"],
+    )
+    .ok()?;
+    let sha = listing.strip_suffix("\tHEAD")?;
+    (sha.len() == 40 && sha.bytes().all(|c| c.is_ascii_hexdigit())).then(|| sha.to_owned())
+}
+
+/// Git for public repositories, without the host's credentials, config or SSH key.
+fn anonymous(dir: &Path, args: &[&str]) -> Result<String> {
     let mut cmd = Command::new("git");
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
             cmd.env_remove(key);
         }
     }
-    let file = if url.starts_with("file://") {
+    let file = if args.iter().any(|a| a.starts_with("file://")) {
         "always"
     } else {
         "never"
     };
-    cmd.current_dir(empty.path())
+    cmd.current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_ASKPASS", "/bin/false")
@@ -1149,19 +1169,16 @@ fn head(url: &str) -> Option<String> {
             "http.lowSpeedLimit=1024",
             "-c",
             "http.lowSpeedTime=20",
-            "ls-remote",
-            "--exit-code",
-            "--",
-            url,
-            "HEAD",
         ])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let out = cmd.output().ok().filter(|o| o.status.success())?;
-    let sha = std::str::from_utf8(&out.stdout)
-        .ok()?
-        .strip_suffix("\tHEAD\n")?;
-    (sha.len() == 40 && sha.bytes().all(|c| c.is_ascii_hexdigit())).then(|| sha.to_owned())
+        .args(args)
+        .stdin(std::process::Stdio::null());
+    let out = cmd.output()?;
+    ensure!(
+        out.status.success(),
+        "Git failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
 }
 
 /// https URL of a GitHub repository. Tests redirect to local bare repositories.
@@ -1204,12 +1221,14 @@ pub(crate) fn branch_of(path: &Path) -> Option<String> {
     workspace::git(path, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()
 }
 
-pub fn plan(
+/// `ask` runs the Git lookups, with or without the owner's settings.
+fn plan(
     dir: &Path,
     name: &str,
     url: &str,
     branch: Option<String>,
     reserve_mib: u64,
+    ask: fn(&Path, &[&str]) -> Result<String>,
 ) -> Result<Plan> {
     valid_name(name)?;
     valid_url(url)?;
@@ -1218,7 +1237,7 @@ pub fn plan(
     let access = |e: anyhow::Error| e.context(format!("No access to {url} from this host"));
     let branch = match branch {
         Some(b) => b,
-        None => remote(cwd, &["ls-remote", "--symref", "--", url, "HEAD"])
+        None => ask(cwd, &["ls-remote", "--symref", "--", url, "HEAD"])
             .map_err(access)?
             .lines()
             .find_map(|l| l.strip_prefix("ref: refs/heads/")?.strip_suffix("\tHEAD"))
@@ -1228,7 +1247,7 @@ pub fn plan(
     valid_branch(&branch)?;
     remote(cwd, &["check-ref-format", "--branch", &branch]).context("Invalid branch name")?;
     let refname = format!("refs/heads/{branch}");
-    let listing = remote(cwd, &["ls-remote", "--", url, &refname]).map_err(access)?;
+    let listing = ask(cwd, &["ls-remote", "--", url, &refname]).map_err(access)?;
     let revision = listing
         .lines()
         .find_map(|l| l.strip_suffix(&format!("\t{refname}")))
@@ -1359,14 +1378,18 @@ fn owned(sources: &Path, entry: &Entry) -> Result<()> {
         git(&["symbolic-ref", "--quiet", "HEAD"])? == local && current_or_fetched(entry)?,
         "{shown} has local commits or a different branch. Left untouched"
     );
-    let refs = git(&["for-each-ref", "--format=%(objectname) %(refname)"])?;
+    // A reference that only points to another one, such as origin/HEAD, holds no commit.
+    let refs = git(&[
+        "for-each-ref",
+        "--format=%(if)%(symref)%(then)%(else)%(objectname) %(refname)%(end)",
+    ])?;
     let remote = entry.remote.as_deref().context("Missing remote")?;
     let kept: std::collections::HashSet<_> = refs
         .lines()
         .filter_map(|line| line.split_once(" refs/gladsheim/kept/"))
         .filter_map(|(sha, key)| (sha == key).then_some(sha))
         .collect();
-    for line in refs.lines() {
+    for line in refs.lines().filter(|l| !l.is_empty()) {
         let (sha, name) = line.split_once(' ').context("Invalid Git reference")?;
         if name == local || name.strip_prefix("refs/gladsheim/kept/") == Some(sha) {
             continue;
@@ -1377,8 +1400,9 @@ fn owned(sources: &Path, entry: &Entry) -> Result<()> {
             name.starts_with("refs/remotes/origin/")
                 && (sha == entry.head
                     || kept.contains(sha)
-                    || git(&["reflog", "show", "-1", "--format=%H %gs", name])?
-                        .starts_with(&format!("{sha} fetch --quiet --no-tags -- {remote} "))),
+                    || git(&["reflog", "show", "-1", "--format=%H %gs", name])?.starts_with(
+                        &format!("{sha} fetch --quiet --no-tags -- {} ", without_user(remote))
+                    )),
             "{shown} has a local reference {name}. Left untouched"
         );
     }
@@ -1444,6 +1468,18 @@ fn owned(sources: &Path, entry: &Entry) -> Result<()> {
         "{shown} uses a work tree or Git folder elsewhere. Left untouched"
     );
     Ok(())
+}
+
+/// The URL as Git writes it into the fetch record: without the user name.
+fn without_user(url: &str) -> String {
+    let (scheme, rest) = match url.split_once("://") {
+        Some((scheme, rest)) => (format!("{scheme}://"), rest),
+        None => (String::new(), url),
+    };
+    match rest.split_once('@') {
+        Some((user, host)) if !user.contains('/') => scheme + host,
+        _ => url.into(),
+    }
 }
 
 /// HEAD is the recorded commit, or a fast-forward of it to the fetched branch
@@ -1650,6 +1686,7 @@ pub fn work_policy(sources: &Path, db: &Connection, base: &str) -> Result<Option
                 && ours(sources, e)
                 && (!e.managed
                     || fs::read_to_string(e.path.join(".git").join(MARKER)).ok() == e.remote)
+                && workspace::check_root(&e.path).is_ok()
                 && crate::workspace::git(
                     &e.path,
                     &["cat-file", "-e", &format!("{base}^{{commit}}")],
@@ -2001,6 +2038,164 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("Remote changed"));
         assert!(list(&w.db)?.is_empty() && !w.home.join("sources/g").exists());
+        Ok(())
+    }
+
+    /// Runs one test again in a process of its own with these settings. True in that process.
+    #[cfg(unix)]
+    fn alone(test: &str, env: &[(&str, &str)]) -> bool {
+        const CHILD: &str = "GLADSHEIM_TEST_ALONE";
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([&format!("sources::tests::{test}"), "--exact"])
+            .env(CHILD, "1")
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        false
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn suggestions_ignore_the_owners_git_settings() -> Result<()> {
+        // The owner's own setup sends every address to a place that does not answer.
+        let home = tempfile::tempdir()?;
+        fs::write(
+            home.path().join(".gitconfig"),
+            "[url \"file:///nowhere/\"]\n\tinsteadOf = file://\n",
+        )?;
+        let dir = home.path().to_str().unwrap();
+        if !alone(
+            "suggestions_ignore_the_owners_git_settings",
+            &[("HOME", dir)],
+        ) {
+            return Ok(());
+        }
+        let w = world();
+        let head = sh(&w.work, &["rev-parse", "HEAD"]);
+        let gh = w._t.path().join("gh/org");
+        fs::create_dir_all(&gh)?;
+        std::os::unix::fs::symlink(w.url.trim_start_matches("file://"), gh.join("tool.git"))?;
+        TEST_GITHUB.with(|d| *d.borrow_mut() = Some(w._t.path().join("gh")));
+        let found = w.run(Op::Suggest {
+            text: "https://github.com/org/tool".into(),
+            taken: vec![],
+            reserve_mib: 1,
+        })?;
+        let preview = &found["suggestions"][0]["preview"];
+        assert_eq!(preview["branch"], "trunk", "{found}");
+        assert_eq!(preview["revision"], head);
+        // Adding it is the owner's decision and uses the owner's settings.
+        let add = w.run(Op::Add {
+            name: "tool".into(),
+            url: preview["url"].as_str().unwrap().into(),
+            branch: None,
+            reserve_mib: 1,
+            approve: None,
+        });
+        assert!(format!("{:#}", add.unwrap_err()).contains("No access"));
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_rewritten_branch_over_ssh_leaves_the_copy_removable() -> Result<()> {
+        // Runs the remote command here instead of on another host.
+        if !alone(
+            "a_rewritten_branch_over_ssh_leaves_the_copy_removable",
+            &[
+                (
+                    "GIT_SSH_COMMAND",
+                    "f() { for a; do :; done; eval \"$a\"; }; f",
+                ),
+                ("GIT_SSH_VARIANT", "simple"),
+            ],
+        ) {
+            return Ok(());
+        }
+        let mut w = world();
+        let bare = w.url.trim_start_matches("file://").to_owned();
+        w.url = format!("git@localhost:{bare}");
+        w.add()?;
+        sh(
+            &w.work,
+            &["commit", "-q", "--amend", "-m", "another history"],
+        );
+        w.push("two");
+        let refused = w.run(Op::Update { name: "g".into() }).unwrap_err();
+        assert!(format!("{refused:#}").contains("was rewritten"));
+        let again = w.run(Op::Update { name: "g".into() }).unwrap_err();
+        assert!(format!("{again:#}").contains("was rewritten"), "{again:#}");
+        let shown = w.run(Op::Remove {
+            name: "g".into(),
+            approve: None,
+        })?;
+        w.run(Op::Remove {
+            name: "g".into(),
+            approve: Some(shown["approval"].as_str().unwrap().into()),
+        })?;
+        w.add()?;
+        Ok(())
+    }
+
+    #[test]
+    fn fetch_records_name_an_address_without_its_user() {
+        for (url, shown) in [
+            ("git@github.com:o/r.git", "github.com:o/r.git"),
+            ("ssh://git@host:22/o/r", "ssh://host:22/o/r"),
+            ("https://ana@host/o/r", "https://host/o/r"),
+            ("https://host/o/r@2", "https://host/o/r@2"),
+            ("file:///srv/a@b.git", "file:///srv/a@b.git"),
+        ] {
+            assert_eq!(without_user(url), shown);
+        }
+    }
+
+    #[test]
+    fn a_vanished_nested_checkout_passes_nothing_to_its_parent() -> Result<()> {
+        let w = world();
+        let parent = w._t.path();
+        sh(parent, &["init", "-q", "-b", "outer"]);
+        let outer = commit(parent, "outer");
+        w.run(Op::Local {
+            name: "lib".into(),
+            path: w.work.clone(),
+        })?;
+        w.run(Op::Allow {
+            name: "lib".into(),
+            profiles: vec!["claude:sonnet:high".into()],
+            reviewer: None,
+            review_files: vec![],
+            setup: None,
+            test_minutes: 1,
+            unsandboxed_test: true,
+            test_read: vec![],
+            test: vec!["true".into()],
+        })?;
+        let before = w.one();
+        let policy = |sha: &str| work_policy(&w.home.join("sources"), &w.db, sha);
+        assert!(policy(&before.head)?.is_some() && policy(&outer)?.is_none());
+        fs::remove_dir_all(w.work.join(".git"))?;
+        assert!(policy(&outer)?.is_none());
+        for op in [
+            Op::Update { name: "lib".into() },
+            Op::Pin {
+                name: "lib".into(),
+                revision: "HEAD".into(),
+            },
+        ] {
+            let refused = format!("{:#}", w.run(op).unwrap_err());
+            assert!(refused.contains("no longer the root"), "{refused}");
+        }
+        assert_eq!(w.one(), before);
         Ok(())
     }
 

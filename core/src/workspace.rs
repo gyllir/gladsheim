@@ -341,6 +341,17 @@ pub(crate) fn owner_config(repo: &Path, kind: &str, key: &str) -> Result<String>
         .output()?;
     Ok(String::from_utf8(value.stdout)?.trim().to_owned())
 }
+/// Where a push to this remote goes with the owner's Git settings. Contacts nothing.
+pub(crate) fn push_urls(repo: &Path, remote: &str) -> Result<Vec<String>> {
+    let value = Command::new("git")
+        .current_dir(repo)
+        .args(["remote", "get-url", "--push", "--all", "--", remote])
+        .output()?;
+    Ok(String::from_utf8(value.stdout)?
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
 /// A commit of `tree` on `parent` by one person at a given time. No reference moves.
 pub(crate) fn commit_tree(
     dir: &Path,
@@ -650,6 +661,19 @@ pub fn repository_root(directory: &Path) -> Result<std::path::PathBuf> {
         return Ok(directory);
     }
     Ok(directory.join(up).canonicalize()?)
+}
+/// Git looks upwards for a repository. A registered checkout that is gone must
+/// not stand for the project around it.
+pub(crate) fn check_root(dir: &Path) -> Result<()> {
+    ensure!(
+        dir.canonicalize()
+            .ok()
+            .zip(repository_root(dir).ok())
+            .is_some_and(|(real, root)| real == root),
+        "{} is no longer the root of a Git checkout. Register it again",
+        dir.display()
+    );
+    Ok(())
 }
 pub fn resolve_commit(repo: &Path, revision: &str) -> Result<String> {
     let sha = git(

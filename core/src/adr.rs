@@ -21,18 +21,24 @@ fn basis(view: &Value) -> String {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|p| match p["material"].as_str().unwrap_or("original") {
-            // An argument check reads an excerpt, not the commit (R19).
-            "original" => format!(
-                "P{} checked at {} (original)\n",
-                p["point"],
-                p["revision"].as_str().unwrap_or("none (text review)")
-            ),
-            material => format!(
-                "P{} checked on the {material} only; no commit was checked (room commit {})\n",
-                p["point"],
-                p["revision"].as_str().unwrap_or("none")
-            ),
+        .map(|p| {
+            let skipped = recheck::unanswered(p);
+            if p["revision"].is_null() && !skipped.is_empty() {
+                return skipped;
+            }
+            match p["material"].as_str().unwrap_or("original") {
+                // An argument check reads an excerpt, not the commit (R19).
+                "original" => format!(
+                    "P{} checked at {} (original)\n{skipped}",
+                    p["point"],
+                    p["revision"].as_str().unwrap_or("none (text review)")
+                ),
+                material => format!(
+                    "P{} checked on the {material} only; no commit was checked (room commit {})\n{skipped}",
+                    p["point"],
+                    p["revision"].as_str().unwrap_or("none")
+                ),
+            }
         })
         .collect();
     let left: Vec<String> = basis["unresolved"]
@@ -165,11 +171,15 @@ pub(super) fn draft(view: &Value, numbers: &[usize]) -> Result<String> {
     for p in &selected {
         out += &points::report(&json!({"points":[p]}), block, true);
         // M13: the commit this point was last checked at, apart from the room's.
-        let checked = p["revision"]
+        let last = recheck::checked(p, view["jobs"].as_array().map_or(&[][..], Vec::as_slice));
+        let skipped = recheck::unanswered(&last);
+        let checked = last["revision"]
             .as_str()
-            .or(view["revision"].as_str())
+            .or(view["revision"].as_str().filter(|_| skipped.is_empty()))
             .unwrap_or("none");
-        out += &if Some(checked) == view["revision"].as_str() {
+        out += &if checked == "none" {
+            "Evidence revision none\n\n".to_owned()
+        } else if Some(checked) == view["revision"].as_str() {
             format!("Evidence revision {checked} (room revision)\n\n")
         } else {
             format!(
@@ -178,7 +188,10 @@ pub(super) fn draft(view: &Value, numbers: &[usize]) -> Result<String> {
             )
         };
         // N25: a recheck on an argument alone did not look at a commit again.
-        if p["material"] == "argument" {
+        if !skipped.is_empty() {
+            out += &format!("{skipped}\n");
+        }
+        if last["material"] == "argument" {
             out += "Last check used an argument, not the commit\n\n";
         }
         out += &format!("Question\n\n{}\n", block(&p["question"]));

@@ -275,6 +275,8 @@ def german_record(report):
                 break
         return prefix + (value.replace(" · Turn ", t(" · Turn ")).replace(" at ", t(" at ")).replace(" · revision ", t(" · revision "))
                          .replace(" · paragraph ", t(" · paragraph ")).replace(" · basis ", t(" · basis "))
+                         .replace(" · last check without an answer · argument only", t(" · last check without an answer · argument only"))
+                         .replace(" · last check without an answer · ", t(" · last check without an answer · "))
                          .replace("(room revision)", t("(room revision)")).replace("Reviewer ", t("Reviewer ")))
     report = re.sub(r"(?m)^(## Criterion verdicts|Assignment criterion verdicts)\n\n((?:    .+\n)+)",
                     lambda m: m[1]+"\n\n"+"\n".join("    "+line for line in addressing.criterion_table(

@@ -2417,6 +2417,157 @@ fn interrupted_and_cancelled_conversations() -> Result<()> {
 }
 
 #[test]
+fn an_interrupt_returns_only_turns_no_client_claimed() -> Result<()> {
+    for claimed in [false, true] {
+        let (_dir, mut db, id, [a, b]) = fixture()?;
+        db.execute("UPDATE reviews SET phase='open',remaining=1", [])?;
+        let mut fake = Fake {
+            calls: 0,
+            fail: false,
+        };
+        let ticket = prepare(&db, &a, &fake)?;
+        assert!(reserve_native(&mut db, &ticket, "fixture", "low")?);
+        if claimed {
+            dispatch(&mut db, &a, &mut fake)?;
+        }
+        let view = apply(&mut db, Interrupt { id, after: b })?;
+        assert_eq!(view["remaining"], u64::from(!claimed));
+        let state = dispatch(&mut db, &a, &mut fake)?;
+        assert_eq!(state, if claimed { "uncertain" } else { "cancelled" });
+        assert_eq!(fake.calls, usize::from(claimed));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_skipped_check_is_no_evidence_and_a_quote_keeps_its_commit() -> Result<()> {
+    use gladsheim_core::{MaterialChoice, recheck::Request};
+    // A finding checked again at a newer commit, with and without an answer.
+    for answered in [true, false] {
+        let (d, mut db, id, jobs) = fixture()?;
+        db.execute("UPDATE reviews SET remaining=8", [])?;
+        for (job, text) in jobs
+            .into_iter()
+            .zip(["FINDING high example:1 broken", "Checked"])
+        {
+            apply(
+                &mut db,
+                Respond {
+                    job,
+                    text: text.into(),
+                },
+            )?;
+        }
+        let view = apply(&mut db, Reveal { id: id.clone() })?;
+        let old = view["revision"].as_str().unwrap();
+        let repo = d.path().join("repo");
+        std::fs::write(repo.join("change"), "fix")?;
+        let (new, _) = gladsheim_core::workspace::snapshot(&repo, true)?;
+        let mut request = Request {
+            id: id.clone(),
+            number: 1,
+            seat: Some("b".into()),
+            independent: false,
+            client: None,
+            question: None,
+            criterion: None,
+            material: None,
+            repo: Some(repo),
+            revision: Some(new.clone()),
+            again: false,
+            approve: None,
+        };
+        let preview = apply(&mut db, Recheck(Box::new(request.clone())))?;
+        request.approve = Some(preview["approve"].as_str().unwrap().into());
+        let view = apply(&mut db, Recheck(Box::new(request)))?;
+        let job = view["jobs"][2]["job"].as_str().unwrap().to_owned();
+        if answered {
+            let text = "Still broken".into();
+            apply(&mut db, Respond { job, text })?;
+        } else {
+            apply(&mut db, Pass { job })?;
+        }
+        apply(
+            &mut db,
+            Decide {
+                id: id.clone(),
+                decision: "Wait".into(),
+                evidence: "See [P1]".into(),
+                record: Default::default(),
+            },
+        )?;
+        let why = apply(&mut db, Why { id: id.clone() })?;
+        let draft = apply(
+            &mut db,
+            Adr {
+                id: id.clone(),
+                points: vec![1],
+            },
+        )?;
+        let skipped = format!("P1 · last check without an answer · {new}\n");
+        for text in [&why, &draft] {
+            let text = text.as_str().unwrap();
+            let seen = if answered { new.as_str() } else { old };
+            assert!(
+                text.contains(&format!("P1 checked at {seen} (original)")),
+                "{text}"
+            );
+            assert_eq!(text.contains(&skipped), !answered, "{text}");
+        }
+        assert_eq!(
+            draft
+                .as_str()
+                .unwrap()
+                .contains(&format!("Evidence revision {new}")),
+            answered
+        );
+        let export = apply(&mut db, Export { id })?;
+        let export = export.as_str().unwrap();
+        assert!(export.contains(&format!("Source A at {old}")), "{export}");
+    }
+
+    // A first check that nobody did leaves no checked commit at all.
+    let (_d, mut db, id, jobs) = fixture()?;
+    db.execute("UPDATE reviews SET remaining=8", [])?;
+    for job in jobs.clone() {
+        let text = "Works".into();
+        apply(&mut db, Respond { job, text })?;
+    }
+    apply(&mut db, Reveal { id: id.clone() })?;
+    let view = apply(
+        &mut db,
+        Check {
+            approve: None,
+            again: false,
+            id: id.clone(),
+            seat: "a".into(),
+            source: jobs[1].clone(),
+            question: "Evidence?".into(),
+            against: None,
+            paragraph: Some(1),
+            material: Some(MaterialChoice::Original),
+            after: None,
+        },
+    )?;
+    let job = view["jobs"][2]["job"].as_str().unwrap().into();
+    apply(&mut db, Pass { job })?;
+    apply(
+        &mut db,
+        Decide {
+            id: id.clone(),
+            decision: "Wait".into(),
+            evidence: "See [P1]".into(),
+            record: Default::default(),
+        },
+    )?;
+    let why = apply(&mut db, Why { id })?;
+    let why = why.as_str().unwrap();
+    assert!(why.contains("P1 · last check without an answer"), "{why}");
+    assert!(!why.contains("P1 checked"), "{why}");
+    Ok(())
+}
+
+#[test]
 fn delivery_pause_drops_the_waiting_question() -> Result<()> {
     use gladsheim_core::queue::Op;
     for cause in ["lost", "restart", "acknowledgement"] {

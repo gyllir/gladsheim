@@ -171,6 +171,56 @@ pub fn repeated_review(
     })?
 }
 
+/// The commit the quoted statement was written on. A recheck changes only the assessment.
+pub fn reported_at(point: &Value) -> &Value {
+    let first = &point["past"][0]["revision"];
+    if first.is_string() {
+        first
+    } else {
+        &point["revision"]
+    }
+}
+
+/// The commit and material a point was last checked on. A later check that was
+/// passed or lost is named apart: nobody looked at what it asked about.
+pub(super) fn checked(point: &Value, jobs: &[Value]) -> Value {
+    let mut last =
+        json!({"point":point["number"],"revision":point["revision"],"material":point["material"]});
+    if jobs
+        .iter()
+        .any(|j| j["job"] == point["check_job"] && j["omission"].is_string())
+    {
+        last["unanswered"] = json!({"revision":point["revision"],"material":point["material"]});
+        let done = point["past"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rfind(|a| a["answer"].is_string());
+        last["revision"] = done.map_or(Value::Null, |a| a["revision"].clone());
+        last["material"] = done.map_or(Value::Null, |a| {
+            let original = a["basis"].is_null() || a["basis"]["commit"].is_string();
+            json!(if original { "original" } else { "argument" })
+        });
+    }
+    last
+}
+
+/// What a decision or draft says about such a check, empty if the last one has an answer.
+pub(super) fn unanswered(checked: &Value) -> String {
+    let asked = &checked["unanswered"];
+    if !asked.is_object() {
+        return String::new();
+    }
+    let on = match asked["material"].as_str() {
+        Some("argument") => "argument only",
+        _ => asked["revision"].as_str().unwrap_or("none"),
+    };
+    format!(
+        "P{} · last check without an answer · {on}\n",
+        checked["point"]
+    )
+}
+
 pub(super) fn prior<'a>(point: &'a Value, jobs: &'a [Value]) -> (&'a Value, Option<&'a Value>) {
     let finding = point["check_job"].is_null()
         && (point["finding"] == true || point["missing_source"].is_string());

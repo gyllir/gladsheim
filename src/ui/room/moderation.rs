@@ -246,7 +246,7 @@ fn evidence(view: &Value, p: &Value, inbox: bool) -> Result<bool> {
             "P{} · {} · source {}",
             p["number"],
             field(&p["status"]),
-            field(&p["revision"])
+            field(gladsheim_core::recheck::reported_at(p))
         ),
         &body,
     )

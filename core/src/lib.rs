@@ -3082,6 +3082,9 @@ fn apply_room(
                     let unknown:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE review=? AND state NOT IN ('ready','waiting','done','reserved','queued'))",[id],|r|r.get(0))?;
                     ensure!(!unknown, "inspect uncertain delivery first");
                     tx.execute("INSERT INTO omissions SELECT job,'missing' FROM jobs WHERE review=? AND state!='done'",[id])?;
+                    // No client has claimed a pending delivery, so its turn was not used.
+                    tx.execute("UPDATE reviews SET remaining=remaining+(SELECT count(*) FROM deliveries JOIN jobs USING(job)
+                        WHERE review=?1 AND jobs.state!='done' AND deliveries.state='pending') WHERE id=?1",[id])?;
                     tx.execute("UPDATE deliveries SET state=CASE WHEN state='pending' THEN 'cancelled' ELSE 'uncertain' END WHERE job IN (SELECT job FROM jobs WHERE review=? AND state!='done')",[id])?;
                     tx.execute(
                         "UPDATE jobs SET state='done' WHERE review=? AND state!='done'",
@@ -3334,13 +3337,12 @@ fn apply_room(
                     let points: Vec<Value> = sources
                         .iter()
                         .filter_map(|s| s.strip_prefix('P')?.parse::<u64>().ok())
-                        .filter_map(|n| {
-                            now["points"].as_array()?.iter().find(|p| p["number"] == n)
-                        })
+                        .filter_map(|n| now["points"].as_array()?.iter().find(|p| p["number"] == n))
                         .map(|p| {
-                            json!({"point":p["number"],
-                                "revision": if p["revision"].is_string() { &p["revision"] } else { &now["material"]["project_revision"] },
-                                "material": p["material"]})
+                            recheck::checked(
+                                p,
+                                now["jobs"].as_array().map_or(&[][..], Vec::as_slice),
+                            )
                         })
                         .collect();
                     record.basis = Some(json!({

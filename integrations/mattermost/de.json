@@ -555,6 +555,8 @@
 " · revision ": " · Stand ",
 " · paragraph ": " · Absatz ",
 " · basis ": " · Grundlage ",
+" · last check without an answer · ": " · letzte Prüfung ohne Antwort · ",
+" · last check without an answer · argument only": " · letzte Prüfung ohne Antwort · nur das Argument",
 "(room revision)": "(Stand des Raums)",
 "Reviewer ": "Prüfer ",
 "Not checkable · missing specification": "nicht prüfbar · Spezifikation fehlt",

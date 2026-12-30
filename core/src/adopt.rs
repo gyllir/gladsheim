@@ -7,6 +7,7 @@
 //! and keeps the record. Contract for the surfaces: docs/development/git-handover.md.
 use super::*;
 use sources::Entry;
+use workspace::check_root;
 
 /// The accepted assignment of a room, as the engine holds it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -173,17 +174,19 @@ pub(crate) fn record(db: &Connection, room: &str, rec: &Record) -> Result<()> {
     sources::valid_name(&rec.source)?;
     sources::valid_branch(&rec.branch)?;
     if let Some(onto) = &rec.onto {
-        sources::valid_branch(onto)?;
+        sources::local_branch(onto)?;
     }
     ensure!(
         rec.commit().len() == rec.revision.len()
             && rec.commit().bytes().all(|c| c.is_ascii_hexdigit()),
         "expected one commit"
     );
-    if work.adopted.contains(rec) {
+    let mut list = work.adopted;
+    if list.last() == Some(rec) {
         return Ok(());
     }
-    let mut list = work.adopted;
+    // The same branch made again after its deletion is now the latest adoption.
+    list.retain(|r| r != rec);
     list.push(rec.clone());
     db.execute(
         "UPDATE work_orders SET result=json_set(result,'$.adopted',json(?)),changed=unixepoch() WHERE ticket=?",
@@ -448,18 +451,6 @@ fn local<'a>(entries: &'a [Entry], name: &str) -> Result<&'a Entry> {
     Ok(entry)
 }
 
-fn check_root(dir: &Path) -> Result<()> {
-    ensure!(
-        dir.canonicalize()
-            .ok()
-            .zip(workspace::repository_root(dir).ok())
-            .is_some_and(|(real, root)| real == root),
-        "{} is no longer the root of a Git checkout. Register it again",
-        dir.display()
-    );
-    Ok(())
-}
-
 /// What the owner approves: every fact the decision rests on, and the code that binds them.
 #[derive(Serialize, Debug)]
 pub struct Plan {
@@ -555,7 +546,7 @@ fn plan(
     );
     let (onto, tip) = match onto {
         Some(b) => {
-            sources::valid_branch(b)?;
+            sources::local_branch(b)?;
             let tip = workspace::resolve_commit(dir, &format!("refs/heads/{b}"))
                 .with_context(|| format!("Branch {b} not found in {name}"))?;
             (Some(b.to_owned()), tip)
@@ -819,8 +810,9 @@ fn steps(p: &Plan) -> Vec<String> {
             ),
             match &p.resolve {
                 Some(resolve) => format!(
-                    "Resolve in a worktree of its own, so {branch} keeps the accepted work and your checkout with its local changes stays as it is: in {name} run `git worktree add ../{} -b {resolve} {branch}`, then in that new folder `git merge {onto}`, fix the listed files and commit.",
-                    folder(resolve)
+                    "Resolve in a worktree of its own, so {branch} keeps the accepted work and your checkout with its local changes stays as it is: in {name} run `git worktree add ../{} -b {resolve} {branch}`, then in that new folder `git merge {}`, fix the listed files and commit.",
+                    folder(resolve),
+                    quote(onto)
                 ),
                 None => format!(
                     "Resolve in a worktree and branch of its own, so {branch} keeps the accepted work and your checkout stays as it is. Choose the names yourself: the usual ones are taken."
@@ -1024,14 +1016,15 @@ fn private(word: &str, room: &str) -> bool {
         "/private/",
         "~/",
     ];
-    let local = bare
-        .split(['=', '(', '"', '\'', '`'])
-        .any(|part| prefixes.iter().any(|p| part.starts_with(p)))
-        || bare.split(['=', '(', '"', '\'', '`']).any(|part| {
-            part.starts_with(|c: char| c.is_ascii_alphabetic())
-                && matches!(part.get(1..3), Some(":\\" | ":/"))
+    // Anywhere in the word, unless the text before it makes it part of a longer path or URL.
+    let local = prefixes.iter().any(|p| {
+        bare.match_indices(p).any(|(i, _)| {
+            !bare[..i].ends_with(|c: char| c.is_alphanumeric() || "/._-~+*)]}".contains(c))
         })
-        || bare.starts_with("\\\\");
+    }) || bare.split(['=', '(', '"', '\'', '`']).any(|part| {
+        part.starts_with(|c: char| c.is_ascii_alphabetic())
+            && matches!(part.get(1..3), Some(":\\" | ":/"))
+    }) || bare.starts_with("\\\\");
     let address = bare
         .split(['/', ':', '=', '@'])
         .any(|p| p == "localhost" || p.parse::<std::net::Ipv4Addr>().is_ok())
@@ -1099,6 +1092,20 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
     let url = workspace::git(dir, &["config", "--get", &format!("remote.{remote}.url")])
         .ok()
         .filter(|u| !u.is_empty());
+    let pushed = workspace::push_urls(dir, remote)?;
+    let slug = url.as_deref().and_then(sources::github_slug);
+    // The branch as the pull request's repository finds it: its own or that of a fork.
+    let head = slug.as_deref().and_then(|slug| {
+        let targets: Vec<_> = pushed.iter().map(|u| sources::github_slug(u)).collect();
+        if targets.iter().flatten().any(|t| t == slug) {
+            return Some(branch.to_owned());
+        }
+        let [Some(fork)] = &targets[..] else {
+            return None;
+        };
+        let (owner, repo) = fork.split_once('/')?;
+        (slug.split_once('/')?.1 == repo).then(|| format!("{owner}:{branch}"))
+    });
     let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
     let command = |purpose: &str, words: Vec<String>| json!({"purpose":purpose,"text":words.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" "),"argv":words});
     let full = format!("refs/heads/{branch}");
@@ -1137,11 +1144,25 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
     }
     let mut missing = vec![];
     match &url {
-        Some(_) => {
+        Some(url) => {
+            let to = if pushed.is_empty() || pushed == [url.as_str()] {
+                String::new()
+            } else {
+                let shown: Vec<_> = pushed
+                    .iter()
+                    .map(|u| match sources::valid_url(u) {
+                        Ok(()) => u.as_str(),
+                        Err(_) => "an address not shown here",
+                    })
+                    .collect();
+                format!(" to {}", shown.join(" and "))
+            };
             // An empty expected value: the remote must not have this branch at all,
             // so not even a fast-forward of someone else's branch happens.
             commands.push(command(
-                "Publish the branch. Refused if the remote already has a branch of this name",
+                &format!(
+                    "Publish the branch{to}. Refused if the remote already has a branch of this name"
+                ),
                 argv(&[
                     "git",
                     "push",
@@ -1150,13 +1171,15 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
                     &format!("{commit}:{full}"),
                 ]),
             ));
-            let slug = url.as_deref().and_then(sources::github_slug);
-            match (slug, &rec.onto) {
+            match (&slug, &rec.onto) {
+                (Some(slug), Some(_)) if head.is_none() => missing.push(format!(
+                    "{remote} reads from {slug} but pushes elsewhere. Check where the branch arrives, then open the pull request yourself."
+                )),
                 (Some(slug), Some(onto)) => commands.push(command(
                     "Open the pull request",
                     argv(&[
-                        "gh", "pr", "create", "--repo", &slug, "--base", onto, "--head", branch,
-                        "--title", &title, "--body", &body,
+                        "gh", "pr", "create", "--repo", slug, "--base", onto, "--head",
+                        head.as_deref().unwrap_or(branch), "--title", &title, "--body", &body,
                     ]),
                 )),
                 (None, _) => missing.push(format!(
@@ -1195,7 +1218,7 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
         "url":url.filter(|u| sources::valid_url(u).is_ok()),
         "onto":rec.onto,"state_at_adoption":rec.state,
         "commands":commands,
-        "pull_request":{"title":title,"body":body,"base":rec.onto,"head":branch},
+        "pull_request":{"title":title,"body":body,"base":rec.onto,"head":head.as_deref().unwrap_or(branch)},
         "missing":missing,
         "note":note}}))
 }
@@ -2156,6 +2179,10 @@ mod tests {
             "/var/app",
             r#"dir="/var/lib/app""#,
             "[log](file:///var/log/app)",
+            "[diagnostics](/home/ana/client/report.log)",
+            "host:/home/ana/client",
+            "main.rs,/home/ana/client",
+            "file:/home/ana/client",
             r"C:\Users\Alice\private",
             "C:/Users/Alice/private",
             r#"dir="d:/work""#,
@@ -2174,6 +2201,8 @@ mod tests {
             "12:30:45",
             "src/a.rs:12:3",
             "https://example.com/x",
+            "https://example.com:8080/home/x",
+            "app/[slug]/home/page.tsx",
         ] {
             assert_eq!(public_text(word, "room", 72), word);
         }
@@ -2407,6 +2436,140 @@ mod tests {
         sh(&bare, &["update-ref", "refs/heads/topic", &w.base]);
         assert!(!push(argv), "not even a fast-forward of an existing branch");
         assert_eq!(sh(&bare, &["rev-parse", "refs/heads/topic"]), w.base);
+        Ok(())
+    }
+
+    #[test]
+    fn a_pull_request_names_the_repository_the_push_reaches() -> Result<()> {
+        let mut w = World::accepted();
+        let code = w.code("topic");
+        w.branch("topic", Some(&code))?;
+        let p = w.project.clone();
+        sh(
+            &p,
+            &["remote", "add", "origin", "https://github.com/acme/app"],
+        );
+        let work = accepted(&w.db, &w.room, None)?;
+        let target = sources::list(&w.db)?.remove(0);
+        // Each address replaces the push addresses before it.
+        for (address, head) in [
+            ("git@github.com:ana/app.git", Some("ana:topic")),
+            ("git@github.com:acme/app.git", Some("topic")),
+            ("git@github.com:ana/other.git", None),
+            ("https://git.example.org/ana/app.git", None),
+            ("https://ana:hunter2@git.example.org/ana/app.git", None),
+        ] {
+            sh(&p, &["config", "remote.origin.pushurl", address]);
+            let plan = super::handover(&work, &target, &work.adopted[0], "origin")?;
+            let plan = &plan["handover"];
+            let commands = plan["commands"].as_array().unwrap();
+            assert!(!plan.to_string().contains("hunter2"));
+            if !address.contains("hunter2") {
+                assert!(
+                    commands[2]["purpose"].as_str().unwrap().contains(address),
+                    "{address}"
+                );
+            }
+            match head {
+                Some(head) => {
+                    assert_eq!(
+                        commands[3]["argv"].as_array().unwrap()[4..9],
+                        json!(["acme/app", "--base", "main", "--head", head])
+                            .as_array()
+                            .unwrap()[..]
+                    );
+                    assert_eq!(plan["pull_request"]["head"], head);
+                }
+                None => {
+                    assert_eq!(commands.len(), 3, "{address}");
+                    assert!(
+                        plan["missing"][0]
+                            .as_str()
+                            .unwrap()
+                            .contains("pushes elsewhere")
+                    );
+                }
+            }
+        }
+        // A mirror beside the repository itself changes nothing for the pull request.
+        sh(
+            &p,
+            &[
+                "config",
+                "--add",
+                "remote.origin.pushurl",
+                "git@github.com:acme/app.git",
+            ],
+        );
+        let plan = super::handover(&work, &target, &work.adopted[0], "origin")?;
+        assert_eq!(plan["handover"]["pull_request"]["head"], "topic");
+        assert_eq!(plan["handover"]["commands"].as_array().unwrap().len(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn a_branch_adopted_again_is_the_latest_adoption() -> Result<()> {
+        let mut w = World::accepted();
+        for branch in ["alpha", "beta"] {
+            let code = w.code(branch);
+            w.branch(branch, Some(&code))?;
+        }
+        sh(&w.project, &["branch", "-qD", "alpha"]);
+        let code = w.code("alpha");
+        w.branch("alpha", Some(&code))?;
+        let latest = Op::Handover {
+            id: w.room.clone(),
+            source: None,
+            branch: None,
+            remote: "origin".into(),
+            ticket: None,
+        };
+        assert_eq!(w.run(latest)?["handover"]["branch"], "alpha");
+        // The engine may get the same record twice. It keeps one.
+        let known = accepted(&w.db, &w.room, None)?.adopted;
+        assert_eq!(known.len(), 2);
+        record(&w.db, &w.room, &known[1])?;
+        assert_eq!(accepted(&w.db, &w.room, None)?.adopted, known);
+        Ok(())
+    }
+
+    #[test]
+    fn work_can_be_meant_for_any_branch_git_allows() -> Result<()> {
+        for name in ["feature/prüfung", "fix#12", "a;b"] {
+            let mut w = World::accepted();
+            sh(&w.project, &["checkout", "-qb", name]);
+            let code = w.code("topic");
+            assert_eq!(w.branch("topic", Some(&code))?["onto"], name);
+            let request = Op::Branch {
+                id: w.room.clone(),
+                revision: None,
+                source: None,
+                branch: Some("named".into()),
+                onto: Some(name.into()),
+                author: None,
+                message: None,
+                ticket: None,
+                approve: None,
+            };
+            assert_eq!(w.run(request)?["preview"]["onto"], name);
+            let known = accepted(&w.db, &w.room, None)?.adopted;
+            let bad = Record {
+                branch: "other".into(),
+                onto: Some("a..b".into()),
+                ..known[0].clone()
+            };
+            assert!(record(&w.db, &w.room, &bad).is_err());
+            // The shown merge command keeps such a name in one word.
+            commit(&w.project, "f", "one\nthree\n");
+            let preview = w.branch("late", None)?["preview"].clone();
+            assert_eq!(preview["state"], "conflict");
+            assert!(
+                preview["summary"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("`git merge {}`", quote(name)))
+            );
+        }
         Ok(())
     }
 

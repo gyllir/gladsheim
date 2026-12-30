@@ -1133,12 +1133,7 @@ pub(super) fn resolve(
         );
     }
     if matches!(verdict, Verdict::Fixed) {
-        let first = &point["past"][0]["revision"];
-        let reported = if first.is_string() {
-            first
-        } else {
-            &point["revision"]
-        };
+        let reported = recheck::reported_at(point);
         let seen = if point["version"].as_u64() > Some(1) {
             &point["revision"]
         } else {
@@ -1189,10 +1184,9 @@ pub(super) fn report(
         );
         if let Some(citation) = p["citation"].as_str() {
             out += &format!("Quoted from {citation}\n\n{}\n", block(&p["excerpt"]));
-        } else if let (Some(author), Some(revision)) = (
-            p["author"].as_str(),
-            p["past"][0]["revision"].as_str().or(p["revision"].as_str()),
-        ) {
+        } else if let (Some(author), Some(revision)) =
+            (p["author"].as_str(), recheck::reported_at(p).as_str())
+        {
             out += &format!(
                 "Source {} at {revision}\n\n{}\n",
                 author.to_uppercase(),

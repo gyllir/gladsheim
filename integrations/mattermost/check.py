@@ -426,6 +426,8 @@ class Language(unittest.TestCase):
         self.assertIn("Beschlussprotokoll", bridge_module.german_record(report))
         self.assertEqual(bridge_module.german_record("Owner addition · Turn 1 · A · taken in"),
                          "Ergänzung · Antwort 1 · A · aufgenommen")
+        self.assertEqual(bridge_module.german_record("P1 · last check without an answer · argument only"),
+                         "P1 · letzte Prüfung ohne Antwort · nur das Argument")
 
     def test_partial_confirmation(self):
         wire = Wire()
