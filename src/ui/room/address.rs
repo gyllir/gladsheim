@@ -17,10 +17,10 @@ pub(super) fn message(text: &str) -> &str {
 /// A pass keeps it, a lost answer does not. The form proposes its profile, and the
 /// seat answers to its name.
 pub(super) fn client<'a>(jobs: &'a [Value], seat: &str) -> Option<&'a Value> {
-    if let Some(job) = jobs.iter().rev().find(|j| j["seat"] == seat)
-        && job["state"] == "reserved"
-        && job["native"]["provider"].is_string()
-    {
+    // As in the engine: only a started client takes an addition. Questions may wait behind it.
+    if let Some(job) = jobs.iter().rev().find(|j| {
+        j["seat"] == seat && j["state"] == "reserved" && j["native"]["state"] == "started"
+    }) {
         return Some(job);
     }
     let last = jobs
@@ -84,6 +84,8 @@ pub(super) fn resolve<'a>(
 pub(super) struct Recipient {
     pub seat: Option<(usize, String)>,
     pub name: Option<String>,
+    /// The participant's own name, also where a role stands in for it on screen.
+    pub label: String,
     pub text: String,
 }
 
@@ -102,7 +104,15 @@ pub(super) fn recipient(view: &Value, text: &str, chosen: Option<&str>) -> Resul
         (seat.map(|(i, seat)| (i, seat.to_owned())), text)
     };
     let name = seat.as_ref().map(|(_, seat)| reading::name(view, seat));
-    Ok(Recipient { seat, name, text })
+    let label = seat
+        .as_ref()
+        .map_or("", |(i, _)| field(&view["participants"][*i]["label"]));
+    Ok(Recipient {
+        label: label.to_owned(),
+        seat,
+        name,
+        text,
+    })
 }
 
 /// The recipient as the owner reads it before sending. None means everyone.
@@ -137,6 +147,34 @@ fn a_working_client_gives_its_seat_the_name() {
     assert_eq!(shown(&v, "", None), None);
     assert_eq!(shown(&v, "@B ", None).as_deref(), Some("Claude (B)"));
     assert!(recipient(&v, "@B ", None).is_err());
+}
+#[test]
+fn every_started_turn_of_a_seat_counts() {
+    let turn = |seat: &str, provider: &str, native: &str| json!({"seat":seat,"state":"reserved","native":{"provider":provider,"state":native}});
+    let mut v = json!({"participants":[{"seat":"a","label":"A"},{"seat":"b","label":"B"}],
+        "jobs":[turn("a", "codex", "started"), turn("b", "codex", "started")]});
+    // A question waiting for A does not hide the client at work there.
+    v["jobs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"seat":"a","state":"ready"}));
+    assert!(recipient(&v, "@Codex check", None).is_err());
+    // A client that is only being started takes no addition yet.
+    v["jobs"] = json!([turn("a", "codex", "claimed"), turn("b", "codex", "started")]);
+    let to = recipient(&v, "@Codex check", None).unwrap();
+    assert_eq!(to.seat, Some((1, "b".into())));
+}
+#[test]
+fn a_new_name_changes_the_recipient_behind_a_role() {
+    let v = json!({"participants":[{"seat":"a","label":"Ada"},{"seat":"b","label":"Bo"}],
+        "setup":{"a":"QA","b":"Writer"}});
+    let mut now = v.clone();
+    now["participants"][0]["label"] = json!("Eve");
+    for (text, chosen) in [("@A check", None), ("check", Some("a"))] {
+        let seen = recipient(&v, text, chosen).unwrap();
+        assert_eq!(recipient(&v, text, chosen).unwrap(), seen);
+        assert_ne!(recipient(&now, text, chosen).unwrap(), seen);
+    }
 }
 #[test]
 fn unique_only() {

@@ -375,7 +375,9 @@ names. Use distinct names of up to 24 characters. Avoid `all`, another
 participant's seat letter and trailing colons or commas. Names replace
 the seat letters in the history and work in `@name`. If the participant you
 address is renamed in another window while the form is open, you are asked
-to check the recipient before anything is sent.
+to check the recipient before anything is sent. A rename in the very
+moment of sending can go unnoticed. The text then goes to the seat that was
+shown.
 
 Set `GLADSHEIM_ROOM_INPUT=commands` to open conversations with the command keys
 active. Reviews are unchanged: **m** opens the form and keeps the speaking order.

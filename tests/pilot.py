@@ -3956,6 +3956,38 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         step(b"Names changed")
         self.assertEqual(len(self.ok("show",i)["jobs"]),2)
 
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_names_changed_in_a_repeated_check(self):
+        view=self.ok("new","one point")
+        i=view["id"]
+        for j in view["jobs"]:
+            self.ok("start",j["job"])
+            self.ok("answer",j["job"],"A claim")
+        self.ok("reveal",i)
+        def name(a,b):
+            for seat,label in (("a","Spare"),("b",b),("a",a)):self.ok("name",i,seat,label)
+        name("Ada","Bo")
+        job=self.ok("check",i,view["jobs"][1]["job"],"a","Verify","--material","argument")["jobs"][-1]["job"]
+        self.ok("start",job)
+        self.ok("answer",job,"Checked")
+        ui,step,master=self.open_room()
+        step(b"[c] Cross-check",b"c")
+        step(b"Whole answer",b"\x1b[D\r")
+        step(b"Cross-check   \xc2\xb7   Ada",b"\x15Verify\r")
+        step(b"Nothing changed since turn 3")
+        # The names change while the question waits.
+        name("Bo","Ada")
+        os.write(master,b"\r")
+        step(b"Names changed",b"c")
+        self.assertEqual(len(self.ok("show",i)["jobs"]),3)
+        # The kept form shows who holds the seat now.
+        step(b"Whole answer",b"\x1b[D\r")
+        step((b"Cross-check   \xc2\xb7   Bo",b"Verify"),b"\r")
+        step(b"Nothing changed since turn 3",b"\r")
+        step(b"[p] Pause",b"q")
+        jobs=self.ok("show",i)["jobs"]
+        self.assertEqual([(j["seat"],j["point"]["question"]) for j in jobs[3:]],[("a","Verify")])
+
     def test_running_steps(self):
         # While a client works the room shows its current step, before a reveal only the count.
         self.launch_fixture_pair()

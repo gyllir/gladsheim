@@ -83,6 +83,7 @@ impl Drafts {
             if !sent.pending.is_empty() {
                 self.additions.push(sent);
             } else if !sent.late.is_empty() {
+                sent.late.sort();
                 *notice = format!(
                     "Addition too late for {}. Review it with m after the round.",
                     sent.late.join(", ").to_uppercase()
@@ -1005,7 +1006,12 @@ pub(super) fn write(
             t.reopen();
         }
         editor.plan = draft.setup.clone();
+        // The room may have renamed someone since the draft was kept.
+        let names = editor.check.take().map(|c| c.names);
         editor.check = draft.check.clone();
+        if let (Some(check), Some(names)) = (editor.check.as_mut(), names) {
+            check.names = names;
+        }
         editor.test = draft.test;
     }
     if let Some(t) = editor.target.as_mut() {
@@ -1165,11 +1171,6 @@ pub(super) fn write(
         .map(|c| gladsheim_core::participants::SEATS[c.target])
         .or(addressed.as_ref().map(|(_, seat)| seat.as_str()))
         .or(recipient);
-    if !opening && recipient.is_some() {
-        let fresh = call(home, Action::Show { id: id.clone() })?;
-        let chosen = recipient.filter(|_| addressed.is_none());
-        ensure!(same_recipient(&fresh, view, &v[0], chosen), CHANGED);
-    }
     let material = editor.check.as_ref().map(|c| {
         if c.original {
             gladsheim_core::MaterialChoice::Original
@@ -1406,6 +1407,13 @@ pub(super) fn write(
             .entry(hash.clone())
             .or_insert_with(|| uuid::Uuid::new_v4().to_string())
             .clone();
+        // After every question to the owner, so nothing but the send follows.
+        if !opening && recipient.is_some() {
+            let id = field(&view["id"]).to_owned();
+            let fresh = call(home, Action::Show { id })?;
+            let chosen = recipient.filter(|_| addressed.is_none());
+            ensure!(same_recipient(&fresh, view, &v[0], chosen), CHANGED);
+        }
         let reply = call(home, Action::Send(Box::new(submission)))?;
         drafts.retries.remove(&hash);
         Ok(reply)
@@ -1496,6 +1504,21 @@ mod tests {
 
     fn left(drafts: &Drafts) -> Vec<(&str, &str)> {
         drafts.waiting("r").map(|(_, s, t)| (s, t)).collect()
+    }
+
+    #[test]
+    fn late_seats_are_named_in_seat_order() {
+        let mut drafts = Drafts::default();
+        sent(&mut drafts, &[1, 2], "for all running");
+        let mut notice = String::new();
+        let mut view = json!({"id":"r","participants":[{"seat":"a"},{"seat":"b"}],"jobs":[
+            {"seat":"a","additions":[{"seq":1,"state":"waiting"}]},
+            {"seat":"b","additions":[{"seq":2,"state":"too late"}]}
+        ]});
+        drafts.check_additions(&view, &mut notice);
+        view["jobs"][0]["additions"][0]["state"] = json!("too late");
+        drafts.check_additions(&view, &mut notice);
+        assert!(notice.contains("too late for A, B"), "{notice}");
     }
 
     #[test]
