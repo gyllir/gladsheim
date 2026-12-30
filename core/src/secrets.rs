@@ -270,9 +270,16 @@ fn key_data(line: &str) -> usize {
 /// Whether a line can stand inside a key block.
 fn key_line(line: &str) -> bool {
     let text =
-        line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '>' | '|' | '"' | '\''));
+        line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '>' | '|' | '-' | '"' | '\''));
+    let key = |s: &str| s.bytes().all(|b| key_byte(b) || b == b'\\');
+    // Logs and listings put a number or a time before each line.
+    let row = text.trim_start_matches(|c: char| {
+        c.is_ascii_digit() || c.is_whitespace() || matches!(c, '|' | ':')
+    });
+    let last = text.split_whitespace().next_back().unwrap_or_default();
     key_data(line) > 0
-        || text.bytes().all(|b| key_byte(b) || b == b'\\')
+        || key(row)
+        || key(last) && (last.len() >= 16 || last.ends_with('='))
         || ["Proc-Type:", "DEK-Info:", "Version:", "Comment:"]
             .iter()
             .any(|field| text.starts_with(field))
@@ -653,6 +660,8 @@ mod tests {
             format!("{begin}\n{row}\n{row}\nAb7k==\n"),
             format!("{begin}\nProc-Type: 4,ENCRYPTED\n\n{row}\n"),
             format!("{begin}\n12 | {row}\n13 | {row}\n"),
+            format!("{begin}\n12 | {row}\n13 | Ab7kAb7kAb7kAb7kAb7kAb7k\n"),
+            format!("{begin}\n12:00:01 log {row}\n12:00:01 log Ab7kAb7k==\n"),
             format!("{begin}\\n{row}\\n{row}\\nAb7k==\\n"),
             format!("{begin}\nMIIEvQIBADAN"),
         ] {
@@ -667,6 +676,11 @@ mod tests {
             !tail.contains("Ab7k") && tail.ends_with("error: 3 tests failed\n"),
             "{tail}"
         );
+        let log = format!(
+            "{begin}\n1 | {row}\n2 | Ab7kAb7kAb7kAb7kAb7kAb7k\n3 | -----END PRIVATE KEY-----\nok\n"
+        );
+        let (tail, _) = test_tail(log.as_bytes()).unwrap();
+        assert!(!tail.contains("Ab7k") && tail.ends_with("ok\n"), "{tail}");
     }
 
     #[test]

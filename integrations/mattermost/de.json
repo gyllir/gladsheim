@@ -625,7 +625,7 @@
 "Test did not finish": "Projekttest nicht abgeschlossen",
 "project test finished": "Projekttest beendet",
 "project setup failed": "Projektvorbereitung fehlgeschlagen",
-"Checkpoint {checkpoint} · {step} · {phase}": "Stand {checkpoint} · {step} · {phase}",
+"Checkpoint {checkpoint} · {state}": "Stand {checkpoint} · {state}",
 "\n{left} · until {deadline}": "\n{left} · bis {deadline}",
 "Invalid read code. Create a new preview in the terminal.": "Kein gültiger Lesecode. Im Terminal eine neue Vorschau erstellen.",
 "This read-only view is closed.": "Diese Leseansicht ist geschlossen.",

@@ -82,14 +82,15 @@ pub(super) fn pending(db: &Connection, scope: &str) -> Result<Value> {
 }
 pub(super) fn finish(db: &Connection, scope: &str, job: &str, status: &str) -> Result<Value> {
     ensure!(
-        matches!(status, "sent" | "held" | "uncertain"),
+        matches!(status, "sent" | "held" | "uncertain" | "queued"),
         "unknown chat status"
     );
-    // Reserve a notice as uncertain before posting. Only a confirmed post can clear it.
+    // Reserve a notice as uncertain before posting. Only a confirmed post can clear it,
+    // or a refusal by the chat server that proves there is none.
     let changed = if job.starts_with("work-") {
         db.execute(
             "UPDATE work_dispatch SET status=?1 WHERE notice=?2 AND scope=?3 AND
-             ((status='uncertain' AND ?1='sent') OR
+             ((status='uncertain' AND ?1 IN ('sent','queued')) OR
               (status='queued' AND ?1!='sent' AND EXISTS(
                 SELECT 1 FROM work_orders w LEFT JOIN chat_origins o USING(review)
                 WHERE w.ticket=work_dispatch.ticket AND changed>=unixepoch()-86400

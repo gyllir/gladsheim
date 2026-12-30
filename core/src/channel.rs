@@ -60,6 +60,8 @@ fn history(view: &Value, importing: bool, language: &str) -> Result<Vec<(usize, 
     );
     let german = !importing && language == "de";
     let mut turns = Vec::new();
+    // The opening question stands once, before the first answer to it.
+    let mut asked = false;
     for (i, j) in view["jobs"]
         .as_array()
         .context("Missing history")?
@@ -90,7 +92,8 @@ fn history(view: &Value, importing: bool, language: &str) -> Result<Vec<(usize, 
         if mention {
             let to = if german { "Du an" } else { "You to" };
             text += &format!("{to} {}\n{}\n\n", short_author(j), followup(view, j));
-        } else if i == 0 || j["discussion"]["first"] == true {
+        } else if (!asked && j["discussion"].is_null()) || j["discussion"]["first"] == true {
+            asked = true;
             let you = if german { "Du" } else { "You" };
             text += &format!("{you}\n{}\n\n", field(&j["question"]));
         }
@@ -285,6 +288,7 @@ fn quiet(text: &str) -> String {
                 continue;
             }
             let (from, to) = match c {
+                '@' if rest[1..].starts_with('\u{200b}') => ("@", "@"),
                 '@' => ("@", "@\u{200b}"),
                 '!' if rest.starts_with("![") => ("![", "! ["),
                 // An escaped tick opens no code.
@@ -484,7 +488,8 @@ pub(crate) fn preview(
     let topic = match (delegated.is_some(), german) {
         (true, true) => "Übergabe",
         (true, false) => "Handover",
-        _ => &topic,
+        // The cut can open a code span and with it a mention.
+        _ => &quiet(&topic),
     };
     let remaining = &view["remaining"];
     let left = match (german, *remaining == 1) {
@@ -545,6 +550,7 @@ mod tests {
     fn only_prose_is_defused_for_a_channel() {
         for (text, expected) in [
             ("hi @all ![x](y)", "hi @\u{200b}all ! [x](y)"),
+            ("hi @\u{200b}all `@all", "hi @\u{200b}all `@\u{200b}all"),
             ("use `@dataclass` @me", "use `@dataclass` @\u{200b}me"),
             ("``a ` @b`` ` @c", "``a ` @b`` ` @\u{200b}c"),
             ("\\`@a`", "\\`@\u{200b}a`"),

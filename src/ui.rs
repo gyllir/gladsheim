@@ -472,6 +472,8 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             && demo.is_none()
             && view["phase"] == "open"
             && matches!(field(&view["purpose"]), "chat" | "brainstorm");
+        // Too low for the actions beside an input field: Tab opens the list instead.
+        let low = entry && h < 15;
         let room_id = field(&view["id"]).to_owned();
         written = (entry && typing).then(|| room_id.clone());
         drafts.check_additions(&view, &mut notice);
@@ -492,7 +494,6 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             input_rows = wrap(&format!("› {text}{cursor}"), width);
             // A low window keeps the text you write and drops the actions. Ctrl+P has them all.
             let height = usize::from(h);
-            let low = height < 15;
             // ponytail: the last three rows of a long message; F2 opens the full form.
             let shown = if low {
                 height.saturating_sub(8).clamp(1, 3)
@@ -521,6 +522,9 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             && let Some(i) = drawn.1.iter().rposition(|start| *start <= offset)
         {
             // The same passage stays in view when its lines break elsewhere.
+            // Whether you read at the end is judged by the old lines.
+            follow |= entry && offset >= bottom;
+            bottom = usize::MAX;
             let size = |starts: &[usize], lines: usize| {
                 (starts.get(i + 1).copied().unwrap_or(lines) - starts[i]).max(1)
             };
@@ -835,7 +839,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
         if reading && !inside.is_empty() {
             bar = inside;
         }
-        if !bar.iter().any(|(c, _)| Some(*c) == active) {
+        if low || !bar.iter().any(|(c, _)| Some(*c) == active) {
             active = None;
         }
         let mut hits = Vec::new();
@@ -1063,6 +1067,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             }
             let code = if owner {
                 match (code, active) {
+                    (KeyCode::Tab | KeyCode::BackTab, _) if low => KeyCode::Char(PALETTE),
                     (KeyCode::Tab | KeyCode::BackTab, _) => {
                         let len = bar.len();
                         let prev = bar.iter().position(|(c, _)| Some(*c) == active);

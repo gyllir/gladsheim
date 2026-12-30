@@ -31,6 +31,23 @@ def wait_terminal(proc,master,timeout=3,transcript=None):
     return proc.wait(timeout=max(0,deadline-time.monotonic()))
 
 
+def screen(frames,height):
+    """What a terminal shows in the end. Later writes cover earlier ones."""
+    import re
+    rows=[{} for _ in range(height)]
+    x=y=0
+    for part in re.split(r"(\x1b\[[0-9;?]*[A-Za-z])",frames.decode(errors="replace")):
+        if at:=re.fullmatch(r"\x1b\[(\d+);(\d+)H",part):
+            y,x=int(at[1])-1,int(at[2])-1
+        elif part=="\x1b[2K" and y<height:
+            rows[y].clear()
+        elif not part.startswith("\x1b") and y<height:
+            for c in part:
+                rows[y][x]=c
+                x+=1
+    return "\n".join("".join(row.get(i," ") for i in range(max(row,default=-1)+1)) for row in rows)
+
+
 class Demo(unittest.TestCase):
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_single_keys_and_real_viewer(self):
@@ -662,7 +679,7 @@ class Pilot(unittest.TestCase):
         self.assertLessEqual(abs(paragraph(page)-before),1)
         # In a line longer than its field the word at the cursor stays visible.
         step(b"Review coverage before deciding",b"\r")
-        step(b"Reason or evidence",b"word "*40+b"\x1b[D"*12+b"ZZZ")
+        step(b"Reason or evidence",b"word "*40+b"\x1b[D"*13+b"ZZZ")
         step("ZZZ▏".encode())
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
@@ -695,7 +712,7 @@ class Pilot(unittest.TestCase):
         fcntl.ioctl(master,termios.TIOCSWINSZ,struct.pack("HHHH",12,100,0,0))
         os.kill(ui.pid,signal.SIGWINCH)
         step(b"GLADSHEIM",b"after")
-        step(b"PASTED after")
+        self.assertIn("PASTED after",screen(step(b"PASTED after"),12))
         # A room closed elsewhere takes no message, so it shows the text once.
         self.ok("stop",room)
         step((b"Not sent",b"BEFORE MIDDLE PASTED after"),b"\x1b")
@@ -10233,7 +10250,7 @@ b="Entwicklung"
             self.ok("stop",i)
             wire.post("!glad status",root)
             bridge.tick()
-            self.assertIn("stopped",wire.out[-1][1])
+            self.assertIn("· beendet\n",wire.out[-1][1])
             wire.post("!glad unwatch",root)
             bridge.tick()
             wire.post("!glad status",root)

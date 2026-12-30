@@ -403,7 +403,8 @@ outcome and the next step. Use `!glad work` for details. A correction
 that returns to the queue, a pause, acceptance or cancellation stays silent.
 Each new occasion gets at most one post. The bridge skips states reached
 before the upgrade or more than a day ago. A changed or deleted original
-holds the post. An uncertain delivery is never repeated.
+holds the post. An uncertain delivery is never repeated. After `!glad back`
+the result appears as a new post in the channel.
 
 The owner can add up to eight `--review-files PATH=PROFILE` rules to
 `gladsheim source allow` on the engine host. For example,

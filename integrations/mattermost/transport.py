@@ -20,6 +20,11 @@ def transient(error):
             or re.fullmatch(r"Mattermost HTTP (408|429|5\d\d)", str(error)) is not None)
 
 
+def refused(error):
+    """Mattermost read nothing of the request, so nothing was posted."""
+    return str(error) == "Mattermost HTTP 429"
+
+
 class InvalidPost(Blocked):
     """The source was changed or removed."""
 

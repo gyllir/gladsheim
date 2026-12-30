@@ -264,11 +264,21 @@ pub fn round_start(jobs: &[Value], seats: usize) -> usize {
     }
 }
 
+/// Whether a later turn repeats this opening answer. Its failure is settled then.
+pub fn replaced(jobs: &[Value], index: usize) -> bool {
+    let own = |j: &Value| j["seat"] == jobs[index]["seat"];
+    let opening = jobs[index]["repeat"] == true || !jobs[..index].iter().any(own);
+    opening
+        && jobs[index + 1..]
+            .iter()
+            .any(|j| j["repeat"] == true && own(j))
+}
+
 pub(super) fn current(jobs: &[Value], seats: usize) -> Vec<Value> {
     let first = round_start(jobs, seats);
     let mut out = vec![];
     for (index, job) in jobs.iter().enumerate() {
-        if index < first && job["state"] != "uncertain" {
+        if (index < first && job["state"] != "uncertain") || replaced(jobs, index) {
             continue;
         }
         for item in job["limits"].as_array().into_iter().flatten() {

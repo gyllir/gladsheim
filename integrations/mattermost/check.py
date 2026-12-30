@@ -1505,6 +1505,16 @@ class Test(unittest.TestCase):
         self.assertEqual(receipts, [("work-1", "uncertain"), ("work-1", "sent")])
         self.assertFalse([x for x in wire.out if x[0] == root])
         self.assertEqual(b.one("SELECT 1 FROM desktop_posts WHERE room='work-1'"), 1)
+        # A refused post is offered again, a deleted original holds it.
+        receipts.clear()
+        with patch.object(wire, "start_thread", side_effect=Blocked("Mattermost HTTP 429")), self.assertRaises(Blocked):
+            b.publish_desktop()
+        self.assertEqual(receipts, [("work-1", "uncertain"), ("work-1", "queued")])
+        receipts.clear()
+        wire.posts[root]["delete_at"] = now()
+        posts = len(wire.out)
+        b.publish_desktop()
+        self.assertEqual((receipts, len(wire.out)), ([("work-1", "held")], posts))
 
     def test_a_refused_post_is_sent_again(self):
         wire, b, root = self.linked(lambda *args: None)

@@ -23,7 +23,7 @@ import fresh
 import successor
 import texts
 from texts import t
-from transport import Blocked, Channel, InvalidPost, Uncertain, identifier, transient
+from transport import Blocked, Channel, InvalidPost, Uncertain, identifier, refused, transient
 
 
 def tool_warning():
@@ -819,8 +819,8 @@ class Bridge:
         elif step == "continuation started":
             step = t("Continuation started.")
         return (t(
-            "Checkpoint {checkpoint} · {step} · {phase}",
-            checkpoint=info['checkpoint'], step=step, phase=phase,
+            "Checkpoint {checkpoint} · {state}",
+            checkpoint=info['checkpoint'], state=" · ".join(dict.fromkeys((step, phase))),
         )
                 + (t(" · paused") if info["paused"] else "")
                 + t("\n{left} · until {deadline}", left=left, deadline=deadline)
@@ -922,27 +922,32 @@ class Bridge:
                 # An assignment started at the terminal has no thread of its own.
                 origin=self.db.execute("SELECT root,stamp FROM desktop_origins WHERE room=?",(room,)).fetchone()
                 root,stamp=origin or (None,None)
-            shown=root and self.one("SELECT room FROM active_threads WHERE root=?",root)
-            if shown and shown!=room:
-                # After !glad back the thread belongs to the conversation again.
-                root=None
+            shown,current=self.db.execute("SELECT room,stamp FROM active_threads WHERE root=?",(root,)).fetchone() or (None,None)
             try:
-                if root:
-                    if not stamp:
-                        raise Blocked("Thread changed")
-                    self.checked(root,root,stamp)
+                if not shown:
+                    raise Blocked("Thread changed")
+                self.checked(root,root,stamp or current)
             except (Blocked,OSError) as error:
                 if not transient(error):
                     self.call("chat-receipt",self.scope,key,"held")
                 return
+            if shown!=room:
+                # After !glad back the thread belongs to the conversation again.
+                root=None
         text=self.call_owner(assignment.notice(item))
         # Claim this occasion before either post. A lost reply must never repeat it.
         self.call("chat-receipt",self.scope,key,"uncertain")
-        if root:
-            self.db.execute("INSERT OR REPLACE INTO work_threads VALUES(?,?,?)",(room,root,ticket))
-            self.send(root,key,text)
-        else:
-            post=self.channel.start_thread(text,key)
+        try:
+            if root:
+                self.db.execute("INSERT OR REPLACE INTO work_threads VALUES(?,?,?)",(room,root,ticket))
+                self.send(root,key,text)
+            else:
+                post=self.channel.start_thread(text,key)
+        except Blocked as error:
+            if refused(error):
+                self.call("chat-receipt",self.scope,key,"queued")
+            raise
+        if not root:
             # Remember it, so a reply gets an answer instead of silence.
             self.db.execute("INSERT OR IGNORE INTO desktop_posts VALUES(?,?,?)",
                             (key,post,signature(self.channel.get(post))))
@@ -1283,8 +1288,8 @@ class Bridge:
             try:
                 receipt = self.channel.reply(root, text, key)
             except Blocked as error:
-                if str(error) == "Mattermost HTTP 429":
-                    # Refused before it was read, so the next pass may send it.
+                if refused(error):
+                    # The next pass may send it.
                     self.db.execute("DELETE FROM outbox WHERE id=? AND receipt IS NULL", (key,))
                 raise
         else:

@@ -248,7 +248,9 @@ fn repeat(db: &Connection, old: &str) -> Result<String> {
         "INSERT INTO room_replies SELECT ? FROM room_replies WHERE job=?",
         // An opening answer has no record of its own. It is shared as the first turn of
         // its seat, which the repeat no longer is.
-        "INSERT INTO repeats SELECT ?1 WHERE NOT EXISTS(SELECT 1 FROM direct_replies WHERE job=?2)
+        // A private challenge has no record either and stays private.
+        "INSERT INTO repeats SELECT ?1 FROM shared_turns WHERE job=?2
+            AND NOT EXISTS(SELECT 1 FROM room_replies WHERE job=?2)
             AND NOT EXISTS(SELECT 1 FROM round_turns WHERE job=?2)",
         "INSERT INTO turn_sources SELECT ?,body FROM turn_sources WHERE job=?",
         "INSERT INTO voices SELECT ?,kind,profile,template,role FROM voices WHERE job=?",
@@ -434,6 +436,33 @@ C2 met: b');
         let table = view["criterion_table"].to_string();
         assert!(table.contains("Criterion | A | B"), "{table}");
         assert!(!table.contains("not checked"), "{table}");
+        // The limit that led to the repeat is history.
+        assert!(view["jobs"][0]["limits"].is_array());
+        assert!(view["current_limits"].is_null(), "{view}");
+        // Whoever takes the answer along needs its question.
+        db.execute("UPDATE jobs SET answer=NULL WHERE job='k'", [])?;
+        let shared = crate::channel::transcript(&state(&db, "r")?)?;
+        assert_eq!(shared.matches("You\n").count(), 1, "{shared}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_repeated_private_challenge_stays_private() -> Result<()> {
+        let db = limited()?;
+        db.execute_batch(
+            "INSERT INTO jobs(job,review,seat,path,question,state)
+                SELECT 'p',review,seat,path,'private','uncertain' FROM jobs WHERE job='j';",
+        )?;
+        let new = repeat(&db, "p")?;
+        assert!(
+            !db.prepare("SELECT 1 FROM shared_turns WHERE job=?")?
+                .exists([&new])?
+        );
+        let opening = repeat(&db, "j")?;
+        assert!(
+            db.prepare("SELECT 1 FROM shared_turns WHERE job=?")?
+                .exists([&opening])?
+        );
         Ok(())
     }
 
