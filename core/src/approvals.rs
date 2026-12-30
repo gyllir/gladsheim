@@ -119,7 +119,7 @@ pub fn apply(db: &Connection, op: Op) -> Result<Value> {
                     [&scope],
                 )?;
             }
-            db.execute("DELETE FROM source_previews WHERE code IN (SELECT code FROM approvals WHERE expires<=unixepoch() OR state='withdrawn')",[])?;
+            db.execute("DELETE FROM source_previews WHERE code IN (SELECT code FROM approvals WHERE expires<=unixepoch()-120 OR state='withdrawn')",[])?;
             // Old entries go when new ones come; nothing else needs to call for cleanup.
             db.execute(
                 "DELETE FROM approvals WHERE expires<unixepoch()-7*86400",
@@ -196,7 +196,7 @@ pub fn apply(db: &Connection, op: Op) -> Result<Value> {
                 "DELETE FROM approvals WHERE expires<unixepoch()-7*86400",
                 [],
             )?;
-            db.execute("DELETE FROM source_previews WHERE code IN (SELECT code FROM approvals WHERE expires<=unixepoch())",[])?;
+            db.execute("DELETE FROM source_previews WHERE code IN (SELECT code FROM approvals WHERE expires<=unixepoch()-120)",[])?;
             Ok(json!(rows))
         }
     }

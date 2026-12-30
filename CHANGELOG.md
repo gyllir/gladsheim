@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Opening a room or a new version from a large repository no longer holds up other windows, agents and Mattermost. The history is fetched once and copied for each seat, so such rooms also open sooner. While a room is being prepared, `shutdown` is refused.
+
 ## v0.1.0-alpha.3
 
 - After a usage limit, the owner can schedule one more turn with `resume ROOM --at-reset`, `work ROOM resume --at-reset`, the TUI or `!glad resume at reset`. Check the time in status and cancel with `resume ROOM --cancel` or by pausing.

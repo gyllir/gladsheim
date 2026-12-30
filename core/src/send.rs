@@ -124,9 +124,11 @@ pub fn ready_round(db: &Connection, after: Option<&str>) -> Result<Vec<(String, 
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// The code was used in time. A new room reads its files again once its copies exist,
+/// and no client waits longer than 90 seconds for that.
 fn channel_sources(db: &Connection, code: &str) -> Result<Vec<meeting::Source>> {
     let body:String=db.query_row("SELECT body FROM source_previews JOIN approvals USING(code)
-        WHERE code=? AND scope LIKE 'mm:%' AND state='used' AND expires>unixepoch() AND review IS NULL",
+        WHERE code=? AND scope LIKE 'mm:%' AND state='used' AND expires>unixepoch()-120 AND review IS NULL",
         [code],|r|r.get(0)).context("Source approval unavailable")?;
     Ok(serde_json::from_str(&body)?)
 }

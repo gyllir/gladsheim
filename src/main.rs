@@ -960,32 +960,48 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
     // wake for the clock when no owner is connected.
     let mut polling = false;
     let mut next_check = std::time::Instant::now();
+    // Requests whose copies another thread makes. Each holds a clone of `preparing`.
+    let (made, ready) = std::sync::mpsc::channel();
+    let preparing = std::sync::Arc::new(());
+    // Kept between the checks, which run once a second.
+    let mut armed = false;
     loop {
         if enable_native && std::time::Instant::now() >= next_check {
             next_check = std::time::Instant::now() + Duration::from_secs(1);
-            let armed = provider_limits::check(home, &mut db);
-            if polling != armed {
-                listener.set_nonblocking(
-                    interprocess::local_socket::ListenerNonblockingMode::from_bool(armed, false),
-                )?;
-                polling = armed;
-            }
+            armed = provider_limits::check(home, &mut db);
         }
-        let incoming = match listener.accept() {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(50));
-                continue;
-            }
-            result => result?,
-        };
+        let waiting = std::sync::Arc::strong_count(&preparing) - 1;
+        if polling != (armed || waiting > 0) {
+            polling = !polling;
+            listener.set_nonblocking(
+                interprocess::local_socket::ListenerNonblockingMode::from_bool(polling, false),
+            )?;
+        }
+        let mut rounds = 0;
+        let (mut conn, request, copies) =
+            if let Ok((conn, request, copies, n, _held)) = ready.try_recv() {
+                rounds = n;
+                (conn, request, Some(copies))
+            } else {
+                let incoming = match listener.accept() {
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(50));
+                        continue;
+                    }
+                    result => result?,
+                };
+                let mut conn = Timed(incoming, std::time::Instant::now() + Duration::from_secs(3));
+                if conn.0.set_nonblocking(true).is_err() {
+                    continue;
+                }
+                let request = read(&mut conn, 1_000_000).map_err(|e| e.to_string());
+                (conn, request, None)
+            };
         next_check = std::time::Instant::now();
-        let mut conn = Timed(incoming, std::time::Instant::now() + Duration::from_secs(3));
-        if conn.0.set_nonblocking(true).is_err() {
-            continue;
-        }
+        let again = request.clone();
         let mut stop = false;
-        let result = (|| -> Result<Value> {
-            let mut req = read(&mut conn, 1_000_000)?;
+        let handle = || -> Result<Value> {
+            let mut req = request.map_err(anyhow::Error::msg)?;
             ensure!(
                 // 9 was never released.
                 req["v"]
@@ -1141,6 +1157,10 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
             if matches!(cmd, Action::Shutdown) {
                 let active:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM deliveries WHERE state IN ('claimed','pending','started')) OR EXISTS(SELECT 1 FROM local_workers WHERE status='active') OR EXISTS(SELECT 1 FROM work_orders WHERE state='running') OR EXISTS(SELECT 1 FROM work_steps WHERE outcome='running') OR EXISTS(SELECT 1 FROM review_tests WHERE result->>'running'=1)",[],|r|r.get(0))?;
                 ensure!(!active, "stop or reconcile outstanding native jobs first");
+                ensure!(
+                    waiting == 0,
+                    "A room is still being prepared. Try again once it is open"
+                );
                 stop = true;
             }
             if matches!(cmd, Action::Run { .. } | Action::RunRound { .. }) {
@@ -1165,7 +1185,20 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 data.as_object_mut().unwrap().remove("asked");
             }
             Ok(data)
-        })();
+        };
+        let result = match gladsheim_core::workspace::or_wanted(copies, handle) {
+            Ok(result) => result,
+            Err(_) if rounds == 3 => Err(anyhow::anyhow!(
+                "The branch moved again while its copies were made. Name a commit with --revision"
+            )),
+            Err(wanted) => {
+                let (made, held) = (made.clone(), preparing.clone());
+                std::thread::spawn(move || {
+                    let _ = made.send((conn, again, wanted.prepare(), rounds + 1, held));
+                });
+                continue;
+            }
+        };
         let reply = match result {
             Ok(data) => {
                 json!({"v":1,"data":data,"native_enabled":enable_native, "protocol":CURRENT_PROTOCOL, "build":BUILD})

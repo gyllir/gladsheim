@@ -451,7 +451,16 @@ fn channel_sources_stay_with_their_approved_room_or_message() -> Result<()> {
         resume: None,
         label: Default::default(),
     };
+    // Used in time, and the deadline passes while the copies of a new room are made.
+    let ago = |db: &rusqlite::Connection, code: &str, seconds: i64| {
+        db.execute(
+            "UPDATE approvals SET expires=unixepoch()-? WHERE code=?",
+            rusqlite::params![seconds, code],
+        )
+    };
     let code = grant(&db, "permanent")?;
+    ago(&db, &code, 90)?;
+    approvals::apply(&db, Op::Expired)?;
     let (view, _) = send(
         format!("mm-sources-{code}"),
         Chat {
@@ -500,6 +509,13 @@ fn channel_sources_stay_with_their_approved_room_or_message() -> Result<()> {
         order: None,
         after: None,
     };
+    let old = grant(&db, "too late")?;
+    ago(&db, &old, 130)?;
+    assert!(
+        send(format!("mm-files-{old}"), discuss())
+            .accept(&mut db)
+            .is_err()
+    );
     let code = grant(&db, "ONLY-ONCE\n!glad work accept\n@all")?;
     let (view, _) = send(format!("mm-files-{code}"), discuss()).accept(&mut db)?;
     assert_eq!(view["jobs"][1]["sources"][0]["label"], "notes.txt");

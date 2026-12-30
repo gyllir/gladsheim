@@ -3644,6 +3644,79 @@ exec "{git}" "$@"
             self.assertFalse((self.root/"fetched").exists())
             clone.result()
 
+    @unittest.skipUnless(os.name=="posix", "requires a shell wrapper")
+    def test_other_requests_during_a_slow_clone(self):
+        git,wrapper=shutil.which("git"),self.root/"git"
+        wrapper.write_text(f"""#!/bin/sh
+case " $* " in
+    *" fetch "*"{self.repo.resolve()} "*)
+        echo >>"{self.root}/fetches"
+        n=$(wc -l <"{self.root}/fetches" | tr -d " ")
+        while test -f "{self.root}/hold-fetch" && ! test -f "{self.root}/pass-$n"; do sleep .05; done ;;
+esac
+exec "{git}" "$@"
+""")
+        wrapper.chmod(0o700)
+        self.kill()
+        self.env["PATH"]=f"{self.root}{os.pathsep}{self.env['PATH']}"
+        self.launch()
+        fetches=lambda: (self.root/"fetches").read_text().count("\n") if (self.root/"fetches").exists() else 0
+        def until(n):
+            for _ in range(250):
+                if fetches()==n:
+                    return
+                time.sleep(.02)
+            self.fail(f"{fetches()} of {n} fetches")
+        folders=set(self.work.iterdir())
+        rooms=len(self.ok("list"))
+        (self.root/"hold-fetch").touch()
+        with ThreadPoolExecutor() as pool:
+            first=pool.submit(self.ok,"--send-id","once","new","Slow","--repo",self.repo,"--root",self.work)
+            until(1)
+            # A lost connection repeats the same send. It must still open one room.
+            again=pool.submit(self.ok,"--send-id","once","new","Slow","--repo",self.repo,"--root",self.work)
+            until(2)
+            self.assertEqual(len(self.ok("list")),rooms)
+            self.ok("chat","Meanwhile","--member","A","--root",self.work)
+            self.assertFalse(first.done() or again.done())
+            self.reject("shutdown")
+            (self.root/"hold-fetch").unlink()
+            room=first.result()
+            self.assertEqual(again.result()["id"],room["id"])
+        self.assertEqual(len(self.ok("list")),rooms+2)
+        # Both seats and the chat. The copies of the repeated send are gone.
+        self.assertEqual(len(set(self.work.iterdir())-folders),3)
+        self.assertEqual(fetches(),2)
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+            paths=[Path(p) for p, in db.execute("SELECT path FROM jobs WHERE review=?",(room["id"],))]
+        self.assertEqual(len(paths),2)
+        self.assertEqual({sp.check_output([git,"-C",p,"status","--porcelain"]) for p in paths},{b""})
+        # A seat may write in its copy, so the two share no file.
+        inodes=[{f.stat().st_ino for f in p.rglob("*") if f.is_file()} for p in paths]
+        self.assertFalse(inodes[0]&inodes[1])
+        # HEAD moves while its copies are made. The new commit is fetched in the background too.
+        (self.root/"hold-fetch").touch()
+        with ThreadPoolExecutor() as pool:
+            moved=pool.submit(self.ok,"new","Moved","--repo",self.repo,"--root",self.work)
+            until(3)
+            sp.run([git,"-c","user.name=Test","-c","user.email=test@example.invalid","-c","commit.gpgSign=false","commit","-qm","Later","--allow-empty"],cwd=self.repo,check=True)
+            (self.root/"pass-3").touch()
+            until(4)
+            self.ok("list")
+            self.assertFalse(moved.done())
+            (self.root/"hold-fetch").unlink()
+            head=sp.check_output([git,"rev-parse","HEAD"],cwd=self.repo,text=True).strip()
+            self.assertEqual(moved.result()["revision"],head)
+        # No number of waiting rooms holds up a read.
+        (self.root/"hold-fetch").touch()
+        with ThreadPoolExecutor() as pool:
+            many=[pool.submit(self.ok,"new",f"Room {n}","--repo",self.repo,"--root",self.work) for n in range(5)]
+            until(9)
+            self.ok("list")
+            (self.root/"hold-fetch").unlink()
+            self.assertEqual(len({r.result()["id"] for r in many}),5)
+        self.ok("shutdown")
+
     def test_busy_native_answer(self):
         calls=self.launch_fixture_pair()
         i,job=self.held_answer(calls)

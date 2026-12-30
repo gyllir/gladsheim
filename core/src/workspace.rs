@@ -730,59 +730,167 @@ pub(crate) fn prepare_source(
         !root.starts_with(&repo),
         "choose a workspace outside the repository"
     );
-    let source = git_source(&repo)?;
-    let (available, needed) = capacity::check(&repo, &sha, &root, count)?;
-    let clone = || -> Result<TempDir> {
-        let mut builder = Builder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(std::fs::Permissions::from_mode(0o700));
-        }
-        let dir = builder.prefix("gladsheim-").tempdir_in(&root)?;
-        let format = if sha.len() == 64 { "sha256" } else { "sha1" };
-        git(
-            dir.path(),
-            &[
-                "init",
-                "--quiet",
-                "--template=",
-                &format!("--object-format={format}"),
-            ],
-        )?;
-        // A snapshot may have no branch. Ask only for the selected history.
-        git(
-            dir.path(),
-            &[
-                "fetch",
-                "--no-tags",
-                "--no-write-fetch-head",
-                "--no-recurse-submodules",
-                // The source may itself be a shallow clone.
-                "--update-shallow",
-                "--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack",
-                "--",
-                source,
-                &sha,
-            ],
-        )?;
-        git(dir.path(), &["checkout", "--detach", &sha])?;
-        verify(dir.path(), &sha)?;
-        Ok(dir)
+    let wanted = Wanted {
+        repo,
+        sha,
+        root,
+        count,
     };
-    let copies = (1..=count)
-        .map(|index| {
-            clone().map_err(|e| {
-                anyhow::Error::new(capacity::Problem {
-                    copy: Some(index),
-                    available: Some(available),
-                    estimate: Some(needed),
-                    ..capacity::failure(&root, count, &e)
-                })
-            })
+    let prepared = DESK.with_borrow_mut(|desk| match std::mem::take(desk) {
+        Desk::Inline => None,
+        Desk::Ready(p) if p.wanted == wanted => Some(p.copies),
+        // Also when the branch moved in the meantime: ask for the new commit.
+        _ => {
+            *desk = Desk::Asked(wanted.clone());
+            Some(Err(anyhow::anyhow!("The copies are still being prepared")))
+        }
+    });
+    let copies = prepared.unwrap_or_else(|| wanted.copies())?;
+    Ok((wanted.sha, copies, wanted.repo))
+}
+
+/// Private copies a request needs. Fetching a long history takes many seconds, so the
+/// engine has them made in another thread and then handles the request again.
+#[derive(Clone, PartialEq)]
+pub struct Wanted {
+    repo: std::path::PathBuf,
+    sha: String,
+    root: std::path::PathBuf,
+    count: usize,
+}
+pub struct Prepared {
+    wanted: Wanted,
+    copies: Result<Vec<TempDir>>,
+}
+#[derive(Default)]
+enum Desk {
+    #[default]
+    Inline,
+    Ask,
+    Asked(Wanted),
+    Ready(Prepared),
+}
+thread_local! {
+    static DESK: std::cell::RefCell<Desk> = const { std::cell::RefCell::new(Desk::Inline) };
+}
+
+/// Handle a request up to the point where it needs copies, and name them instead. With
+/// these it runs again. What it then does not use is removed.
+/// Nothing may be saved before that point that a second run would not find again.
+pub fn or_wanted<T>(
+    prepared: Option<Prepared>,
+    run: impl FnOnce() -> Result<T>,
+) -> std::result::Result<Result<T>, Wanted> {
+    DESK.set(prepared.map_or(Desk::Ask, Desk::Ready));
+    let result = run();
+    match (DESK.take(), result) {
+        (Desk::Asked(wanted), Err(_)) => Err(wanted),
+        (_, result) => Ok(result),
+    }
+}
+
+impl Wanted {
+    pub fn prepare(self) -> Prepared {
+        Prepared {
+            copies: self.copies(),
+            wanted: self,
+        }
+    }
+
+    fn copies(&self) -> Result<Vec<TempDir>> {
+        let Self {
+            repo,
+            sha,
+            root,
+            count,
+        } = self;
+        let source = git_source(repo)?;
+        let (available, needed) = capacity::check(repo, sha, root, *count)?;
+        let mut copies: Vec<TempDir> = Vec::with_capacity(*count);
+        for index in 1..=*count {
+            let copy = (|| -> Result<TempDir> {
+                let mut builder = Builder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    builder.permissions(std::fs::Permissions::from_mode(0o700));
+                }
+                let dir = builder.prefix("gladsheim-").tempdir_in(root)?;
+                if let Some(first) = copies.first() {
+                    // The history is the slow part. Copy it, never link it: each seat may write.
+                    copy_tree(&first.path().join(".git"), &dir.path().join(".git"))?;
+                } else {
+                    fetch(dir.path(), source, sha)?;
+                }
+                Ok(dir)
+            })();
+            copies.push(copy.map_err(|e| self.failed(index, available, needed, &e))?);
+        }
+        for (i, dir) in copies.iter().enumerate() {
+            git(dir.path(), &["checkout", "--detach", sha])
+                .and_then(|_| verify(dir.path(), sha))
+                .map_err(|e| self.failed(i + 1, available, needed, &e))?;
+        }
+        Ok(copies)
+    }
+
+    fn failed(&self, copy: usize, available: u64, needed: u64, e: &anyhow::Error) -> anyhow::Error {
+        anyhow::Error::new(capacity::Problem {
+            copy: Some(copy),
+            available: Some(available),
+            estimate: Some(needed),
+            ..capacity::failure(&self.root, self.count, e)
         })
-        .collect::<Result<Vec<_>>>()?;
-    Ok((sha, copies, repo))
+    }
+}
+
+fn fetch(dir: &Path, source: &str, sha: &str) -> Result<()> {
+    let format = if sha.len() == 64 { "sha256" } else { "sha1" };
+    git(
+        dir,
+        &[
+            "init",
+            "--quiet",
+            "--template=",
+            &format!("--object-format={format}"),
+        ],
+    )?;
+    // A snapshot may have no branch. Ask only for the selected history.
+    git(
+        dir,
+        &[
+            "fetch",
+            // It would go on in the background and move files while the next seat's copy is made.
+            "--no-auto-maintenance",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            // The source may itself be a shallow clone.
+            "--update-shallow",
+            "--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack",
+            "--",
+            source,
+            sha,
+        ],
+    )?;
+    Ok(())
+}
+
+/// A repository Git just created holds only folders and regular files.
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            ensure!(kind.is_file(), "unexpected file in a new repository");
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }
 
 /// Build a fresh source for a discussion without copying the caller's repository.
@@ -817,6 +925,8 @@ pub(crate) fn topic_source(brief: &str, root: Option<&Path>) -> Result<TempDir> 
             "Discussion brief",
         ],
     )?;
+    // Tiny, and a second run would create another commit: copy it right away.
+    DESK.set(Desk::Inline);
     Ok(dir)
 }
 
@@ -2101,8 +2211,11 @@ mod tests {
         )?;
         let head = resolve_commit(p, "HEAD")?;
         std::fs::write(p.join(".git/shallow"), format!("{head}\n"))?;
-        let (_, copies) = prepare(p, &head, None, 1)?;
-        assert_eq!(resolve_commit(copies[0].path(), "HEAD")?, head);
+        let (_, copies) = prepare(p, &head, None, 2)?;
+        for copy in &copies {
+            assert_eq!(git(copy.path(), &["rev-list", "HEAD"])?, head);
+            git(copy.path(), &["fsck", "--strict"])?;
+        }
         Ok(())
     }
 

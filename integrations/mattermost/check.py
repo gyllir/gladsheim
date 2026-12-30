@@ -4222,8 +4222,8 @@ case " $* " in
         echo "size-pack: 0"
         exit 0
     fi;;
- *" fetch "*)
-    echo fetch >> "$dir/clones"
+ *" checkout --detach "*)
+    echo checkout >> "$dir/clones"
     if [ "$mode" = quota ] && [ "$(wc -l < "$dir/clones")" -eq 2 ]; then
         echo 'private-origin: Disk quota exceeded' >&2
         exit 1
