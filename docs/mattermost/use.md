@@ -68,6 +68,8 @@ commands only.
   discarded the question.
   If you edit or delete a question after the round starts, the bridge
   withholds any replies it has yet to post. You can ask again once the round ends.
+  The same holds for a project question that you approved with its preview.
+  `!glad reveal` then posts nothing, and you can read the answers in the terminal.
   If the opening post changes or disappears, start a new topic with
   `!glad chat Question`. You can still stop the current room with `!glad stop`.
   For an edited project proposal use `!glad refresh` in its thread instead.
@@ -319,8 +321,8 @@ the terminal. The bridge can recover a lost acknowledgement by matching
 one unedited post in the same thread. If it finds none, it says so in the
 thread and continues with the other answers. It never silently reposts a missing
 answer. This check covers answers tracked since this bridge upgrade.
-In the channel, `!glad status` checks the three threads of the topic with
-the newest answers and says so when there are more.
+In the channel, `!glad status` checks up to three threads of the topic, those
+with the newest answers first. It says how many it checked if any are left out.
 
 For uncertain delivery, check the client first. If seat A received no
 answer and its client has ended, use `!glad pass A`, then `!glad resume`.

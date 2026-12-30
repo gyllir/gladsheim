@@ -662,7 +662,7 @@ class Bridge:
                 root TEXT PRIMARY KEY,msg TEXT,stamp TEXT,jobs TEXT,receipt TEXT,completed TEXT);
             CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,receipt TEXT);
             CREATE TABLE IF NOT EXISTS drafts(prefix TEXT PRIMARY KEY,msg TEXT,posts TEXT);
-            CREATE TABLE IF NOT EXISTS questions(id TEXT PRIMARY KEY,root TEXT,post TEXT,stamp TEXT);
+            CREATE TABLE IF NOT EXISTS questions(id TEXT PRIMARY KEY,room TEXT,root TEXT,post TEXT,stamp TEXT);
             CREATE TABLE IF NOT EXISTS edits(root TEXT PRIMARY KEY,post TEXT,since INTEGER);
             CREATE TABLE IF NOT EXISTS checkouts(room TEXT PRIMARY KEY,history INTEGER);
             CREATE TABLE IF NOT EXISTS notices(id TEXT PRIMARY KEY,root TEXT,msg TEXT,stamp TEXT,body TEXT,tries INTEGER DEFAULT 0);
@@ -1248,6 +1248,7 @@ class Bridge:
 
     def kept(self, prefix, msg, parts):
         """The posts of one answer, kept before the first is sent and until its round ends.
+        Without a msg the answer came from the terminal and they stay until its receipt.
         A later text, format or language never moves a cut."""
         saved = self.one("SELECT posts FROM drafts WHERE prefix=?", prefix)
         if not saved:
@@ -1295,6 +1296,7 @@ class Bridge:
         positions={j["job"]:str(i) for i,j in enumerate(view["jobs"],1)}
         missing=set()
         lines=[]
+        checked=0
         # Each thread costs requests while other commands wait, so there are few and one failure ends them.
         for thread in threads[:3]:
             try:
@@ -1302,9 +1304,10 @@ class Bridge:
             except (Blocked,OSError,ValueError):
                 lines.append(t("Cannot verify thread history. No automatic retry."))
                 break
+            checked+=1
             missing|={positions.get(job,"?") for place,job,id in rows if place==thread and id and id not in available}
-        if len(threads)>3:
-            lines.append(t("Only the 3 of {total} threads with the newest answers were checked.",total=len(threads)))
+        if checked<len(threads) and len(threads)>1:
+            lines.append(t("Checked {count} of {total} threads, newest answers first.",count=checked,total=len(threads)))
         if missing:
             lines.append(t("Missing answer in the thread: ")+", ".join(sorted(missing))+t(". Check locally. No repost."))
         if any(not receipt for _,_,receipt in rows):
@@ -1368,13 +1371,25 @@ class Bridge:
         if edit and post_id not in (root, edit[0]) and post["create_at"] <= edit[1]:
             raise ChangedTopic("Older than the edited opening post")
         # An approval in its own post stands for the question it approved.
-        question = self.db.execute("SELECT root,post,stamp FROM questions WHERE id=?", (post_id,)).fetchone()
+        question = self.db.execute("SELECT root,post,stamp FROM questions WHERE id=?1 AND post!=?1", (post_id,)).fetchone()
         if question:
             self.checked(*question, readers)
 
+    def unchanged(self, room, root, p):
+        """Whether the approved question of this review still stands. The command that reveals the
+        review is bound to it too, because later posts are checked against that command."""
+        self.db.execute("INSERT OR IGNORE INTO questions SELECT ?,room,root,post,stamp FROM questions "
+                        "WHERE room=? LIMIT 1", (p["id"], room))
+        try:
+            self.checked(root, p["id"], signature(p))
+        except InvalidPost:
+            return False
+        return True
+
     def relink(self, root, p):
         """Let !glad refresh check the owner's edit of a proposal that continued the topic from the channel.
-        Every earlier message in its thread stays refused, also when the refresh ends without a preview."""
+        Every earlier message in its thread stays refused, also when the refresh ends without a preview.
+        An outdated refresh changes nothing, and neither does one whose check fails halfway."""
         try:
             opening = self.channel.get(root)
         except InvalidPost:
@@ -1388,7 +1403,21 @@ class Bridge:
                     AND root IN (SELECT root FROM proposals WHERE json_extract(data,'$.origin')=root)
                     AND root NOT IN (SELECT root FROM pending)""", (stamp, root)).rowcount:
                 return False
-            self.db.execute("INSERT OR REPLACE INTO edits VALUES(?,?,?)", (root, p["id"], p["create_at"]))
+            # A retried refresh can run after a newer one. The time only moves forward.
+            if not self.db.execute("""INSERT INTO edits VALUES(?,?,?) ON CONFLICT(root) DO UPDATE
+                    SET post=excluded.post,since=excluded.since WHERE excluded.since>since""",
+                                   (root, p["id"], p["create_at"])).rowcount:
+                self.db.rollback()
+                return False
+            try:
+                self.checked(root, p["id"], signature(p))
+            except ChangedTopic:
+                self.db.rollback()
+                return False
+            # Last, because the requests above take time.
+            if not -30000 <= now()-p["create_at"] <= 120000:
+                self.db.rollback()
+                return False
         return True
 
     @staticmethod
@@ -1554,12 +1583,12 @@ class Bridge:
                 self.send(root, "notice-"+msg, t("Round unknown. Resend the command."))
                 return
 
-        def check_message(*, relinked=False):
+        def check_message():
             try:
                 self.checked(root, msg, signature(p))
             except ChangedTopic:
-                if not plain and op == "refresh" and not relinked and self.relink(root, p):
-                    return check_message(relinked=True)
+                if not plain and op == "refresh" and not attached and self.relink(root, p):
+                    return True
                 if deferred or not target:
                     raise
                 if not plain and op == "stop" and not question and not attached:
@@ -2089,6 +2118,9 @@ class Bridge:
                     say(refused()["busy"])
                 else:
                     self.change_group(p, root, room, question, say)
+                return
+            if op == "reveal" and not self.unchanged(room, root, p):
+                say(t("The approved question was edited or deleted. Its answers stay out of this thread. Read them in the terminal."))
                 return
             if op == "reveal" and question:
                 self.partial_reveal(p, root, view, question.lower(), say)
@@ -2785,9 +2817,9 @@ class Bridge:
                 raise Blocked("Approval changed while checking the receipt")
         promote = selection if ticket.get("channel") else None
         self.bind(root,view["id"],stamp,bool(parent),promote=promote,spec=self.projects.get(pin["name"]))
-        if not ticket.get("attach") and ticket["origin"] != p["id"]:
-            self.db.execute("INSERT OR REPLACE INTO questions VALUES(?,?,?,?)",
-                            (p["id"],selection,ticket["origin"],ticket["stamp"]))
+        if not ticket.get("attach"):
+            self.db.execute("INSERT OR REPLACE INTO questions VALUES(?,?,?,?,?)",
+                            (p["id"],view["id"],selection,ticket["origin"],ticket["stamp"]))
         if "launch" not in view:
             view=self.call("show",view["id"])
         self.started(p,root,view,2,say)
@@ -4099,7 +4131,7 @@ class Bridge:
                 self.deliver(*args)
             except (Blocked, OSError):
                 print("Delivery held. Check source, audience and local state.", file=sys.stderr)
-        self.db.execute("DELETE FROM drafts WHERE msg NOT IN (SELECT id FROM pending)")
+        self.db.execute("DELETE FROM drafts WHERE msg IS NOT NULL AND msg NOT IN (SELECT id FROM pending)")
         self.publish_desktop()
         for key, root, msg, stamp, body, tries in self.db.execute("SELECT * FROM notices").fetchall():
             try:
