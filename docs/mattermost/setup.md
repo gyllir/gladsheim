@@ -260,9 +260,11 @@ Letting other people ask or steer an agent is outside Gladsheim; see
   (Mattermost or the engine) and why. It logs recovery once polling succeeds.
   The local bridge.db records incoming IDs and outbound intents. If the
   connection fails while checking the audience or thread, the bridge can
-  retry the reply. The bridge looks for an exact match when a round notice loses
-  its receipt. It never posts a second copy. A missing notice does not
-  block reveal. Check the thread and engine before retrying.
+  retry the reply. When a post loses its receipt, the bridge looks for an exact
+  match. It never posts a second copy. If the search finds no answer or test
+  result, a notice says so and the round goes on. A missing notice does not
+  block reveal. A repository result is kept until it is posted or the search
+  finds nothing. Check the thread and engine before retrying.
   An interrupted or blocked command may require a new message.
   Avoid replaying an old database. There is no guaranteed delivery.
 - The bridge reads the backlog in pages, oldest first. It saves its place

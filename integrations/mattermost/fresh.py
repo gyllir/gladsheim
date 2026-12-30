@@ -1,6 +1,7 @@
 """One-off clients in an existing thread. A profile identifies a model,
 never the session that is currently using that participant's seat."""
 import re
+import subprocess
 
 import addressing
 from texts import t
@@ -36,7 +37,7 @@ def send(bridge, post, root, view, choice, profile, task, say, signature):
         if shown["after"] != view["jobs"][-1]["job"] or shown["profile"] != profile:
             raise Blocked("Room changed")
         bridge.checked(root, post["id"], signature(post))
-    except Blocked as error:
+    except (Blocked, OSError, ValueError, subprocess.SubprocessError) as error:
         if "not a recipient" in getattr(error, "detail", ""):
             say(t("Profile missing from this thread. Answer the step in the terminal. Nothing sent."))
             return
@@ -58,7 +59,7 @@ def send(bridge, post, root, view, choice, profile, task, say, signature):
             cmd.append("--again")
     try:
         updated = bridge.call("--send-id", "mm-"+post["id"], *cmd, "--guard", shown["guard"], *task)
-    except Blocked:
+    except (Blocked, OSError, ValueError, subprocess.SubprocessError):
         say(t("Start unconfirmed. Check `!glad status` before trying again."))
         return
     bridge.started(post, root, updated, 1, say)

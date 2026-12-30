@@ -23,7 +23,7 @@ import fresh
 import successor
 import texts
 from texts import t
-from transport import Blocked, Channel, InvalidPost, identifier
+from transport import Blocked, Channel, InvalidPost, Uncertain, identifier, transient
 
 
 def tool_warning():
@@ -777,7 +777,9 @@ class Bridge:
 
     def mobile_text(self, room):
         view = self.call("show", room)
-        job = next((j for j in reversed(view["jobs"]) if j.get("answer") and not j.get("omission")), None)
+        # Simultaneous answers arrive in any order. Private exchanges stay in the terminal.
+        jobs = [j for j in view["jobs"] if j.get("answer") and not j.get("omission") and j.get("shared") is not False]
+        job = max(reversed(jobs), key=lambda j: j.get("answer_seq") or 0, default=None)
         if not job or view["phase"] not in ("open","decided","superseded"):
             raise Blocked("No published reply")
         text = addressing.safe(job["seat"].upper()+" · "+job["answer"])
@@ -925,6 +927,7 @@ class Bridge:
     def publish_desktop(self):
         if not self.desktop_home and not self.one("SELECT 1 FROM desktop_origins LIMIT 1"):
             return
+        held = set()
         for item in self.call("chat-queue", self.scope):
             if "notice" in item:
                 self.publish_assignment(item)
@@ -932,6 +935,8 @@ class Bridge:
             if not self.desktop:
                 continue
             room, job = item["room"], item["job"]
+            if room in held:
+                continue  # Later answers of this room wait for the earlier one.
             origin = self.db.execute("SELECT root,stamp FROM desktop_origins WHERE room=?", (room,)).fetchone()
             if not origin:
                 continue
@@ -950,9 +955,15 @@ class Bridge:
                     question = entry.get("display_question") or entry["question"].split("\n\nPublished contribution by ",1)[0]
                     index = view["jobs"].index(entry)+1
                     answer = steps.published(self, room, entry) or entry["answer"]
-                    report = entry.get("asked_by") == entry["seat"]
+                    asker = entry.get("asked_by")
+                    report = asker == entry["seat"]
                     material = self.turn_material(self.launched(view), entry)
                     text = (t("**{seat} reports**{material}\n{answer}", seat=seat, material=material, answer=answer) if report else
+                            t(
+                                "**{asker} asked {seat}** · Answer {index} · {question}\n\n**{seat}**{material}\n"
+                                "{answer}",
+                                asker=asker.upper(), index=index, question=question, seat=seat, material=material, answer=answer,
+                            ) if asker else
                             t(
                                 "**From the terminal** · Answer {index} · {question}\n\n**{seat}**{material}\n"
                                 "{answer}",
@@ -973,9 +984,12 @@ class Bridge:
                         status = "uncertain"
                         self.publish_answer(root,room,job,key,part)
                     status = "sent"
-                except Blocked:
+                except Blocked as error:
+                    if transient(error):
+                        # The turn stays queued. The next pass searches for a lost part first.
+                        held.add(room)
+                        continue
                     # Missing originals and ambiguous receipts are never reposted.
-                    pass
             self.call("chat-receipt",self.scope,job,status)
 
     def one(self, sql, *args):
@@ -1229,6 +1243,11 @@ class Bridge:
             return self.one("SELECT 1 FROM outbox WHERE id=?", key) is not None
         return True
 
+    def notice(self, key, root, msg, stamp, body):
+        """Queue a notice about a round once. Sent apart from the answers, so it cannot hold them back."""
+        self.db.execute("""INSERT OR IGNORE INTO notices(id,root,msg,stamp,body)
+            SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS(SELECT 1 FROM outbox WHERE id=?1)""", (key, root, msg, stamp, body))
+
     def publish_answer(self,root,room,job,key,body):
         self.db.execute("INSERT OR IGNORE INTO sent_answers VALUES(?,?,?,?)",(room,root,job,key))
         self.send(root,key,body)
@@ -1260,6 +1279,23 @@ class Bridge:
         msg,_,stamp=draft["origin"].partition(":")
         self.checked(root,msg,stamp)
         return draft["text"]
+
+    def foreign_draft(self, room, root):
+        try:
+            draft = self.call("correction", "show", room)
+            post = self.channel.get(draft["origin"].partition(":")[0]) if draft else {}
+        except (Blocked, OSError) as error:
+            if transient(error):
+                raise
+            return False  # Outdated or without its post, so no thread can send it any more.
+        return bool(post) and (post.get("root_id") or post["id"]) != root
+
+    def unpublished(self, view):
+        """Initial answers that are revealed but never reached the thread."""
+        return [j for j in view["jobs"][:len(view["participants"])]
+                if j.get("answer") and not j.get("omission") and j.get("shared") is not False
+                and not self.one("SELECT 1 FROM sent_answers WHERE room=? AND job=?", view["id"], j["job"])
+                and not addressing.published(self, j)]
 
     def checked(self, root, post_id, stamp, readers=None):
         self.channel.check(readers)
@@ -1302,8 +1338,8 @@ class Bridge:
                 label = t("✓ done")
             elif j.get("omission") == "missing":
                 label = t("No answer received.")
-            elif end:
-                label = end
+            elif end or state == "uncertain":
+                label = end or t("cancelled")
             elif j.get("native", {}).get("state") == "started":
                 active.add(seat)
                 label = t("working …")
@@ -1401,7 +1437,7 @@ class Bridge:
         op = ALIASES.get(op, op)
         follow_ups = ("next", "d20", "mention", *addressing.SEATS, "link", "source", "context",
                       "status", "order", "vm", "extend", "pause", "resume", "stop", "reveal", "waiting", "why",
-                      "work", "fix", "correct", "guide", "recheck")
+                      "work", "fix", "correct", "guide", "recheck", "interrupt", "discard")
         retry_job = None
         readers = not attached and words == ["!glad", "readers"]
         control = not plain and op in ("add", "pause", "resume", "stop", "interrupt", "reveal", "unrequest", "pass", "step", "order", "vm", "extend")
@@ -1418,7 +1454,8 @@ class Bridge:
             if saved and (saved[0] != signature(p) or saved[1] != target):
                 raise InvalidPost("Message or room changed")
             last = None if control or short else self.one(
-                "SELECT json_extract(jobs,'$[#-1]') FROM pending JOIN active_threads USING(root) WHERE room=?", target)
+                "SELECT json_extract(jobs,'$[#-1]') FROM pending JOIN active_threads USING(root)"
+                " WHERE room=? AND stage!='asked'", target)
             if saved:
                 if last and last != saved[2]:
                     raise InvalidPost("Round changed")
@@ -1557,7 +1594,10 @@ class Bridge:
                 return
         if plain:
             op, question = "next", text
-            if msg != root and self.quoted(root) and not attached:
+            if msg != root and self.quoted(root):
+                if attached:
+                    say(t("A question about a quote takes no files. Nothing sent. Ask without files or discard the quote with `!glad cancel`."))
+                    return
                 op = "ask"
             elif short and target and not attached:
                 if saved:
@@ -1917,9 +1957,10 @@ class Bridge:
         if not room and ((msg != root and not retry) or op not in ("advice", "chat", "review", "project", "solo", "brainstorm")):
             say(t("No conversation in this thread. Start a topic with `!glad chat Question`."))
             return
-        busy = self.one("SELECT id FROM pending JOIN active_threads USING(root) WHERE room=?", room)
+        busy = None
         if room:
             view = self.call("show", room)
+            busy = self.busy(room, view)
             if retry_job and (not view["jobs"] or view["jobs"][-1]["job"] != retry_job):
                 say(t("Round changed. Nothing sent. Check `!glad status`."))
                 return
@@ -2011,25 +2052,30 @@ class Bridge:
                 ))
                 return
             if op=="discard" and not question:
+                if msg != root and self.foreign_draft(room, root):
+                    say(t("The correction belongs to another thread. Discard it there or in the channel."))
+                    return
                 self.call("correction","discard",room)
                 say(t("No pending correction. Nothing sent."))
                 return
             if op=="interrupt" and not question:
-                if not busy or can["interrupt"]!="ok":
+                if can["interrupt"]!="ok":
                     say(t("No active open round. Check !glad status."))
                     return
-                ids=json.loads(self.one("SELECT jobs FROM pending WHERE id=?",busy))
+                # A round from the terminal has no pending post. What participants ask each other belongs to it.
+                ids=[j["job"] for j in view["jobs"] if not j.get("asked_by")]
                 self.checked(root,msg,signature(p))
                 try:
                     self.call("interrupt",room,ids[-1])
                 except Blocked:
                     say(t("Interruption unconfirmed or round already changed. Check !glad status."))
                     return
-                target,stamp=self.db.execute("SELECT root,stamp FROM pending WHERE id=?",(busy,)).fetchone()
-                if not view.get("project_test") or self.one("SELECT receipt FROM outbox WHERE id=?", "test-"+room):
-                    self.db.execute("DELETE FROM pending WHERE id=?",(busy,))
-                self.last.pop(busy,None)
-                self.update(busy,target,stamp,t("Round interrupted · Conversation paused."),set())
+                if busy and ids[-1] in json.loads(self.one("SELECT jobs FROM pending WHERE id=?",busy)):
+                    target,stamp=self.db.execute("SELECT root,stamp FROM pending WHERE id=?",(busy,)).fetchone()
+                    if not view.get("project_test") or self.one("SELECT receipt FROM outbox WHERE id=?", "test-"+room):
+                        self.db.execute("DELETE FROM pending WHERE id=?",(busy,))
+                    self.last.pop(busy,None)
+                    self.update(busy,target,stamp,t("Round interrupted · Conversation paused."),set())
                 self.advance(room)
                 say(t(
                     "Round interrupted. Requests already sent may continue. !glad resume only lifts the "
@@ -2185,7 +2231,7 @@ class Bridge:
                 self.advance(room)
                 say(t("Room stopped. Requests already sent may continue."))
                 return
-            if busy:
+            if busy or plain and op == "next" and can["ask_one"] == "busy":
                 # The engine keeps the place; this post is read again before it is sent.
                 if plain and op == "next" and not deferred and len(text.encode()) <= 8192 and text != "-":
                     self.db.execute("INSERT OR IGNORE INTO queued VALUES(?)", (room,))
@@ -2198,13 +2244,22 @@ class Bridge:
                         return
                 say(refused()["paused" if can["queue"]=="paused" else "busy"])
                 return
-            if op == "reveal" and can["reveal"] != "revealed" and not question:
-                if can["reveal"] != "ok":
+            answers = self.unpublished(view) if op == "reveal" and can["reveal"] == "revealed" else []
+            if op == "reveal" and (can["reveal"] != "revealed" or answers) and not question:
+                if can["reveal"] not in ("ok", "revealed"):
                     say(t("Opinions still incomplete.") if can["reveal"]=="busy" else refused()[can["reveal"]])
                     return
                 self.checked(root, msg, signature(p))
-                view = self.call("reveal", room)
-                answers = [j for j in view["jobs"] if not j.get("omission")]
+                if not answers:
+                    try:
+                        view = self.call("reveal", room)
+                    except (Blocked, OSError, ValueError, subprocess.SubprocessError):
+                        # The reply may be lost after the reveal. The room knows.
+                        view = self.call("show", room)
+                        if view["can"]["reveal"] != "revealed":
+                            say(t("Reveal unconfirmed. Check `!glad status`."))
+                            return
+                    answers = [j for j in view["jobs"] if not j.get("omission")]
                 if answers:
                     self.track(p, root, answers, "publish")
                 else:
@@ -2213,6 +2268,12 @@ class Bridge:
                 if missing:
                     self.send(root,"missing-"+msg,"\n".join(missing))
                 return
+            planned = None
+            if op == "step" and question.lower().split(None, 1)[:1] != ["start"]:
+                # Reading or stopping a step starts no turn.
+                planned = steps.plan(self, room, view, question, say)
+                if not planned:
+                    return
             if can["ask_one"] not in ("ok","budget"):
                 say(refused()[can["ask_one"]])
                 return
@@ -2234,7 +2295,10 @@ class Bridge:
                     say(t("No draft for this thread. Ask directly with !glad d20 Question or !glad next Question."))
                     return
             if op == "mention":
-                if self.quoted(root):
+                quote = self.quoted(root)
+                if quote == "stale":
+                    self.call("cite","drop","--thread",self.thread(root))
+                elif quote:
                     say(t("Quote active. Select a recipient with !glad argument Role or use !glad cancel."))
                     return
                 to = self.call("address",room,"--",question)
@@ -2253,6 +2317,11 @@ class Bridge:
             if op == "ask":
                 pin = addressing.request(self, root, view, p)
                 if not pin:
+                    if plain and self.quoted(root) == "stale":
+                        # Meant for one participant, so this question goes to nobody. The next one follows the usual rules.
+                        self.call("cite","drop","--thread",self.thread(root))
+                        say(t("Quote expired. Nothing sent. Select again with `!glad quote Role` or ask everyone by sending the question again."))
+                        return
                     say(t("Quote missing, expired or unconfirmed. Select again with !glad quote Role."))
                     return
                 before, separator, suffix = question.rpartition("|")
@@ -2266,7 +2335,7 @@ class Bridge:
                     action.append("--again")
             elif op in ("forseti", "step") or op in tuple(addressing.SEATS):
                 if op == "step":
-                    planned = steps.plan(self, room, view, question, say)
+                    planned = planned or steps.plan(self, room, view, question, say)
                     if not planned:
                         return
                     seat, question, special = planned
@@ -2573,9 +2642,10 @@ class Bridge:
         return f"mm:{self.scope}:{root}"
 
     def quoted(self, root):
-        pin = self.call("cite", "show", "--thread", self.thread(root))
+        """Whether a quote is selected here: empty, "stale" once the engine ended it, or "active"."""
+        refused = self.call("cite", "show", "--thread", self.thread(root)).get("refused")
         # An uncertain preview must never turn a question into a group round.
-        return pin.get("refused") != "none"
+        return {"none": "", "stale": "stale"}.get(refused, "active")
 
     def links(self, text):
         return self.call("intent","--",text)["links"]
@@ -2595,6 +2665,7 @@ class Bridge:
                     self.db.execute("INSERT INTO links VALUES(?,?,?)",(root,promote,stamp))
             elif child:
                 self.db.execute("INSERT OR REPLACE INTO review_threads VALUES(?,?)",(root,room))
+                self.db.execute("DELETE FROM pending WHERE root=? AND stage='asked'",(root,))
             else:
                 self.db.execute("INSERT INTO rooms VALUES(?,?,?)",(root,room,stamp))
             self.db.commit()
@@ -2643,12 +2714,35 @@ class Bridge:
         say(note)
 
     def track(self, p, root, jobs, stage):
+        # Questions among participants that nobody started gave way to this round.
+        self.db.execute("DELETE FROM pending WHERE root=? AND stage='asked'", (root,))
         self.db.execute("INSERT INTO pending VALUES(?,?,?,?,?)",
                         (p["id"], root, signature(p), json.dumps([j["job"] for j in jobs]), stage))
+
+    def busy(self, room, view):
+        """The post whose round this bridge still delivers. While participants answer each other
+        the engine says whether the room is free. Finished answers still go first."""
+        for msg, jobs, stage in self.db.execute(
+                "SELECT id,jobs,stage FROM pending JOIN active_threads USING(root) WHERE room=?", (room,)):
+            if stage != "asked" or any(j["job"] in json.loads(jobs) and j.get("answer") for j in view["jobs"]):
+                return msg
+
+    @staticmethod
+    def led_to(view, jobs):
+        """Turns that these answers asked other participants for. The engine queues those of the terminal itself."""
+        rest = view["jobs"][view["jobs"].index(jobs[-1])+1:]
+        return [j for j in itertools.takewhile(lambda j: j.get("asked_by"), rest)
+                if not j.get("delivery_status") and any(
+                    source["seat"] == j["asked_by"] and j["question"].split("\n\nPublished contribution by ",1)[0]
+                    in (source.get("answer") or "").replace("\r\n", "\n") for source in jobs)]
 
     def advance(self, room):
         """The engine says whether the waiting question may go now or was dropped.
         One attempt only. The pinned post is read again before spending turns."""
+        view = self.call("show", room)
+        if self.busy(room, view):
+            return
+        turns = len(view["jobs"])
         turn = self.call("queue","take",room)
         if turn and turn.get("waiting"):
             return
@@ -2658,6 +2752,23 @@ class Bridge:
         msg, _, stamp = turn["origin"].partition(":")
         try:
             post = self.channel.get(msg)
+            if turn["ready"] and signature(post) == stamp:
+                self.checked(post.get("root_id") or msg, msg, stamp)
+        except InvalidPost:
+            print("Discarded changed follow-up.", file=sys.stderr)
+            return
+        except (Blocked, OSError, ValueError):
+            # Nothing was sent. Take the same place again and read the post in the next pass.
+            if turn["ready"] and self.call("queue","put",room,"--origin",turn["origin"])["queued"]:
+                # The place was free for a moment. It must still belong to the same round.
+                if (len(self.call("show", room)["jobs"]) == turns
+                        and not self.call("correction", "show", room)):
+                    self.db.execute("INSERT OR IGNORE INTO queued VALUES(?)", (room,))
+                else:
+                    self.call("queue","take",room)
+            print("Could not check the waiting question.", file=sys.stderr)
+            return
+        try:
             if signature(post) != stamp:
                 print("Discarded changed follow-up.", file=sys.stderr)
             elif turn["ready"]:
@@ -2738,19 +2849,43 @@ class Bridge:
         room = self.one("SELECT room FROM active_threads WHERE root=?", root)
         selected = json.loads(ids)
         view = self.call("round", room, *selected)
-        test = view.get("project_test")
-        if test and view["jobs"][0]["job"] in selected:
+        failed = view["round"]["state"] == "failed"
+        finished = view["round"]["state"] == "finished"
+        test = view.get("project_test") if view["jobs"][0]["job"] in selected else None
+        # No answer of this round will follow the test.
+        asked = stage == "asked"
+        test_only = stage == "test" or bool(test and test.get("interrupted") and (view.get("paused") or view["phase"] == "stopped"))
+
+        def check_source():
+            try:
+                self.checked(root, msg, stamp)
+            except InvalidPost:
+                if failed or finished or test_only or asked:
+                    self.last.pop(msg, None)
+                    self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
+                raise
+
+        unsure = []
+        def not_found(key, name):
+            """The search came back empty. Tell the owner and let the round go on."""
+            unsure.append(key)
+            self.notice("lost-"+key, root, msg, stamp, name + " · " + t("Delivery uncertain. No resend without confirmation."))
+
+        if test:
             if test.get("running"):
                 return
             key = "test-" + room
             if not self.one("SELECT receipt FROM outbox WHERE id=?", key):
-                self.checked(root, msg, stamp)
+                check_source()
                 command = addressing.safe(json.dumps(test["command"], ensure_ascii=False))
                 output = "\n".join("> " + addressing.safe(line) for line in test["output"][-2000:].splitlines())
                 if test.get("setup"):
                     command += t("\nProject setup · {setup}", setup=addressing.safe(json.dumps(test["setup"], ensure_ascii=False)))
-                self.send(root, key, self.test_status(test) + " · " + command + "\n" + output)
-            if stage == "test" or test.get("interrupted") and (view.get("paused") or view["phase"] == "stopped"):
+                try:
+                    self.send(root, key, self.test_status(test) + " · " + command + "\n" + output)
+                except Uncertain:
+                    not_found(key, self.test_status(test))
+            if test_only:
                 if stage != "test":
                     self.update(msg, root, stamp, t("Project test cancelled."), set())
                 self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
@@ -2758,37 +2893,95 @@ class Bridge:
                 return
         choice = self.seated(self.launched(view), view)
         jobs = [j for j in view["jobs"] if j["job"] in selected]
-        failed = view["round"]["state"] == "failed"
-        finished = view["round"]["state"] == "finished"
-        status, origin = self.room_status(root, msg, stamp, ids)
+        # Clients already at work still answer after another participant failed.
+        running = (failed and view["phase"] == "open" and (view.get("deadline") or 0) > time.time()
+                   and any(j["state"] in ("queued", "reserved") for j in jobs))
+        public = view["phase"] in ("open", "decided", "superseded")
+        # The status of the round is complete before participants answer each other.
+        status, origin = (msg, stamp) if asked else self.room_status(root, msg, stamp, ids)
         ready = [j for j in jobs if j["state"] == "done" and not j.get("omission")]
         protected = any(j.get("limits") or j.get("additions") or j.get("failure") or j.get("stop_worker")
                         or j.get("login_required") or j.get("tool_issue") for j in jobs)
-        if not failed:
+        if not failed or running:
             for job in jobs:
-                # Sent apart from the answers, so a notice that hangs cannot hold them back.
                 if job.get("omission") and (reason := turn_problem(job)):
-                    self.db.execute("""INSERT OR IGNORE INTO notices(id,root,msg,stamp,body)
-                        SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS(SELECT 1 FROM outbox WHERE id=?1)""",
-                        ("missing-"+job["job"], root, msg, stamp, f"{addressing.name(job)} · {reason}"))
-        if failed:
+                    self.notice("missing-"+job["job"], root, msg, stamp, f"{addressing.name(job)} · {reason}")
+        if failed and not running and not asked:
             self.update(status, root, origin, *self.activity(choice, jobs, stage, end=t("cancelled")))
         elif stage == "blind" and not finished:
             self.update(status, root, origin, *self.activity(choice, jobs, stage, view.get("paused")))
             return
 
-        def check_source():
-            try:
-                self.checked(root, msg, stamp)
-            except InvalidPost:
-                if failed or finished:
-                    self.last.pop(msg, None)
-                    self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
-                raise
-
         limits = [dict(n, seat=addressing.name(job))
                   for job in jobs for n in job.get("limits", [])]
-        if failed:
+        if stage != "blind" and (public or not failed):
+            if not public or not all(j.get("answer") for j in ready):
+                raise Blocked("Unpublished reply")
+            for j in ready:
+                seat = addressing.name(j)
+                label = (j["voice"]["profile"] if j.get("voice") else
+                         choice["pair"][addressing.SEATS.index(j["seat"])])
+                label = t("Session") if label == t("Session disconnected") else label
+                body = steps.published(self, room, j) or addressing.safe(j["answer"]) + self.forseti_note(room, j)
+                for point in view.get("points", []):
+                    if point.get("source") == j["job"] and point.get("place_note"):
+                        body += t(
+                            "\n\nP{number} · Paragraph {paragraph} · ",
+                            number=point['number'], paragraph=point['paragraph'],
+                        ) + addressing.safe(place_note(point["place_note"]))
+                for link in j.get("point_questions", []):
+                    part = t("Paragraph {paragraph}", paragraph=link['paragraph']) if link.get("paragraph") else t("full answer")
+                    body += f"\nP{link['number']} · {part}"
+                body += addressing.details(j)
+                if j.get("tool_issue"):
+                    body = tool_warning() + "\n\n" + body
+                index = view["jobs"].index(j)+1
+                role = " · "+addressing.safe(j["role"]) if j.get("role") else ""
+                checkout = self.turn_material(choice, j)
+                head = t(
+                    "**{seat}**{role} · `{label}`{checkout} · Answer {index}\n\n",
+                    seat=seat, role=role, label=label, checkout=checkout, index=index,
+                )
+                if asked:
+                    head = ""
+                    body = t(
+                        "**{asker} asked {seat}** · Answer {index} · {question}\n\n**{seat}**{material}\n"
+                        "{answer}",
+                        asker=j["asked_by"].upper(), index=index, seat=seat, material=checkout, answer=body,
+                        question=addressing.safe(j.get("display_question") or j["question"]),
+                    )
+                first = addressing.limit_text(j["limits"]) + "\n" if j.get("limits") else ""
+                prefix = f"{msg}-{j['job']}"
+                for key, part in self.parts(prefix, body, head=head, first=first):
+                    if self.one("SELECT receipt FROM outbox WHERE id=?", key):
+                        continue
+                    check_source()
+                    try:
+                        try:
+                            self.publish_answer(root, room, j["job"], key, part)
+                        except Uncertain:
+                            # Old first posts omitted limits when the status already showed them.
+                            # The recorded intent only allows recovery of an exact match.
+                            if not first or key != prefix+"-0":
+                                raise
+                            self.send(root, key, head + part.removeprefix(head + first))
+                    except Uncertain:
+                        not_found(key, seat)
+                        break
+        # What these answers asked other participants for follows under the same message.
+        follow = self.led_to(view, jobs) if stage != "blind" else []
+        if asked and (running or not failed):
+            follow = [j for j in jobs if j["state"] != "done"] + follow
+        follow = [j["job"] for j in view["jobs"] if j in follow]
+        if asked and not finished and (running or not failed):
+            self.db.execute("UPDATE pending SET jobs=? WHERE id=?", (json.dumps(follow), msg))
+            return
+        if running or not failed and not finished:
+            live = any((j.get("progress") or {}).get("partial") for j in jobs)
+            self.update(status, root, origin, *self.activity(choice, jobs, stage, view.get("paused"), live=True), live=live)
+            return
+        note = None
+        if failed and (not asked or any(j["state"] == "uncertain" for j in jobs)):
             note = {"start_unknown": t("Delivery uncertain. Check locally. Withdraw with `!glad unrequest`. No automatic restart."),
                     "withdrawn": t("One-off request withdrawn. No automatic restart.")}.get(
                 view["round"]["reason"], t("Round incomplete. Check locally. No automatic restart."))
@@ -2816,75 +3009,39 @@ class Bridge:
             if limits:
                 note = addressing.limit_text(limits) + "\n" + note
             key = "failed-"+msg
+        elif stage == "blind" and public and view["phase"] != "open":
+            # Revealed and decided at the terminal. The thread only shows answers revealed in chat.
+            self.update(status, root, origin, refused()["closed"], set())
         elif stage == "blind":
             visible = self.update(status, root, origin, self.summary(view, choice, jobs, stage), set())
             fallback = addressing.limit_text(limits) + "\n" if limits and not visible else ""
             key = "ready-"+msg
             note = self.call_owner(fallback + t("Review complete. Reveal together with `!glad reveal`.")
                       + (t(" Return to the conversation with !glad back.") if self.one("SELECT room FROM review_threads WHERE root=?",root) else ""))
-        else:
-            if view["phase"] != "open" or not all(j.get("answer") for j in ready):
-                raise Blocked("Unpublished reply")
-            for j in ready:
-                seat = addressing.name(j)
-                label = (j["voice"]["profile"] if j.get("voice") else
-                         choice["pair"][addressing.SEATS.index(j["seat"])])
-                label = t("Session") if label == t("Session disconnected") else label
-                body = steps.published(self, room, j) or addressing.safe(j["answer"]) + self.forseti_note(room, j)
-                for point in view.get("points", []):
-                    if point.get("source") == j["job"] and point.get("place_note"):
-                        body += t(
-                            "\n\nP{number} · Paragraph {paragraph} · ",
-                            number=point['number'], paragraph=point['paragraph'],
-                        ) + addressing.safe(place_note(point["place_note"]))
-                for link in j.get("point_questions", []):
-                    part = t("Paragraph {paragraph}", paragraph=link['paragraph']) if link.get("paragraph") else t("full answer")
-                    body += f"\nP{link['number']} · {part}"
-                body += addressing.details(j)
-                if j.get("tool_issue"):
-                    body = tool_warning() + "\n\n" + body
-                index = view["jobs"].index(j)+1
-                role = " · "+addressing.safe(j["role"]) if j.get("role") else ""
-                checkout = self.turn_material(choice, j)
-                head = t(
-                    "**{seat}**{role} · `{label}`{checkout} · Answer {index}\n\n",
-                    seat=seat, role=role, label=label, checkout=checkout, index=index,
-                )
-                first = addressing.limit_text(j["limits"]) + "\n" if j.get("limits") else ""
-                prefix = f"{msg}-{j['job']}"
-                for key, part in self.parts(prefix, body, head=head, first=first):
-                    if self.one("SELECT receipt FROM outbox WHERE id=?", key):
-                        continue
-                    check_source()
-                    try:
-                        self.publish_answer(root, room, j["job"], key, part)
-                    except Blocked:
-                        # Old first posts omitted limits when the status already showed them.
-                        # The recorded intent only allows recovery of an exact match.
-                        if not first or key != prefix+"-0":
-                            raise
-                        self.send(root, key, head + part.removeprefix(head + first))
-        if not failed and not finished:
-            live = any((j.get("progress") or {}).get("partial") for j in jobs)
-            self.update(status, root, origin, *self.activity(choice, jobs, stage, view.get("paused"), live=True), live=live)
-            return
         if finished and stage == "publish":
             if view.get("criterion_table") and any(j["job"] in selected for j in view["jobs"][:len(view["participants"])]):
                 table = addressing.criterion_table(view["criterion_table"])
                 for key, part in self.parts("criteria-"+msg, table):
                     check_source()
-                    self.send(root, key, part)
+                    try:
+                        self.send(root, key, part)
+                    except Uncertain:
+                        not_found(key, t("Criterion verdicts"))
+                        break
             body = self.summary(view, choice, jobs, stage)
-            if self.update(status, root, origin, body, set()) and not protected:
+            if self.update(status, root, origin, body, set()) and not protected and not unsure:
                 # All chunks have receipts. Only this exact finished status can be removed.
                 self.db.execute("UPDATE room_status SET completed=? WHERE root=? AND msg=?", (digest(body),root,status))
         self.last.pop(status, None)
         # A missing notice receipt must never keep a finished round busy.
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            if failed or stage == "blind":
-                self.db.execute("INSERT INTO notices(id,root,msg,stamp,body) VALUES(?,?,?,?,?)", (key, root, msg, stamp, note))
-            self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
+            if note:
+                self.notice(key, root, msg, stamp, note)
+            if follow:
+                self.db.execute("UPDATE pending SET jobs=?,stage='asked' WHERE id=?", (json.dumps(follow), msg))
+            else:
+                self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
 
     def board(self, msg=None, *, off=False):
         saved = self.db.execute("SELECT post,checked FROM board WHERE scope=?", (self.scope,)).fetchone()
@@ -3423,7 +3580,10 @@ class Bridge:
         self.checked(root, p["id"], signature(p))
         try:
             result = self.call(*args, "--", name)
-        except Blocked:
+        except PreparationFailed as error:
+            say(error.describe())
+            return
+        except (Blocked, OSError, ValueError, subprocess.SubprocessError):
             say(t("Group change unconfirmed. Check `!glad status` and choose a group with `!glad groups`."))
             return
         if code:
@@ -3436,7 +3596,8 @@ class Bridge:
         body, refusal = sources.shown(
             addressing.secret_notice(result) + t("**Change group** · Preview"),
             t("Question\n{question}\n\nHistory\n{history}", question=result['question'], history=result['history']),
-            addressing.safe(t(
+            (t("Only this thread switches to the new group. Channel messages and other threads keep their group.\n")
+             if self.conversation else "") + addressing.safe(t(
                 "Recipients: {people}. Up to {turns} in {hours}.\nThe new group starts here with "
                 "the question and history above. The previous room stays intact. Files and sessions stay "
                 "there.\nStart within 10 minutes with `!glad change-group {name} now {code}`.",
@@ -3469,7 +3630,7 @@ class Bridge:
         try:
             self.approvals.redeem(confirm[1], scope, binding)
             revealed = self.call("reveal-partial", view["id"])
-        except Blocked:
+        except (Blocked, OSError, ValueError, subprocess.SubprocessError):
             say(t("Reveal unconfirmed. Check `!glad status`."))
             return
         with self.db:
@@ -3721,7 +3882,6 @@ class Bridge:
         assignment.refresh(self)
         if self.desktop:
             self.link_desktop()
-        self.publish_desktop()
         # A turn started at the terminal may have no round card in this thread.
         for msg, (room, root, stamp, selected) in list(self.addition_posts.items()):
             try:
@@ -3743,6 +3903,7 @@ class Bridge:
                 self.deliver(*args)
             except (Blocked, OSError):
                 print("Delivery held. Check source, audience and local state.", file=sys.stderr)
+        self.publish_desktop()
         for key, root, msg, stamp, body, tries in self.db.execute("SELECT * FROM notices").fetchall():
             try:
                 self.checked(root, msg, stamp)
@@ -3762,7 +3923,7 @@ class Bridge:
             print("Overview update held.", file=sys.stderr)
         # Also after a restart, and once participants have answered each other.
         for (room,) in self.db.execute("""SELECT room FROM queued WHERE room NOT IN
-                (SELECT room FROM active_threads JOIN pending USING(root))""").fetchall():
+                (SELECT room FROM active_threads JOIN pending USING(root) WHERE stage!='asked')""").fetchall():
             try:
                 self.advance(room)
             except Blocked as error:

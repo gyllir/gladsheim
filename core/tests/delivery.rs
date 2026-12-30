@@ -459,6 +459,87 @@ fn fixture() -> Result<(tempfile::TempDir, rusqlite::Connection, String, [String
     ))
 }
 #[test]
+fn a_linked_thread_gets_what_its_round_leads_to() -> Result<()> {
+    use gladsheim_core::{Order, send::Submission};
+    let dir = tempfile::tempdir()?;
+    let mut db = open(&dir.path().join("db"))?;
+    let scope = "a".repeat(64);
+    let send = |token: &str, mattermost: bool, message| Submission {
+        token: token.into(),
+        mattermost: mattermost.then(|| scope.clone()),
+        message,
+        profiles: vec![],
+        resume: None,
+        label: Default::default(),
+    };
+    let chat = Chat {
+        advice: false,
+        members: vec![],
+        setup: None,
+        question: "Start".into(),
+        brainstorm: false,
+        order: Order::Together,
+        root: Some(dir.path().to_owned()),
+        budget: 40,
+        seconds: 3600,
+    };
+    let (view, _) = send("mm-start", true, chat).accept(&mut db)?;
+    let id = view["id"].as_str().unwrap().to_owned();
+    let queued = |db: &mut rusqlite::Connection| -> Result<usize> {
+        let queue = apply(
+            db,
+            ChatQueue {
+                scope: scope.clone(),
+            },
+        )?;
+        Ok(queue.as_array().unwrap().len())
+    };
+    let reply =
+        |db: &mut rusqlite::Connection, job: &serde_json::Value, text: &str| -> Result<()> {
+            let job = job["job"].as_str().unwrap().to_owned();
+            apply(db, Start { job: job.clone() })?;
+            let text = text.into();
+            apply(db, Answer { job, text })?;
+            Ok(())
+        };
+    // The bridge follows its own rounds. One from the command line stays out of the thread,
+    // whatever its identifier. One from the terminal is queued with every question it leads to.
+    let mut before = 0;
+    for (token, mattermost, own, asked) in [
+        ("mm-start", true, 0, 0),
+        ("mm-next", false, 0, 0),
+        ("command-line", false, 0, 0),
+        ("terminal", true, 2, 2),
+    ] {
+        if token != "mm-start" {
+            let discuss = Discuss {
+                guard: None,
+                setup: None,
+                guide: None,
+                id: id.clone(),
+                question: token.into(),
+                order: Some(Order::Together),
+                after: None,
+            };
+            send(token, mattermost, discuss).accept(&mut db)?;
+        }
+        let jobs = apply(&mut db, Show { id: id.clone() })?["jobs"].clone();
+        let jobs = jobs.as_array().unwrap();
+        reply(&mut db, &jobs[jobs.len() - 2], "@B? Which port?")?;
+        reply(&mut db, &jobs[jobs.len() - 1], "Done")?;
+        for text in ["@A? Why that port?", "Because."] {
+            let view = apply(&mut db, Show { id: id.clone() })?;
+            let job = view["jobs"].as_array().unwrap().last().unwrap().clone();
+            assert!(job["asked_by"].is_string());
+            reply(&mut db, &job, text)?;
+        }
+        let now = queued(&mut db)?;
+        assert_eq!(now - before, own + asked, "{token}");
+        before = now;
+    }
+    Ok(())
+}
+#[test]
 fn assignment_notices_start_at_upgrade_and_follow_the_current_occasion() -> Result<()> {
     use serde_json::json;
     let (dir, db, room, _) = fixture()?;

@@ -57,8 +57,10 @@ commands only.
   `!glad d20 Question` to roll for just one round.
 - Replies appear under the message you sent. Reply inside any previous
   discussion thread to pick up that topic without changing the channel's
-  current topic. One follow-up can wait for an open round to finish.
+  current topic. One follow-up can wait for an open round to finish,
+  including a round from the terminal.
   Pause or stop cancels that follow-up. Edits and deletions invalidate it.
+  It keeps its place while Mattermost cannot be reached for the check.
   If you edit or delete a question after the round starts, the bridge
   withholds any replies it has yet to post. You can ask again once the round ends.
 - Use `!glad chat` with a question to start fresh. Use `!glad review` for
@@ -130,7 +132,8 @@ commands only.
   Without an open step, `2` reaches the participants as usual.
   A number outside the offered options shows the valid numbers and spends no turn. `!glad step`
   alone shows the open step again. `!glad step stop` closes the step in
-  the terminal and the thread. It sends nothing and costs no turn. Use
+  the terminal and the thread. It sends nothing and costs no turn. Both also
+  work in a paused or expired room. Use
   `!glad step start B` to begin again. `!glad stop` stops the whole room.
   Each step spends one of the room's remaining turns. An entry that fits no
   open step sends nothing.
@@ -244,7 +247,7 @@ with files get one refusal in the thread. The bridge replies in English by defau
 
 | Thread reply | Result |
 |---|---|
-| `!glad reveal` | Publish both initial reviews to this thread. |
+| `!glad reveal` | Publish both initial reviews to this thread. Repeat it if revealed answers are missing here. |
 | `!glad next Which assumption would change your answer?` | Use the room order. Chats and brainstorms default to simultaneous replies, reviews to round robin. |
 | `!glad d20 What happens exactly at the boundary?` | Roll for speaking order. The second participant sees the first answer. |
 | `!glad order round-robin`, `!glad order together` or `!glad order d20` | Short forms include `rr`, `rotate` and `dice`. Set the order for every later question to the group, here and in the terminal, until you change it. `!glad order` and `!glad status` show it. `!glad d20 Question` stays a one-off. |
@@ -254,8 +257,8 @@ with files get one refusal in the thread. The bridge replies in English by defau
 | `!glad add B Check Windows too.` | Send the addition only to seat B. A single letter from A to H at the start always names a seat, so don't begin a text for everyone with the word “A”. |
 | `!glad correct Consider Windows too.` | Save a correction in this thread. No model call. Replaces the previous draft and cancels any queued automatic follow-up. |
 | `!glad next` or `!glad d20` | Send that draft to both participants once the room is ready. Use the normal order or roll for order. |
-| `!glad discard` | Drop the correction without removing the original chat message. |
-| `!glad interrupt` | End outstanding replies in an open discussion and pause. Spent turns stay spent. Remote requests can still finish. |
+| `!glad discard` | Drop the correction without removing the original chat message. Send it in the thread of the correction or in the channel. |
+| `!glad interrupt` | End outstanding replies in an open discussion and pause, also in a round from the terminal. Spent turns stay spent. Remote requests can still finish. |
 | `!glad status` | Inspect the phase, active participants, pause state, turns, draft and gaps in posted answers. |
 | `!glad resume at reset` or `!glad resume cancel` | Schedule or cancel [one more turn](../reviews.md#provider-limits) after a usage limit. Check the time with `!glad status`. |
 | `!glad pause` or `!glad resume` | Control new starts. A running request may finish. Resuming alone sends no question. |
@@ -301,12 +304,14 @@ Use the separate private notes in the terminal for personal material.
 
 If a reply vanishes, status reports its position. Check the original in
 the terminal. The bridge can recover a lost acknowledgement by matching
-one unedited post in the same thread. It never silently reposts a missing
+one unedited post in the same thread. If it finds none, it says so in the
+thread and continues with the other answers. It never silently reposts a missing
 answer. This check covers answers tracked since this bridge upgrade.
 
 For uncertain delivery, check the client first. If seat A received no
 answer and its client has ended, use `!glad pass A`, then `!glad resume`.
 The turn stays charged. A definite refusal is marked missing automatically.
+Finished answers from the other participants still appear in the thread.
 The thread and `!glad status` show the provider's message when available.
 An unsent turn stays ready at no cost. For a login failure, sign in on the
 named host and start that turn again from the terminal.
@@ -327,7 +332,8 @@ with fresh history and no previous source attachments.
 To change the group in this thread (**2**), reply with `!glad change-group Installation`.
 Check the recipients, question, published history and limits. Repeat the
 displayed command with its code within ten minutes to start the first
-round. The new room takes over this thread. The old room, files and
+round. The new room takes over this thread only. Channel messages and other
+threads keep the previous group. The old room, files and
 sessions stay intact. A changed preview needs a new approval.
 
 For independent reviews, send `!glad group-review sample Installation | Does the installer need root?`
@@ -349,7 +355,9 @@ a plain reply starts no turn. No turn is spent on previews.
 Use `!glad ask What is your evidence?`, or simply write the question as a
 reply in conversation mode. Only Operations answers. Everyone in the group and
 the private channel can see the exchange. Use `!glad cancel` to discard the
-selection. A new turn or ten minutes invalidate the selection.
+selection. A new turn or ten minutes invalidate the selection. The next plain
+reply then tells you so and is not sent. After that, questions go to the usual
+recipients again. A question about a quote takes no files.
 
 To ask about several open points, send `!glad ask P1 P3 P4 | Question`.
 Omit `| Question` to keep each point's own question. Seat A answers by
@@ -554,6 +562,9 @@ engine. Anyone with owner access to its data can read it. Notes stay out
 of prompts and chat. Use `m` to ask everyone or address one reviewer.
 The shared message field tells you when your question and replies will go
 back to the original private Mattermost thread. Send once with Enter.
+If a participant's shared answer asks another one with `@Name?`, the reply
+appears in the thread too, also after a question sent from chat. It follows
+the answer that asked, under the same message.
 Keep the initial reveal in chat. CLI submissions, earlier jobs, hidden
 answers and other rooms are never automatically posted by this path.
 Use a separate home for unrelated private work. Shared room history can

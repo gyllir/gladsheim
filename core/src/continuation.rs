@@ -78,7 +78,13 @@ fn target(
     }
     let (mut info, profile, deadline, scope) = if assignment {
         let order = work::apply(db, id, work::Command::Status, None)?;
-        let p = &order["plan"];
+        // The status masks secrets. Compare with the plan as approved.
+        let p: Value = serde_json::from_str(&db.query_row(
+            "SELECT plan FROM work_orders WHERE ticket=?",
+            [order["plan"]["ticket"].as_str()],
+            |r| r.get::<_, String>(0),
+        )?)?;
+        let p = &p;
         let r = &order["result"];
         let job = r["limit_job"]
             .as_str()

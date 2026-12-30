@@ -24,6 +24,10 @@ class InvalidPost(Blocked):
     """The source was changed or removed."""
 
 
+class Uncertain(Blocked):
+    """A search did not find the post of an attempt without a receipt."""
+
+
 def identifier(value):
     if not isinstance(value, str) or not re.fullmatch("[a-z0-9]{26}", value):
         raise Blocked("Invalid Mattermost id")
@@ -264,7 +268,7 @@ class Channel:
                    and p.get("delete_at") == 0 and not p.get("edit_at")
                    and p.get("message") == text]
         if len(matches) != 1:
-            raise Blocked("Delivery uncertain")
+            raise Uncertain("Delivery uncertain")
         return identifier(matches[0]["id"])
 
     def start_thread(self, text, key):

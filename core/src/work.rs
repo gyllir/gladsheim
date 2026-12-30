@@ -1238,7 +1238,9 @@ pub(super) fn notice(plan: &Value, result: &Value) -> Value {
         .next()
         .unwrap_or_default();
     // For a point the excerpt and evidence follow the first line.
-    let task = crate::inbox::short(&plan["task"]);
+    let mut task = plan["task"].clone();
+    crate::secrets::Scan::default().field("task", &mut task);
+    let task = crate::inbox::short(&task);
     let title = task.trim().lines().next().unwrap_or_default();
     let title = title.split_once("```").map_or(title, |(before, _)| before);
     json!({"ticket":plan["ticket"],"task":title,
@@ -1931,7 +1933,7 @@ pub fn apply_with_policy(
         order["seat_profiles"] = json!(seat_profiles(&state(db, id)?));
         crate::secrets::Scan::default().assignment_preview(&mut order);
     } else {
-        crate::secrets::Scan::default().commands(&mut order["plan"]);
+        crate::secrets::Scan::default().assignment(&mut order["plan"]);
         crate::secrets::Scan::default().field("summary", &mut order["summary"]);
     }
     Ok(order)
@@ -2021,6 +2023,29 @@ mod tests {
         let export = acceptances(&db, "r")?;
         assert!(export.contains("Criterion | primary | extra\n    C2 | not met | not checked"));
         assert!(!export.contains("old"));
+        Ok(())
+    }
+
+    #[test]
+    fn secrets_from_the_draft_stay_hidden_in_every_state() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = crate::open(&dir.path().join("state"))?;
+        let plan = json!({"ticket":"t","task":"Use password=hunter2secret here","criteria":"password=hunter2secret works",
+            "scope":"password=hunter2secret","instruction":"password=hunter2secret","choices":{"P1":{"task":"password=hunter2secret"}},
+            "writer":"w","reviewer":"r","policy":{"test":["password=hunter2secret"]}});
+        db.execute_batch("INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','abc',0,0,'decided');")?;
+        for state in ["queued", "running", "cancelled", "accepted"] {
+            db.execute("INSERT OR REPLACE INTO work_orders(ticket,review,state,plan,stamp,result) VALUES('t','r',?,?,'s',?)",
+                params![state, plan.to_string(), json!({"history":[],"started":0}).to_string()])?;
+            let order = apply(&db, "r", Command::Status, None)?;
+            assert_eq!(order["state"], state);
+            assert!(
+                !order.to_string().contains("hunter2secret"),
+                "{state}: {order}"
+            );
+        }
+        let told = notice(&plan, &json!({"history":[]}));
+        assert_eq!(told["task"], "Use password=[removed] here");
         Ok(())
     }
 

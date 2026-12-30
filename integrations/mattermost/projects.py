@@ -8,7 +8,7 @@ import time
 import addressing
 import sources
 from texts import t
-from transport import Blocked
+from transport import Blocked, InvalidPost
 
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
 
@@ -80,6 +80,10 @@ def channel_selection(bridge):
         if ticket["topic"] != topic or not ticket.get("pin") or not ticket.get("attach"):
             continue
         if ticket.get("ready"):
+            if int(time.time()*1000) > deadline(bridge,ticket,"renewable"):
+                # Nobody can use or renew it any more. The topic goes on.
+                bridge.db.execute("DELETE FROM proposals WHERE root=?", (root,))
+                continue
             return root
         # The owner may have checked the box and sent the question between polls.
         if bridge.one("SELECT 1 FROM previews WHERE post=? AND NOT consumed",ticket["preview"]):
@@ -302,17 +306,22 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         )
         return
     if op == "back":
-        if bridge.one("SELECT id FROM pending WHERE root=?", root):
+        if bridge.one("SELECT id FROM pending WHERE root=? AND stage!='asked'", root):
             say(t("Round in progress. Wait for it to finish or use !glad stop."))
             return
         if db.execute("DELETE FROM review_threads WHERE root=?", (root,)).rowcount:
+            db.execute("DELETE FROM pending WHERE root=?", (root,))
             db.execute("DELETE FROM proposals WHERE root=?", (root,))
             say(t("Back in the conversation. The review remains available in the terminal."))
         else:
             say(t("No parent conversation."))
         return
+    if (ticket or op in ("source", "link", "attach")) and bridge.one("SELECT 1 FROM review_threads WHERE root=?", root):
+        # One thread keeps one parent. A second level would lose the way back.
+        say(t("This thread already switched to another room. Return with `!glad back` first or send the command in the channel. Nothing started."))
+        return
     if bridge.one(
-        "SELECT id FROM pending JOIN active_threads USING(root) WHERE room=?", room
+        "SELECT id FROM pending JOIN active_threads USING(root) WHERE room=? AND stage!='asked'", room
     ):
         say(
             t("Round in progress. Wait for answers before changing projects.")
@@ -458,6 +467,15 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             "INSERT OR REPLACE INTO proposals VALUES(?,?)", (root, json.dumps(ticket))
         )
 
+    def withdrawn():
+        if not room and not (ticket.get("channel") and current_topic(bridge)):
+            # No conversation to return to, so the selection can be confirmed again.
+            say(t("Approval withdrawn or changed. Nothing started. Select again with !glad refresh."))
+            return
+        bridge.approvals.withdraw(f"mm:{root}")
+        db.execute("DELETE FROM proposals WHERE root=?", (root,))
+        say(t("Selection withdrawn or changed. This question was not sent. Send it again to continue the conversation or select a repository with `!glad repos`."))
+
     if op in ("start", "use"):
         if ticket.get("channel") and (not bridge.conversation or ticket["topic"] != current_topic(bridge)):
             say(t("Current conversation changed. Nothing started. Select again with !glad repos."))
@@ -483,12 +501,15 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             if not at or ticket.get("reaction"):
                 vote = bridge.channel.approval(ticket["preview"])
                 if at and at != vote:
-                    say(t("Approval withdrawn or changed. Nothing started. Select again with !glad refresh."))
+                    withdrawn()
                     return
                 at = vote
             elif ticket.get("approval_post"):
                 try:
                     bridge.checked(root, ticket["approval_post"], ticket["approval_stamp"])
+                except InvalidPost:
+                    withdrawn()
+                    return
                 except Blocked:
                     say(t("Approval changed. Nothing started. Select again with !glad refresh."))
                     return

@@ -103,7 +103,13 @@ pub(super) fn round(view: &Value, wanted: &[String], now: i64) -> Result<Value> 
         "These turns are not a round of this room"
     );
     let finished = round.iter().all(|j| j["state"] == "done");
-    let failed = !matches!(view["phase"].as_str(), Some("blind" | "open"))
+    let ended = match view["phase"].as_str() {
+        Some("blind" | "open") => false,
+        // Nothing of this round is missing, the owner has only moved on.
+        Some("decided" | "superseded") => !finished,
+        _ => true,
+    };
+    let failed = ended
         || round.iter().any(|j| {
             j["state"] == "uncertain"
                 || j["not_sent"].is_object()
@@ -227,6 +233,9 @@ mod tests {
             round(&room("stopped", &["done"]), &ids(&["j0"]), 50)?["state"],
             "failed"
         );
+        // A decision ends the room after its round, so the round stays finished.
+        let decided = room("decided", &["done", "done"]);
+        assert_eq!(round(&decided, &both, 100)?["state"], "finished");
         Ok(())
     }
 }

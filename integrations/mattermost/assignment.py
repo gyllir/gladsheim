@@ -639,8 +639,17 @@ def request(b, room, root, post, op, question, signature, say, order=None):
                 lines.append(safe(item.get("profile",order["plan"]["reviewer"])+": "+item["finding"]))
         if "task" in order["plan"]:
             lines.append(assignment_text(order))
-        body = "\n".join(line for line in lines if line)[:3400]
-        if order["state"] in ("queued", "running"):
+        body = "\n".join(line for line in lines if line)
+        active = order["state"] in ("queued", "running")
+        if len(body) > 3400:
+            for key, part in b.parts("order-"+post["id"], body):
+                b.checked(root, post["id"], signature(post))
+                b.send(root, key, part)
+            if not active:
+                return
+            # The report stays above. Only this post follows the assignment.
+            body = "\n".join(line for line in lines[:3] if line)
+        if active:
             ticket = order["plan"]["ticket"]
             text = live_status(b.call("show", room), ticket, body)
             if text is not None:

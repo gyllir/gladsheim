@@ -178,9 +178,13 @@ def result(bridge, key):
         data = None
         err = out.with_suffix(".err")
         error = err.read_text(errors="replace").strip().removeprefix("Error: ")[:500] if err.exists() else ""
-    for suffix in (".json", ".err"):
-        out.with_suffix(suffix).unlink(missing_ok=True)
     return data, error or t("Stopped without a report, possibly after a restart. Try again.")
+
+
+def done(bridge, key):
+    bridge.db.execute("UPDATE source_jobs SET done=1 WHERE key=?", (key,))
+    for suffix in (".json", ".err"):
+        (jobs_dir(bridge) / key).with_suffix(suffix).unlink(missing_ok=True)
 
 
 def poll(bridge):
@@ -197,17 +201,27 @@ def poll(bridge):
             bridge.channel.check()
         except (Blocked, OSError, ValueError):
             continue
-        bridge.db.execute("UPDATE source_jobs SET done=1 WHERE key=?", (key,))
         data, error = result(bridge, key)
         if active and data is None:
-            bridge.send(root, "source-timeout-" + key,
-                        t(
-                            "Stopped after {minutes} minutes without a result. Nothing added. Retry or check"
-                            " the host connection.",
-                            minutes=LIMIT // 60,
-                        ))
-            continue
-        bridge.send(root, "source-done-" + key, report(bridge, args, data, error, root))
+            # A second attempt must send the same notice.
+            kind = "timeout"
+            bridge.db.execute("UPDATE source_jobs SET kind=? WHERE key=?", (kind, key))
+        try:
+            if kind == "timeout":
+                bridge.send(root, "source-timeout-" + key,
+                            t(
+                                "Stopped after {minutes} minutes without a result. Nothing added. Retry or check"
+                                " the host connection.",
+                                minutes=LIMIT // 60,
+                            ))
+            else:
+                bridge.send(root, "source-done-" + key, report(bridge, args, data, error, root))
+        except (Blocked, OSError, ValueError) as failure:
+            if transient(failure):
+                # The result stays. The next pass searches for a lost post before anything else.
+                continue
+            print("Repository result unconfirmed. Check the thread.", file=sys.stderr)
+        done(bridge, key)
 
 
 def report(bridge, args, data, error, root=None):
@@ -244,8 +258,7 @@ def cancel(bridge, root):
             "AND json_extract(args,'$[0]')='add'", (root,)).fetchall():
         if not stop(bridge, key, pid, started_ident):
             continue
-        bridge.db.execute("UPDATE source_jobs SET done=1 WHERE key=?", (key,))
-        result(bridge, key)
+        done(bridge, key)
 
 
 def run(bridge, *args, timeout=40):

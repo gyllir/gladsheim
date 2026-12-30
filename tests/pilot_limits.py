@@ -160,6 +160,14 @@ class Limits(pilot.Pilot):
         self.assertIn("permission changed", view["continuation_reason"])
         self.assertEqual(self.wait_work("held")["started"], 2)
 
+    def test_assignment_reset_with_a_masked_criterion(self):
+        args = self.implementation("claude-window-block password=hunter2secret", budget=3)
+        self.ok(*args, "approve", self.stamp)
+        self.wait_work("held")
+        self.assertNotIn("hunter2secret", json.dumps(self.ok(*args, "status")["plan"]))
+        self.future_reset(self.work_id)
+        self.assertEqual(self.ok(*args, "resume", "--at-reset")["continuation"]["step"], 2)
+
     def test_assignment_reset(self):
         args = self.implementation("claude-window-block", budget=3)
         self.ok(*args, "approve", self.stamp)

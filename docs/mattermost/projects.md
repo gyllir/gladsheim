@@ -37,7 +37,9 @@ revision and approve a review. For host settings see [setup](setup.md#configure-
 
 A selection made inside an existing thread stays there. In command-only
 mode use `!glad next QUESTION` in the selection thread. Remove the reaction
-before sending the question or use `!glad cancel` to withdraw. The bridge
+before sending the question or use `!glad cancel` to withdraw. After you remove
+the reaction, the bridge does not send the next question and says so. Later
+questions continue the previous topic. The bridge
 rechecks the approval, recipients and source before starting. During the
 first day after an expired channel selection (including a previous version's
 thread-only card posted in that channel), a new channel question may receive
@@ -327,7 +329,8 @@ named `gladsheim-fetch-*` before manual cleanup.
   The private service polls reactions while previews are open.
 - Reviewers start fresh with the requested question. No earlier discussion
   is copied. Use `!glad reveal` to compare both reviews. After delivery
-  `!glad back` returns to the parent conversation in that thread.
+  `!glad back` returns to the parent conversation in that thread. Return
+  before you open another review there or open it from the channel.
 
 ## Choose the same checkout in the terminal
 
@@ -376,6 +379,7 @@ with the full ID. A reply to the post only gets the same hint. The delegate prev
 shows when to expect this notice. Use `--quiet` on both calls to skip it.
 Other local assignments send no notice.
 
+A long report arrives in numbered parts.
 While an assignment runs, `!glad work` shows the current step and how many
 seconds have passed since the client last reported activity. In a blind room
 only the step count appears. The bridge updates the status post in place.

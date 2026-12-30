@@ -240,6 +240,12 @@ pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Resul
         tx.execute("INSERT INTO direct_replies VALUES(?)", [&new])?;
         tx.execute("INSERT INTO room_replies VALUES(?)", [&new])?;
         event(tx, id, &format!("asked by {author}"), Some(&new), "engine")?;
+        // An answer queued for the linked thread takes the reply along. The bridge
+        // follows the rounds it started itself.
+        tx.execute(
+            "INSERT INTO chat_dispatch(job) SELECT ?1 FROM chat_dispatch WHERE job=?2",
+            params![new, job],
+        )?;
         asked.push(new);
     }
     Ok(asked)
