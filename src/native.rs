@@ -654,13 +654,14 @@ impl Native {
         let mut c = owner_command(&self.provider, &self.path);
         if let Some(scratch) = &self.scratch {
             // Commands inherit the client's environment, so nothing private goes in.
-            c.env_clear().env("TMPDIR", scratch.path());
+            c.env_clear();
             for name in codex::ENVIRONMENT.iter().chain(&["CLAUDE_CONFIG_DIR"]) {
-                if *name != "TMPDIR"
-                    && let Some(value) = env::var_os(name)
-                {
+                if let Some(value) = env::var_os(name) {
                     c.env(name, value);
                 }
+            }
+            for name in ["TMPDIR", "TMP", "TEMP"] {
+                c.env(name, scratch.path());
             }
         }
         c.env("GLADSHEIM_JOB", job);

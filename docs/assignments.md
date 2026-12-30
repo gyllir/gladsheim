@@ -191,7 +191,8 @@ Codex brings its own sandbox. For Claude, Gladsheim switches on the
 [sandbox of Claude Code](https://code.claude.com/docs/en/sandboxing). It needs
 an engine on Linux with `bwrap` (bubblewrap) and `socat` and Claude Code
 2.1.345 or later. If something is missing, Claude writes with its file tools
-only and has no shell. `gladsheim doctor --clients` says what is missing.
+only and has no shell. The same holds if an administrator manages Claude Code
+through `/etc/claude-code`. `gladsheim doctor --clients` says what is missing.
 
 Claude's shell can read system folders such as `/usr` and `/etc`. All other
 top-level folders, including `/tmp`, `/var` and `/srv`, stay hidden. Tools
@@ -215,12 +216,12 @@ gladsheim source allow app \
 does: `observe` only records, `advise` stops what a rule denies and `enforce`
 also stops everything without a rule. The check covers the shell and file edits
 of Claude and the shell and patches of Codex, in the writer's turn only.
-Reviewers, setup and project test run without it. The rules apply as they are
-when the writer starts. Changing them needs no new approval.
+Reviewers, setup and project test run without it. Gjallarhorn reads its rules
+before each command, so a change applies at once and needs no new approval.
 
 If the configuration or a rule is invalid, the assignment holds before the
 writer starts and costs no call. Codex must also confirm that it trusts this
-hook and no hook of the project. The rules complement the sandbox. A command
+hook and that no other hook would run. The rules complement the sandbox. A command
 they miss still has no network and no way into your home.
 
 ## Prepare a fresh checkout

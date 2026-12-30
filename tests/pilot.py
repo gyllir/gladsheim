@@ -599,6 +599,7 @@ class Pilot(unittest.TestCase):
         (self.repo / "example").write_text("private change")
         self.launch()
 
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_a_vanished_terminal_ends_the_view(self):
         # Without a controlling terminal no signal arrives. The view used to spin on one core.
         import pty, select
@@ -7626,7 +7627,7 @@ esac
         self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='participants'").fetchall())
         db.close()
 
-    def implementation(self,criteria="ok",fixes=0,budget=2,source=None,test=None,red_green=False,point=None,direct=False,setup=None):
+    def implementation(self,criteria="ok",fixes=0,budget=2,source=None,test=None,red_green=False,point=None,direct=False,setup=None,rules=None):
         if os.name!="posix":
             self.skipTest("the stand-in clients are Unix scripts")
         import shutil
@@ -7650,6 +7651,8 @@ esac
                 policy.update(test=test,test_unsandboxed=True)
             if setup:
                 policy["setup"]=setup
+            if rules:
+                policy["gjallarhorn"]=rules
             self.policy.write_text(json.dumps(policy))
         self.launch("--enable-native")
         if source is not None:
@@ -8255,7 +8258,7 @@ os.execv({shutil.which("kill")!r},sys.argv)
         self.assertEqual(self.wait_work("cancelled")["started"],0)
         self.assertFalse((self.root/"calls").exists())
 
-    def setup_assignment(self,setup,criteria="ok",fixes=0,budget=2):
+    def setup_assignment(self,setup,criteria="ok",fixes=0,budget=2,rules=None):
         """An assignment whose setup and test append their name and directory to a log."""
         (self.repo/".gitignore").write_text("deps/\n")
         git=["git","-c","user.name=Sample","-c","user.email=sample@example.invalid","-c","commit.gpgSign=false"]
@@ -8266,7 +8269,7 @@ os.execv({shutil.which("kill")!r},sys.argv)
         note=f"from pathlib import Path; import sys,time; open({str(log)!r},'a').write"
         args=self.implementation(criteria,fixes,budget,
             test=["python3","-c",note+"('test '+str(Path.cwd())+'\\n'); assert Path('deps/one').exists()"],
-            setup=["python3","-c",note+"('setup '+str(Path.cwd())+'\\n'); "+setup])
+            setup=["python3","-c",note+"('setup '+str(Path.cwd())+'\\n'); "+setup],rules=rules)
         return args,log
 
     def test_assignment_setup(self):
@@ -8294,6 +8297,33 @@ os.execv({shutil.which("kill")!r},sys.argv)
         self.assertNotIn("base_test",held)
         self.assertNotIn("test ",log.read_text())
         self.assertFalse((self.root/"calls").exists())
+
+    def rules_break_in_setup(self,run):
+        """Gjallarhorn accepts its rules until the given line of the setup log."""
+        rules=self.root/"rules.toml"
+        rules.touch()
+        check=self.root/"gjallarhorn"
+        hook=json.dumps(dict(hooks=dict(PreToolUse=[dict(hooks=[dict(command="check")])])))
+        check.write_text(f"#!/bin/sh\ntest -s '{rules}' && exit 1\necho '{hook}'\n")
+        check.chmod(0o700)
+        args,log=self.setup_assignment(
+            "Path('deps').mkdir(); Path('deps/one').touch(); "
+            f"len(open({str(self.root/'runs')!r}).readlines())=={run} and Path({str(rules)!r}).write_text('broken')",rules=str(rules))
+        self.ok(*args,"approve",self.stamp)
+        held=self.wait_work("held")
+        self.assertEqual(held["started"],0)
+        self.assertIn("Gjallarhorn is not ready",held["message"])
+        self.assertNotIn(str(rules),held["message"])
+        self.assertFalse((self.root/"calls").exists())
+        self.assertEqual(len(log.read_text().splitlines()),run+(run==1))
+
+    @unittest.skipUnless(os.name=="posix", "uses a shell script")
+    def test_broken_rules_hold_before_the_writer_setup(self):
+        self.rules_break_in_setup(1)
+
+    @unittest.skipUnless(os.name=="posix", "uses a shell script")
+    def test_rules_broken_by_the_setup_cost_no_call(self):
+        self.rules_break_in_setup(3)
 
     def pause_writer_setup(self,run,calls,*options):
         """Pause during the given run of setup or test, then let it continue."""

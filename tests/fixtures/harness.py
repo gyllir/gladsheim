@@ -488,7 +488,7 @@ else:
     def listed(trust):
         found=[dict(key="own",currentHash="sha",enabled=True,sourcePath=str(hooks),trustStatus=trust),
                dict(key="project",currentHash="x",enabled=True,sourcePath="/project/hooks.json",
-                    trustStatus="trusted" if mode=="foreign-hook" else "untrusted")]
+                    trustStatus=dict([("foreign-hook","trusted"),("managed-hook","managed")]).get(mode,"untrusted"))]
         return dict(data=[] if mode=="no-hooks" else [dict(hooks=found)])
     if hooks.exists() and not private:
         # The engine asks for the hash before it trusts its own hook.

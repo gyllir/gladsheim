@@ -273,6 +273,15 @@ struct Step {
     job: String,
 }
 
+fn rules_ready(p: &Value, step: &Value) -> Result<()> {
+    if step["role"] == "writer"
+        && let Some(config) = p["policy"]["gjallarhorn"].as_str()
+    {
+        native::writer::hooks(parse_profile(strval(&step["profile"])?)?.0, config)?;
+    }
+    Ok(())
+}
+
 /// `clients`: also check installation and sign-in (slow, never inside a write transaction).
 fn guard(
     home: &Path,
@@ -316,11 +325,7 @@ fn guard(
             strval(&step["profile"])?,
         ])?;
         // Broken rules hold the assignment before the step counts as a call.
-        if step["role"] == "writer"
-            && let Some(config) = p["policy"]["gjallarhorn"].as_str()
-        {
-            native::writer::hooks(parse_profile(strval(&step["profile"])?)?.0, config)?;
-        }
+        rules_ready(p, &step)?;
     }
     Ok(step)
 }
@@ -566,6 +571,12 @@ fn tick(home: &Path, db: &mut Connection, stopping: &Mutex<bool>) -> Result<()> 
             return Ok(());
         };
         raw = ready;
+    }
+    // The setup can take minutes and may have changed the rules.
+    if let Err(e) =
+        work::next(&p, &r).and_then(|step| step.map_or(Ok(()), |step| rules_ready(&p, &step)))
+    {
+        return hold(db, &ticket, &e.to_string());
     }
     let message = match prompt(&p, &r, &s.role, &s.path) {
         Ok(message) => message,

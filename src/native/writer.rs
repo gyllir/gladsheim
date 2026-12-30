@@ -21,6 +21,10 @@ pub(crate) fn missing() -> Option<String> {
     {
         return Some(format!("install {tool} on the engine host"));
     }
+    // Settings of an administrator outrank ours and could switch the sandbox off.
+    if Path::new("/etc/claude-code").exists() {
+        return Some("managed settings in /etc/claude-code may change the sandbox".into());
+    }
     let version = sandbox::output("claude", &["--version".as_ref()], Duration::from_secs(10))
         .ok()
         .and_then(|text| version(&text));
@@ -45,11 +49,23 @@ fn hidden() -> Result<Vec<PathBuf>> {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let system = name.starts_with("lib")
-            || matches!(
-                &*name,
-                "usr" | "bin" | "sbin" | "etc" | "nix" | "opt" | "dev" | "proc" | "sys" | "run"
-            );
+        let system = matches!(
+            &*name,
+            "usr"
+                | "bin"
+                | "sbin"
+                | "lib"
+                | "lib32"
+                | "lib64"
+                | "libx32"
+                | "etc"
+                | "nix"
+                | "opt"
+                | "dev"
+                | "proc"
+                | "sys"
+                | "run"
+        );
         if !system && entry.path().is_dir() {
             paths.push(entry.path());
         }
@@ -76,6 +92,9 @@ pub(super) fn claude(
     };
     if let Some(scratch) = scratch {
         let (checkout, scratch) = (checkout.canonicalize()?, scratch.canonicalize()?);
+        // json! would panic on a path that is not UTF-8. Such a path only holds the assignment.
+        let hidden = serde_json::to_value(hidden()?)?;
+        let allowed = serde_json::to_value([&checkout, &scratch])?;
         out["sandbox"] = json!({
             "enabled":true,
             // Without a sandbox there is no command at all, not a free one.
@@ -83,8 +102,8 @@ pub(super) fn claude(
             "allowUnsandboxedCommands":false,
             "autoAllowBashIfSandboxed":true,
             "filesystem":{
-                "denyRead":hidden()?,
-                "allowRead":[checkout,scratch],
+                "denyRead":hidden,
+                "allowRead":allowed,
                 "allowWrite":[scratch],
                 "denyWrite":[checkout.join(".git")]},
             "network":{"allowedDomains":[],"strictAllowlist":true}});
@@ -110,9 +129,11 @@ pub(crate) fn hooks(provider: &str, config: &str) -> Result<Value> {
         child.finish_document(deadline)?;
         let hooks = &out["hooks"];
         ensure!(
-            hooks["PreToolUse"]
-                .as_array()
-                .is_some_and(|h| !h.is_empty()),
+            hooks["PreToolUse"].as_array().is_some_and(|h| {
+                !h.is_empty()
+                    && h.iter()
+                        .all(|h| h["hooks"][0]["command"].as_str().is_some())
+            }),
             "no hook"
         );
         Ok(json!({"hooks":hooks}))
@@ -175,7 +196,7 @@ mod tests {
                 } else {
                     fs::write(
                         &file,
-                        "#!/bin/sh\necho '{\"hooks\":{\"PreToolUse\":[{}]}}'\n",
+                        "#!/bin/sh\necho '{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"check\"}]}]}}'\n",
                     )?;
                 }
                 fs::set_permissions(file, fs::Permissions::from_mode(0o700))?;

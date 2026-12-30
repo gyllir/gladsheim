@@ -475,7 +475,7 @@ fn trust(dir: &Path, checkout: &Path, write: bool, hooks: &Value) -> Result<()> 
     Ok(())
 }
 
-/// The hooks from this private folder. A trusted one from elsewhere is an error.
+/// The hooks from this private folder. One from elsewhere that could run is an error.
 fn listed(p: &mut Process, dir: &Path, checkout: &Path, greet: bool) -> Result<Vec<Value>> {
     let deadline = Instant::now() + Duration::from_secs(15);
     let ask = |p: &mut Process, id: i64, method: &str, params: Value| -> Result<Value> {
@@ -502,6 +502,15 @@ fn listed(p: &mut Process, dir: &Path, checkout: &Path, greet: bool) -> Result<V
         bail!("no hook list");
     };
     let file = dir.join("hooks.json").canonicalize()?;
+    let expected: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    let expected: usize = expected["hooks"]
+        .as_object()
+        .into_iter()
+        .flat_map(|events| events.values())
+        .filter_map(Value::as_array)
+        .flatten()
+        .map(|entry| entry["hooks"].as_array().map_or(0, Vec::len))
+        .sum();
     let (own, other): (Vec<_>, Vec<_>) = all.into_iter().partition(|h| {
         h["sourcePath"]
             .as_str()
@@ -509,9 +518,12 @@ fn listed(p: &mut Process, dir: &Path, checkout: &Path, greet: bool) -> Result<V
             .is_some_and(|p| p == file)
     });
     ensure!(
-        !own.is_empty()
+        expected > 0
+            && own.len() == expected
             && own.iter().all(|h| h["enabled"] == true)
-            && other.iter().all(|h| h["trustStatus"] != "trusted"),
+            && other
+                .iter()
+                .all(|h| h["enabled"] != true || h["trustStatus"] == "untrusted"),
         "unexpected hooks"
     );
     Ok(own)
@@ -848,11 +860,14 @@ print('{"id":2,"result":{"account":{"type":"chatgpt"}}}',flush=True)
         for (i, (bad, script)) in [
             (
                 "",
-                r#"echo '{"hooks":{"PreToolUse":[{"matcher":"Bash"}]}}'"#,
+                r#"echo '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"command":"check"}]}]}}'"#,
             ),
-            ("untrusted-hook", r#"echo '{"hooks":{"PreToolUse":[{}]}}'"#),
-            ("foreign-hook", r#"echo '{"hooks":{"PreToolUse":[{}]}}'"#),
-            ("no-hooks", r#"echo '{"hooks":{"PreToolUse":[{}]}}'"#),
+            ("untrusted-hook", r#"echo '{"hooks":{"PreToolUse":[{"hooks":[{"command":"check"}]}]}}'"#),
+            ("foreign-hook", r#"echo '{"hooks":{"PreToolUse":[{"hooks":[{"command":"check"}]}]}}'"#),
+            ("no-hooks", r#"echo '{"hooks":{"PreToolUse":[{"hooks":[{"command":"check"}]}]}}'"#),
+            ("managed-hook", r#"echo '{"hooks":{"PreToolUse":[{"hooks":[{"command":"check"}]}]}}'"#),
+            ("", r#"echo '{"hooks":{"PreToolUse":[{"hooks":[{"command":"a"},{"command":"b"}]}]}}'"#),
+            ("", r#"echo '{"hooks":{"PreToolUse":[{}]}}'"#),
             ("", r#"echo '{"hooks":{}}'"#),
             ("", "exit 1"),
         ]
