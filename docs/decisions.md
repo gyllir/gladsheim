@@ -74,7 +74,8 @@ inputs return zero turns without an approval token.
 
 For a check, recheck or fresh review, Gladsheim names the earlier turn
 if this room already has an answer for the same commit, material, question
-and criterion. Only case and surrounding whitespace are ignored. Confirm
+and criterion. Only case, surrounding whitespace and the order of two opposing
+statements are ignored. Confirm
 with `--again` or press **Enter** a second time in the terminal. In a
 Mattermost thread use `!glad ask Question | now` for a repeated question.
 This cannot override an unchanged recheck.

@@ -12,7 +12,10 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
         )
     };
     let mut order = work(Command::Status)?;
-    if matches!(field(&order["state"]), "none" | "cancelled" | "rehearsed") {
+    if matches!(
+        field(&order["state"]),
+        "none" | "cancelled" | "retired" | "rehearsed"
+    ) {
         let Some(plan) = retry_form(
             "Implementation and review",
             "Writer first, reviewer second. Prefix a direct fix with +. No model starts here.",

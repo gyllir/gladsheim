@@ -862,7 +862,7 @@ pub(super) fn collect(db: &Connection, id: &str) -> Result<()> {
     let mut rejected = std::collections::HashMap::new();
     if let Some(previous) = previous {
         let old = state(db, &previous)?;
-        for p in self::rejected(db, &old)? {
+        for p in &self::rejected(db, &old)? {
             if let Some((path, line, _)) =
                 tally::location(p["excerpt"].as_str().unwrap_or_default())
             {
@@ -970,8 +970,9 @@ pub fn unresolved(view: &Value) -> Vec<&Value> {
         .collect()
 }
 
+/// Rejected points of this review and its earlier versions, newest first.
 /// Decision order can differ from point number order.
-pub(super) fn rejected<'a>(db: &Connection, view: &'a Value) -> Result<Vec<&'a Value>> {
+pub(super) fn rejected(db: &Connection, view: &Value) -> Result<Vec<Value>> {
     let by_number: std::collections::HashMap<_, _> = view["points"]
         .as_array()
         .into_iter()
@@ -987,8 +988,23 @@ pub(super) fn rejected<'a>(db: &Connection, view: &'a Value) -> Result<Vec<&'a V
     let mut list = vec![];
     while let Some(row) = rows.next()? {
         if let Some(p) = by_number.get(&row.get::<_, u64>(0)?) {
-            list.push(*p);
+            list.push((*p).clone());
         }
+    }
+    if let Some(previous) = view["previous"]["id"].as_str() {
+        let place =
+            |p: &Value| tally::location(p["excerpt"].as_str()?).map(|(path, line, _)| (path, line));
+        // A later point at the same place replaces the rejection.
+        let known: std::collections::HashSet<_> = view["points"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(place)
+            .collect();
+        let earlier = rejected(db, &state(db, previous)?)?;
+        list.extend(earlier.into_iter().filter(|p| {
+            p["excerpt"].is_string() && place(p).is_none_or(|at| !known.contains(&at))
+        }));
     }
     Ok(list)
 }

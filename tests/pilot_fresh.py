@@ -2,6 +2,7 @@
 import json
 import os
 import sqlite3
+import subprocess as sp
 import sys
 import time
 import unittest
@@ -193,6 +194,11 @@ class Fresh(pilot.Pilot):
         task = ["moderation", "summary-case"]
         proof = self.ok(*cmd, *task)["voice"]
         self.assertIn("selected-711", proof["prompt"])
+        shown = sp.run([pilot.BIN, "voice", room, "--template", "a", *task], cwd=self.repo,
+                       env=self.env, text=True, capture_output=True, timeout=10).stdout
+        self.assertIn("and --client claude:fixture:low --guard ", shown)
+        named = self.ok("voice", room, "--template", "a", *cmd[2:], *task)["voice"]
+        self.assertIn(" --guard " + named["guard"], shown)
         guarded = ["--send-id", "one-turn", *cmd, "--guard", proof["guard"]]
         self.reject(*guarded, "moderation", "changed focus")
         self.unchanged_seats(view, 0)

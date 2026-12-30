@@ -81,8 +81,11 @@ fn answered(view: &Value, excerpt: &str, other: &Value, wanted: &Value) -> Optio
     let jobs = view["jobs"].as_array()?;
     let mut latest = None;
     for p in view["points"].as_array().into_iter().flatten() {
-        if folded(p["excerpt"].as_str()?) != folded(excerpt)
-            || !same(&p["against"]["excerpt"], other)
+        // The order of two opposing statements gives neither priority.
+        let (first, second) = (&p["excerpt"], &p["against"]["excerpt"]);
+        let asked = json!(excerpt);
+        if !(same(first, &asked) && same(second, other)
+            || second.is_string() && same(first, other) && same(second, &asked))
         {
             continue;
         }
@@ -216,9 +219,15 @@ pub fn reported_at(point: &Value) -> &Value {
 
 /// The commit and material a point was last checked on. A later check that was
 /// passed or lost is named apart: nobody looked at what it asked about.
-pub(super) fn checked(point: &Value, jobs: &[Value]) -> Value {
+pub(super) fn checked(point: &Value, view: &Value) -> Value {
+    let jobs = view["jobs"].as_array().map_or(&[][..], Vec::as_slice);
+    // The reviewers of a new version assess each point carried into it.
+    let carried = point["check_job"].is_null()
+        && point["past"].is_array()
+        && point["decisions"].as_array().is_some_and(|d| !d.is_empty());
+    let revision = &(if carried { view } else { point })["revision"];
     let mut last =
-        json!({"point":point["number"],"revision":point["revision"],"material":point["material"]});
+        json!({"point":point["number"],"revision":revision,"material":point["material"]});
     if jobs
         .iter()
         .any(|j| j["job"] == point["check_job"] && j["omission"].is_string())

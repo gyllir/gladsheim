@@ -104,7 +104,9 @@ impl Entry {
     pub fn view(&self) -> Value {
         json!({"name":self.name,"remote":self.remote,"branch":self.branch,"path":self.path,
             "managed":self.managed,"head":self.head,"pinned":self.pinned,"revision":self.revision(),
-            "newer":self.pinned.as_ref().is_some_and(|p| *p != self.head),
+            // A branch can also move to an older commit than the pin.
+            "newer":self.pinned.as_ref().is_some_and(|p| *p != self.head
+                && workspace::git(&self.path, &["merge-base", "--is-ancestor", p, &self.head]).is_ok()),
             "work":self.work,"github":self.remote.as_deref().and_then(github_alias)})
     }
 }
@@ -643,18 +645,8 @@ pub fn run(
             // Local edits, commits, branches or a stash stop here, untouched.
             leftover(dir, &old)?;
             let target = format!("refs/remotes/origin/{branch}");
-            let refs = workspace::git(
-                &old.path,
-                &[
-                    "for-each-ref",
-                    "--format=%(refname)",
-                    "refs/remotes/origin/",
-                ],
-            )?;
-            for name in refs.lines() {
-                ensure!(
-                    !target.starts_with(&format!("{name}/"))
-                        && !name.starts_with(&format!("{target}/")),
+            if let Some(name) = conflicting_ref(&old.path, "refs/remotes/origin/", &target)? {
+                anyhow::bail!(
                     "Branch {branch} conflicts with {name}. Add it as a separate source."
                 );
             }
@@ -707,6 +699,17 @@ pub fn run(
             Ok(done)
         }
     }
+}
+
+/// A reference under `prefix` that Git cannot keep next to `target`: one is a folder of the other.
+pub(crate) fn conflicting_ref(dir: &Path, prefix: &str, target: &str) -> Result<Option<String>> {
+    let refs = workspace::git(dir, &["for-each-ref", "--format=%(refname)", prefix])?;
+    Ok(refs
+        .lines()
+        .find(|name| {
+            target.starts_with(&format!("{name}/")) || name.starts_with(&format!("{target}/"))
+        })
+        .map(str::to_owned))
 }
 
 /// What the owner approves with a branch switch, in the words every surface shows.
@@ -904,7 +907,8 @@ pub fn github_slug(url: &str) -> Option<String> {
     let repo = parts.next()?.trim_end_matches(".git");
     let ok = |s: &str, max: usize| {
         (1..=max).contains(&s.len())
-            && !s.starts_with(['.', '-'])
+            && !s.starts_with('-')
+            && !matches!(s, "." | "..")
             && s.bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
     };
@@ -993,7 +997,6 @@ fn issue_text(
     limit: usize,
     get: impl Fn(&str) -> Result<Value>,
 ) -> Result<meeting::Source> {
-    use std::fmt::Write;
     let label = format!("{slug}#{number}");
     let item = get(&format!(
         "{slug}/{}/{number}",
@@ -1009,9 +1012,19 @@ fn issue_text(
     if pull {
         text += "Review comments are omitted.\n";
     }
-    writeln!(
-        text,
-        "{} · {} · {}\n{}",
+    let mut missing = 0;
+    // Pasted logs can hold terminal codes, which a source may not contain.
+    let mut add = |text: &mut String, part: String| {
+        for c in part.chars() {
+            if c.is_control() && !matches!(c, '\n' | '\r' | '\t') {
+                missing += 1;
+            } else {
+                text.push(c);
+            }
+        }
+    };
+    let head = format!(
+        "{} · {} · {}\n{}\n",
         field("title")?,
         if item["merged"] == true {
             "merged"
@@ -1020,8 +1033,10 @@ fn issue_text(
         },
         author(&item),
         item["body"].as_str().unwrap_or("")
-    )?;
-    let mut missing = 0;
+    );
+    add(&mut text, head);
+    // Where each file and comment starts, to count those cut off again below.
+    let (mut files, mut comments) = (vec![], vec![]);
     let mut files_left = 0;
     let mut comments_left = item["comments"].as_u64().context("Missing comment count")?;
     if pull {
@@ -1039,13 +1054,14 @@ fn issue_text(
             ))?;
             let list = list.as_array().context("Missing files")?;
             for file in list {
-                writeln!(
-                    text,
-                    "{} +{} -{}",
+                files.push(text.len());
+                let line = format!(
+                    "{} +{} -{}\n",
                     file["filename"].as_str().context("Missing file name")?,
                     file["additions"].as_u64().context("Missing line count")?,
                     file["deletions"].as_u64().context("Missing line count")?
-                )?;
+                );
+                add(&mut text, line);
                 files_left = files_left.saturating_sub(1);
             }
             if list.len() < 100 {
@@ -1065,13 +1081,15 @@ fn issue_text(
             if text.len() >= limit {
                 break;
             }
-            writeln!(
-                text,
-                "\n{} · {}\n{}",
+            text.push('\n');
+            comments.push(text.len());
+            let comment = format!(
+                "{} · {}\n{}\n",
                 author(c),
                 c["created_at"].as_str().context("Missing date")?,
                 c["body"].as_str().context("Missing comment")?
-            )?;
+            );
+            add(&mut text, comment);
             comments_left = comments_left.saturating_sub(1);
         }
         if list.len() < 100 {
@@ -1093,6 +1111,14 @@ fn issue_text(
             + 1;
         missing += text[end..].chars().count() as u64;
         text.truncate(end);
+        for (starts, left) in [
+            (&mut files, &mut files_left),
+            (&mut comments, &mut comments_left),
+        ] {
+            let kept = starts.partition_point(|start| *start < end);
+            *left += (starts.len() - kept) as u64;
+            starts.truncate(kept);
+        }
     }
     Ok(meeting::Source { label, text })
 }
@@ -1246,7 +1272,9 @@ fn test_github() -> Option<String> {
 }
 
 pub(crate) fn branch_of(path: &Path) -> Option<String> {
-    workspace::git(path, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()
+    // The short form of Git reads heads/NAME if a tag has the same name.
+    let full = workspace::git(path, &["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+    full.strip_prefix("refs/heads/").map(str::to_owned)
 }
 
 /// `ask` runs the Git lookups, with or without the owner's settings.
@@ -1391,6 +1419,11 @@ fn ours(sources: &Path, entry: &Entry) -> bool {
 fn owned(sources: &Path, entry: &Entry) -> Result<()> {
     let dir = &entry.path;
     let shown = dir.display();
+    ensure!(
+        dir.symlink_metadata().is_ok(),
+        "The copy {shown} is missing. Run gladsheim source remove {}, then add the source again",
+        entry.name
+    );
     ensure!(
         ours(sources, entry),
         "{shown} is outside this home's sources folder {}. Left untouched; add the source again here",
@@ -1627,9 +1660,10 @@ fn leftover(sources: &Path, entry: &Entry) -> Result<Option<String>> {
     let (Some(on), Ok(head)) = (on, workspace::resolve_commit(dir, "HEAD")) else {
         return Err(refused);
     };
-    // Only what `switch_to` leaves: the recorded commit or the fetched tip of that branch.
+    // Only what `switch_to` leaves: the recorded commit or the fetched tip of that
+    // branch. It fetches first, so a branch without a fetched tip is the owner's own.
     let fetched = workspace::resolve_commit(dir, &format!("refs/remotes/origin/{on}")).ok();
-    if head != entry.head && fetched.as_deref() != Some(head.as_str()) {
+    if fetched.is_none_or(|tip| head != entry.head && head != tip) {
         return Err(refused);
     }
     owned(
@@ -1780,10 +1814,20 @@ mod tests {
             issue_url(&format!("{base}/issues/12")).unwrap(),
             ("org/tool".into(), false, 12)
         );
+        assert_eq!(
+            issue_url("https://github.com/Org/.github/issues/3").unwrap(),
+            ("org/.github".into(), false, 3)
+        );
+        assert_eq!(
+            github_slug("git@github.com:acme/.github.git").as_deref(),
+            Some("acme/.github")
+        );
         for url in [
             "http://github.com/a/b/issues/1",
             "https://github.com@other/a/b/issues/1",
             "https://github.com/a/../issues/1",
+            "https://github.com/a/./issues/1",
+            "https://github.com/.a/b/issues/1",
             "https://github.com/a/b/issues/1?x",
             "https://github.com/a/b/pull/0",
             "https://github.com/a/b/pull/1#note",
@@ -1846,6 +1890,57 @@ mod tests {
                     .text
                     .contains("Keep this line\n[Omitted: 301 characters, 7 comments")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_drops_control_characters_and_says_so() -> Result<()> {
+        let issue = issue_text("org/tool", false, 1, 65536, |_| {
+            Ok(json!({"title":"Crash","state":"open","comments":0,
+                "body":"\u{1b}[31merror\u{1b}[0m\r\n\tat main"}))
+        })?;
+        assert!(
+            issue.text.contains("[31merror[0m\r\n\tat main\n"),
+            "{:?}",
+            issue.text
+        );
+        assert!(
+            issue
+                .text
+                .ends_with("[Omitted: 2 characters, 0 comments, 0 files]\n")
+        );
+        meeting::Setup {
+            sources: vec![issue],
+            ..Default::default()
+        }
+        .validate()
+    }
+
+    #[test]
+    fn snapshot_counts_files_and_comments_cut_at_the_limit() -> Result<()> {
+        let get = |path: &str| {
+            Ok(match path {
+                "org/tool/pulls/3" => {
+                    json!({"title":"Crash","state":"open","body":"","comments":9,"changed_files":9})
+                }
+                "org/tool/pulls/3/files?per_page=100&page=1" => (0..9)
+                    .map(|n| json!({"filename":format!("src/{n}.rs"),"additions":1,"deletions":0}))
+                    .collect(),
+                _ => (0..9)
+                    .map(|n| json!({"created_at":format!("day {n}"),"body":"First\nSecond"}))
+                    .collect(),
+            })
+        };
+        for limit in [180, 200, 260, 300, 340, 400] {
+            let text = issue_text("org/tool", true, 3, limit, get)?.text;
+            assert!(text.len() <= limit);
+            let files = 9 - text.matches("src/").count();
+            let comments = 9 - text.matches("unknown · day").count();
+            assert!(
+                text.contains(&format!("{comments} comments, {files} files]")),
+                "{limit}: {text}"
+            );
+        }
         Ok(())
     }
 
@@ -2045,6 +2140,12 @@ mod tests {
         assert_eq!(e.view()["newer"], true);
         w.run(Op::Unpin { name: "g".into() })?;
         assert_eq!(w.one().revision(), second);
+
+        // A pin ahead of the branch: there is nothing newer.
+        let mut ahead = w.one();
+        ahead.pinned = Some(second.clone());
+        ahead.head = first.clone();
+        assert_eq!(ahead.view()["newer"], false);
 
         // Rewritten remote branch: no fast-forward, entry unchanged.
         sh(&w.work, &["reset", "-q", "--hard", &first]);
@@ -2816,6 +2917,11 @@ mod tests {
             .is_err()
         );
         fs::remove_dir_all(&dir)?;
+        let error = w.run(Op::Update { name: "g".into() }).unwrap_err();
+        assert!(
+            error.to_string().contains("gladsheim source remove g"),
+            "{error}"
+        );
         let r = w.run(Op::Remove {
             name: "g".into(),
             approve: None,
@@ -3482,6 +3588,21 @@ mod tests {
         forged.branch = Some("next".into());
         forged.pinned = Some(newer);
         assert!(record(&w.db, &forged, Kind::Switch, Some(&before)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn a_branch_the_owner_renamed_is_no_interrupted_switch() -> Result<()> {
+        let w = added();
+        let head = w.one().head;
+        sh(&w.one().path, &["branch", "-m", "trunk", "mine"]);
+        let error = w.run(Op::Update { name: "g".into() }).unwrap_err();
+        assert!(error.to_string().contains("different branch"), "{error}");
+        assert_eq!(w.at(), ("mine".into(), head));
         Ok(())
     }
 

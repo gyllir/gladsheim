@@ -1479,9 +1479,11 @@ fn markdown(view: &Value, reader: bool) -> String {
             "# Decision {}\n\nRevision {}\n\nIsolation: trusted local account, separate Git clones, {}.\n\n## Question\n\n{}\n## Decision\n\n{}\n## Evidence\n\n{}\n",
             view["id"].as_str().unwrap(),
             view["revision"].as_str().unwrap(),
-            match view["jobs"]
-                .as_array()
-                .map_or(0, |jobs| jobs.iter().filter(|j| j["vm"] == true).count())
+            match view["jobs"].as_array().map_or(0, |jobs| jobs
+                .iter()
+                // A withdrawn turn has no answer. Its VM may never have started.
+                .filter(|j| j["vm"] == true && j["omission"].is_null())
+                .count())
             {
                 0 => "no sandbox".into(),
                 n => format!("{n} turns in disposable virtual machines"),
@@ -2079,7 +2081,8 @@ fn apply_room(
         };
         valid(&question)?;
         let rejected = points::rejected(db, &old)?;
-        let (block, included) = points::rejection_block(&rejected, omit_rejected);
+        let shown: Vec<&Value> = rejected.iter().collect();
+        let (block, included) = points::rejection_block(&shown, omit_rejected);
         let mut scan = secrets::Scan::default();
         let shown_question = scan.redact("Question", &question);
         let shown_block = scan.redact("Rejected points", &block);
@@ -3369,12 +3372,7 @@ fn apply_room(
                         .iter()
                         .filter_map(|s| s.strip_prefix('P')?.parse::<u64>().ok())
                         .filter_map(|n| now["points"].as_array()?.iter().find(|p| p["number"] == n))
-                        .map(|p| {
-                            recheck::checked(
-                                p,
-                                now["jobs"].as_array().map_or(&[][..], Vec::as_slice),
-                            )
-                        })
+                        .map(|p| recheck::checked(p, &now))
                         .collect();
                     record.basis = Some(json!({
                         "revision": now["material"]["project_revision"],

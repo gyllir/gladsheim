@@ -42,7 +42,8 @@ the title, state, author, body and dated comments in order. A pull request
 also lists changed files and line counts. The snapshot includes conversation
 comments and says that it omits review comments. Use the checkout for the diff.
 Gladsheim reads up to three pages of 100 files and comments each. It cuts
-at a line boundary and reports omissions. Paste private material yourself
+at a line boundary, removes control characters such as terminal colors and
+reports omissions. Paste private material yourself
 only if you want to share it.
 
 In [Mattermost](mattermost/use.md#bring-text-into-a-room),
@@ -218,7 +219,8 @@ that seat and profile in this room: the text leaves the machine to the chosen
 provider. Point checks of a selected excerpt get no note. A started client
 hands in a change only as a block with this turn's marker at the end of its
 answer; quoted or unmarked blocks are ordinary text, a broken block saves
-nothing. If the note changed after the client read it, append and write
+nothing. If `config.toml` cannot be read at that moment, the change is refused
+and the answer stays. If the note changed after the client read it, append and write
 become a proposal for owner review. The engine handles changes to each
 note one at a time. If two clients read the same version, the second
 change goes to the owner for review.

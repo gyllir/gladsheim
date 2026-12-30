@@ -228,7 +228,10 @@ commit. It returns `handover` with:
 - `commands`: each with `purpose`, `argv` and `text`. `text` is the `argv`
   quoted for a POSIX shell; show it for copying and never rebuild it.
   1. Print the branch commit, to compare with `commit`.
-  2. Read what would be published.
+  2. Read what would be published. If the target branch lacks commits before
+     the reviewed base, the range starts at the target and `purpose` gives
+     their number. The target is the remote's branch as last fetched, or the
+     local branch if there is none.
   3. Push the adopted commit by ID to the named branch with
      `--no-follow-tags --force-with-lease=refs/heads/BRANCH:`. It creates the
      remote branch and is refused if the remote already has a branch of that

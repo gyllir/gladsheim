@@ -2621,6 +2621,32 @@ esac
         step("Mattermost thread · Message to B".encode())
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    @unittest.skipUnless(os.name=="posix", "requires a Unix socket")
+    def test_turn_names_the_job_of_its_prompt(self):
+        # The owner's next message can replace the ready turn between both requests.
+        import socket
+        self.kill()
+        endpoint=self.home/"engine.sock"
+        endpoint.unlink(missing_ok=True)
+        view=dict(phase="open",paused=False,remaining=2,deadline=int(time.time())+60,
+                  participants=[dict(seat="a",session=True,identified=True)],
+                  jobs=[dict(job="passed-turn",seat="a",state="ready",question="old")])
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(endpoint))
+            server.listen()
+            server.settimeout(5)
+            with ThreadPoolExecutor(1) as pool:
+                result=pool.submit(sp.run,[BIN,"turn","room","a","--seconds","0"],env=self.env,
+                                   text=True,capture_output=True,timeout=10)
+                for data in (view,dict(job="next-turn",prompt="new")):
+                    with server.accept()[0] as peer:
+                        peer.makefile("rb").readline()
+                        peer.sendall(json.dumps(dict(v=1,data=data)).encode()+b"\n")
+                out=result.result().stdout
+        self.assertIn("JOB next-turn",out)
+        self.assertIn("gladsheim reply next-turn -",out)
+        self.assertNotIn("passed-turn",out)
+
     def test_turn_limit_is_named(self):
         # One turn left cannot reach two seats: the room says so and points at Limits.
         i=self.ok("chat","hello","--order","together","--budget","3")["id"]
@@ -2881,6 +2907,30 @@ esac
         self.ok("reply",other["jobs"][0]["job"],"unrelated")
         self.assertEqual(self.ok("trace",pending)["state"],"ready")
         self.assertEqual(calls.read_text().splitlines(),[b])
+
+    def test_shutdown_waits_until_an_asked_seat_is_started(self):
+        self.launch_fixture_pair()
+        stub=self.root/"claude"
+        stub.write_text(stub.read_text().replace('return provider + " fixture"', 'return "@B? One more?"'))
+        room=self.ok("--send-id","first","--profile","claude:fixture:low","--profile","codex:fixture:low",
+                     "chat","hello","--order","together")["id"]
+        self.ok("wait",room,"--seconds","8")
+        # The sign-in check of the asked client takes a while.
+        checking=self.root/"checking"
+        stub=self.root/"codex"
+        stub.write_text(stub.read_text().replace('    if sys.argv[1:3]==["login","status"]:\n',
+            f'    if sys.argv[1:3]==["login","status"]:\n        Path({str(checking)!r}).touch(); time.sleep(1)\n'))
+        job=self.ok("challenge",room,"a","go on","--shared-context")["jobs"][-1]["job"]
+        self.ok("run",job,"claude","--model","fixture","--effort","low")
+        for _ in range(200):
+            if checking.exists():break
+            time.sleep(.02)
+        self.assertEqual(self.ok("trace",job)["state"],"done")
+        self.reject("shutdown")
+        self.ok("wait",room,"--seconds","8")
+        last=self.ok("show",room)["jobs"][-1]
+        self.assertEqual((last["seat"],last["asked_by"],last["state"]),("b","a","done"))
+        self.ok("shutdown")
 
     def test_asked_seat_is_started(self):
         # A participant asks a seat that fresh clients answer: the engine starts one.

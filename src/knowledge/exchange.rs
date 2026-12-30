@@ -561,10 +561,9 @@ pub fn submit(home: &Path, db: &Connection, job: &str, cwd: &Path, answer: &str)
             "{kept}\n\n[Unfinished or malformed note change dropped; nothing saved]"
         ));
     }
-    let x = Exchange {
-        db,
-        access: presets::Config::load_for(home, None)?.knowledge,
-    };
+    // An unreadable configuration refuses the changes. The answer stays.
+    let access = presets::Config::load_for(home, None).map(|c| c.knowledge);
+    let x = access.map(|access| Exchange { db, access });
     let mut status = Vec::new();
     for (note, text) in &blocks {
         let seen = session.bases.get(note.trim()).map(String::as_str);
@@ -575,7 +574,10 @@ pub fn submit(home: &Path, db: &Connection, job: &str, cwd: &Path, answer: &str)
         };
         let note = Path::new(note.trim());
         let text = text.as_str();
-        let result = x.change(job, cwd, note, text, None, seen);
+        let result = match &x {
+            Ok(x) => x.change(job, cwd, note, text, None, seen),
+            Err(e) => Err(anyhow::anyhow!("{e:#}")),
+        };
         status.push(match result {
             Ok(v) if v["conflict"] == true => format!(
                 "[Note {shown} changed meanwhile; this change was handed in for owner review]"
@@ -663,6 +665,27 @@ pub fn bind(
         "INSERT OR REPLACE INTO note_sessions VALUES(?,?)",
         params![job, rights],
     )?;
+    Ok(())
+}
+
+#[test]
+fn a_broken_configuration_refuses_the_note_and_keeps_the_answer() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let db = open(&home.join("db"))?;
+    let job = uuid::Uuid::new_v4().to_string();
+    let session = Session {
+        nonce: "nonce".into(),
+        bases: [("shared.md".to_owned(), String::new())].into(),
+    };
+    fs::create_dir(home.join("notebook"))?;
+    fs::write(session_path(home, &job)?, serde_json::to_vec(&session)?)?;
+    fs::write(home.join("config.toml"), "[knowledge")?;
+    let answer = format!("Answer\n{BEGIN}nonce shared.md\ntext\n{END}nonce");
+    assert_eq!(
+        submit(home, &db, &job, home, &answer)?,
+        "Answer\n\n[Note change for shared.md refused]"
+    );
     Ok(())
 }
 
