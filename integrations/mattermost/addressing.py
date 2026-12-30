@@ -210,7 +210,15 @@ def describe(bridge):
     return safe("\n".join(rows + [hint]))
 
 
-def published(bridge, job):
+def published(bridge, job, root=None):
+    """Whether this answer reached the channel, with a root also that very thread."""
+    if root:
+        threads = {thread for (thread,) in bridge.db.execute(
+            "SELECT s.root FROM sent_answers s JOIN outbox o ON o.id=s.key WHERE s.job=? AND o.receipt IS NOT NULL",
+            (job.get("job"),))}
+        # Answers from an older bridge have no recorded thread.
+        if threads and root not in threads:
+            return False
     return (
         job.get("answer")
         and not job.get("omission")
@@ -255,7 +263,7 @@ def preview(bridge, root, view, op, text, say, post, signature):
     source = view["jobs"][pin["answer"] - 1]
     # Only this channel knows which answers its readers have seen.
     other = pin.get("against")
-    if not published(bridge, source) or (other and not published(bridge, view["jobs"][other["answer"] - 1])):
+    if not published(bridge, source, root) or (other and not published(bridge, view["jobs"][other["answer"] - 1], root)):
         refuse(t("Only answers posted here can be quoted."))
         return
     body = preview_text(bridge, view, pin)
@@ -328,7 +336,7 @@ def request(bridge, root, view, question):
     pin = bridge.call("cite", "show", "--thread", bridge.thread(root))
     if pin.get("refused") or pin["room"] != view["id"]:
         return None
-    if any(not published(bridge, view["jobs"][item["answer"]-1]) for item in (pin, pin.get("against")) if item):
+    if any(not published(bridge, view["jobs"][item["answer"]-1], root) for item in (pin, pin.get("against")) if item):
         return None
     post, _, stamp = pin["origin"].partition(":")
     try:

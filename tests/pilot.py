@@ -5867,6 +5867,35 @@ esac
         step(b"Leave active thread?",b"k")
         self.assertEqual(wait_terminal(ui,master),0)
 
+    @unittest.skipUnless(os.name=="posix" and os.getuid(), "requires a directory without write access")
+    def test_channel_group_change_names_the_directory(self):
+        # The new room starts from the engine's temporary directory.
+        shared=self.root/"tmp"
+        shared.mkdir()
+        self.env["TMPDIR"]=str(shared)
+        self.launch_fixture_pair()
+        del self.env["TMPDIR"]
+        room=self.ok("--send-id","once","--profile","claude:fixture:low","chat","Topic","--member","Reviewer")["id"]
+        self.ok("wait",room,"--seconds","8")
+        self.ok("save-lineup",room,"Solo")
+        change=("--send-id","change","change-group",room,"--thread","thread")
+        code=self.ok(*change,"--","Solo")["code"]
+        # Write access ends once the login check has passed.
+        client=self.root/"claude"
+        real=self.root/"real"
+        real.mkdir()
+        client.rename(real/"claude")
+        client.write_text(f'#!/bin/sh\nchmod 500 "{shared}"\nexec "{real}/claude" "$@"\n')
+        client.chmod(0o700)
+        try:
+            reply=self.exec(*change,"--approve",code,"--","Solo")
+        finally:
+            shared.chmod(0o700)
+        self.assertNotEqual(reply.returncode,0)
+        self.assertTrue(reply.stdout,reply.stderr)
+        self.assertEqual(json.loads(reply.stdout)["workspace_problem"]["kind"],"access")
+        self.assertEqual(len(self.ok("list")),1)
+
     def group_config(self):
         seats="abcdefgh"
         roles="".join(f'[[roles]]\nname="Role-{s}"\nbrief="Only-{s}-instruction"\n' for s in seats)

@@ -47,7 +47,8 @@ def links(bridge, root, room, view, say):
     lines, elsewhere = [], found.get("elsewhere", 0)
 
     def thread(item):
-        target = bridge.one("SELECT root FROM rooms WHERE room=?", item["id"])
+        target = bridge.one("SELECT root FROM rooms WHERE room=?1 UNION ALL "
+                            "SELECT root FROM review_threads WHERE room=?1", item["id"])
         if not target:
             return None
         try:

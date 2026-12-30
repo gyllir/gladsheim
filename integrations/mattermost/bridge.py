@@ -914,8 +914,9 @@ class Bridge:
                 if not stamp or self.one("SELECT room FROM active_threads WHERE root=?",root)!=room:
                     raise Blocked("Thread changed")
                 self.checked(root,root,stamp)
-            except Blocked:
-                self.call("chat-receipt",self.scope,key,"held")
+            except (Blocked,OSError) as error:
+                if not transient(error):
+                    self.call("chat-receipt",self.scope,key,"held")
                 return
         text=self.call_owner(assignment.notice(item))
         # Claim this occasion before either post. A lost reply must never repeat it.
@@ -1109,8 +1110,9 @@ class Bridge:
 
     def guide(self, root, channel, *, current=True):
         """What fits this conversation now. Everything else is in manual_groups()."""
-        topic = projects.current_topic(self) if channel and self.conversation else root
-        room = self.one("SELECT room FROM active_threads WHERE root=?",topic)
+        channel = channel and self.conversation
+        topic = projects.current_topic(self) if channel else root
+        room = self.one(f"SELECT room FROM {'rooms' if channel else 'active_threads'} WHERE root=?",topic)
         title, here = "**Gladsheim**", []
         if current and room:
             try:
@@ -1277,13 +1279,18 @@ class Bridge:
             lines.append(t("Delivery uncertain. No resend without confirmation."))
         return "".join("\n"+line for line in lines)
 
-    def correction(self,room,root,view):
+    def correction(self,room,root,view,*,channel=False):
         """The engine keeps the draft and refuses it after a newer answer;
         the bridge only checks that the Mattermost post it came from is unchanged."""
         draft=self.call("correction","show",room)
         if not draft:
             return None
         msg,_,stamp=draft["origin"].partition(":")
+        if channel:
+            # A channel command means the topic, so its draft may come from any of the threads.
+            root=self.channel.get(msg).get("root_id") or msg
+            if self.one("SELECT room FROM threads WHERE root=?",root)!=room:
+                raise InvalidPost("Draft of another topic")
         self.checked(root,msg,stamp)
         return draft["text"]
 
@@ -1694,10 +1701,12 @@ class Bridge:
                     return
         if plain and op == "next" and not attached and heard.get("closing") and not deferred:
             # A thumbs up on "passt" must not look like approval of waiting work.
-            if target and self.one("SELECT 1 FROM work_threads WHERE room=? AND root=?",target,root):
+            thread = self.one("SELECT root FROM work_threads WHERE room=?",target)
+            if thread and (thread == root or msg == root):
                 order = self.call("work",target,"status")
                 if order["state"] in ("draft","complete","held","uncertain"):
-                    say(t("Nothing approved or accepted. ")+assignment.next_step(order))
+                    say(t("Nothing approved or accepted. ")+assignment.next_step(order)
+                        +(t("\nAssignment thread: ")+self.channel.permalink(thread) if thread != root else ""))
                     return
             if not target or not self.call("show", target).get("awaiting_answer"):
                 acknowledge = getattr(self.channel, "acknowledge", None)
@@ -2189,7 +2198,7 @@ class Bridge:
                     details += "\n" + self.test_status(test)
                 details+=self.publication_status(root,room,view)
                 try:
-                    draft=self.correction(room,root,view)
+                    draft=self.correction(room,root,view,channel=msg == root)
                     if draft:
                         details+=t("\nDraft · ")+addressing.safe(draft[:600])+t("\n!glad next or !glad d20 sends to the group.")
                 except Blocked:
@@ -2266,6 +2275,9 @@ class Bridge:
                     t("Resumed. No new assignment started."))
                 return
             if op == "stop" and not question:
+                if can["edit"] != "ok":
+                    say(t("This room is closed."))
+                    return
                 missing = publish_finished()
                 self.call("stop", room)
                 if busy:
@@ -2337,7 +2349,7 @@ class Bridge:
                 op = "next"
             if op in ("next","d20") and not question:
                 try:
-                    question=self.correction(room,root,view)
+                    question=self.correction(room,root,view,channel=msg == root)
                 except Blocked:
                     say(t("Draft missing or changed. Save again with !glad correct Text."))
                     return
@@ -2608,7 +2620,7 @@ class Bridge:
                 print("Could not post the slow start notice.", file=sys.stderr)
         return self.call(*args, on_slow=slow)
 
-    def start_material(self, ticket, original, root, p, say):
+    def start_material(self, ticket, original, root, p, say, progress=None):
         pin = ticket["pin"]
         question = original["message"].strip()[-ticket["length"]:]
         args = ["--send-id", "mm-"+ticket["origin"], *ticket["args"], *([question]*ticket["copies"])]
@@ -2637,7 +2649,7 @@ class Bridge:
                 else t("Start unconfirmed. Check the engine before trying again."))
             return
         self.bind(root, view["id"], ticket["stamp"], False)
-        self.started(p, root, view, ticket["count"], say)
+        self.started(p, root, view, ticket["count"], progress or say)
 
     def start_review(self,approved,parent,root,p,say,*,order="round-robin"):
         path,pin,question,ticket=approved
@@ -2683,10 +2695,10 @@ class Bridge:
             return
         except (Blocked,OSError,ValueError,subprocess.SubprocessError) as error:
             if getattr(error, "login", ""):
-                say(error.login)
+                restore(error.login)
                 return
             if getattr(error, "detail", "") == assignment.codex_login():
-                say(assignment.codex_login())
+                restore(assignment.codex_login())
                 return
             # A missing CLI response may hide an accepted review. Never resend.
             view=None
@@ -2926,7 +2938,9 @@ class Bridge:
         view = self.call("round", room, *selected)
         failed = view["round"]["state"] == "failed"
         finished = view["round"]["state"] == "finished"
-        test = view.get("project_test") if view["jobs"][0]["job"] in selected else None
+        # The test belongs to the first round, also when its first opinion was left out.
+        opening = view["jobs"][:1] + [j for j in view["jobs"][:len(view["participants"])] if not j.get("omission")][:1]
+        test = view.get("project_test") if any(j["job"] in selected for j in opening) else None
         # No answer of this round will follow the test.
         asked = stage == "asked"
         test_only = stage == "test" or bool(test and test.get("interrupted") and (view.get("paused") or view["phase"] == "stopped"))
@@ -3264,8 +3278,9 @@ class Bridge:
                 if signature(posted) != stamp:
                     raise Blocked("Changed thread")
                 when = time.strftime(t("%Y-%m-%d %H:%M %Z"),time.localtime(posted["create_at"]/1000))
-            except (Blocked,OSError,ValueError):
-                skipped += 1
+            except (Blocked,OSError,ValueError) as error:
+                # Nothing is missing when the owner deleted the room. Its thread stays.
+                skipped += "room was deleted" not in getattr(error, "detail", "")
                 continue
             # Owner decision 18.12.: the overview shows the occasion (question) of each point.
             # Claim, evidence and reasons stay in the thread.
@@ -3745,7 +3760,9 @@ class Bridge:
             return
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            self.db.execute("DELETE FROM pending WHERE root=? AND stage='blind'", (root,))
+            # The round may have started in another thread of this room.
+            self.db.execute("DELETE FROM pending WHERE stage='blind' AND root IN "
+                            "(SELECT root FROM active_threads WHERE room=?)", (view["id"],))
             self.track(p, root, [j for j in revealed["jobs"] if not j.get("omission")], "publish")
         say(t("Available answers revealed. Missing opinions omitted."))
 

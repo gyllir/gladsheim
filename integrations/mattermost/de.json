@@ -743,6 +743,7 @@
 "For files start a new conversation or review with the question.": "Für Dateien bitte ein neues Gespräch oder Review mit der Frage starten.",
 "Ask both participants to start the project conversation. Then you can ask individuals.": "Zum Start des Projektgesprächs eine Frage an beide stellen. Danach kannst du Einzelne ansprechen.",
 "Nothing approved or accepted. ": "Damit ist nichts freigegeben oder abgenommen. ",
+"\nAssignment thread: ": "\nThread des Auftrags: ",
 "Reset project defaults with `!glad defaults reset NAME`. Available: ": "Mit `!glad defaults reset NAME` die Projektvorgaben zurücknehmen. Verfügbar: ",
 "no projects": "keine Projekte",
 "\n  Roles: {roles}": "\n  Rollen: {roles}",
