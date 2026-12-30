@@ -100,11 +100,15 @@ fn leave_with_terminal() {
     ONCE.call_once(|| {
         std::thread::spawn(|| {
             let input = io::stdin();
-            let mut fds = [PollFd::new(&input, PollFlags::empty())];
-            // Without requested events this wakes up only for a hangup or an error.
-            while poll(&mut fds, None) == Err(rustix::io::Errno::INTR) {}
-            if fds[0].revents().contains(PollFlags::HUP) {
-                std::process::exit(1);
+            // Asked once a second: macOS reports a hangup only along with some requested
+            // event, and waiting input would then wake a blocking poll all the time.
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let mut fds = [PollFd::new(&input, PollFlags::PRI)];
+                let _ = poll(&mut fds, Some(&rustix::event::Timespec::default()));
+                if fds[0].revents().contains(PollFlags::HUP) {
+                    std::process::exit(1);
+                }
             }
         });
     });

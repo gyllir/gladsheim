@@ -609,7 +609,9 @@ class Pilot(unittest.TestCase):
         self.addCleanup(ui.kill)
         os.close(slave)
         self.assertTrue(select.select([master],[],[],8)[0])
-        time.sleep(1)
+        # Waiting input is no reason to stop watching.
+        os.write(master,b"?")
+        time.sleep(2)
         self.assertIsNone(ui.poll())
         os.close(master)
         self.assertEqual(ui.wait(5),1)
