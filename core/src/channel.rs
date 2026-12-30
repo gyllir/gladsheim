@@ -58,6 +58,7 @@ fn history(view: &Value, importing: bool, language: &str) -> Result<Vec<(usize, 
         matches!(field(&view["phase"]), "open" | "decided" | "superseded"),
         "Choose a revealed or decided conversation"
     );
+    let german = !importing && language == "de";
     let mut turns = Vec::new();
     for (i, j) in view["jobs"]
         .as_array()
@@ -77,6 +78,7 @@ fn history(view: &Value, importing: bool, language: &str) -> Result<Vec<(usize, 
         if (i >= view["participants"].as_array().map_or(2, Vec::len)
             || view["jobs"][0]["discussion"].is_object())
             && !j["discussion"].is_object()
+            && j["repeat"] != true
             && !mention
         {
             continue;
@@ -86,9 +88,11 @@ fn history(view: &Value, importing: bool, language: &str) -> Result<Vec<(usize, 
         };
         let mut text = String::new();
         if mention {
-            text += &format!("You to {}\n{}\n\n", short_author(j), followup(view, j));
+            let to = if german { "Du an" } else { "You to" };
+            text += &format!("{to} {}\n{}\n\n", short_author(j), followup(view, j));
         } else if i == 0 || j["discussion"]["first"] == true {
-            text += &format!("You\n{}\n\n", field(&j["question"]));
+            let you = if german { "Du" } else { "You" };
+            text += &format!("{you}\n{}\n\n", field(&j["question"]));
         }
         for entry in j["additions"].as_array().into_iter().flatten() {
             if entry["state"] == "taken in" {
@@ -143,6 +147,7 @@ pub fn highlights(view: &Value) -> Vec<(usize, String, String)> {
     let mut seen = std::collections::BTreeMap::new();
     for (i, j) in view["jobs"].as_array().into_iter().flatten().enumerate() {
         if j["room_reply"] != true
+            && j["repeat"] != true
             && j["discussion"].is_null()
             && (i >= view["participants"].as_array().map_or(2, Vec::len)
                 || view["jobs"][0]["discussion"].is_object())
@@ -228,6 +233,69 @@ pub fn profile_spec(native: &Value) -> String {
         field(&native["model"]),
         field(&native["effort"])
     )
+}
+
+/// Text for a channel: no live mentions or images, and code stays as it is.
+/// The bridge has the same rule in addressing.safe.
+fn quiet(text: &str) -> String {
+    let mut out = String::new();
+    let mut fence = String::new();
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_start_matches(' ');
+        let mark = body.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let token: String = mark.map_or(String::new(), |c| {
+            body.chars().take_while(|x| *x == c).collect()
+        });
+        let info = body[token.len()..].trim();
+        if line.len() - body.len() <= 3 && token.len() >= 3 {
+            if !fence.is_empty() {
+                if token.starts_with(&fence) && info.is_empty() {
+                    fence.clear();
+                }
+                out += line;
+                continue;
+            }
+            if token.starts_with('~') || !info.contains('`') {
+                fence = token;
+                out += line;
+                continue;
+            }
+        }
+        if !fence.is_empty() {
+            out += line;
+            continue;
+        }
+        let mut rest = line;
+        while let Some(c) = rest.chars().next() {
+            let ticks = rest.len() - rest.trim_start_matches('`').len();
+            if ticks > 0 {
+                // A code span ends at a run of the same length.
+                let mut end = ticks;
+                let mut at = ticks;
+                while let Some(i) = rest[at..].find('`') {
+                    let run = rest[at + i..].len() - rest[at + i..].trim_start_matches('`').len();
+                    at += i + run;
+                    if run == ticks {
+                        end = at;
+                        break;
+                    }
+                }
+                out += &rest[..end];
+                rest = &rest[end..];
+                continue;
+            }
+            let (from, to) = match c {
+                '@' => ("@", "@\u{200b}"),
+                '!' if rest.starts_with("![") => ("![", "! ["),
+                // An escaped tick opens no code.
+                '\\' if rest.starts_with("\\`") => ("\\`", "\\`"),
+                _ => (&rest[..c.len_utf8()], &rest[..c.len_utf8()]),
+            };
+            out += to;
+            rest = &rest[from.len()..];
+        }
+    }
+    out
 }
 
 pub(crate) fn preview(
@@ -360,14 +428,12 @@ pub(crate) fn preview(
         } else {
             ("Handed over assignment", "Criteria", "Scope")
         };
-        text = format!(
+        text = quiet(&format!(
             "{title}\n{}\n\n{criteria}\n{}\n\n{scope}\n{}\n\n{next}",
             field(&plan["task"]),
             field(&plan["criteria"]),
             field(&plan["scope"])
-        )
-        .replace('@', "@\u{200b}")
-        .replace("![", "! [");
+        ));
         messages.push(json!({"job":jobs[0]["job"],"text":text}));
     }
     for (index, body) in history {
@@ -375,7 +441,7 @@ pub(crate) fn preview(
             "{} {}\n{}",
             if german { "Antwort" } else { "Answer" },
             index + 1,
-            body.replace('@', "@\u{200b}").replace("![", "! [")
+            quiet(&body)
         );
         text.push_str(&message);
         messages.push(json!({"job":jobs[index]["job"],"text":message}));
@@ -406,9 +472,10 @@ pub(crate) fn preview(
         .enumerate()
         .map(|(i, (s, p))| match p.as_str() {
             "" => format!(
-                "{} {} (session)",
+                "{} {} ({})",
                 s.to_uppercase(),
-                field(&view["participants"][i]["label"])
+                field(&view["participants"][i]["label"]),
+                if german { "Sitzung" } else { "session" }
             ),
             p => format!("{} {p}", s.to_uppercase()),
         })
@@ -420,7 +487,7 @@ pub(crate) fn preview(
         _ => &topic,
     };
     let remaining = &view["remaining"];
-    let left = match (delegated.is_some() && german, remaining == 1) {
+    let left = match (german, *remaining == 1) {
         (true, true) => "1 Antwort übrig".to_owned(),
         (true, false) => format!("{remaining} Antworten übrig"),
         (false, true) => "1 turn left".to_owned(),
@@ -473,6 +540,24 @@ pub(crate) fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_prose_is_defused_for_a_channel() {
+        for (text, expected) in [
+            ("hi @all ![x](y)", "hi @\u{200b}all ! [x](y)"),
+            ("use `@dataclass` @me", "use `@dataclass` @\u{200b}me"),
+            ("``a ` @b`` ` @c", "``a ` @b`` ` @\u{200b}c"),
+            ("\\`@a`", "\\`@\u{200b}a`"),
+            (
+                "```rust\nvec![1] @x\n```\n@y ü",
+                "```rust\nvec![1] @x\n```\n@\u{200b}y ü",
+            ),
+            ("```a``` @b\n@c", "```a``` @\u{200b}b\n@\u{200b}c"),
+            ("~~~\n```\n@x\n~~~\n@y", "~~~\n```\n@x\n~~~\n@\u{200b}y"),
+        ] {
+            assert_eq!(quiet(text), expected, "{text}");
+        }
+    }
 
     #[test]
     fn channel_history_keeps_the_answer_and_localizes_its_notes() {

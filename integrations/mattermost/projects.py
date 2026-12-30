@@ -691,7 +691,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         return
     bridge.checked(root, ticket["origin"], ticket["stamp"])
     bridge.checked(root, p["id"], signature(p))
-    summary = pin.get("shown_request", request).replace("@", "@\u200b").replace("![", "! [")
+    summary = addressing.safe(pin.get("shown_request", request))
     summary = "\n".join("> " + line for line in summary.splitlines())
     if len(summary) > 2000:
         summary = summary[:2000] + t("… (full question in the original post)")

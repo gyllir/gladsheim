@@ -24,6 +24,7 @@ Terminal
 
 - A view whose terminal vanished without a signal now ends. It used to keep one processor core busy.
 - A linked room no longer claims that the Mattermost thread shares an answer that stayed local. The delivery line below a turn says what was sent.
+- An answer repeated after a usage limit counts as the opening answer of its participant, in the room, the criteria table, exports and Mattermost. A repeated recheck keeps its points and what it may read.
 
 Mattermost
 
@@ -58,11 +59,21 @@ Mattermost
 - A diff that would need more than four posts appears as a file list.
 - A project test that timed out, was stopped or could not run is no longer reported as failed. Notices show the full reason why an assignment holds.
 - `!glad change-group` keeps a saved brainstorm a brainstorm.
+- A result of an assignment still reaches you after `!glad back`, as a new post in the channel.
+- If the engine or Mattermost fails right after a message was taken, the thread says so. It used to disappear without an answer.
+- Code blocks sent from the terminal and in a shared history keep their `@` and `![`. A shared history is German throughout if the channel is.
+- Mattermost's rate limit delays a post instead of marking it as uncertain.
+- `!glad status` describes the last step and the state in the language of the channel.
+- `!glad work Answer …` answers the open question whatever its capitals.
 
 Assignments and points
 
 - Answers and usage counts are kept when the database is busy as a step finishes.
 - If a correction undoes the whole change, the assignment holds before a test or review.
+- A writer that a usage limit stops halfway through a change starts again from the last recorded version. The half change used to end up in the commit.
+- Replacing a link with a file, or a file with a link, needs your decision like any other link.
+- Stopping a room also closes an assignment that is held, finished or still a proposal.
+- A text that only names the first line of a private key keeps what follows it. Everything up to the end used to be removed from exports and copies.
 - Writer and reviewer follow the verb in each name's own clause and respect "not". Unclear sentences leave both fields open.
 - An assignment for a point that compares two statements includes both.
 - With `--red-green` you can choose between the point and room commits later. A budget you set stays.

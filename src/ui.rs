@@ -1506,6 +1506,7 @@ fn details(
             rows.push(String::new());
         } else if (index >= v["participants"].as_array().map_or(2, Vec::len)
             || job["room_reply"].is_boolean())
+            && job["repeat"] != true
             && job["discussion"].is_null()
         {
             headers.push(rows.len());

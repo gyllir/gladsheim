@@ -1,4 +1,6 @@
 """Use the real local engine and simulated providers. No network."""
+import contextlib
+import io
 from pathlib import Path
 import tempfile
 import unittest
@@ -1429,6 +1431,120 @@ class Test(unittest.TestCase):
         b.bind(root, "room", bridge_module.signature(wire.get(root)), False)
         b.since = 0
         return wire, b, root
+
+    def test_a_taken_message_never_ends_in_silence(self):
+        view = dict(id="room", jobs=[dict(job="first", seat="a", state="reserved")])
+        def call(*args):
+            if args[0] == "source":
+                return dict(sources=[])
+            if args[0] == "--send-id":
+                starts.append(args[1])
+            return None if args[0] == "correction" else view
+        # Requests before the message leaves the queue only delay it.
+        told = []
+        for step in range(1, 8):
+            starts = []
+            wire = Wire()
+            b = Bridge(wire, dict(desktop=False, conversation=True), ":memory:", call)
+            self.addCleanup(b.db.close)
+            b.since = 0
+            view["jobs"][0].update(state="reserved", answer=None)
+            root = wire.post("!glad chat Question")
+            b.tick()
+            msg = wire.post("And then?", root)
+            wire.posts[msg]["create_at"] += 1
+            b.tick()
+            view["jobs"][0].update(state="done", answer="Done")
+            b.deliver(*b.db.execute("SELECT * FROM pending").fetchone())
+            get, count = wire.get, itertools.count(1)
+            def broken(post):
+                if next(count) >= step:
+                    raise Blocked("Mattermost HTTP 502")
+                return get(post)
+            with patch.object(wire, "get", side_effect=broken), contextlib.redirect_stderr(io.StringIO()):
+                b.advance("room")
+            for _ in range(3):
+                b.tick()
+            lost = [text for _, text in wire.out if text.startswith(bridge_module.t("Not confirmed. Check `!glad status` before you send it again."))]
+            # The first start belongs to the question that opened the room.
+            self.assertEqual(len(starts)-1+len(lost), 1, step)
+            told += lost
+        self.assertTrue(told)
+
+    def test_a_message_without_an_engine_is_answered(self):
+        down = [True]
+        def call(*args):
+            if down[0]:
+                raise Blocked("Check local engine")
+            return dict(id="room", jobs=[dict(job="x", seat="a", state="done", answer="Answer")])
+        wire, b, root = self.linked(call)
+        wire.post("Why?", root)
+        with contextlib.redirect_stderr(io.StringIO()):
+            for _ in range(2):
+                with contextlib.suppress(Blocked):
+                    b.tick()
+        down[0] = False
+        for _ in range(3):
+            b.tick()
+        self.assertEqual([x for x in wire.out if x[1].startswith(bridge_module.t("Not confirmed. Check `!glad status` before you send it again."))],
+                         [(root, bridge_module.t("Not confirmed. Check `!glad status` before you send it again."))])
+
+    def test_a_result_after_back_gets_its_own_post(self):
+        receipts = []
+        def call(*args):
+            if args[0] == "chat-queue":
+                return [dict(notice="work-1", state="held", room="review", assignment=dict(
+                    ticket="t", task="Task", writer="w", reviews=[], passed=None, project_test=True,
+                    reason="Time elapsed"))]
+            receipts.append(args[2:])
+        wire, b, root = self.linked(call)
+        stamp = bridge_module.signature(wire.get(root))
+        b.db.execute("INSERT INTO desktop_origins VALUES('review',?,?)", (root, stamp))
+        b.db.execute("INSERT INTO work_threads VALUES('review',?,'t')", (root,))
+        b.publish_desktop()
+        self.assertEqual(receipts, [("work-1", "uncertain"), ("work-1", "sent")])
+        self.assertFalse([x for x in wire.out if x[0] == root])
+        self.assertEqual(b.one("SELECT 1 FROM desktop_posts WHERE room='work-1'"), 1)
+
+    def test_a_refused_post_is_sent_again(self):
+        wire, b, root = self.linked(lambda *args: None)
+        reply = wire.reply
+        with patch.object(wire, "reply", side_effect=Blocked("Mattermost HTTP 429")), self.assertRaises(Blocked):
+            b.send(root, "key", "Text")
+        self.assertEqual(wire.reply, reply)
+        b.send(root, "key", "Text")
+        self.assertEqual(wire.out, [(root, "Text")])
+        with patch.object(wire, "reply", side_effect=Blocked("Mattermost HTTP 502")), self.assertRaises(Blocked):
+            b.send(root, "other", "Text")
+        self.assertTrue(b.one("SELECT 1 FROM outbox WHERE id='other'"))
+
+    def test_a_deleted_room_leaves_no_pending_round(self):
+        def call(*args):
+            error = Blocked("Check local engine")
+            error.detail = "room was deleted"
+            raise error
+        wire, b, root = self.linked(call)
+        with patch.object(b, "deliver", side_effect=lambda *args: call()):
+            columns = len(b.db.execute("PRAGMA table_info(pending)").fetchall())
+            b.db.execute(f"INSERT INTO pending VALUES({','.join('?'*columns)})", (root, root)+("",)*(columns-2))
+            with contextlib.suppress(Blocked):
+                b.tick()
+        self.assertFalse(b.one("SELECT 1 FROM pending"))
+
+    def test_a_repeated_opening_belongs_to_the_opening(self):
+        jobs = [dict(job="a1", seat="a", state="done", omission="limit"),
+                dict(job="b1", seat="b", state="done", answer="B"),
+                dict(job="b2", seat="b", state="done", answer="Later"),
+                dict(job="a2", seat="a", state="done", answer="A", repeat=True)]
+        view = dict(jobs=jobs, participants=[dict(seat="a"), dict(seat="b")])
+        self.assertEqual([j["job"] for j in Bridge.opening(view)], ["a1", "b1", "a2"])
+
+    def test_code_within_a_line_opens_no_fence(self):
+        wire, b, root = self.linked(lambda *args: None)
+        text = "```cargo test``` runs it.\n\n" + "\n\n".join("word "*60 for _ in range(8))
+        parts = [part for _, part in b.parts("k", text, limit=1200)]
+        self.assertGreater(len(parts), 1)
+        self.assertEqual([part.count("```") for part in parts], [2]+[0]*(len(parts)-1))
 
     def test_quote_takes_no_files(self):
         calls = []

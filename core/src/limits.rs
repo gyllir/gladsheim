@@ -256,6 +256,7 @@ pub fn round_start(jobs: &[Value], seats: usize) -> usize {
         jobs.iter()
             .rposition(|j| {
                 j["asked_by"].is_null()
+                    && j["repeat"] != true
                     && (j["discussion"].is_null() || j["discussion"]["first"] == true)
             })
             .filter(|&i| i >= seats)

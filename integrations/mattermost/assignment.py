@@ -509,7 +509,7 @@ def request(b, room, root, post, op, question, signature, say, order=None):
     accepting=op=="work" and command.strip().lower()=="accept"
     parts=question.split(None,1)
     explicit = command_words(str(post.get("message","")))[:1] == ["!glad"]
-    answering=op=="work" and parts[:1]==["answer"] and explicit
+    answering=op=="work" and question.lower().split(None,1)[:1]==["answer"] and explicit
     if answering and (not room or not post.get("root_id") or len(parts)!=2):
         say(t("Reply in the original thread with `!glad work answer Text`."))
         return

@@ -1295,5 +1295,15 @@
 "File {index}": "Datei {index}",
 "{label} · Maximum total size is 64 KiB.": "{label} · Zusammen sind höchstens 64 KiB erlaubt.",
 "{label} · Use UTF-8 text without control characters. Describe images in words.": "{label} · Nur UTF-8-Text ohne Steuerzeichen. Bilder bitte als Text beschreiben.",
-"{label} · Could not verify the file or its link to this post.": "{label} · Datei oder Zugehörigkeit zum Beitrag nicht bestätigt."
+"{label} · Could not verify the file or its link to this post.": "{label} · Datei oder Zugehörigkeit zum Beitrag nicht bestätigt.",
+"Not confirmed. Check `!glad status` before you send it again.": "Nicht bestätigt. Prüfe `!glad status`, bevor du es noch einmal sendest.",
+"answer received": "Antwort erhalten",
+"answer in progress": "Antwort läuft",
+"created": "erstellt",
+"revealed": "aufgedeckt",
+"decided": "beschlossen",
+"resumed": "fortgesetzt",
+"stopped": "beendet",
+"answers hidden": "Antworten verdeckt",
+"replaced": "ersetzt"
 }
