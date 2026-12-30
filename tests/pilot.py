@@ -3774,16 +3774,20 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_add_from_terminal_too_late(self):
+        del self.env["GLADSHEIM_ROOM_INPUT"]
         calls = self.launch_fixture_pair()
         i = self.ok("chat","live-add-late","--member","Reviewer","--budget","3")["id"]
         job = self.ok("show",i)["jobs"][0]["job"]
         self.ok("run",job,"claude","--model","fixture","--effort","low")
         ui,step,master = self.open_room()
-        step((b"[+] Add detail",b"Working"),b"+")
-        step(b"F5 send now",b"both\tC\x1b[15~")
-        step((b"Nobody has that seat",b"both"),b"\t\x15A\x1b[15~")
+        step((b"Enter send",b"Working"),b"@A both")
+        step(b"@A both",b"\x1b")
+        step(b"[+] Add detail",b"+")
+        step(b"F5 send now",b"\t\x15C\x1b[15~")
+        # The message was sent as the addition, in whatever case the seat is typed.
+        step((b"Nobody has that seat",b"both"),b"\t\x15a\x1b[15~")
         step(b"Addition too late for A",b"m")
-        step((b"Unsent draft",b"both"),b"\x1b")
+        step((b"Addition   \xc2\xb7   ",b"Unsent draft",b"both"),b"\x1b")
         step(b"[m] Review draft",b"q")
         step(b"Leave active thread?",b"k")
         self.assertEqual(wait_terminal(ui,master),0)
@@ -3805,15 +3809,17 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         step(b"Enter send",b"@a own words")
         step(("› @a own words".encode(),b"Message to Claude (A)"),b"\x1b")
         step(b"[+] Add detail",b"+")
-        for seat in (b"B",b"A"):
-            # The address of the message moves to the seat field.
-            step(b"F5 send now",b"\x15both\t\x15"+seat+b"\x1b[15~")
-            step((b"Addition too late for "+seat,"› @a own words".encode()),b"+" if seat==b"B" else b"")
-        self.assertEqual([j["additions"][0]["state"] for j in self.ok("show",i)["jobs"]],["too late"]*2)
+        # The address of the message is the seat, unless another one is entered.
+        for seat,keys in ((b"A",b"\x15both"),(b"B",b"\x15both\t\x15B")):
+            step(b"F5 send now",keys+b"\x1b[15~")
+            step((b"Addition too late for "+seat,"› @a own words".encode()),b"+" if seat==b"A" else b"")
+            self.assertEqual([[a["state"] for a in j.get("additions",[])] for j in self.ok("show",i)["jobs"]],
+                             [["too late"],["too late"] if seat==b"B" else []])
         self.ok("wait",i,"--seconds","6")
         os.write(master,b"m")
-        step((b"Addition for Codex",b"Addition for Claude",b"Your message"),b"\r")
-        step((b"Addition   \xc2\xb7   Codex",b"Only this participant replies",b"both"),b"\x1b")
+        page=step((b"Addition for Codex",b"Addition for Claude",b"Your message"),b"\r")
+        self.assertLess(page.rindex(b"Addition for Claude"),page.rindex(b"Addition for Codex"))
+        step((b"Addition   \xc2\xb7   Claude",b"Only this participant replies",b"both"),b"\x1b")
         # Plain Enter in the input field sends the message shown there and nothing else.
         step(b"[m] Review draft",b"\r")
         step(b"Enter send",b"\r")
@@ -3827,7 +3833,7 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         self.assertEqual((last["seat"],last["question"]),("a","own words"))
         step(b"Enter send",b"\x1b")
         step(b"[m] Review draft",b"m")
-        step((b"Addition for Codex",b"Addition for Claude"),b"\r")
+        step((b"Addition for Claude",b"Addition for Codex"),b"\x1b[B\r")
         step(b"Addition   \xc2\xb7   Codex",b"\r")
         last=settled(4)
         self.assertEqual((last["seat"],last["question"]),("b","both"))
@@ -3838,6 +3844,45 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         step(b"Leave active thread?",b"k")
         self.assertEqual(wait_terminal(ui,master),0)
         self.assertEqual(len(self.ok("show",i)["jobs"]),4)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_addition_needs_a_clear_recipient(self):
+        # An address nobody has is neither sent nor saved for everyone.
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        self.launch_fixture_pair()
+        i=self.ok("chat","live-add-late","--order","together","--budget","3")["id"]
+        jobs=[j["job"] for j in self.ok("show",i)["jobs"]]
+        for job,client in zip(jobs,("claude","codex")):
+            self.ok("run",job,client,"--model","fixture","--effort","low")
+        for _ in range(100):
+            if all(j.get("native",{}).get("state")=="started" for j in self.ok("show",i)["jobs"]):break
+            time.sleep(.05)
+        ui,step,master=self.open_room()
+        step(b"Enter send",b"\x1b")
+        step(b"[+] Add detail",b"+")
+        step(b"F5 send now",b"@QA both\x1b[15~")
+        step((b"Recipient unclear",b"@QA both"),b"\r")
+        step((b"Recipient unclear",b"@QA both"))
+        self.assertFalse(any("additions" in j for j in self.ok("show",i)["jobs"]))
+        os.write(master,b"\x15both\x1b[15~")
+        step(b"Addition too late for A, B")
+        self.ok("wait",i,"--seconds","6")
+        # One turn is left: enough for one participant.
+        os.write(master,b"m")
+        step((b"Addition   \xc2\xb7   everyone",b"too few turns left to ask everyone"),b"\r")
+        step(b"Your text stays here",b"m")
+        step(b"too few turns left to ask everyone",b"\x15@QA both\r")
+        step(b"Unknown participant",b"m")
+        step((b"an unclear recipient",b"@QA both"),b"\x15@A both\r")
+        step(b"You to Claude (A)")
+        for _ in range(100):
+            jobs=self.ok("show",i)["jobs"]
+            if len(jobs)==3 and jobs[-1]["state"]=="done":break
+            time.sleep(.05)
+        self.assertEqual([(j["seat"],j["question"]) for j in jobs[2:]],[("a","both")])
+        os.write(master,b"q")
+        step(b"Leave active thread?",b"k")
+        self.assertEqual(wait_terminal(ui,master),0)
 
     def test_running_steps(self):
         # While a client works the room shows its current step, before a reveal only the count.

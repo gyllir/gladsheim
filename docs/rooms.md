@@ -381,8 +381,10 @@ active. Reviews are unchanged: **m** opens the form and keeps the speaking order
 
 While a fresh client is working, press **+** and type the addition.
 **F5** sends it to every fresh client working in this room. Use **Tab**
-to enter one seat first if only that participant needs it. In a blind
-review, leave the seat blank to keep all active reviewers equally informed.
+to enter one seat first if only that participant needs it, or start the
+text with `@name`. If nobody or several have that name, the form stays open
+until you enter a seat or start with `@all`. In a blind review, leave the
+seat blank to keep all active reviewers equally informed.
 A participant who has yet to start gets no live addition.
 
 ```sh
@@ -398,10 +400,11 @@ in the meantime.
 The terminal keeps late text as its own draft for the participants who
 missed it, apart from the message you are writing. After the round, press
 **Esc** then **m**. The form names the recipient and sends only when you
-confirm. If several drafts wait, a list shows each with its recipient, the
-oldest first, and your own message last. **Esc** keeps a draft and
-**Ctrl-D** discards it. **Enter** in the input field sends only the message
-shown there.
+confirm. A draft for everyone can go to one participant instead: start it
+with `@name`, for example when only one turn is left. If several drafts
+wait, a list shows each with its recipient in the order you sent them, and
+your own message last. **Esc** keeps a draft and **Ctrl-D** discards it.
+**Enter** in the input field sends only the message shown there.
 
 In the Mattermost thread use `!glad add Text` or `!glad add B Text`.
 

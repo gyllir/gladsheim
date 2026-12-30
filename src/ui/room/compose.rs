@@ -39,6 +39,7 @@ impl Draft {
 }
 /// One addition whose confirmation is still open for some seats.
 struct Addition {
+    number: usize,
     room: String,
     pending: Vec<Value>,
     late: Vec<String>,
@@ -50,7 +51,8 @@ type FreshDrafts = std::collections::BTreeMap<(String, &'static str, String), (V
 pub(in crate::ui) struct Drafts {
     pub(in crate::ui) inline_enter: bool,
     additions: Vec<Addition>,
-    returned: usize,
+    // Numbers additions in the order the owner wrote them.
+    written: usize,
     text: std::collections::BTreeMap<(String, char, String), Draft>,
     pub(super) fresh: FreshDrafts,
     pub(super) retries: std::collections::BTreeMap<String, String>,
@@ -87,10 +89,10 @@ impl Drafts {
                 );
                 let count = view["participants"].as_array().map_or(0, Vec::len);
                 if count > 1 && sent.late.len() == count {
-                    self.give_back(id, "", &sent.text);
+                    self.give_back(sent.number, id, "", &sent.text);
                 } else {
                     for seat in &sent.late {
-                        self.give_back(id, seat, &sent.text);
+                        self.give_back(sent.number, id, seat, &sent.text);
                     }
                 }
             }
@@ -98,32 +100,36 @@ impl Drafts {
     }
 
     /// Keep unsent text beside the message field, with its recipient. No seat means everyone.
-    fn give_back(&mut self, id: &str, seat: &str, text: &str) {
-        self.returned += 1;
-        let key = (
-            id.to_owned(),
-            RETURNED,
-            format!("{:09}{seat}", self.returned),
-        );
+    fn give_back(&mut self, number: usize, id: &str, seat: &str, text: &str) {
+        let key = (id.to_owned(), RETURNED, format!("{number:09}{seat}"));
         self.text.insert(key, Draft::new(false, text));
     }
 
-    /// Settle the + form. Other text than the one in the message field leaves that message alone.
-    fn supplemented(&mut self, view: &Value, text: &str, seat: &str, changed: bool, sent: bool) {
-        let id = field(&view["id"]);
+    /// Settle the + form, which opened with the text `before`. Other text leaves the
+    /// message in the field alone, another seat for the same text redirects it.
+    /// Returns the number of the addition.
+    fn supplemented(
+        &mut self,
+        id: &str,
+        seat: &str,
+        text: &str,
+        before: &str,
+        sent: bool,
+    ) -> usize {
+        self.written += 1;
         let key = (id.to_owned(), 'm', String::new());
         let own = self.text.get(&key);
-        if changed && own.is_some_and(|d| !d.note && !d.values[0].is_empty()) {
+        if text != before && own.is_some_and(|d| !d.note && !d.values[0].is_empty()) {
             if !sent {
-                match address::resolve(view, text) {
-                    Ok((Some((_, to)), text)) if seat.is_empty() => self.give_back(id, to, &text),
-                    _ => self.give_back(id, seat, text),
-                }
+                self.give_back(self.written, id, seat, text);
             }
-            return;
+            return self.written;
         }
         self.text.remove(&key);
-        if !sent {
+        if !sent && !seat.is_empty() && text.trim_start().starts_with('@') {
+            // The field takes one address only.
+            self.give_back(self.written, id, seat, text);
+        } else if !sent {
             let text = if seat.is_empty() {
                 text.to_owned()
             } else {
@@ -135,6 +141,7 @@ impl Drafts {
             };
             self.text.insert(key, draft);
         }
+        self.written
     }
 
     /// Oldest first: key, seat and text.
@@ -172,6 +179,19 @@ impl Drafts {
     }
 }
 
+/// The seat and text of an addition. No seat means everyone. An address that names
+/// nobody or several is refused, so such text never reaches everyone.
+fn destination(view: &Value, text: &str, seat: &str) -> Result<(String, String)> {
+    let seat = seat.trim().to_lowercase();
+    if seat.is_empty() {
+        let (to, text) = address::resolve(view, text)?;
+        return Ok((to.map_or("", |(_, seat)| seat).to_owned(), text));
+    }
+    let people = view["participants"].as_array().context("missing roster")?;
+    ensure!(people.iter().any(|p| p["seat"] == seat), "Unknown seat");
+    Ok((seat, text.to_owned()))
+}
+
 pub(super) fn supplement(
     home: &Path,
     view: &Value,
@@ -180,14 +200,10 @@ pub(super) fn supplement(
     let id = field(&view["id"]).to_owned();
     // An address in the message field names the seat.
     let own = drafts.message(&id).to_owned();
-    let (text, seat) = match address::resolve(view, &own) {
-        Ok((to, text)) => (text, to.map_or("", |(_, seat)| seat).to_uppercase()),
-        Err(_) => (own, String::new()),
-    };
-    let initial = vec![text, seat];
-    let mut values = initial.clone();
+    let initial = destination(view, &own, "").unwrap_or((String::new(), own));
+    let mut values = vec![initial.1.clone(), initial.0.to_uppercase()];
     let mut hint = "F5 sends to running fresh clients. No turn used. Leave the seat blank for all.";
-    let (seat, now) = loop {
+    let (to, now) = loop {
         let mut now = false;
         let Some(edited) = edit_fields(
             "Add detail",
@@ -202,19 +218,22 @@ pub(super) fn supplement(
             return Ok(None);
         };
         values = edited;
-        let seat = values[1].trim().to_lowercase();
-        let people = view["participants"].as_array().context("missing roster")?;
-        if seat.is_empty() || people.iter().any(|p| p["seat"] == seat) {
-            break (seat, now);
+        if let Ok(to) = destination(view, &values[0], &values[1]) {
+            break (to, now);
         }
-        hint = "Nobody has that seat. Tab changes it. Leave it blank for all.";
+        hint = if values[1].trim().is_empty() {
+            "Recipient unclear. Enter a seat, or start the text with @all for everyone."
+        } else {
+            "Nobody has that seat. Tab changes it. Leave it blank for all."
+        };
     };
+    let (seat, text) = &to;
     let sent = if now {
         call(
             home,
             Action::Add {
                 id: id.clone(),
-                text: values[0].clone(),
+                text: text.clone(),
                 seat: (!seat.is_empty()).then(|| seat.clone()),
                 after: view["jobs"]
                     .as_array()
@@ -226,23 +245,17 @@ pub(super) fn supplement(
     } else {
         Ok(None)
     };
-    let changed = values != initial;
-    drafts.supplemented(
-        view,
-        &values[0],
-        &seat,
-        changed,
-        matches!(sent, Ok(Some(_))),
-    );
+    let number = drafts.supplemented(&id, seat, text, &initial.1, matches!(sent, Ok(Some(_))));
     if let Some(reply) = sent? {
         drafts.additions.push(Addition {
+            number,
             room: id.clone(),
             pending: reply["added"]
                 .as_array()
                 .context("Check the room for this addition.")?
                 .clone(),
             late: Vec::new(),
-            text: values[0].clone(),
+            text: text.clone(),
         });
         return Ok(Some((id, "Addition waiting for confirmation.".into())));
     }
@@ -279,10 +292,19 @@ pub(super) fn review(
     let mut rows = Vec::new();
     let mut picks = Vec::new();
     for (key, seat, text) in drafts.waiting(id) {
-        let seat = (!seat.is_empty()).then_some(seat);
-        let to = seat.map_or("everyone".into(), |s| name(view, s));
+        let to = if !seat.is_empty() {
+            name(view, seat)
+        } else {
+            // The owner may have addressed one participant in the form since.
+            match address::resolve(view, text) {
+                Ok((None, _)) => "everyone".into(),
+                Ok((Some((_, seat)), _)) => name(view, seat),
+                Err(_) => "an unclear recipient".into(),
+            }
+        };
         rows.push((format!("Addition for {to}"), text.to_owned()));
-        picks.push(Some(json!({"key":key,"seat":seat})));
+        let seat = (!seat.is_empty()).then_some(seat);
+        picks.push(Some(json!({"key":key,"seat":seat,"to":to})));
     }
     let own = drafts.message(id);
     if !own.trim().is_empty() {
@@ -532,9 +554,14 @@ pub(super) fn write(
             "Both participants reply. Send only if the question is useful.",
             "Suggested question   ·   Ctrl-U clear",
         ),
+        RETURNED if one_only => (
+            "Addition",
+            "Use @name to ask one participant. There are too few turns left to ask everyone.",
+            "Message",
+        ),
         RETURNED if recipient.is_none() => (
             "Addition",
-            "Everyone replies to this message.",
+            "Everyone replies to this message. Start with @name to ask one participant.",
             "Message to all",
         ),
         RETURNED => (
@@ -590,7 +617,11 @@ pub(super) fn write(
     };
     let audience = recipient
         .map(|seat| name(view, seat))
-        .or_else(|| (key == RETURNED).then(|| "everyone".into()))
+        .or_else(|| {
+            point
+                .filter(|_| key == RETURNED)
+                .map(|p| field(&p["to"]).to_owned())
+        })
         .map(|to| format!("{title}   ·   {to}"));
     let purpose = match key {
         'n' | 'G' => "review",
@@ -762,7 +793,7 @@ pub(super) fn write(
     };
     let mut editor = setup::Editor {
         view,
-        mentions: matches!(key, 'm' | 'w' | '@'),
+        mentions: matches!(key, 'm' | 'w' | '@') || key == RETURNED && recipient.is_none(),
         inline_enter: drafts.inline_enter,
         // Sending a guided question advances the setup and invalidates grants.
         notebook: native && !opening && !matches!(key, '!' | 'c' | 'h'),
@@ -1445,7 +1476,9 @@ mod tests {
     }
 
     fn sent(drafts: &mut Drafts, pending: &[u64], text: &str) {
+        drafts.written += 1;
         drafts.additions.push(Addition {
+            number: drafts.written,
             room: "r".into(),
             pending: pending.iter().map(|n| json!(n)).collect(),
             late: Vec::new(),
@@ -1504,25 +1537,71 @@ mod tests {
     }
 
     #[test]
+    fn returned_additions_keep_the_order_they_were_sent_in() {
+        let mut drafts = Drafts::default();
+        sent(&mut drafts, &[1], "first");
+        sent(&mut drafts, &[2], "second");
+        let mut view = json!({"id":"r","participants":[{"seat":"a"},{"seat":"b"}],"jobs":[
+            {"seat":"a","additions":[{"seq":1,"state":"waiting"}]},
+            {"seat":"b","additions":[{"seq":2,"state":"too late"}]}
+        ]});
+        let mut notice = String::new();
+        drafts.check_additions(&view, &mut notice);
+        assert_eq!(left(&drafts), [("b", "second")]);
+        view["jobs"][0]["additions"][0]["state"] = json!("too late");
+        drafts.check_additions(&view, &mut notice);
+        assert_eq!(left(&drafts), [("a", "first"), ("b", "second")]);
+    }
+
+    #[test]
     fn the_add_form_leaves_another_message_alone() {
-        let view = json!({"id":"r","participants":[{"seat":"a"},{"seat":"b"}],"jobs":[]});
+        let view = json!({"id":"r"});
         let mut drafts = Drafts::default();
         *drafts.input("r") = "@a mine".into();
-        drafts.supplemented(&view, "for b", "b", true, true);
+        drafts.supplemented("r", "b", "for b", "mine", true);
         assert_eq!((drafts.message("r"), left(&drafts)), ("@a mine", vec![]));
         // Not sent: kept beside the message, with the seat.
-        drafts.supplemented(&view, "for b", "b", true, false);
-        drafts.supplemented(&view, "@b too", "", true, false);
+        drafts.supplemented("r", "b", "for b", "mine", false);
+        drafts.supplemented("r", "", "for all", "mine", false);
         assert_eq!(drafts.message("r"), "@a mine");
-        assert_eq!(left(&drafts), [("b", "for b"), ("b", "too")]);
+        assert_eq!(left(&drafts), [("b", "for b"), ("", "for all")]);
         // The message itself was sent as the addition.
-        drafts.supplemented(&view, "mine", "a", false, true);
+        drafts.supplemented("r", "a", "mine", "mine", true);
         assert_eq!(drafts.message("r"), "");
         // Without another message the field keeps the text and its address.
-        drafts.supplemented(&view, "note", "b", true, false);
+        drafts.supplemented("r", "b", "note", "", false);
         assert_eq!(drafts.message("r"), "@B note");
         assert!(drafts.pending(&view));
-        drafts.supplemented(&view, "edited", "", true, false);
+        drafts.supplemented("r", "", "edited", "note", false);
         assert_eq!((drafts.message("r"), left(&drafts).len()), ("edited", 2));
+        // The same text for another seat is still the same message.
+        *drafts.input("r") = "typed".into();
+        drafts.supplemented("r", "b", "typed", "typed", true);
+        assert_eq!((drafts.message("r"), left(&drafts).len()), ("", 2));
+        // Text that starts with @ keeps its seat apart, where it can be sent as it is.
+        drafts.supplemented("r", "b", "@QA check", "", false);
+        assert_eq!(drafts.message("r"), "");
+        assert_eq!(left(&drafts)[2], ("b", "@QA check"));
+    }
+
+    #[test]
+    fn an_unclear_address_never_means_everyone() {
+        let view = json!({"participants":[{"seat":"a","label":"Ada"},{"seat":"b","label":"Bo"}],
+            "setup":{"a":"QA","b":"QA"}});
+        let to = |text, seat| destination(&view, text, seat).ok();
+        let some = |seat: &str, text: &str| Some((seat.to_owned(), text.to_owned()));
+        assert_eq!(to("check", ""), some("", "check"));
+        assert_eq!(to("@all check", ""), some("", "check"));
+        assert_eq!(to("@bo check", ""), some("b", "check"));
+        assert_eq!(to("check", " B"), some("b", "check"));
+        assert_eq!(to("@QA check", "a"), some("a", "@QA check"));
+        for (text, seat) in [
+            ("@QA check", ""),
+            ("@ghost check", ""),
+            ("@a", ""),
+            ("check", "c"),
+        ] {
+            assert_eq!(to(text, seat), None, "{text}");
+        }
     }
 }
