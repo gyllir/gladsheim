@@ -4736,11 +4736,16 @@ exec "{git}" "$@"
         step(b"Ask all",b"@")
         step(b"Ask one participant",b"\x1b[B\x1b[B\r")
         step(b"@C",b"Your view?\r")
-        # The frames while typing still show the button; wait for the sent turn first.
-        sent=step(b"You to C")
-        # The same repaint can already hold the button.
-        if b"[m] Ask all" not in sent[sent.rindex(b"You to C"):]:
-            step(b"[m] Ask all")
+        step(b"You to C")
+        # An unchanged button is not painted again, so ask the engine when the turn is done.
+        room=next(r["id"] for r in self.ok("list") if "Group chat" in str(self.ok("show",r["id"])))
+        for _ in range(200):
+            jobs=self.ok("show",room)["jobs"]
+            if len(calls.read_text().splitlines())==5 and all(j["state"]=="done" for j in jobs):
+                break
+            time.sleep(.05)
+        else:
+            self.fail(str([(j["seat"],j["state"]) for j in jobs]))
         step(b"",b"q")
         step(b"Leave active thread?",b"k")
         self.assertEqual(wait_terminal(ui,master),0)
