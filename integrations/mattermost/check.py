@@ -1511,8 +1511,17 @@ class Test(unittest.TestCase):
             b.publish_desktop()
         self.assertEqual(receipts, [("work-1", "uncertain"), ("work-1", "queued")])
         receipts.clear()
-        wire.posts[root]["delete_at"] = now()
         posts = len(wire.out)
+        # A review asked inside the thread stands on its own question.
+        asked = wire.post("Which host?", root)
+        b.db.execute("INSERT INTO questions VALUES('approval','review',?,?,?)",
+                     (root, asked, bridge_module.signature(wire.get(asked))))
+        wire.posts[asked]["delete_at"] = now()
+        b.publish_desktop()
+        self.assertEqual((receipts, len(wire.out)), ([("work-1", "held")], posts))
+        b.db.execute("DELETE FROM questions")
+        receipts.clear()
+        wire.posts[root]["delete_at"] = now()
         b.publish_desktop()
         self.assertEqual((receipts, len(wire.out)), ([("work-1", "held")], posts))
 

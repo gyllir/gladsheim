@@ -486,10 +486,14 @@ pub(crate) fn preview(
         .collect::<Vec<_>>()
         .join(" · ");
     let topic = match (delegated.is_some(), german) {
-        (true, true) => "Übergabe",
-        (true, false) => "Handover",
+        (true, true) => "Übergabe".to_owned(),
+        (true, false) => "Handover".to_owned(),
         // The cut can open a code span and with it a mention.
-        _ => &quiet(&topic),
+        // The words before it decide what is code.
+        _ => quiet(&format!("Gladsheim · {topic}"))
+            .strip_prefix("Gladsheim · ")
+            .map(str::to_owned)
+            .unwrap_or_default(),
     };
     let remaining = &view["remaining"];
     let left = match (german, *remaining == 1) {
@@ -559,6 +563,7 @@ mod tests {
                 "```rust\nvec![1] @x\n```\n@\u{200b}y ü",
             ),
             ("```a``` @b\n@c", "```a``` @\u{200b}b\n@\u{200b}c"),
+            ("Gladsheim · ~~~ @x", "Gladsheim · ~~~ @\u{200b}x"),
             ("~~~\n```\n@x\n~~~\n@y", "~~~\n```\n@x\n~~~\n@\u{200b}y"),
         ] {
             assert_eq!(quiet(text), expected, "{text}");

@@ -982,6 +982,8 @@ pub fn open(path: &Path) -> Result<Connection> {
             "BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS repeats(
                 job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS repeated(
+                job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE);
             DROP VIEW IF EXISTS shared_turns;
             CREATE VIEW shared_turns AS
                 SELECT j.job FROM jobs j WHERE
@@ -1193,7 +1195,8 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
         (kind IN ('done','manual_recovery') OR kind='asked by '||j.seat)),
     EXISTS(SELECT 1 FROM reassessments a WHERE a.job=j.job),
     EXISTS(SELECT 1 FROM events e WHERE e.job=j.job AND e.kind='step stopped'),
-    EXISTS(SELECT 1 FROM repeats p WHERE p.job=j.job)
+    EXISTS(SELECT 1 FROM repeats p WHERE p.job=j.job),
+    EXISTS(SELECT 1 FROM repeated p WHERE p.job=j.job)
     FROM jobs j WHERE review=? ORDER BY j.rowid")?;
     let jobs=q.query_map([id],|r|{
         let mut item=json!({"job":r.get::<_,String>(0)?,"seat":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,"question":r.get::<_,String>(3)?});
@@ -1205,6 +1208,8 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
         if r.get::<_,bool>(8)? {item["room_reply"]=json!(r.get::<_,bool>(9)?);}
         // An opening answer given again after a usage limit, see continuation::repeat.
         if r.get::<_,bool>(14)? {item["repeat"]=json!(true);}
+        // A later turn asked the same again. This failure is settled.
+        if r.get::<_,bool>(15)? {item["repeated"]=json!(true);}
         if public {
             item["answer"]=json!(r.get::<_,Option<String>>(4)?);
             if let Some(seq) = r.get::<_,Option<i64>>(11)? {

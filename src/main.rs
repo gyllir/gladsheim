@@ -2357,7 +2357,7 @@ fn run() -> Result<()> {
                 for (i, job) in jobs.iter().enumerate() {
                     if (job["not_sent"].is_object()
                         || i >= first
-                            && !gladsheim_core::limits::replaced(jobs, i)
+                            && job["repeated"] != true
                             && (job["failure"].is_string() || job["login_required"] == true))
                         && let Some(message) = clients::outcome(job)
                     {

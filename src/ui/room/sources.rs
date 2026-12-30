@@ -119,6 +119,7 @@ pub(super) fn paragraph(view: &Value) -> Result<Option<Source>> {
         .enumerate()
     {
         if j["room_reply"] != true
+            && j["repeat"] != true
             && j["discussion"].is_null()
             && (i >= view["participants"].as_array().map_or(2, Vec::len)
                 || view["jobs"][0]["discussion"].is_object())

@@ -23,7 +23,7 @@ import fresh
 import successor
 import texts
 from texts import t
-from transport import Blocked, Channel, InvalidPost, Uncertain, identifier, refused, transient
+from transport import Blocked, Channel, InvalidPost, Uncertain, identifier, transient, unposted
 
 
 def tool_warning():
@@ -927,6 +927,10 @@ class Bridge:
                 if not shown:
                     raise Blocked("Thread changed")
                 self.checked(root,root,stamp or current)
+                question=self.db.execute("SELECT root,post,stamp FROM questions WHERE room=? LIMIT 1",(room,)).fetchone()
+                if shown!=room and question:
+                    # The thread no longer shows the review, so its own question is checked too.
+                    self.checked(*question)
             except (Blocked,OSError) as error:
                 if not transient(error):
                     self.call("chat-receipt",self.scope,key,"held")
@@ -944,7 +948,7 @@ class Bridge:
             else:
                 post=self.channel.start_thread(text,key)
         except Blocked as error:
-            if refused(error):
+            if unposted(error):
                 self.call("chat-receipt",self.scope,key,"queued")
             raise
         if not root:
@@ -1288,7 +1292,7 @@ class Bridge:
             try:
                 receipt = self.channel.reply(root, text, key)
             except Blocked as error:
-                if refused(error):
+                if unposted(error):
                     # The next pass may send it.
                     self.db.execute("DELETE FROM outbox WHERE id=? AND receipt IS NULL", (key,))
                 raise

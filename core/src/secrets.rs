@@ -225,7 +225,9 @@ fn private_key(s: &str) -> Option<usize> {
     let first = lines.next().unwrap_or_default();
     // Escaped, a whole key and the text behind it stand in one line.
     let data = key_data(first);
-    if data < first.trim_end().len() {
+    // The header can also be one string literal of many, as in `"-----BEGIN KEY-----\n" +`.
+    let bare = first.replace("\\n", "").replace("\\r", "");
+    if data < first.trim_end().len() && (data > 0 || bare.contains(char::is_alphanumeric)) {
         return Some(start + data);
     }
     let rest = lines
@@ -269,8 +271,13 @@ fn key_data(line: &str) -> usize {
 
 /// Whether a line can stand inside a key block.
 fn key_line(line: &str) -> bool {
-    let text =
-        line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '>' | '|' | '-' | '"' | '\''));
+    let text = line.trim_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '>' | '|' | '-' | '"' | '\'' | ',' | ';' | '+' | '(' | ')'
+            )
+    });
     let key = |s: &str| s.bytes().all(|b| key_byte(b) || b == b'\\');
     // Logs and listings put a number or a time before each line.
     let row = text.trim_start_matches(|c: char| {
@@ -282,7 +289,7 @@ fn key_line(line: &str) -> bool {
         || key(last) && (last.len() >= 16 || last.ends_with('='))
         || ["Proc-Type:", "DEK-Info:", "Version:", "Comment:"]
             .iter()
-            .any(|field| text.starts_with(field))
+            .any(|field| text.contains(field))
 }
 
 fn placeholder(s: &str) -> bool {
@@ -503,6 +510,24 @@ fn credential(s: &str) -> Option<(&'static str, usize, usize)> {
     Some((kind, start, start + raw.len()))
 }
 
+/// The text behind a key that was cut off. Other lines can stand between its rows.
+fn without_key(text: &str) -> String {
+    let mut inside = true;
+    let mut out = String::new();
+    for line in text.split_inclusive('\n') {
+        let last = line.split_whitespace().next_back().unwrap_or_default();
+        let last = last.trim_matches(|c| matches!(c, '"' | '\'' | ',' | ';'));
+        let row = last.len() >= 40
+            && last.bytes().all(|b| key_byte(b) || b == b'\\')
+            && !last.bytes().all(|b| b.is_ascii_hexdigit());
+        inside = row || inside && key_line(line);
+        if !inside {
+            out += line;
+        }
+    }
+    out
+}
+
 /// Check complete lines before keeping the tail. A cut must never reveal a token suffix.
 pub(crate) fn test_tail(log: impl std::io::Read) -> std::io::Result<(String, Scan)> {
     use std::io::{BufRead, BufReader, Read};
@@ -510,35 +535,48 @@ pub(crate) fn test_tail(log: impl std::io::Read) -> std::io::Result<(String, Sca
     let mut scan = Scan::default();
     let mut tail = String::new();
     let mut buf = Vec::new();
-    let mut key = false;
+    // Lines behind a key's first one. They all belong to it once its last one follows.
+    let mut key: Option<String> = None;
     loop {
         buf.clear();
         let n = (&mut reader).take(65536).read_until(b'\n', &mut buf)?;
+        let long = n == 65536 && !buf.ends_with(b"\n");
+        if long {
+            reader.skip_until(b'\n')?;
+        }
+        let line = String::from_utf8_lossy(&buf);
+        let begins = line
+            .match_indices("-----BEGIN ")
+            .any(|(i, _)| private_key(&line[i..]).is_some() && !line[i..].contains("-----END "));
+        if let Some(mut held) = key.take() {
+            let end = line.split_once("-----END ").map(|(_, label)| label);
+            if end.is_some_and(|label| label.contains("PRIVATE KEY")) {
+                continue;
+            }
+            if n > 0 && !begins && held.len() < 65536 {
+                if long {
+                    scan.count += 1;
+                }
+                held.push_str(if long { "[removed]\n" } else { &line });
+                key = Some(held);
+                continue;
+            }
+            tail.push_str(&scan.redact("test", &without_key(&held)));
+        }
         if n == 0 {
             break;
         }
-        let line = String::from_utf8_lossy(&buf);
-        // Without its last line a key ends where other text begins.
-        key &= key_line(&line) || line.contains("-----END ");
-        if n == 65536 && !buf.ends_with(b"\n") {
-            key |= line
-                .match_indices("-----BEGIN ")
-                .any(|(i, _)| private_key(&line[i..]).is_some());
-            reader.skip_until(b'\n')?;
+        if long {
             tail.push_str("[removed]\n");
             scan.count += 1;
-            scan.long += usize::from(!key && self::scan("test", &line).count == 0);
-        } else if key {
-            key = !line.contains("-----END ");
+            scan.long += usize::from(!begins && self::scan("test", &line).count == 0);
         } else {
-            key = line.match_indices("-----BEGIN ").any(|(i, _)| {
-                private_key(&line[i..]).is_some() && !line[i..].contains("-----END ")
-            });
             tail.push_str(&scan.redact("test", &line));
-            if key {
+            if begins {
                 tail.push('\n');
             }
         }
+        key = begins.then(String::new);
         if tail.len() > 16000 {
             tail.drain(..tail.ceil_char_boundary(tail.len() - 8000));
         }
@@ -664,6 +702,7 @@ mod tests {
             format!("{begin}\n12:00:01 log {row}\n12:00:01 log Ab7kAb7k==\n"),
             format!("{begin}\\n{row}\\n{row}\\nAb7k==\\n"),
             format!("{begin}\nMIIEvQIBADAN"),
+            format!("{begin}\\n\" +\n  \"{row}\\n\" +\n  \"Ab7kAb7k==\\n\";\n"),
         ] {
             let text = clean(&format!("a {key}\", then two more words.\nLast"));
             assert!(!text.contains("Ab7k") && !text.contains("MIIE"), "{text}");
@@ -681,6 +720,22 @@ mod tests {
         );
         let (tail, _) = test_tail(log.as_bytes()).unwrap();
         assert!(!tail.contains("Ab7k") && tail.ends_with("ok\n"), "{tail}");
+        // Whatever a log puts before each line, the last line of a key covers all of it.
+        let at = "12:00:01 app[7]:";
+        let head = format!("{at} {begin}\n{at} Proc-Type: 4,ENCRYPTED\n{at}\n{at} {row}\n");
+        let log = format!("{head}{at} Ab7k\n{at} -----END PRIVATE KEY-----\n{at} ok\n");
+        let (tail, _) = test_tail(log.as_bytes()).unwrap();
+        assert!(
+            !tail.contains("Ab7k") && tail.ends_with(&format!("{at} ok\n")),
+            "{tail}"
+        );
+        // Without it the rows go and the text between them stays.
+        let log = format!("{head}{at} 2 tests failed\n{at} {row}\n");
+        let (tail, _) = test_tail(log.as_bytes()).unwrap();
+        assert!(
+            !tail.contains("Ab7k") && tail.ends_with("2 tests failed\n"),
+            "{tail}"
+        );
     }
 
     #[test]

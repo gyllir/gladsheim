@@ -252,6 +252,7 @@ fn repeat(db: &Connection, old: &str) -> Result<String> {
         "INSERT INTO repeats SELECT ?1 FROM shared_turns WHERE job=?2
             AND NOT EXISTS(SELECT 1 FROM room_replies WHERE job=?2)
             AND NOT EXISTS(SELECT 1 FROM round_turns WHERE job=?2)",
+        "INSERT INTO repeated VALUES(?2)",
         "INSERT INTO turn_sources SELECT ?,body FROM turn_sources WHERE job=?",
         "INSERT INTO voices SELECT ?,kind,profile,template,role FROM voices WHERE job=?",
         "INSERT INTO check_material SELECT ?,kind,sha FROM check_material WHERE job=?",
@@ -441,7 +442,10 @@ C2 met: b');
         assert!(view["current_limits"].is_null(), "{view}");
         // Whoever takes the answer along needs its question.
         db.execute("UPDATE jobs SET answer=NULL WHERE job='k'", [])?;
-        let shared = crate::channel::transcript(&state(&db, "r")?)?;
+        let view = state(&db, "r")?;
+        let sha = view["revision"].as_str().context("no commit")?;
+        assert_eq!(recheck::repeated_review(&view, None, None, sha), Some(3));
+        let shared = crate::channel::transcript(&view)?;
         assert_eq!(shared.matches("You\n").count(), 1, "{shared}");
         Ok(())
     }
@@ -480,7 +484,11 @@ C2 met: b');
         let job: String = db.query_row("SELECT job FROM point_questions", [], |r| r.get(0))?;
         assert_eq!(job, new);
         assert_eq!(mention::asked_by(&db, &new)?.as_deref(), Some("b"));
-        assert_eq!(state(&db, "r")?["jobs"][1]["room_reply"], true);
+        let view = state(&db, "r")?;
+        assert_eq!(view["jobs"][1]["room_reply"], true);
+        // The limit of the first attempt is settled.
+        assert!(view["jobs"][0]["limits"].is_array());
+        assert!(view["current_limits"].is_null(), "{view}");
         Ok(())
     }
 

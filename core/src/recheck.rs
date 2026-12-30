@@ -197,12 +197,15 @@ pub fn repeated_review(
         return None;
     }
     let wanted = folded(&request);
+    let openings = view["participants"].as_array()?.len();
     view["jobs"]
         .as_array()?
         .iter()
-        .take(view["participants"].as_array()?.len())
-        .position(|j| {
-            j["answer"].is_string() && j["question"].as_str().is_some_and(|q| folded(q) == wanted)
+        .enumerate()
+        .position(|(i, j)| {
+            (i < openings || j["repeat"] == true)
+                && j["answer"].is_string()
+                && j["question"].as_str().is_some_and(|q| folded(q) == wanted)
         })
         .map(|i| i + 1)
 }

@@ -522,6 +522,8 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             && let Some(i) = drawn.1.iter().rposition(|start| *start <= offset)
         {
             // The same passage stays in view when its lines break elsewhere.
+            // ponytail: proportional within one answer. Short lines before long ones
+            // shift it. Map source lines if that disturbs reading.
             // Whether you read at the end is judged by the old lines.
             follow |= entry && offset >= bottom;
             bottom = usize::MAX;
