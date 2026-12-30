@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Restart the engine and the bridge together (protocol 27). No database migration is needed.
+Restart the engine and the bridge together (protocol 27). No database migration is needed. The bridge extends its own database when it starts.
 
 Changes to know about:
 
@@ -14,7 +14,6 @@ Changes to know about:
 - A new version waits until open turns and assignments are finished. It keeps the acceptance criteria.
 - Assignments with the default text-only scope refuse binary changes.
 - Adoption previews that are open during the update must be requested again. An approval is void if the steps shown in the preview have changed.
-- Adoption previews that are open during the update must be requested again. An approval is void if the steps shown in the preview have changed.
 - A reviewer reply with malformed JSON or a repeated field holds the assignment instead of passing it.
 
 Speed
@@ -25,21 +24,26 @@ Mattermost
 
 - When one participant fails, the finished answers of the others still appear, also if you decided the room in the terminal first.
 - Replies to `@Name?` appear in the thread, under the message that led to them. They are withheld if you edit or delete that message.
-- If Mattermost loses an answer or a test result and a search does not find it, the thread says so and the round goes on. An interrupted long answer continues where it stopped. Nothing is posted twice.
+- Answers name the model a client reported if it differs from the requested one. They also say when a question to another participant got no turn.
+- If Mattermost loses an answer or a test result and a search does not find it, the thread says so and the round goes on. An interrupted long answer continues where it stopped, also across the update. Nothing is posted twice.
 - A waiting question keeps its place during a connection failure. It is dropped with a notice if its thread moves to another room.
 - A follow-up also waits for a round started in the terminal, and `!glad interrupt` ends such a round. `!glad interrupt` and `!glad discard` work as channel messages.
 - `!glad step` and `!glad step stop` work in a paused or expired room.
 - A question about a quote no longer reaches the whole group when it has files. Expired quotes and repository selections no longer hold back later questions.
 - `!glad work` posts a long report in full. Credentials in the task, criteria and scope stay masked after approval.
 - Editing or deleting the approval of a review with a project test no longer blocks its thread.
+- If you edit or delete a project question after approving it, answers and test results not posted yet stay out of the thread, also with `!glad reveal`. You can read them in the terminal.
 - The result of a repository operation is posted later if the connection fails at the end.
 - The channel overview, open points, catch-up and highlights mask recognized secrets. Status, overview and decision records leave out private exchanges.
 - Interrupting or stopping a round still posts the answers that are already finished.
 - A changed opening post or a deleted conversation explains how to start again. Repository choices survive closing words such as “thanks”.
+- After you edit a project proposal sent in the channel, `!glad refresh` in its thread shows the new preview. Messages sent there before the refresh stay invalid.
 - If preparing files, issues or a follow-up fails, the thread says why. Your approval or proposal is kept for another try.
 - Links to an assignment open the thread where you can act. Its controls ignore capitalization.
 - Downloading a public repository for the first time may take up to 100 seconds. Add larger ones with `!glad repo add` first.
 - In the channel, `!glad next`, `!glad d20` and `!glad help` follow the current topic, also if its correction or review sits in another thread.
+- In the channel, `!glad status` looks for missing answers in up to three threads of the topic, newest answers first. If it leaves any out, it says how many it checked.
+- `!glad context` says whether the working copies of a new project room contain earlier history.
 - Only answers posted in the same thread can be quoted there.
 - Links to a conversation find reviews inside another thread. The inbox leaves out deleted rooms.
 - Assignment notices wait for a short outage. After your check mark the proposal's card becomes the status post, and a check mark that gets no reply in time says so.
@@ -60,6 +64,7 @@ Assignments and points
 - Caches permitted with `--test-read` are found at their usual place in the home, so `cargo test --offline` works.
 - The list of changed tests no longer reports `.skip(1)` on a Rust iterator.
 - A decision no longer names a commit as checked if the check was skipped. Exports show the commit of the quotation and of the latest check separately.
+- An exported decision no longer counts turns whose virtual machine could not be set up.
 - Points carried into a revised review can be rechecked after the old room lost its working copies.
 - Forseti can cite a confirmed finding that is not fixed yet, and sources whose names contain commas. A decision step quotes the findings behind its point numbers. A reply that mixes a missing fact with a recommendation is shown in full.
 - The writer keeps your earlier answers during the whole assignment. Reviewers see them as requirements, and receive the complete diff up to 512 KiB.
@@ -104,6 +109,7 @@ Terminal and second opinions
 - Changing the VM setting of a room requires a new preview of `second --room`. If a VM cannot start, the room pauses and the same command continues later.
 - A second opinion can be fetched after the room stopped or a session took the seat. Cancelled turns are reported at once.
 - Independent checks, moderators and decision steps keep your text after Esc or a failed send, and warn about a possible secret the first time.
+- Esc in the preview for marked points returns to the question and keeps the text and the selection.
 - Switching chats keeps the first unread answer. Enter in a paused or expired chat explains how to go on.
 - Passing a turn keeps the seat's client. Saved brainstorms keep their purpose and size.
 - Rejected decisions and assignments keep your text. Cross-checks and Git reviews keep separate drafts with their test setting.
