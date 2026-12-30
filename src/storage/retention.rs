@@ -313,6 +313,28 @@ fn review_tests_expire_with_evidence_and_acceptance_reasons_with_decisions() -> 
     Ok(())
 }
 
+#[test]
+fn a_retired_assignment_allows_a_new_one() -> Result<()> {
+    use gladsheim_core::work::{Command, apply};
+    let dir = tempfile::tempdir()?;
+    let db = gladsheim_core::open(&dir.path().join("state.sqlite3"))?;
+    db.execute_batch(
+        r#"INSERT INTO reviews(id,question,revision,remaining,deadline,phase,decision) VALUES('r','q','abc',0,0,'decided','Ship');
+           INSERT INTO jobs(job,review,seat,state,question,answer) VALUES('a','r','a','done','q','Fine'),('b','r','b','done','q','Fine');
+           INSERT INTO work_orders(ticket,review,state,plan,stamp,result) VALUES('t','r','accepted','{}','s','{"accepted":"def"}');"#,
+    )?;
+    scrub(&db, "r", &["decision"])?;
+    let plan = Command::Plan {
+        instruction: "Fix it".into(),
+        template: None,
+        criteria: None,
+        direct: true,
+        red_green: false,
+    };
+    assert_eq!(apply(&db, "r", plan, None)?["state"], "draft");
+    Ok(())
+}
+
 fn resolve(db: &Connection, reference: &str) -> Result<String> {
     let rooms=list(db,reference,"SELECT id FROM reviews WHERE id=?1 UNION SELECT review FROM jobs WHERE job=?1
         UNION SELECT review FROM work_orders WHERE ticket=?1 UNION SELECT review FROM work_steps JOIN work_orders USING(ticket) WHERE job=?1")?;

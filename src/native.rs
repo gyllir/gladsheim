@@ -674,6 +674,23 @@ impl Native {
         progress::end(job);
         answer
     }
+    /// The answer of an assignment step, after its client had time to store the session.
+    fn complete(mut self, job: &str) -> Result<String> {
+        let answer = self
+            .finish(job)
+            .inspect_err(|_| self.interrupt_ended(job))?;
+        self.flush_session(job);
+        Ok(answer)
+    }
+    /// Ask Codex to stop a turn that the owner or the deadline ended.
+    fn interrupt_ended(&mut self, job: &str) {
+        if let Some(p) = &mut self.proc
+            && !self.turn.is_empty()
+            && p.active(&self.db, job).is_err()
+        {
+            p.interrupt(&self.session, &self.turn);
+        }
+    }
     fn flush_session(&mut self, job: &str) {
         if self.provider == "codex"
             && let Some(p) = &self.proc
@@ -1190,6 +1207,10 @@ pub fn continue_round(
     Ok(())
 }
 
+/// Held for reading from a finished answer until the turns it asks for have
+/// started. In between no delivery is active, but the engine must not stop.
+pub static PASSING_ON: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 /// A participant asked another one for an answer: start a fresh client for
 /// every such turn whose seat no running session holds.
 pub fn start_asked(home: &Path, db: &mut Connection, answer: &Value) {
@@ -1385,6 +1406,7 @@ pub fn launch_one(
                 bail!("Answer exceeds 64 KiB");
             }
             let saved = answers::Answer::store(&home, &id, &job, &text)?;
+            let _passing_on = PASSING_ON.read();
             // The seat stays taken until the client has ended, so clean up first. Only
             // when time runs out book at once, or the finished answer would come too late.
             let closing = worker.query_row(
@@ -1409,12 +1431,7 @@ pub fn launch_one(
             Ok(())
         })();
         if let Err(error) = result {
-            if let Some(p) = &mut adapter.proc
-                && !adapter.turn.is_empty()
-                && p.active(&adapter.db, &job).is_err()
-            {
-                p.interrupt(&adapter.session, &adapter.turn);
-            }
+            adapter.interrupt_ended(&job);
             drop(adapter);
             if let Some(failure) = error.downcast_ref::<Failure>()
                 && delivery::failed(&mut worker, &job, failure).is_ok()
@@ -1758,9 +1775,7 @@ pub fn assignment(
         write,
     };
     runner.start(job, "")?;
-    let answer = runner.finish(job)?;
-    runner.flush_session(job);
-    Ok(answer)
+    runner.complete(job)
 }
 
 #[cfg(test)]
@@ -1880,6 +1895,48 @@ print(json.dumps(request),flush=True)
             request["params"],
             json!({"threadId":"thread","turnId":"late"})
         );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_assignment_interrupts_its_turn() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = open(&dir.path().join("db"))?;
+        db.execute_batch(
+            "INSERT INTO reviews(id,question,revision,phase,remaining,deadline)
+             VALUES('r','q','x','open',1,unixepoch()+60);
+             INSERT INTO work_orders(ticket,review,state,plan,stamp) VALUES('t','r','cancelled','{}','s');
+             INSERT INTO work_steps(job,ticket,seq,role,profile,path,base,deadline,outcome)
+             VALUES('impl-1','t',1,'writer','codex:m:low','','x',unixepoch()+60,'running');",
+        )?;
+        let seen = dir.path().join("seen");
+        let client = Process::spawn(Command::new("python3").args([
+            "-c",
+            "import sys; open(sys.argv[1],'w').write(input()); print('{\"id\":5,\"result\":{}}',flush=True)",
+            seen.to_str().unwrap(),
+        ]))?;
+        let runner = Native {
+            provider: "codex".into(),
+            turn: "turn".into(),
+            session: "thread".into(),
+            db,
+            proc: Some(client),
+            vm: None,
+            in_vm: None,
+            model: "m".into(),
+            effort: "low".into(),
+            path: dir.path().into(),
+            codex_home: PathBuf::new(),
+            prompt: String::new(),
+            continuing: false,
+            init_model: None,
+            write: true,
+        };
+        assert!(runner.complete("impl-1").is_err());
+        let request: Value = serde_json::from_str(&fs::read_to_string(seen)?)?;
+        assert_eq!(request["method"], "turn/interrupt");
+        assert_eq!(request["params"]["turnId"], "turn");
         Ok(())
     }
 

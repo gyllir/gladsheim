@@ -2079,7 +2079,8 @@ fn apply_room(
         };
         valid(&question)?;
         let rejected = points::rejected(db, &old)?;
-        let (block, included) = points::rejection_block(&rejected, omit_rejected);
+        let shown: Vec<&Value> = rejected.iter().collect();
+        let (block, included) = points::rejection_block(&shown, omit_rejected);
         let mut scan = secrets::Scan::default();
         let shown_question = scan.redact("Question", &question);
         let shown_block = scan.redact("Rejected points", &block);
@@ -3369,12 +3370,7 @@ fn apply_room(
                         .iter()
                         .filter_map(|s| s.strip_prefix('P')?.parse::<u64>().ok())
                         .filter_map(|n| now["points"].as_array()?.iter().find(|p| p["number"] == n))
-                        .map(|p| {
-                            recheck::checked(
-                                p,
-                                now["jobs"].as_array().map_or(&[][..], Vec::as_slice),
-                            )
-                        })
+                        .map(|p| recheck::checked(p, &now))
                         .collect();
                     record.basis = Some(json!({
                         "revision": now["material"]["project_revision"],

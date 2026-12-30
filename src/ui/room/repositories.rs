@@ -243,7 +243,7 @@ use gladsheim_core::sources::{Entry, Op};
 
 fn label(e: &Entry) -> String {
     let state = match &e.pinned {
-        Some(p) if *p != e.head => format!("pinned {}   ·   newer {}", &p[..12], &e.head[..12]),
+        Some(p) if *p != e.head => format!("pinned {}   ·   branch at {}", &p[..12], &e.head[..12]),
         Some(p) => format!("pinned {}", &p[..12]),
         None => format!(
             "{}   ·   {}",

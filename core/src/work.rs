@@ -1532,7 +1532,10 @@ pub fn apply_with_policy(
         } => {
             ensure!(template.is_none(), "Resolve the assignment template first");
             ensure!(
-                matches!(stage.as_str(), "" | "cancelled" | "accepted" | "rehearsed"),
+                matches!(
+                    stage.as_str(),
+                    "" | "cancelled" | "accepted" | "retired" | "rehearsed"
+                ),
                 "inspect or cancel the current assignment first"
             );
             data = plan(&state(db, id)?, instruction, direct)?;

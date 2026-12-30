@@ -542,7 +542,8 @@ and keep that flag when approving. In the terminal use **Omit rejected
 points** under **Review at a new revision**. The choice is part of the approval.
 
 This block quotes the claim, place when known and reason for up to twelve
-rejections, newest first. Long fields are shortened. The block reports
+rejections from this and earlier versions, newest first. A later point at the
+same path and line replaces an earlier rejection. Long fields are shortened. The block reports
 how many points did not fit. Reviewers should name the earlier point and
 bring new evidence to raise it again. Without rejections the review opens
 as before.

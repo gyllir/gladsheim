@@ -438,6 +438,9 @@ The handover masks likely secrets, room IDs, IPv4 addresses, file URLs
 and common local paths in the pull request title and body.
 It hides the entire fetch or push address if it detects a secret in it.
 The suggested push disables automatic tag following.
+If the push would also publish earlier commits that the target branch lacks,
+the command for reading the changes includes them and says how many. It
+compares with the state of the last fetch.
 Check the warning and edit the text before running the command.
 
 In the work thread use `!glad work adopt` and `!glad work handover`. If the

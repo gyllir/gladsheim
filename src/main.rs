@@ -1236,6 +1236,10 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                 return send::follow_up(home, &mut db, cmd, enable_native);
             }
             if matches!(cmd, Action::Shutdown) {
+                // Taken before the check, so no answer finishes between the two.
+                let _idle = native::PASSING_ON.try_write().map_err(|_| {
+                    anyhow::anyhow!("An answer is still starting the next turn. Try again")
+                })?;
                 let active:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM deliveries WHERE state IN ('claimed','pending','started')) OR EXISTS(SELECT 1 FROM local_workers WHERE status='active') OR EXISTS(SELECT 1 FROM work_orders WHERE state='running') OR EXISTS(SELECT 1 FROM work_steps WHERE outcome='running') OR EXISTS(SELECT 1 FROM review_tests WHERE result->>'running'=1)",[],|r|r.get(0))?;
                 ensure!(!active, "stop or reconcile outstanding native jobs first");
                 ensure!(
@@ -2230,6 +2234,8 @@ fn run() -> Result<()> {
                         if args.json {
                             println!("{}", json!({"v":1,"data":turn}));
                         } else {
+                            // A new message can have replaced the job seen above.
+                            let job = turn["job"].as_str().context("missing job")?;
                             println!(
                                 "JOB {job}\n\n{}\n\nAnswer with: gladsheim reply {job} -   (text on stdin)\nThen wait for the next turn: gladsheim turn {id} {seat}\nTell the room something without being asked: gladsheim report {id} {seat} -\nLater turns list only what is new since your answer. Add --all to repeat the whole history.",
                                 clean(turn["prompt"].as_str().unwrap_or_default())
@@ -2900,7 +2906,8 @@ fn run() -> Result<()> {
                     println!("Read-only Git checkout and history at {sha}");
                 }
                 println!(
-                    "Nothing sent. To send, repeat with --send-id ID before voice and --guard {} before the task.",
+                    "Nothing sent. To send, repeat with --send-id ID before voice and --client {} --guard {} before the task.",
+                    clean(proof["profile"].as_str().unwrap_or_default()),
                     proof["guard"].as_str().unwrap_or_default()
                 );
             } else if let Some(text) = data["text"].as_str().filter(|_| follow_up) {

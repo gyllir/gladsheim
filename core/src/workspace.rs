@@ -388,7 +388,7 @@ pub(crate) fn git_code(dir: &Path, args: &[&str]) -> Result<(Option<i32>, String
 fn raw_git(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(git_bytes(dir, args)?)?)
 }
-fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = local_git(dir)?.args(args).output()?;
     if !out.status.success() {
         let msg = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();

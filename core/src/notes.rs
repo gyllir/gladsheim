@@ -26,7 +26,10 @@ pub(super) fn add(
 }
 pub(super) fn automatic(db: &Connection, id: &str, kind: &str) -> Result<()> {
     if matches!(mode(db, id)?, Mode::Automatic | Mode::Hybrid)
-        && matches!(kind, "pause" | "uncertain" | "reveal" | "decision" | "stop")
+        && matches!(
+            kind,
+            "pause" | "uncertain" | "reveal" | "partial reveal" | "decision" | "stop"
+        )
     {
         let v = state(db, id)?;
         let summary = json!({"at":kind,"phase":v["phase"],"basis":v["basis"],"remaining":v["remaining"],"commit":v["revision"],

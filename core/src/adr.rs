@@ -171,7 +171,7 @@ pub(super) fn draft(view: &Value, numbers: &[usize]) -> Result<String> {
     for p in &selected {
         out += &points::report(&json!({"points":[p]}), block, true);
         // M13: the commit this point was last checked at, apart from the room's.
-        let last = recheck::checked(p, view["jobs"].as_array().map_or(&[][..], Vec::as_slice));
+        let last = recheck::checked(p, view);
         let skipped = recheck::unanswered(&last);
         let checked = last["revision"]
             .as_str()

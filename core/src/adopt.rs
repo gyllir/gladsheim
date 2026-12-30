@@ -230,7 +230,7 @@ pub fn run(
             ticket,
             approve,
         } => {
-            let work = load(&mut store, &id, ticket)?;
+            let work = load(&mut store, &id, ticket.clone())?;
             // What is already known is offered; the preview shows every choice.
             let revision = revision.unwrap_or_else(|| work.revision.clone());
             let branch = branch.unwrap_or_else(|| suggested(&work));
@@ -261,7 +261,13 @@ pub fn run(
                 message.as_deref(),
             )?;
             let Some(code) = approve else {
-                let given: String = [("onto", onto), ("author", author), ("message", message)]
+                let options = [
+                    ("onto", onto),
+                    ("author", author),
+                    ("message", message),
+                    ("ticket", ticket),
+                ];
+                let given: String = options
                     .into_iter()
                     .filter_map(|(flag, value)| Some(format!(" --{flag}={}", quote(&value?))))
                     .collect();
@@ -627,6 +633,9 @@ fn plan(
             && git(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(full.as_str()),
         "Branch {branch} exists in {name}. Choose a new name; an existing branch is never moved"
     );
+    if let Some(other) = sources::conflicting_ref(dir, "refs/heads/", &full)? {
+        anyhow::bail!("Git cannot keep branch {branch} next to {other}. Choose another name");
+    }
     let behind = count(format!("{commit}..{tip}"))?;
     let (state, (conflicts, conflicts_total)) = if behind == 0 {
         (State::Current, (vec![], 0))
@@ -732,6 +741,8 @@ fn plan(
         scratch,
     };
     plan.steps = steps(&plan);
+    // The steps name references that can change on their own.
+    plan.approval = sources::digest(&json!([plan.approval, plan.steps]));
     plan.summary = [
         format!("Adopt accepted work into {name} ({}).", dir.display()),
         format!("commit    {}", plan.commit),
@@ -825,7 +836,7 @@ fn steps(p: &Plan) -> Vec<String> {
                 Some(resolve) => format!(
                     "Resolve in a worktree of its own, so {branch} keeps the accepted work and your checkout with its local changes stays as it is: in {name} run `git worktree add ../{} -b {resolve} {branch}`, then in that new folder `git merge {}`, fix the listed files and commit.",
                     folder(resolve),
-                    quote(if onto == "@" { "refs/heads/@" } else { onto })
+                    quote(&full_if_ambiguous(&p.path, onto))
                 ),
                 None => format!(
                     "Resolve in a worktree and branch of its own, so {branch} keeps the accepted work and your checkout stays as it is. Choose the names yourself: the usual ones are taken."
@@ -838,6 +849,16 @@ fn steps(p: &Plan) -> Vec<String> {
         ]),
     }
     steps
+}
+
+/// The target as `git merge` needs it: `@` or the name of a tag would mean something else.
+fn full_if_ambiguous(dir: &Path, branch: &str) -> String {
+    let tag = format!("refs/tags/{branch}");
+    if branch == "@" || workspace::git(dir, &["rev-parse", "--verify", "--quiet", &tag]).is_ok() {
+        format!("refs/heads/{branch}")
+    } else {
+        branch.into()
+    }
 }
 
 /// A throwaway repository that reads the objects of both checkouts. Trial
@@ -1159,16 +1180,34 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
     let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
     let command = |purpose: &str, words: Vec<String>| json!({"purpose":purpose,"text":words.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" "),"argv":words});
     let full = format!("refs/heads/{branch}");
-    let range = format!("{}..{commit}", work.base);
+    // The push also publishes what the target lacks before the reviewed base.
+    // Compared with the remote's branch as last fetched, else with the local one.
+    let mut range = format!("{}..{commit}", work.base);
+    let mut read = "Read what would be published".to_owned();
+    let target = rec.onto.as_ref().and_then(|onto| {
+        [
+            format!("refs/remotes/{remote}/{onto}"),
+            format!("refs/heads/{onto}"),
+        ]
+        .into_iter()
+        .find_map(|name| Some((workspace::resolve_commit(dir, &name).ok()?, name)))
+    });
+    if let Some((tip, target)) = target {
+        let earlier = format!("{tip}..{}", work.base);
+        let earlier = workspace::git(dir, &["rev-list", "--count", &earlier])?;
+        if earlier != "0" {
+            range = format!("{tip}..{commit}");
+            read += &format!(
+                ". This includes {earlier} earlier commit(s) outside this review that {target} lacks"
+            );
+        }
+    }
     let mut commands = vec![
         command(
             &format!("Check: prints {commit}"),
             argv(&["git", "rev-parse", &full]),
         ),
-        command(
-            "Read what would be published",
-            argv(&["git", "log", "--stat", &range]),
-        ),
+        command(&read, argv(&["git", "log", "--stat", &range])),
     ];
     let task = scan.redact("pull request", &work.task);
     let title = public_text(task.lines().next().unwrap_or_default(), &work.room, 72);
@@ -2676,6 +2715,52 @@ mod tests {
     }
 
     #[test]
+    fn handover_shows_commits_the_target_lacks_before_the_reviewed_base() -> Result<()> {
+        let mut w = World::accepted();
+        let p = w.project.clone();
+        let code = w.code("topic");
+        w.branch("topic", Some(&code))?;
+        let commit = w.adopted("topic");
+        let read = |w: &mut World| -> Result<(String, String)> {
+            let plan = w.run(Op::Handover {
+                id: w.room.clone(),
+                source: None,
+                branch: None,
+                remote: "origin".into(),
+                ticket: None,
+            })?;
+            let read = &plan["handover"]["commands"][1];
+            Ok((
+                read["purpose"].as_str().unwrap().into(),
+                read["argv"][3].as_str().unwrap().into(),
+            ))
+        };
+        let (purpose, range) = read(&mut w)?;
+        assert_eq!(purpose, "Read what would be published");
+        assert_eq!(range, format!("{}..{commit}", w.base));
+        // The remote's branch as last fetched is one commit behind the base.
+        let tracking = "refs/remotes/origin/main";
+        sh(&p, &["update-ref", tracking, &format!("{}~1", w.base)]);
+        let (purpose, range) = read(&mut w)?;
+        assert!(
+            purpose.contains("1 earlier commit(s)") && purpose.contains("outside this review"),
+            "{purpose}"
+        );
+        // A later fetch moves the branch, so the range names the counted commit.
+        let behind = sh(&p, &["rev-parse", tracking]);
+        assert!(purpose.contains(tracking), "{purpose}");
+        assert_eq!(range, format!("{behind}..{commit}"));
+        // Without one the local target branch counts.
+        sh(&p, &["update-ref", "-d", tracking]);
+        sh(&p, &["checkout", "-qb", "work"]);
+        sh(&p, &["branch", "-f", "main", &format!("{}~1", w.base)]);
+        let (purpose, range) = read(&mut w)?;
+        assert!(purpose.contains("refs/heads/main"), "{purpose}");
+        assert_eq!(range, format!("{behind}..{commit}"));
+        Ok(())
+    }
+
+    #[test]
     fn a_branch_adopted_again_is_the_latest_adoption() -> Result<()> {
         let mut w = World::accepted();
         for branch in ["alpha", "beta"] {
@@ -2710,6 +2795,68 @@ mod tests {
         assert_eq!(preview["state"], "conflict");
         let summary = preview["summary"].as_str().unwrap();
         assert!(summary.contains("`git merge refs/heads/@`"), "{summary}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_tag_of_the_same_name_does_not_replace_the_target_branch() -> Result<()> {
+        let mut w = World::accepted();
+        sh(&w.project, &["tag", "main"]);
+        assert_eq!(w.branch("topic", None)?["preview"]["onto"], "main");
+        commit(&w.project, "f", "one\nthree\n");
+        let preview = w.branch("topic", None)?["preview"].clone();
+        assert_eq!(preview["state"], "conflict");
+        let summary = preview["summary"].as_str().unwrap();
+        assert!(summary.contains("`git merge refs/heads/main`"), "{summary}");
+        // The steps changed with the tag: a code for the other wording is void.
+        sh(&w.project, &["tag", "-d", "main"]);
+        let error = fails(w.branch("topic", preview["approval"].as_str()));
+        assert!(error.contains("Preview again"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_next_command_names_the_previewed_assignment() -> Result<()> {
+        let mut w = World::accepted();
+        let request = |w: &World, ticket: Option<&str>| Op::Branch {
+            id: w.room.clone(),
+            revision: None,
+            source: None,
+            branch: None,
+            onto: None,
+            author: None,
+            message: None,
+            ticket: ticket.map(str::to_owned),
+            approve: None,
+        };
+        let op = request(&w, Some("ticket-1"));
+        let next = w.run(op)?["next"].as_str().unwrap().to_owned();
+        assert!(next.contains(" --ticket=ticket-1 --approve "), "{next}");
+        let op = request(&w, None);
+        assert!(!w.run(op)?["next"].to_string().contains("--ticket"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_branch_name_below_or_above_another_branch_is_refused_in_the_preview() -> Result<()> {
+        let mut w = World::accepted();
+        sh(&w.project, &["branch", "fix"]);
+        sh(&w.project, &["branch", "area/one"]);
+        for (wanted, other) in [("fix/queue", "fix"), ("area", "area/one")] {
+            let error = fails(w.branch(wanted, None));
+            assert!(
+                error.contains(&format!("next to refs/heads/{other}.")),
+                "{wanted}: {error}"
+            );
+        }
+        // Git also allows names that are not UTF-8.
+        sh(&w.project, &["pack-refs", "--all"]);
+        let packed = w.project.join(".git/packed-refs");
+        let mut refs = fs::read(&packed)?;
+        refs.extend([w.base.as_bytes(), b" refs/heads/z\xff\n"].concat());
+        fs::write(&packed, refs)?;
+        w.branch("fixed", None)?;
+        w.branch("area/two", None)?;
         Ok(())
     }
 

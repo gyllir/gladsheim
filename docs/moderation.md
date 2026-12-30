@@ -138,7 +138,8 @@ or `answer` in `gladsheim voice`. The preview names the commit. This gives
 read-only access to that snapshot and its Git history for one turn.
 
 For scripts, preview the exact input first. Use a unique send ID and the
-returned guard for the same request. Repeating that delivery starts nothing.
+returned guard for the same request. Name the client when sending, even if the
+preview took it from `--template`. Repeating that delivery starts nothing.
 
 ```sh
 gladsheim voice ROOM --client PROFILE moderation "Focus on recovery"

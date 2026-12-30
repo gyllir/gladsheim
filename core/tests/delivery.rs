@@ -403,6 +403,35 @@ fn repeated_checks_need_confirmation_only_after_an_answer() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn two_opposing_statements_are_one_check_in_either_order() -> Result<()> {
+    let (_dir, mut db, id, [a, b]) = fixture()?;
+    db.execute("UPDATE reviews SET remaining=8", [])?;
+    db.execute("UPDATE jobs SET state='done',answer='Claim '||seat", [])?;
+    apply(&mut db, Reveal { id: id.clone() })?;
+    let check = |source: &str, other: &str| Check {
+        approve: None,
+        again: false,
+        id: id.clone(),
+        source: source.into(),
+        seat: "b".into(),
+        question: "Which holds?".into(),
+        paragraph: Some(1),
+        against: Some(format!("{other}:1")),
+        material: Some(gladsheim_core::MaterialChoice::Argument),
+        after: None,
+    };
+    let view = apply(&mut db, check(&a, &b))?;
+    let job = view["jobs"][2]["job"].as_str().unwrap().into();
+    let text = "Statement 1".into();
+    apply(&mut db, Respond { job, text })?;
+    for cmd in [check(&a, &b), check(&b, &a)] {
+        let error = apply(&mut db, cmd).unwrap_err().to_string();
+        assert!(error.contains("turn 3"), "{error}");
+    }
+    Ok(())
+}
+
 fn fixture() -> Result<(tempfile::TempDir, rusqlite::Connection, String, [String; 2])> {
     let d = tempfile::tempdir()?;
     let repo = d.path().join("repo");
@@ -2746,6 +2775,110 @@ fn delivery_pause_drops_the_waiting_question() -> Result<()> {
     Ok(())
 }
 
+/// Decides on a carried P1 at a new commit. Returns why, and the old and new commit.
+fn carried_verdict(answered: bool) -> Result<[String; 3]> {
+    let (dir, mut db, id, _) = fixture()?;
+    db.execute("UPDATE reviews SET remaining=8", [])?;
+    let round = |db: &mut rusqlite::Connection, id: &str, answer: &str| {
+        db.execute(
+            "UPDATE jobs SET state='done',answer=? WHERE review=?",
+            [answer, id],
+        )?;
+        apply(db, Reveal { id: id.into() })
+    };
+    round(&mut db, &id, "FINDING high file:1 broken")?;
+    let repo = dir.path().join("repo");
+    std::fs::write(repo.join("file"), "fix")?;
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .status()
+    };
+    git(&["add", "file"])?;
+    git(&["commit", "-qm", "fix", "--no-gpg-sign"])?;
+    let next = apply(
+        &mut db,
+        Revise {
+            id,
+            repo: repo.clone(),
+            root: Some(dir.path().into()),
+            revision: "HEAD".into(),
+            question: None,
+            point: None,
+            again: false,
+            omit_rejected: false,
+            approve: None,
+        },
+    )?;
+    let (id, fixed) = (
+        next["id"].as_str().unwrap().to_owned(),
+        next["revision"].as_str().unwrap().to_owned(),
+    );
+    let view = if answered {
+        round(&mut db, &id, "P1 no longer holds")?
+    } else {
+        for job in next["jobs"].as_array().unwrap() {
+            let job = job["job"].as_str().unwrap().into();
+            apply(&mut db, Pass { job })?;
+        }
+        apply(&mut db, Reveal { id: id.clone() })?
+    };
+    let old = view["points"][0]["revision"].as_str().unwrap().to_owned();
+    assert_ne!(old, fixed);
+    apply(
+        &mut db,
+        Resolve {
+            id: id.clone(),
+            number: 1,
+            verdict: if answered {
+                gladsheim_core::Verdict::Fixed
+            } else {
+                gladsheim_core::Verdict::Deferred
+            },
+            evidence: "As stated".into(),
+            guard: None,
+            objection: None,
+            revisit: None,
+        },
+    )?;
+    apply(
+        &mut db,
+        Decide {
+            id: id.clone(),
+            decision: "Ship".into(),
+            evidence: "[P1] and [P2]".into(),
+            record: Default::default(),
+        },
+    )?;
+    let why = apply(&mut db, Why { id })?;
+    Ok([why.as_str().unwrap().to_owned(), old, fixed])
+}
+
+#[test]
+fn a_verdict_on_a_carried_point_names_the_commit_it_was_checked_on() -> Result<()> {
+    let [why, old, fixed] = carried_verdict(true)?;
+    // P2 has no verdict here: it keeps the commit it was reported on.
+    for (n, commit) in [(1, fixed), (2, old)] {
+        assert!(
+            why.contains(&format!("P{n} checked at {commit} (original)")),
+            "{why}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_carried_point_nobody_assessed_keeps_its_last_checked_commit() -> Result<()> {
+    let [why, old, _] = carried_verdict(false)?;
+    assert!(
+        why.contains(&format!("P1 checked at {old} (original)")),
+        "{why}"
+    );
+    Ok(())
+}
+
 #[test]
 fn partial_reveal_shows_only_the_available_opinion() -> Result<()> {
     let (_dir, mut db, id, [a, _]) = fixture()?;
@@ -2758,6 +2891,13 @@ fn partial_reveal_shows_only_the_available_opinion() -> Result<()> {
         Respond {
             job: a,
             text: "OBJECTION: Missing evidence".into(),
+        },
+    )?;
+    apply(
+        &mut db,
+        Checkpoints {
+            id: id.clone(),
+            mode: Mode::Automatic,
         },
     )?;
     let blind = apply(&mut db, show())?;
@@ -2776,6 +2916,13 @@ fn partial_reveal_shows_only_the_available_opinion() -> Result<()> {
     let open = apply(&mut db, reveal())?;
     assert_eq!(open["jobs"][1]["omission"], "missing");
     assert_eq!(open["can"]["partial"], false);
+    let saved: serde_json::Value = db.query_row(
+        "SELECT json_group_array(json(body)) FROM notes WHERE kind='status'",
+        [],
+        |r| Ok(serde_json::from_str(&r.get::<_, String>(0)?).unwrap()),
+    )?;
+    assert_eq!(saved[0]["at"], "partial reveal");
+    assert_eq!(saved[0]["completed"], 1);
     assert_eq!(
         gladsheim_core::channel::highlights(&open),
         [(0, "Objection".into(), "Missing evidence".into())]
@@ -3629,6 +3776,87 @@ FINDING high No place here' ELSE 'Nothing' END WHERE review=?", [&id])?;
                 .contains("place not found in this commit")
         );
     }
+    Ok(())
+}
+
+#[test]
+fn rejections_outlive_a_second_revision() -> Result<()> {
+    let (dir, mut db, id, _) = fixture()?;
+    db.execute("UPDATE reviews SET remaining=8", [])?;
+    let repo = dir.path().join("repo");
+    let round = |db: &mut rusqlite::Connection, id: &str, answer: &str| {
+        db.execute(
+            "UPDATE jobs SET state='done',answer=CASE seat WHEN 'a' THEN ? ELSE 'Nothing' END WHERE review=?",
+            [answer, id],
+        )?;
+        apply(db, Reveal { id: id.into() })
+    };
+    let resolve = |db: &mut rusqlite::Connection, id: &str, verdict, reason: &str| {
+        let cmd = Resolve {
+            id: id.into(),
+            number: 1,
+            verdict,
+            evidence: reason.into(),
+            guard: None,
+            objection: None,
+            revisit: None,
+        };
+        apply(db, cmd)
+    };
+    let revise = |db: &mut rusqlite::Connection, id: &str, text: &str| -> Result<_> {
+        std::fs::write(repo.join("file"), text)?;
+        let (revision, _) = gladsheim_core::workspace::snapshot(&repo, true)?;
+        let mut cmd = |approve| {
+            let request = Revise {
+                id: id.into(),
+                repo: repo.clone(),
+                root: Some(dir.path().into()),
+                revision: revision.clone(),
+                question: None,
+                point: None,
+                again: false,
+                omit_rejected: false,
+                approve,
+            };
+            apply(db, request)
+        };
+        let first = cmd(None)?;
+        let Some(code) = first["code"].as_str() else {
+            return Ok((first["id"].as_str().unwrap().to_owned(), 0));
+        };
+        let next = cmd(Some(code.into()))?;
+        let count = first["rejected"].as_u64().unwrap();
+        Ok((next["id"].as_str().unwrap().to_owned(), count))
+    };
+    let finding = "FINDING high file:1 original";
+    round(&mut db, &id, finding)?;
+    resolve(&mut db, &id, gladsheim_core::Verdict::Rejected, "by design")?;
+    let (second, _) = revise(&mut db, &id, "one")?;
+    round(&mut db, &second, "Nothing")?;
+    let (third, rejected) = revise(&mut db, &second, "two")?;
+    assert_eq!(rejected, 1);
+    let seat = "a".into();
+    let asked = apply(
+        &mut db,
+        Prompt {
+            id: third.clone(),
+            seat,
+        },
+    )?;
+    assert!(asked["prompt"].as_str().unwrap().contains("by design"));
+    let view = round(&mut db, &third, finding)?;
+    assert_eq!(
+        view["points"][0]["place_note"],
+        "earlier rejected as P1: by design"
+    );
+    // A later verdict on the same place replaces the rejection.
+    resolve(
+        &mut db,
+        &third,
+        gladsheim_core::Verdict::Confirmed,
+        "reproduced",
+    )?;
+    assert_eq!(revise(&mut db, &third, "three")?.1, 0);
     Ok(())
 }
 
