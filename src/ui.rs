@@ -1621,11 +1621,7 @@ fn details(
             text.push_str("Usage unknown\n");
         }
         if v["mattermost"].is_string() && job["room_reply"] == true {
-            text.push_str(if v["participants"].as_array().is_some_and(|p| p.len()==2) {
-                "One speaker · both participants and the private Mattermost thread share this exchange\n"
-            } else {
-                "One speaker · shared with the group and the private Mattermost thread\n"
-            });
+            text.push_str(audience(v, job));
         }
         if let Some(status) = job["delivery_status"].as_str() {
             text.push_str(match status {
@@ -1714,9 +1710,44 @@ fn step(seen: &Value, width: usize, live_rows: usize) -> String {
     line
 }
 
+/// Who shares an exchange with one participant in a room linked to Mattermost.
+/// A turn asked elsewhere, or before its origin was kept, is not said to be in the thread.
+fn audience(v: &Value, job: &Value) -> &'static str {
+    let pair = v["participants"].as_array().is_some_and(|p| p.len() == 2);
+    let thread = job["asked_in_mattermost"] == true
+        || matches!(job["delivery_status"].as_str(), Some("queued" | "sent"));
+    match (pair, thread) {
+        (true, true) => {
+            "One speaker · both participants and the private Mattermost thread share this exchange\n"
+        }
+        (false, true) => "One speaker · shared with the group and the private Mattermost thread\n",
+        (true, false) => "One speaker · both participants share this exchange\n",
+        (false, false) => "One speaker · shared with the group\n",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_turn_in_the_thread_is_called_shared_with_it() {
+        for people in [2, 3] {
+            let view = json!({"participants":vec![json!({}); people]});
+            for (job, thread) in [
+                (json!({"asked_in_mattermost":true}), true),
+                (json!({"delivery_status":"queued"}), true),
+                (json!({"delivery_status":"sent"}), true),
+                (json!({"delivery_status":"held"}), false),
+                (json!({"delivery_status":"uncertain"}), false),
+                // A second opinion from the command line, or a turn from before this was kept.
+                (json!({}), false),
+            ] {
+                let line = audience(&view, &job);
+                assert_eq!(line.contains("Mattermost"), thread, "{job}: {line}");
+            }
+        }
+    }
+
     #[test]
     fn unfinished_answers_use_the_last_six_wrapped_rows() {
         let mut seen =

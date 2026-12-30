@@ -989,6 +989,8 @@ pub fn open(path: &Path) -> Result<Connection> {
         CREATE TABLE IF NOT EXISTS turn_failures(
             job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE,
             provider TEXT NOT NULL, host TEXT NOT NULL, reason TEXT NOT NULL, message TEXT);
+        CREATE TABLE IF NOT EXISTS chat_turns(
+            job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS continuations(
             review TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
             due INTEGER NOT NULL, details TEXT NOT NULL);
@@ -1254,6 +1256,9 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
         }
         if delivery::ran_in_vm(db, item["job"].as_str().unwrap())? {
             item["vm"] = json!(true);
+            if delivery::vm_unused(db, item["job"].as_str().unwrap())? {
+                item["vm_unused"] = json!(true);
+            }
         }
         if let Some(reason) = db
             .query_row(
@@ -1479,9 +1484,10 @@ fn markdown(view: &Value, reader: bool) -> String {
             "# Decision {}\n\nRevision {}\n\nIsolation: trusted local account, separate Git clones, {}.\n\n## Question\n\n{}\n## Decision\n\n{}\n## Evidence\n\n{}\n",
             view["id"].as_str().unwrap(),
             view["revision"].as_str().unwrap(),
-            match view["jobs"]
-                .as_array()
-                .map_or(0, |jobs| jobs.iter().filter(|j| j["vm"] == true).count())
+            match view["jobs"].as_array().map_or(0, |jobs| jobs
+                .iter()
+                .filter(|j| j["vm"] == true && j["vm_unused"] != true)
+                .count())
             {
                 0 => "no sandbox".into(),
                 n => format!("{n} turns in disposable virtual machines"),

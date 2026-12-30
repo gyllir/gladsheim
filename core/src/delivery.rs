@@ -29,6 +29,16 @@ pub fn ran_in_vm(db: &Connection, job: &str) -> Result<bool> {
         .unwrap_or(false))
 }
 
+/// The last attempt in a VM ended before the client got its question.
+pub(super) fn vm_unused(db: &Connection, job: &str) -> Result<bool> {
+    Ok(db
+        .prepare_cached(
+            "SELECT 1 FROM events WHERE job=?1 AND kind IN ('sandbox_failed','released_before_start')
+             AND seq>(SELECT max(seq) FROM events WHERE job=?1 AND kind='vm')",
+        )?
+        .exists([job])?)
+}
+
 /// Whether this room's next turns run in a VM. Like the order, the latest event is the setting.
 pub fn vm(db: &Connection, id: &str) -> Result<bool> {
     Ok(vm_setting(db, id)?.unwrap_or(false))

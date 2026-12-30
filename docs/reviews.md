@@ -221,6 +221,8 @@ answers its first question without one.
   engine was killed, its next start removes the VMs it left behind.
 - If the VM does not start, holds another commit or lacks a login, the
   reviewer never receives the question. Nothing runs without a VM instead.
+- An exported decision says how many turns ran in a VM. A turn whose question
+  never arrived does not count. An interrupted turn does.
 
 **Limits**
 

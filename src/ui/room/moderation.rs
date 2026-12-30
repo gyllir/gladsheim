@@ -62,24 +62,16 @@ pub(super) fn ask_points(
         return Ok(None);
     };
     let seat = field(&people[i]["seat"]);
-    let Some(v) = form(
-        "Ask about the marked points",
-        "Leave the question empty to keep each point's question.",
-        &[("Question", String::new())],
-    )?
-    else {
-        return Ok(None);
-    };
     let source = numbers
         .iter()
         .map(|n| format!("P{n}"))
         .collect::<Vec<_>>()
         .join(",");
     let id = field(&view["id"]).to_owned();
-    let check = |approve| Action::Check {
+    let check = |question: &str, approve| Action::Check {
         id: id.clone(),
         seat: seat.into(),
-        question: v[0].clone(),
+        question: question.into(),
         source: source.clone(),
         approve,
         material: Some(gladsheim_core::MaterialChoice::Argument),
@@ -88,32 +80,44 @@ pub(super) fn ask_points(
         again: false,
         after: None,
     };
-    let preview = call(home, check(None))?;
     let profiles = if native && people[i]["session"] != true {
         gladsheim_core::launch::recipients(view, Some(seat), "")?
     } else {
         vec![]
     };
-    let mut body = format!(
-        "{}\n{}\n",
-        field(&preview["secret_notice"]),
-        profiles.join("")
-    );
-    for p in preview["points"].as_array().into_iter().flatten() {
-        body += &format!(
-            "\nP{} · {}\n{}\n{}\n",
-            p["number"],
-            field(&p["question"]),
-            field(&p["excerpt"]),
-            field(&p["opposing"])
+    let mut question = String::new();
+    let preview = loop {
+        let Some(mut v) = form(
+            "Ask about the marked points",
+            "Leave the question empty to keep each point's question.",
+            &[("Question", question)],
+        )?
+        else {
+            return Ok(None);
+        };
+        question = v.remove(0);
+        let preview = call(home, check(&question, None))?;
+        let mut body = format!(
+            "{}\n{}\n",
+            field(&preview["secret_notice"]),
+            profiles.join("")
         );
-    }
-    if !setup::confirm_check(
-        format!("{} · one turn · quoted material only", name(view, seat)),
-        body,
-    )? {
-        return Ok(None);
-    }
+        for p in preview["points"].as_array().into_iter().flatten() {
+            body += &format!(
+                "\nP{} · {}\n{}\n{}\n",
+                p["number"],
+                field(&p["question"]),
+                field(&p["excerpt"]),
+                field(&p["opposing"])
+            );
+        }
+        if setup::confirm_check(
+            format!("{} · one turn · quoted material only", name(view, seat)),
+            body,
+        )? {
+            break preview;
+        }
+    };
     let sent = call(
         home,
         Action::Send(Box::new(gladsheim_core::send::Submission {
@@ -122,7 +126,7 @@ pub(super) fn ask_points(
             resume: None,
             mattermost: view["mattermost"].as_str().map(str::to_owned),
             label: Default::default(),
-            message: check(Some(field(&preview["approve"]).into())),
+            message: check(&question, Some(field(&preview["approve"]).into())),
         })),
     )?;
     Ok(Some((

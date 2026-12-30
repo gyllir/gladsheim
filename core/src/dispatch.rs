@@ -42,6 +42,11 @@ pub(super) fn enqueue(db: &Connection, id: &str, scope: &str, count: usize) -> R
     ensure!(changes == count, "missing new chat turns");
     Ok(())
 }
+/// Turns asked in the thread itself. The bridge posts their answers without a queue.
+pub(super) fn asked_there(db: &Connection, id: &str, count: usize) -> Result<()> {
+    db.execute("INSERT INTO chat_turns(job) SELECT job FROM jobs WHERE review=? AND state IN ('ready','waiting') ORDER BY rowid DESC LIMIT ?",params![id,count as i64])?;
+    Ok(())
+}
 pub(super) fn pending(db: &Connection, scope: &str) -> Result<Value> {
     let mut q = db.prepare(
         "SELECT j.review,j.job FROM chat_dispatch d JOIN jobs j USING(job)
@@ -115,7 +120,11 @@ pub(super) fn annotate(
     if let Some(scope) = origin(db, id)? {
         view["mattermost"] = json!(scope);
         let mut q = db.prepare("SELECT status FROM chat_dispatch WHERE job=?")?;
+        let mut there = db.prepare("SELECT 1 FROM chat_turns WHERE job=?")?;
         for j in jobs {
+            if there.exists([j["job"].as_str()])? {
+                j["asked_in_mattermost"] = json!(true);
+            }
             if let Some(status) = q
                 .query_row([j["job"].as_str().context("missing job")?], |r| {
                     r.get::<_, String>(0)

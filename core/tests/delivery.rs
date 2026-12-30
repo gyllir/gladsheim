@@ -562,10 +562,26 @@ fn a_linked_thread_gets_what_its_round_leads_to() -> Result<()> {
             assert!(job["asked_by"].is_string());
             reply(&mut db, &job, text)?;
         }
+        // Each turn keeps where the owner asked, also the questions it leads to.
+        let view = apply(&mut db, Show { id: id.clone() })?;
+        let round = view["jobs"].as_array().unwrap().iter().rev().take(4);
+        assert!(
+            round
+                .map(|j| j["asked_in_mattermost"] == true)
+                .eq([token.starts_with("mm-"); 4]),
+            "{token}"
+        );
         let now = queued(&mut db)?;
         assert_eq!(now - before, own + asked, "{token}");
         before = now;
     }
+    // A home from before the origin was kept opens, and its turns name none.
+    db.execute("DROP TABLE chat_turns", [])?;
+    drop(db);
+    let mut db = open(&dir.path().join("db"))?;
+    let view = apply(&mut db, Show { id })?;
+    let jobs = view["jobs"].as_array().unwrap();
+    assert!(jobs.iter().all(|j| j["asked_in_mattermost"].is_null()));
     Ok(())
 }
 #[test]
@@ -2675,6 +2691,73 @@ fn an_interrupt_returns_only_turns_no_client_claimed() -> Result<()> {
         assert_eq!(state, if claimed { "uncertain" } else { "cancelled" });
         assert_eq!(fake.calls, usize::from(claimed));
     }
+    Ok(())
+}
+
+#[test]
+fn an_export_counts_turns_in_a_vm_unless_their_question_never_arrived() -> Result<()> {
+    let (_dir, mut db, id, jobs) = fixture()?;
+    db.execute("UPDATE reviews SET phase='open',remaining=9", [])?;
+    let ask = |db: &mut rusqlite::Connection, question: &str| -> Result<String> {
+        let view = apply(
+            db,
+            Challenge {
+                id: id.clone(),
+                seat: "a".into(),
+                question: question.into(),
+                criterion: false,
+                shared_context: true,
+                after: None,
+            },
+        )?;
+        let job = view["jobs"].as_array().unwrap().last().unwrap()["job"].clone();
+        Ok(job.as_str().unwrap().to_owned())
+    };
+    // One turn could not create its VM, one lacked a login inside it.
+    let [a, b] = jobs;
+    in_vm(&db, &a)?;
+    sandbox_failed(&db, &a)?;
+    in_vm(&db, &b)?;
+    db.execute(
+        "INSERT INTO events(review,kind,job) VALUES(?,'released_before_start',?)",
+        [&id, &b],
+    )?;
+    for job in [a, b] {
+        apply(&mut db, Pass { job })?;
+    }
+    // One failed first and answered at the next attempt.
+    let job = ask(&mut db, "Next?")?;
+    in_vm(&db, &job)?;
+    sandbox_failed(&db, &job)?;
+    apply(&mut db, Start { job: job.clone() })?;
+    in_vm(&db, &job)?;
+    let text = "Yes".into();
+    apply(&mut db, Answer { job, text })?;
+    // One was interrupted while its client worked.
+    let job = ask(&mut db, "And then?")?;
+    apply(&mut db, Start { job: job.clone() })?;
+    in_vm(&db, &job)?;
+    let after = job;
+    apply(
+        &mut db,
+        Interrupt {
+            id: id.clone(),
+            after,
+        },
+    )?;
+    apply(&mut db, Resume { id: id.clone() })?;
+    apply(
+        &mut db,
+        Decide {
+            id: id.clone(),
+            decision: "Ship".into(),
+            evidence: "Read".into(),
+            record: Default::default(),
+        },
+    )?;
+    let text = apply(&mut db, Export { id })?;
+    let text = text.as_str().unwrap();
+    assert!(text.contains("Git clones, 2 turns in disposable"), "{text}");
     Ok(())
 }
 
