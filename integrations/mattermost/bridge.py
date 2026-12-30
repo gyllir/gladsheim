@@ -942,7 +942,14 @@ class Bridge:
         if not self.desktop_home and not self.one("SELECT 1 FROM desktop_origins LIMIT 1"):
             return
         held = set()
-        for item in self.call("chat-queue", self.scope):
+        queue = self.call("chat-queue", self.scope)
+        # An answer leaves the queue for good with its receipt, also when the engine's reply was lost.
+        # The engine lists 50 answers at most, so a full list says nothing about the rest.
+        if left := {prefix for prefix, in self.db.execute("SELECT prefix FROM drafts WHERE msg IS NULL")}:
+            waiting = {f"desktop-{item['job']}" for item in queue if "job" in item}
+            for prefix in left - waiting if len(waiting) < 50 else ():
+                self.db.execute("DELETE FROM drafts WHERE prefix=?", (prefix,))
+        for item in queue:
             if "notice" in item:
                 self.publish_assignment(item)
                 continue
@@ -1347,7 +1354,8 @@ class Bridge:
                                  "WHERE s.room=? AND s.job=?", view["id"], j["job"])
                 and not addressing.published(self, j)]
 
-    def checked(self, root, post_id, stamp, readers=None):
+    def checked(self, root, post_id, stamp, readers=None, *, opening=None):
+        """Check a post and what it stands on. Only relink passes the opening post it is about to accept."""
         self.channel.check(readers)
         post = self.channel.get(post_id)
         if (signature(post) != stamp or post.get("props", {}).get("from_webhook")
@@ -1355,7 +1363,7 @@ class Bridge:
                 and not (post_id==root and self.desktop_origin(post)))
                 or (post.get("root_id") or post_id) != root):
             raise InvalidPost("Changed source")
-        original = self.one("SELECT stamp FROM active_threads WHERE root=?", root)
+        original = opening or self.one("SELECT stamp FROM active_threads WHERE root=?", root)
         topic = self.one("SELECT topic FROM links WHERE root=?", root)
         try:
             first = self.channel.get(root) if root != post_id else post
@@ -1368,7 +1376,7 @@ class Bridge:
             raise ChangedTopic("Changed thread")
         # Whatever stood here before the edit was accepted belongs to the old opening post.
         edit = self.db.execute("SELECT post,since FROM edits WHERE root=?", (root,)).fetchone()
-        if edit and post_id not in (root, edit[0]) and post["create_at"] <= edit[1]:
+        if edit and not opening and post_id not in (root, edit[0]) and post["create_at"] <= edit[1]:
             raise ChangedTopic("Older than the edited opening post")
         # An approval in its own post stands for the question it approved.
         question = self.db.execute("SELECT root,post,stamp FROM questions WHERE id=?1 AND post!=?1", (post_id,)).fetchone()
@@ -1390,34 +1398,31 @@ class Bridge:
         """Let !glad refresh check the owner's edit of a proposal that continued the topic from the channel.
         Every earlier message in its thread stays refused, also when the refresh ends without a preview.
         An outdated refresh changes nothing, and neither does one whose check fails halfway."""
+        state = "SELECT l.stamp,l.topic,r.stamp FROM links l JOIN rooms r ON r.root=l.topic WHERE l.root=?"
+        before = self.db.execute(state, (root,)).fetchone()
         try:
             opening = self.channel.get(root)
         except InvalidPost:
             return False
-        if opening.get("edit_at", 0) > p["create_at"]:
+        if not before or opening.get("edit_at", 0) > p["create_at"]:
             return False  # Edited again after the refresh was sent.
         stamp = signature(opening)
+        try:
+            self.checked(root, p["id"], signature(p), opening=stamp)
+        except ChangedTopic:
+            return False
+        # The requests above take time, so nothing is locked until here and everything is compared again.
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            if not self.db.execute("""UPDATE links SET stamp=?1 WHERE root=?2
-                    AND root IN (SELECT root FROM proposals WHERE json_extract(data,'$.origin')=root)
-                    AND root NOT IN (SELECT root FROM pending)""", (stamp, root)).rowcount:
+            if (self.db.execute(state, (root,)).fetchone() != before
+                    or not -30000 <= now()-p["create_at"] <= 120000
+                    or self.one("SELECT 1 FROM pending WHERE root=?", root)
+                    or not self.one("SELECT 1 FROM proposals WHERE root=?1 AND json_extract(data,'$.origin')=?1", root)
+                    # A retried refresh can run after a newer one. The time only moves forward.
+                    or self.one("SELECT 1 FROM edits WHERE root=? AND since>=?", root, p["create_at"])):
                 return False
-            # A retried refresh can run after a newer one. The time only moves forward.
-            if not self.db.execute("""INSERT INTO edits VALUES(?,?,?) ON CONFLICT(root) DO UPDATE
-                    SET post=excluded.post,since=excluded.since WHERE excluded.since>since""",
-                                   (root, p["id"], p["create_at"])).rowcount:
-                self.db.rollback()
-                return False
-            try:
-                self.checked(root, p["id"], signature(p))
-            except ChangedTopic:
-                self.db.rollback()
-                return False
-            # Last, because the requests above take time.
-            if not -30000 <= now()-p["create_at"] <= 120000:
-                self.db.rollback()
-                return False
+            self.db.execute("UPDATE links SET stamp=? WHERE root=?", (stamp, root))
+            self.db.execute("INSERT OR REPLACE INTO edits VALUES(?,?,?)", (root, p["id"], p["create_at"]))
         return True
 
     @staticmethod

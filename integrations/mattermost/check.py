@@ -1952,6 +1952,46 @@ class Test(unittest.TestCase):
             self.assertIsNone(b.one("SELECT 1 FROM edits"))
         self.assertGreater(failing, 3)
 
+    def test_refresh_waits_for_mattermost_without_a_lock(self):
+        """Another process can write to the database meanwhile. What it changed is respected."""
+        writes = dict(
+            nothing=None,
+            round="INSERT INTO pending VALUES('other',:key,'','[]','publish')",
+            edit="INSERT INTO edits VALUES(:key,'other',9999999999999)",
+            topic="UPDATE rooms SET stamp='other'",
+            proposal="DELETE FROM proposals",
+            link="UPDATE links SET stamp='other'")
+        for name, write in writes.items():
+            with self.subTest(change=name):
+                wire, b, root = self.linked(lambda *args: dict(id="room", jobs=[]),
+                                            projects=dict(demo=dict(path=str(Path.cwd()), revision="a"*40)))
+                key = wire.post("!glad source demo Check startup")
+                b.incoming(wire.get(key))
+                wire.posts[key].update(message="!glad source demo Check shutdown", edit_at=now())
+                refresh = wire.post("!glad refresh", key)
+                get, seen = wire.get, []
+                before = b.one("SELECT stamp FROM links WHERE root=?", key)
+                def check(readers=None):
+                    self.assertFalse(b.db.in_transaction)
+                def read(post):
+                    self.assertFalse(b.db.in_transaction)
+                    seen.append(post)
+                    if write and post == key and seen.count(key) == 3:
+                        b.db.execute(write, dict(key=key))
+                    return get(post)
+                with patch.object(wire, "get", side_effect=read), patch.object(wire, "check", side_effect=check):
+                    b.incoming(wire.posts[refresh])
+                self.assertGreater(seen.count(key), 2)
+                stamp = b.one("SELECT stamp FROM links WHERE root=?", key)
+                since = b.one("SELECT post FROM edits WHERE root=?", key)
+                if write:
+                    self.assertEqual(stamp, "other" if name == "link" else before)
+                    self.assertEqual(since, "other" if name == "edit" else None)
+                    self.assertIn("geändert oder gelöscht", wire.out[-1][1])
+                else:
+                    self.assertEqual((stamp, since), (bridge_module.signature(get(key)), refresh))
+                    self.assertIn("Check shutdown", wire.out[-1][1])
+
     def test_channel_status_covers_every_thread_of_the_topic(self):
         view = dict(id="room", jobs=[dict(job="one", seat="a", state="done", answer="First"),
                                      dict(job="two", seat="b", state="done", answer="Second")])
@@ -2110,34 +2150,48 @@ class Test(unittest.TestCase):
                     # No second copy of an answer stays behind.
                     self.assertIsNone(b.one("SELECT 1 FROM drafts"))
 
+    def terminal_answer(self, job, receipt=None):
+        """One finished terminal answer that waits for its thread. The engine lists it until its receipt."""
+        receipts, scope = [], [None]
+        def local(*args):
+            if args[0] == "chat-queue":
+                return [] if receipts else [dict(room="room", job="turn")]
+            if args[0] == "chat-receipt":
+                return receipt(receipts) if receipt else receipts.append(args[-1])
+            return dict(id="room", jobs=[job], mattermost=scope[0])
+        wire, b, root = self.linked(local)
+        b.desktop, scope[0] = True, b.scope
+        b.db.execute("INSERT INTO desktop_origins VALUES('room',?,?)", (root, bridge_module.signature(wire.get(root))))
+        return wire, b, receipts
+
     def test_partly_delivered_terminal_answer_keeps_its_cuts(self):
+        import addressing
         notes = dict(unasked=["b"], native=dict(models=["claude-other-name"], model_note="x"))
-        for older in (True, False):
+        for older, lost in itertools.product((True, False), (1, 2)):
             for changed in (False, True):
                 for size in range(3340, 3460, 20):
-                    with self.subTest(older=older, changed=changed, size=size):
-                        job = dict(job="turn", seat="a", state="done", question="Q", answer=("word "*700)[:3300]+"\n"+"y"*(size-3301),
+                    with self.subTest(older=older, lost=lost, changed=changed, size=size):
+                        words = "".join("w%d " % n for n in range(1000))[:3300]
+                        job = dict(job="turn", seat="a", state="done", question="Q", answer=words+"\n"+"y"*(size-3301),
                                    delivery_status="queued", sources=[dict(label="notes.txt")]*12)
                         if not older:
                             job.update(notes)
-                        receipts = []
-                        scope = [None]
-                        def local(*args):
-                            if args[0] == "chat-queue":
-                                return [] if receipts else [dict(room="room", job="turn")]
-                            if args[0] == "chat-receipt":
-                                return receipts.append(args[-1])
-                            return dict(id="room", jobs=[job], mattermost=scope[0])
-                        wire, b, root = self.linked(local)
-                        b.desktop, scope[0] = True, b.scope
-                        b.db.execute("INSERT INTO desktop_origins VALUES('room',?,?)", (root, bridge_module.signature(wire.get(root))))
-                        # The first part arrives, its receipt does not.
+                        # What a delivery without any failure posts.
+                        wire, b, receipts = self.terminal_answer(dict(job))
+                        b.tick()
+                        undisturbed = [body for _, body in wire.out]
+                        whole = "".join(re.sub(r"^Teil \d von \d\n\n", "", body) for body in undisturbed)
+                        self.assertEqual(whole, "**Am Rechner** · Antwort 1 · Q\n\n**A**\n"+job["answer"]+addressing.details(job))
+                        wire, b, receipts = self.terminal_answer(job)
+                        # A part arrives, its receipt does not.
                         def lose(*args):
-                            Wire.reply(wire, *args)
-                            raise Blocked("Mattermost HTTP 502")
+                            receipt = Wire.reply(wire, *args)
+                            if len(wire.out) == lost:
+                                raise Blocked("Mattermost HTTP 502")
+                            return receipt
                         with patch.object(wire, "reply", side_effect=lose):
                             b.tick()
-                        self.assertEqual((len(wire.out), receipts), (1, []))
+                        self.assertEqual((len(wire.out), receipts), (lost, []))
                         if older:
                             self.forget_drafts(b)
                             job.update(notes)
@@ -2147,12 +2201,37 @@ class Test(unittest.TestCase):
                         with patch.object(wire, "check", side_effect=Blocked("Mattermost HTTP 502")):
                             b.tick()
                         self.assertFalse(receipts)
-                        b.tick()
+                        for _ in range(2):
+                            b.tick()
                         self.assertEqual(receipts, ["sent"])
-                        self.assertIn("yyy", wire.out[-1][1] + wire.out[-2][1])
-                        self.assertEqual("claude-other-name" in str(wire.out), not older)
-                        self.assertNotIn("A longer beginning", str(wire.out))
+                        self.assertEqual([body for _, body in wire.out], undisturbed)
                         self.assertIsNone(b.one("SELECT 1 FROM drafts"))
+
+    def test_lost_reply_to_the_receipt_leaves_no_draft(self):
+        for reached in (True, False):
+            with self.subTest(reached=reached):
+                failing = [True]
+                def receipt(receipts):
+                    if reached or not failing[0]:
+                        receipts.append("sent")
+                    if failing[0]:
+                        raise Blocked("Engine reply lost")
+                job = dict(job="turn", seat="a", state="done", question="Q", answer="word "*900, delivery_status="queued")
+                wire, b, receipts = self.terminal_answer(job, receipt)
+                self.assertRaises(Blocked, b.tick)
+                posted = list(wire.out)
+                self.assertGreater(len(posted), 1)
+                self.assertTrue(b.one("SELECT 1 FROM drafts"))
+                failing[0] = False
+                if reached:
+                    # A full page may leave out answers that still wait.
+                    page = [dict(room="elsewhere", job="other%d" % n) for n in range(50)]
+                    with patch.object(b, "call", side_effect=lambda *args: page if args[0] == "chat-queue" else None):
+                        b.publish_desktop()
+                    self.assertTrue(b.one("SELECT 1 FROM drafts"))
+                b.tick()
+                self.assertIsNone(b.one("SELECT 1 FROM drafts"))
+                self.assertEqual((wire.out, receipts), (posted, ["sent"]))
 
     def test_read_code_from_an_older_bridge_shows_what_was_previewed(self):
         import addressing
