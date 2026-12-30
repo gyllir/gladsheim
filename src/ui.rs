@@ -1655,13 +1655,6 @@ fn details(
         if job["answer"].is_string() && job["native"]["usage_reported"] == false {
             text.push_str("Usage unknown\n");
         }
-        if v["mattermost"].is_string() && job["room_reply"] == true {
-            text.push_str(if v["participants"].as_array().is_some_and(|p| p.len()==2) {
-                "One speaker · both participants and the private Mattermost thread share this exchange\n"
-            } else {
-                "One speaker · shared with the group and the private Mattermost thread\n"
-            });
-        }
         if let Some(status) = job["delivery_status"].as_str() {
             text.push_str(match status {
                 "sent" => "Mattermost · sent to original thread\n",

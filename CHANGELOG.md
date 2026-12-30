@@ -23,6 +23,7 @@ Speed
 Terminal
 
 - A view whose terminal vanished without a signal now ends. It used to keep one processor core busy.
+- A linked room no longer claims that the Mattermost thread shares an answer that stayed local. The delivery line below a turn says what was sent.
 
 Mattermost
 
