@@ -5713,6 +5713,12 @@ class Test(unittest.TestCase):
         self.assertEqual(wire.out[-1],(root,"@owner **A meldet**\nDone @\u200ball, see `x`"))
         self.assertEqual(receipts,[("r","sent")])
         job["asked_by"]=None
+        # B's question was asked again after a usage limit. The first turn no longer names who asked.
+        first=dict(job="r",state="done",answer="@b port? @c host?",seat="a")
+        old=dict(job="s",seat="b",state="uncertain",question="@b port? @c host?",repeated=True)
+        turns=[dict(job=n,seat=s,asked_by="a",state="done",question="@b port? @c host?",answer=n)
+               for n,s in (("t","c"),("u","b"))]
+        self.assertEqual(Bridge.led_to({"jobs":[first,old,*turns]},[first]),turns)
         b.db.execute("DELETE FROM outbox")
         b.publish_desktop()
         self.assertIn("**Am Rechner**",wire.out[-1][1])
@@ -6509,7 +6515,7 @@ exec """ + shlex.quote(git) + ' "$@"\n')
         self.assertTrue(engine("show",room)["jobs"][-1]["discussion"]["summary"].startswith("Round robin"))
         wire.post("!glad status",chat)
         finish()
-        self.assertIn("Reihenfolge · Reihum",wire.out[-1][1])
+        self.assertIn("Nächste Gruppenfrage · Reihum",wire.out[-1][1])
         wire.post("!glad order together",chat)
         finish()
         self.assertIn("Reihenfolge · Gleichzeitig",wire.out[-1][1])

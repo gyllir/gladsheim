@@ -2338,7 +2338,7 @@ class Bridge:
                 if revision and not shown:
                     details += "\nGit · " + revision[:12]
                 if can["edit"] == "ok" and view["phase"] == "open" and view.get("first"):
-                    details += t("\nOrder · ") + standing(view)
+                    details += t("\nNext group question · ") + standing(view)
                 for seat, value, compacted in self.contexts(view, profiles):
                     details += t("\n{seat} · Context {context}", seat=seat, context=value)
                     if compacted:
@@ -2741,7 +2741,11 @@ class Bridge:
                 print("Could not discard the sent correction.", file=sys.stderr)
         if room:
             # Whatever was sent, the quote belonged to the state before it.
-            self.call("cite","drop","--thread",self.thread(root))
+            try:
+                self.call("cite","drop","--thread",self.thread(root))
+            except (Blocked, OSError, ValueError, subprocess.SubprocessError):
+                # The engine ends the quote itself once the room moves on. The turns are running.
+                print("Could not drop the used quote.", file=sys.stderr)
 
     def open_room(self, root, msg, args):
         def slow():
@@ -2958,6 +2962,8 @@ class Bridge:
     def led_to(view, jobs):
         """Turns that these answers asked other participants for. The engine queues those of the terminal itself."""
         rest = view["jobs"][view["jobs"].index(jobs[-1])+1:]
+        # A turn asked again after a usage limit handed its place to the later one.
+        rest = [j for j in rest if not j.get("repeated")]
         return [j for j in itertools.takewhile(lambda j: j.get("asked_by"), rest)
                 if not j.get("delivery_status") and any(
                     source["seat"] == j["asked_by"] and j["question"].split("\n\nPublished contribution by ",1)[0]

@@ -821,8 +821,10 @@ pub fn text(out: &Value) -> String {
                     .as_str()
                     .map(|s| format!(" · {s}"))
                     .unwrap_or_default(),
+                // The answer states it itself. Only a missing statement needs a line.
                 out["coverage_text"]
                     .as_str()
+                    .filter(|_| out["coverage"] == json!({}))
                     .map(|s| format!("\n\n{s}"))
                     .unwrap_or_default()
             ),

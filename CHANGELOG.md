@@ -33,6 +33,8 @@ Terminal
 - Resizing the window keeps the passage you are reading.
 - `kill` leaves a usable terminal. Moving the mouse no longer delays the keys.
 - `gladsheim configure` keeps a rejected edit in a file and names it.
+- `gladsheim adopt` and `gladsheim work` print text with the next command. `--json` stays as it was.
+- `gladsheim second` states what was checked only once.
 
 Mattermost
 

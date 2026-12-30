@@ -89,7 +89,10 @@ pub(super) fn finish(db: &Connection, scope: &str, job: &str, status: &str) -> R
     // or a refusal by the chat server that proves there is none.
     let changed = if job.starts_with("work-") {
         db.execute(
-            "UPDATE work_dispatch SET status=?1 WHERE notice=?2 AND scope=?3 AND
+            // The owner may have settled the assignment meanwhile. Then nothing is left to say.
+            "UPDATE work_dispatch SET status=CASE WHEN ?1='queued' AND NOT EXISTS(
+                SELECT 1 FROM work_orders w WHERE w.ticket=work_dispatch.ticket
+                AND w.state IN ('complete','held','uncertain')) THEN 'held' ELSE ?1 END WHERE notice=?2 AND scope=?3 AND
              ((status='uncertain' AND ?1 IN ('sent','queued')) OR
               (status='queued' AND ?1!='sent' AND EXISTS(
                 SELECT 1 FROM work_orders w LEFT JOIN chat_origins o USING(review)

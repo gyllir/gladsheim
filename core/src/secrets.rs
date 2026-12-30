@@ -226,8 +226,8 @@ fn private_key(s: &str) -> Option<usize> {
     // Escaped, a whole key and the text behind it stand in one line.
     let data = key_data(first);
     // The header can also be one string literal of many, as in `"-----BEGIN KEY-----\n" +`.
-    let bare = first.replace("\\n", "").replace("\\r", "");
-    if data < first.trim_end().len() && (data > 0 || bare.contains(char::is_alphanumeric)) {
+    let behind = first[data..].replace("\\n", "").replace("\\r", "");
+    if behind.contains(char::is_alphanumeric) {
         return Some(start + data);
     }
     let rest = lines
@@ -517,9 +517,10 @@ fn without_key(text: &str) -> String {
     for line in text.split_inclusive('\n') {
         let last = line.split_whitespace().next_back().unwrap_or_default();
         let last = last.trim_matches(|c| matches!(c, '"' | '\'' | ',' | ';'));
-        let row = last.len() >= 40
-            && last.bytes().all(|b| key_byte(b) || b == b'\\')
-            && !last.bytes().all(|b| b.is_ascii_hexdigit());
+        let mixed = last.bytes().any(|b| b.is_ascii_uppercase())
+            && last.bytes().any(|b| b.is_ascii_lowercase());
+        let row = (last.len() >= 16 && mixed || last.len() >= 4 && last.ends_with('='))
+            && last.bytes().all(|b| key_byte(b) || b == b'\\');
         inside = row || inside && key_line(line);
         if !inside {
             out += line;
@@ -553,7 +554,11 @@ pub(crate) fn test_tail(log: impl std::io::Read) -> std::io::Result<(String, Sca
             if end.is_some_and(|label| label.contains("PRIVATE KEY")) {
                 continue;
             }
-            if n > 0 && !begins && held.len() < 65536 {
+            if n > 0 && !begins {
+                if held.len() > 65536 {
+                    tail.push_str(&scan.redact("test", &without_key(&held)));
+                    held.clear();
+                }
                 if long {
                     scan.count += 1;
                 }
@@ -702,6 +707,7 @@ mod tests {
             format!("{begin}\n12:00:01 log {row}\n12:00:01 log Ab7kAb7k==\n"),
             format!("{begin}\\n{row}\\n{row}\\nAb7k==\\n"),
             format!("{begin}\nMIIEvQIBADAN"),
+            format!("{begin}\\n{row}\\n\" +\n  \"{row}\\n\" +\n  \"Ab7kAb7k==\\n\";\n"),
             format!("{begin}\\n\" +\n  \"{row}\\n\" +\n  \"Ab7kAb7k==\\n\";\n"),
         ] {
             let text = clean(&format!("a {key}\", then two more words.\nLast"));
@@ -730,10 +736,20 @@ mod tests {
             "{tail}"
         );
         // Without it the rows go and the text between them stays.
-        let log = format!("{head}{at} 2 tests failed\n{at} {row}\n");
+        let log = format!("{head}{at} 2 tests failed\n{at} {row}\n{at} other\n{at} Ab7kAb7k=\n");
         let (tail, _) = test_tail(log.as_bytes()).unwrap();
         assert!(
-            !tail.contains("Ab7k") && tail.ends_with("2 tests failed\n"),
+            !tail.contains("Ab7k") && tail.contains("2 tests failed\n"),
+            "{tail}"
+        );
+        // Other output between the lines of a key does not end it, however long.
+        let log = format!(
+            "{head}{}{at} {row}\n{at} -----END PRIVATE KEY-----\n{at} ok\n",
+            format!("{at} still running\n").repeat(6000)
+        );
+        let (tail, _) = test_tail(log.as_bytes()).unwrap();
+        assert!(
+            !tail.contains("Ab7k") && tail.ends_with(&format!("{at} ok\n")),
             "{tail}"
         );
     }

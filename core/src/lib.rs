@@ -982,8 +982,6 @@ pub fn open(path: &Path) -> Result<Connection> {
             "BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS repeats(
                 job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE);
-            CREATE TABLE IF NOT EXISTS repeated(
-                job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE);
             DROP VIEW IF EXISTS shared_turns;
             CREATE VIEW shared_turns AS
                 SELECT j.job FROM jobs j WHERE
@@ -997,7 +995,9 @@ pub fn open(path: &Path) -> Result<Connection> {
     }
     // Also install these tables in homes already on this schema.
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS rejected_context(
+        "CREATE TABLE IF NOT EXISTS repeated(
+        job TEXT PRIMARY KEY REFERENCES jobs(job) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS rejected_context(
         review TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE, body TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS point_history ON point_decisions(review,num);
         CREATE TABLE IF NOT EXISTS source_previews(
@@ -1101,7 +1101,7 @@ fn valid(text: &str) -> Result<()> {
 fn validate_names(labels: &[&str]) -> Result<()> {
     let mut names = std::collections::BTreeSet::new();
     for (i, label) in labels.iter().enumerate() {
-        valid(label)?;
+        ensure!(!label.trim().is_empty(), "Give every participant a name.");
         let name = label.to_lowercase();
         // The address parser strips these separators before looking up a name.
         ensure!(

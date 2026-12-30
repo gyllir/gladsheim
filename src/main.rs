@@ -1902,7 +1902,24 @@ fn run() -> Result<()> {
             {
                 data["next"] = json!(format!("{next} --ticket {ticket}"));
             }
-            print_value(data, args.json)
+            let text = [
+                &data["preview"]["summary"],
+                &data["handover"]["summary"],
+                &data["message"],
+            ]
+            .into_iter()
+            .find_map(Value::as_str);
+            let Some(text) = text.filter(|_| !args.json) else {
+                return print_value(data, args.json);
+            };
+            println!("{}", clean(text));
+            if let Some(notice) = data["handover"]["secret_notice"].as_str() {
+                println!("\n{}", clean(notice));
+            }
+            if let Some(next) = data["next"].as_str() {
+                println!("\nTo approve, run:\n{}", clean(next));
+            }
+            Ok(())
         }
         Cmd::GithubSnapshot {
             source,
@@ -2769,6 +2786,10 @@ fn run() -> Result<()> {
             // Continue and linked are their own retry-safe requests: the approval
             // code is the send ID. Profiles and the bridge come from the caller.
             let follow_up = matches!(cmd, Action::Continue { .. } | Action::Linked { .. });
+            let assignment = match &cmd {
+                Action::Work { id, .. } => Some(id.clone()),
+                _ => None,
+            };
             match &mut cmd {
                 Action::Continue {
                     profiles, scope, ..
@@ -2942,6 +2963,14 @@ fn run() -> Result<()> {
                 }
             } else if let Some(s) = data.as_str() {
                 println!("{}", clean(s))
+            } else if let (Some(id), Some(text), Some(stamp)) =
+                (assignment, data["summary"].as_str(), data["stamp"].as_str())
+            {
+                let state = data["state"].as_str().unwrap_or("unknown");
+                println!("{}\n\nState: {state}\nStamp: {stamp}", clean(text));
+                if state == "accepted" && data["result"]["adopted"].is_null() {
+                    println!("To take it into your project: gladsheim adopt branch {id}");
+                }
             } else {
                 println!("{}", serde_json::to_string_pretty(&data)?);
                 if let Some(table) = data["criterion_table"].as_str() {

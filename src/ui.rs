@@ -257,7 +257,22 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                     return Ok('q');
                 }
                 if let Some(id) = &written {
-                    typed(drafts.input(id), &read);
+                    let draft = drafts.input(id);
+                    // Some consoles deliver a pasted line break or tab as a key.
+                    match read {
+                        Event::Key(k)
+                            if room::unframed()
+                                && k.kind == event::KeyEventKind::Press
+                                && k.modifiers.is_empty() =>
+                        {
+                            match k.code {
+                                KeyCode::Enter => draft.push('\n'),
+                                KeyCode::Tab => draft.push_str("    "),
+                                _ => _ = typed(draft, &read),
+                            }
+                        }
+                        _ => _ = typed(draft, &read),
+                    }
                 }
             }
             continue;

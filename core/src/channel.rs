@@ -291,8 +291,9 @@ fn quiet(text: &str) -> String {
                 '@' if rest[1..].starts_with('\u{200b}') => ("@", "@"),
                 '@' => ("@", "@\u{200b}"),
                 '!' if rest.starts_with("![") => ("![", "! ["),
-                // An escaped tick opens no code.
+                // An escaped tick opens no code. A backslash can be escaped as well.
                 '\\' if rest.starts_with("\\`") => ("\\`", "\\`"),
+                '\\' if rest.starts_with("\\\\") => ("\\\\", "\\\\"),
                 _ => (&rest[..c.len_utf8()], &rest[..c.len_utf8()]),
             };
             out += to;
@@ -558,6 +559,7 @@ mod tests {
             ("use `@dataclass` @me", "use `@dataclass` @\u{200b}me"),
             ("``a ` @b`` ` @c", "``a ` @b`` ` @\u{200b}c"),
             ("\\`@a`", "\\`@\u{200b}a`"),
+            ("\\\\`a` @b `c`", "\\\\`a` @\u{200b}b `c`"),
             (
                 "```rust\nvec![1] @x\n```\n@y ü",
                 "```rust\nvec![1] @x\n```\n@\u{200b}y ü",

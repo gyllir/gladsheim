@@ -697,7 +697,7 @@ class Pilot(unittest.TestCase):
         os.write(master,b"\r")
         step(b"Private note saved locally",b"N")
         step(b"Names",b"\x15\tBob\r")
-        step(b"Bob",b"\x1b")
+        step((b"Names",b"Give every participant a name",b"BBob"),b"\x1b")
         self.assertEqual([p["label"] for p in self.ok("show",room)["participants"]],["A","B"])
         # The input field keeps what you type in the meantime.
         step(b"Your actions",b"m")
@@ -1883,6 +1883,14 @@ esac
         ticket=self.ok(*args,"status")["plan"]["ticket"]
         preview=self.ok("adopt","branch",self.work_id,"--branch","second","--ticket",ticket)
         self.assertIn("--ticket "+ticket,preview["next"])
+        # Without --json both print text for people.
+        plain=lambda *command: sp.run([BIN,*command],cwd=self.repo,env=self.env,capture_output=True,text=True,timeout=30).stdout
+        shown=plain("adopt","branch",self.work_id,"--branch","second","--ticket",ticket)
+        self.assertTrue(shown.startswith(preview["preview"]["summary"].splitlines()[0]),shown)
+        self.assertIn("To approve, run:\n"+preview["next"],shown)
+        shown=plain("work",self.work_id,"status")
+        self.assertIn("State: accepted\nStamp: ",shown)
+        self.assertNotIn('"summary"',shown)
         self.reject("adopt","branch",self.work_id,"--branch","second","--approve","0"*12)
         self.assertEqual(git("rev-parse","--verify","-q","refs/heads/second"),"")
         self.assertIn("no remote named origin",self.ok("adopt","handover",self.work_id)["handover"]["missing"][0])

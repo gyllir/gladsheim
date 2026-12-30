@@ -636,6 +636,13 @@ fn assignment_notices_start_at_upgrade_and_follow_the_current_occasion() -> Resu
     assert!(apply(&mut db, receipt(&item, &scope, "sent")).is_err());
     apply(&mut db, receipt(&next, &scope, "held"))?;
     assert_eq!(apply(&mut db, queue())?, json!([]));
+    // Refused by the chat server, but settled by the owner in the meantime.
+    db.execute("UPDATE work_orders SET state='complete'", [])?;
+    let late = apply(&mut db, queue())?[0].clone();
+    apply(&mut db, receipt(&late, &scope, "uncertain"))?;
+    db.execute("UPDATE work_orders SET state='cancelled'", [])?;
+    apply(&mut db, receipt(&late, &scope, "queued"))?;
+    assert_eq!(apply(&mut db, queue())?, json!([]));
     db.execute("UPDATE work_orders SET state='complete'", [])?;
     let done = apply(&mut db, queue())?[0].clone();
     db.execute("UPDATE work_orders SET state='accepted'", [])?;

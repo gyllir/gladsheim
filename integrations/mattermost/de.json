@@ -814,7 +814,7 @@
 "\nDraft · ": "\nEntwurf · ",
 "\n!glad next or !glad d20 sends to the group.": "\n!glad next oder !glad w20 sendet an die Gruppe.",
 "\nCorrection missing or outdated. Update with !glad correct Text.": "\nKorrektur fehlt oder gehört zum vorherigen Stand. Mit !glad correct Text aktualisieren.",
-"\nOrder · ": "\nReihenfolge · ",
+"\nNext group question · ": "\nNächste Gruppenfrage · ",
 "\n{seat} · Context {context}": "\n{seat} · Kontext {context}",
 " · session compacted": " · Sitzung komprimiert",
 "Use `!glad order together`, `!glad order round-robin` (short `rr`) or `!glad order d20` in an open room.": "Nutze `!glad order gleichzeitig`, `!glad order reihum` oder `!glad order w20` in einem offenen Raum. Englisch geht auch: `together`, `round-robin` (kurz `rr`), `d20`.",
