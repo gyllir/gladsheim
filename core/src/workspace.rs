@@ -1035,10 +1035,17 @@ pub(crate) fn reviewed_diff(dir: &Path, base: &str, reviewed: &str) -> Result<se
             line if line.starts_with("new file mode ") => "added",
             _ => "changed",
         };
+        let rust = path.ends_with(".rs");
         let skip = change
             .lines()
             .skip_while(|line| !line.starts_with("@@ "))
             .any(|line| {
+                // In Rust .skip( belongs to iterators. Its attribute can state a reason.
+                if rust {
+                    let line = line.replace([' ', '\t'], "");
+                    return line.starts_with('+')
+                        && (line.contains("#[ignore]") || line.contains("#[ignore="));
+                }
                 line.starts_with('+')
                     && (["#[ignore]", "@skip", ".skip(", "t.Skip("]
                         .iter()
@@ -1323,6 +1330,21 @@ pub fn writer_result(
                     .with_context(|| format!("{name}: JSON validation failed"))?;
             }
         }
+        ensure!(
+            !raw_git(
+                dir,
+                &[
+                    "diff",
+                    "--cached",
+                    "--no-renames",
+                    "--name-only",
+                    "-z",
+                    approved
+                ],
+            )?
+            .is_empty(),
+            "The writer undid the whole change. Nothing differs from the approved base"
+        );
         Ok(edited)
     })();
     let edited = checked.inspect_err(|_| {
@@ -1870,6 +1892,12 @@ fn run_command(
                 let real = readable(Path::new(path)).map_err(anyhow::Error::msg)?;
                 // Bind the resolved source: a symlink swapped after the check changes nothing.
                 c.arg("--ro-bind-try").arg(&real).arg(path);
+                // Tools look for their cache below HOME, which is /tmp in here.
+                if let Ok(rest) = Path::new(path).strip_prefix(&home) {
+                    c.arg("--ro-bind-try")
+                        .arg(&real)
+                        .arg(Path::new("/tmp").join(rest));
+                }
             }
             c.arg("--bind")
                 .arg(dir)
@@ -2455,6 +2483,55 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn rust_tests_are_skipped_by_an_attribute_only() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        std::fs::create_dir(p.join("tests"))?;
+        let cases = [
+            ("a.rs", "let rest = rows.iter().skip(1);", false),
+            ("b.rs", "#[ignore]", true),
+            ("c.rs", "#[ignore = \"temporarily flaky\"]", true),
+            ("d.rs", "#[ ignore=\"slow\" ]", true),
+            ("e.rs", "let ignored = [ignore];", false),
+            ("f.js", "it.skip('later', () => {})", true),
+        ];
+        for (name, line, _) in cases {
+            std::fs::write(p.join("tests").join(name), format!("{line}\n"))?;
+        }
+        let result = commit(p, &base, &json!({"base":base}))?;
+        let tests = result["changed_tests"].as_array().unwrap();
+        for (test, (name, line, skip)) in tests.iter().zip(cases) {
+            assert_eq!(test["path"], format!("tests/{name}"));
+            assert_eq!(test["skip"], skip, "{line}");
+        }
+        assert_eq!(tests.len(), cases.len());
+        Ok(())
+    }
+
+    #[test]
+    fn a_correction_must_leave_a_change_to_the_approved_base() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        let plan = json!({"base":base});
+        std::fs::write(p.join("a.txt"), "two\n")?;
+        let first = commit(p, &base, &plan)?;
+        let first = first["revision"].as_str().unwrap();
+        std::fs::write(p.join("a.txt"), "one\n")?;
+        let error = commit(p, first, &plan).unwrap_err().to_string();
+        assert!(error.contains("undid"), "{error}");
+        // The files stay for inspection and nothing is committed.
+        assert_eq!(git(p, &["rev-parse", "HEAD"])?, first);
+        assert!(git(p, &["diff", "--cached", "--name-only"])?.is_empty());
+        // After a handover the whole change counts, not only the writer's part.
+        let handed = json!({"base":first,"review_base":base});
+        let error = commit(p, first, &handed).unwrap_err().to_string();
+        assert!(error.contains("undid"), "{error}");
+        std::fs::write(p.join("a.txt"), "three\n")?;
+        commit(p, first, &handed)?;
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn red_green_runs_only_changed_tests_on_the_base() -> Result<()> {
@@ -2615,6 +2692,28 @@ mod tests {
             r["tests"],
             r["test_output"]
         );
+    }
+
+    #[test]
+    fn a_permitted_cache_is_found_in_the_home_of_the_test() -> Result<()> {
+        if which("bwrap").is_none() {
+            return Ok(());
+        }
+        let (dir, _) = repo();
+        let home = std::env::var("HOME")?;
+        let cache = tempfile::Builder::new()
+            .prefix("gladsheim-cache-")
+            .tempdir_in(&home)?;
+        std::fs::write(cache.path().join("dep"), "cached")?;
+        let name = cache.path().file_name().unwrap().to_str().unwrap();
+        let probe = format!(
+            "grep -q cached ~/{name}/dep && grep -q cached {home}/{name}/dep \
+             && ! (echo x > ~/{name}/dep) 2>/dev/null && ! test -e {home}/.ssh && touch ~/new"
+        );
+        let policy = json!({"test":["sh","-c",probe],"test_minutes":1,"test_read":[cache.path()]});
+        let (passed, summary, output) = project_test(dir.path(), &policy, &|| false)?;
+        assert!(passed, "{summary} {output}");
+        Ok(())
     }
 
     #[cfg(unix)]

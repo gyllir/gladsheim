@@ -3086,6 +3086,10 @@ class Test(unittest.TestCase):
         self.assertIn("codex login",text)
         self.assertNotIn("private",text)
 
+    def test_undone_change(self):
+        said=bridge_module.assignment.reason("The writer undid the whole change. Nothing differs from the approved base")
+        self.assertIn("vollständig zurückgenommen",said)
+
     def test_codex_probe_refusal(self):
         self.assertIn("Sandbox-Prüfung", bridge_module.assignment.reason("Codex sandbox check failed."))
         self.assertIn("codex login", bridge_module.assignment.reason("Codex needs a ChatGPT login in auth.json."))

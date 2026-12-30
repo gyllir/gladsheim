@@ -2975,6 +2975,249 @@ FINDING high No place here' ELSE 'Nothing' END WHERE review=?", [&id])?;
 }
 
 #[test]
+fn carried_points_start_over_at_the_new_commit() -> Result<()> {
+    let (dir, mut db, id, [a, _]) = fixture()?;
+    db.execute("UPDATE reviews SET remaining=12", [])?;
+    db.execute(
+        "UPDATE jobs SET state='done',answer=CASE seat WHEN 'a' THEN 'FINDING high file:2 original
+
+FINDING low other:2 absent
+
+The queue is safe.' ELSE 'Nothing' END",
+        [],
+    )?;
+    let first = apply(&mut db, Reveal { id: id.clone() })?;
+    for point in [0, 1] {
+        assert_eq!(
+            first["points"][point]["place_note"],
+            "place not found in this commit"
+        );
+    }
+    let last = |view: &serde_json::Value| {
+        let jobs = view["jobs"].as_array().unwrap();
+        jobs.last().unwrap()["job"].as_str().unwrap().to_owned()
+    };
+    let checked = apply(
+        &mut db,
+        Check {
+            approve: None,
+            again: false,
+            id: id.clone(),
+            seat: "b".into(),
+            source: a,
+            question: "Does it hold?".into(),
+            against: None,
+            paragraph: Some(3),
+            material: Some(gladsheim_core::MaterialChoice::Argument),
+            after: None,
+        },
+    )?;
+    apply(
+        &mut db,
+        Respond {
+            job: last(&checked),
+            text: "Unclear".into(),
+        },
+    )?;
+    let recheck =
+        |db: &mut rusqlite::Connection, id: &str, client: Option<&str>, criterion: &str| {
+            let mut req = gladsheim_core::recheck::Request {
+                again: false,
+                id: id.into(),
+                number: 3,
+                seat: Some("b".into()),
+                independent: false,
+                client: client.map(String::from),
+                question: None,
+                criterion: Some(criterion.into()),
+                material: None,
+                repo: None,
+                revision: None,
+                approve: None,
+            };
+            let preview = apply(db, Recheck(Box::new(req.clone())))?;
+            req.approve = preview["approve"].as_str().map(String::from);
+            apply(db, Recheck(Box::new(req)))
+        };
+    let asked = recheck(&mut db, &id, Some("codex:fixture:low"), "After a restart")?;
+    apply(&mut db, Pass { job: last(&asked) })?;
+    let old = apply(&mut db, Show { id: id.clone() })?;
+    assert_eq!(old["points"][2]["withdrawn"], true);
+
+    let repo = dir.path().join("repo");
+    std::fs::write(repo.join("file"), "one\ntwo")?;
+    let (revision, _) = gladsheim_core::workspace::snapshot(&repo, true)?;
+    let next = apply(
+        &mut db,
+        Revise {
+            id,
+            repo,
+            root: Some(dir.path().into()),
+            revision,
+            question: None,
+            point: None,
+            again: false,
+            omit_rejected: false,
+            approve: None,
+        },
+    )?;
+    let id = next["id"].as_str().unwrap().to_owned();
+    db.execute(
+        "UPDATE jobs SET state='done',answer='Nothing' WHERE review=?",
+        [&id],
+    )?;
+    let points = apply(&mut db, Reveal { id: id.clone() })?["points"].clone();
+    // The file has the line now. The other one is still missing.
+    assert!(points[0]["place_note"].is_null(), "{points}");
+    assert_eq!(points[1]["place_note"], "place not found in this commit");
+    // Nobody asked for or withdrew a check in this room.
+    assert!(points[2]["withdrawn"].is_null());
+    // The old room can lose its working copies. This one has its own.
+    db.execute("UPDATE jobs SET path='' WHERE review<>?", [&id])?;
+    let asked = recheck(&mut db, &id, None, "At the new commit")?;
+    assert_eq!(asked["points"][2]["version"], 2);
+    apply(
+        &mut db,
+        Respond {
+            job: last(&asked),
+            text: "It holds".into(),
+        },
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_stored_order_keeps_its_approval_when_the_wording_changes() -> Result<()> {
+    use gladsheim_core::work::{Command, digest};
+    let (_dir, mut db, id, [a, b]) = fixture()?;
+    db.execute("UPDATE reviews SET remaining=8", [])?;
+    db.execute(
+        "UPDATE jobs SET state='done',answer=CASE seat WHEN 'a' THEN 'Zero passes.' ELSE 'Zero fails.' END",
+        [],
+    )?;
+    apply(&mut db, Reveal { id: id.clone() })?;
+    let checked = apply(
+        &mut db,
+        Check {
+            approve: None,
+            again: false,
+            id: id.clone(),
+            seat: "a".into(),
+            source: a,
+            question: "Which holds?".into(),
+            against: Some(format!("{b}:1")),
+            paragraph: Some(1),
+            material: Some(gladsheim_core::MaterialChoice::Argument),
+            after: None,
+        },
+    )?;
+    let job = checked["jobs"].as_array().unwrap().last().unwrap()["job"].clone();
+    apply(
+        &mut db,
+        Respond {
+            job: job.as_str().unwrap().into(),
+            text: "Statement 1 is correct.".into(),
+        },
+    )?;
+    apply(
+        &mut db,
+        Resolve {
+            id: id.clone(),
+            number: 1,
+            verdict: gladsheim_core::Verdict::Confirmed,
+            evidence: "Statement 1 is correct.".into(),
+            guard: None,
+            objection: None,
+            revisit: None,
+        },
+    )?;
+    let work = |db: &mut rusqlite::Connection, command| {
+        apply(
+            db,
+            Work {
+                id: id.clone(),
+                command,
+            },
+        )
+    };
+    let plan = Command::Plan {
+        instruction: "Fix it".into(),
+        template: None,
+        criteria: Some("It works".into()),
+        direct: false,
+        red_green: false,
+    };
+    let mut order = work(&mut db, plan)?;
+    for (field, value) in [
+        ("writer", "codex:fixture:low"),
+        ("reviewer", "claude:fixture:low"),
+    ] {
+        let set = Command::Set {
+            field: field.into(),
+            value: value.into(),
+            expected: None,
+        };
+        order = work(&mut db, set)?;
+    }
+    let mut plan = order["plan"].clone();
+    let task = "P1 v1 · Which holds?\nStatement 1 from A: Zero passes.\nStatement 2 from B: Zero fails.\nStatement 1 is correct.";
+    assert_eq!(plan["task"], task);
+    // The wording of an earlier version.
+    let old = "P1 v1 · Which holds?\nZero passes.\nStatement 1 is correct.";
+    plan["task"] = old.into();
+    plan["choices"]["p1"]["task"] = old.into();
+    let stamp = digest(&plan)?;
+    db.execute(
+        "UPDATE work_orders SET plan=?,stamp=?",
+        [&plan.to_string(), &stamp],
+    )?;
+    let approved = work(&mut db, Command::Approve { stamp })?;
+    assert_eq!(approved["state"], "rehearsed");
+    assert_eq!(approved["plan"]["task"], old);
+    Ok(())
+}
+
+#[test]
+fn an_excluded_finding_stays_out_of_earlier_decision_steps() -> Result<()> {
+    use gladsheim_core::forseti::choices;
+    let (_dir, mut db, id, _) = fixture()?;
+    db.execute("UPDATE reviews SET remaining=8", [])?;
+    db.execute(
+        "UPDATE jobs SET state='done',answer=CASE seat WHEN 'a' THEN 'FINDING high file:1 LEFT_OUT' ELSE 'Nothing' END",
+        [],
+    )?;
+    let view = apply(&mut db, Reveal { id: id.clone() })?;
+    let ask = |db: &mut rusqlite::Connection, view: &serde_json::Value| -> Result<String> {
+        apply(db, choices::begin(view, "b", None)?)?;
+        let prompt = apply(
+            db,
+            Prompt {
+                id: id.clone(),
+                seat: "b".into(),
+            },
+        )?;
+        let reply = Respond {
+            job: prompt["job"].as_str().unwrap().into(),
+            text: "RETURN: Wait.".into(),
+        };
+        apply(db, reply)?;
+        Ok(prompt["prompt"].as_str().unwrap().into())
+    };
+    assert_eq!(ask(&mut db, &view)?.matches("LEFT_OUT").count(), 2);
+    // Keep the step in the shared history and leave out the finding.
+    db.execute(
+        "INSERT INTO room_settings VALUES(?,2,json_object('sources',json_array(),'history_start',2))",
+        [&id],
+    )?;
+    let view = apply(&mut db, Show { id: id.clone() })?;
+    assert_eq!(view["setup"]["history_start"], 2);
+    let prompt = ask(&mut db, &view)?;
+    assert!(prompt.contains("RETURN: Wait."));
+    assert!(!prompt.contains("LEFT_OUT"), "{prompt}");
+    Ok(())
+}
+
+#[test]
 fn dated_verdict_and_decision_survive_reopening() -> Result<()> {
     use serde_json::json;
     let (dir, mut db, id, _) = fixture()?;

@@ -182,7 +182,11 @@ answer `unknown`. The replies `don't know`, `keine Ahnung`, `weiss nicht` and
 answer is carried into the next step and changes what is asked. Earlier
 answers are not asked again. A participant cannot add an answer to your
 decision steps by quoting a request. Each step checks citations against
-the point verdicts and source labels recorded when you asked.
+the point verdicts and source labels recorded when you asked. A confirmed
+finding counts as an open objection until it is fixed. The request quotes the
+start of published findings, unresolved ones first, up to 16 KiB in total.
+The shared history shows earlier steps without these quotes. Questions and
+findings from before the history you selected with **F6** stay out.
 The short answer `ok` takes the recommendation even if an option is named OK.
 
 In a Mattermost conversation thread, a paragraph selected with `!glad quote`
@@ -208,7 +212,8 @@ Limits and errors:
   When no turn is left, your last answer comes back with what is settled.
 * Nothing is decided for you. Record the decision yourself with **d** or
   `!glad decide Decision | Evidence`.
-* A reply Forseti did not write in the expected form is shown as written,
+* A reply Forseti did not write in the expected form, such as a missing fact
+  mixed with a recommendation, is shown as written,
   marked "Not usable". Answer `again` to ask once more, or stop.
 * A wrong entry sends nothing: no step open, an unknown seat or an answer
   that does not fit only gets a hint.

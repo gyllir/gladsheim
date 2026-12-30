@@ -111,7 +111,9 @@ With one statement the checker tries to refute it. To compare two
 statements, add `--against OTHER_JOB:3` to check paragraph 3 of another
 published answer in the same room. Use `--paragraph` for the first statement.
 This also works with `voice ROOM --client PROFILE check`. The checker
-gets both statements as quoted data without author labels. It weighs
+gets both statements as quoted data without author labels. Statement 1 is
+the one you selected first, statement 2 the opposing one. Checks requested
+with an earlier version keep the numbers they were sent with. It weighs
 the evidence for each and can reject both. The point names both sources.
 Blind answers and private exchanges stay unavailable.
 

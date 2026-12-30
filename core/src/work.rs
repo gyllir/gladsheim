@@ -121,12 +121,37 @@ fn source(view: &Value) -> Result<Value> {
             .and_then(|d| d.last())
             .context("missing point evidence")?;
         let basis = super::recheck::basis(p);
+        let claim = if p["against"].is_object() {
+            let said = |p: &Value| {
+                format!(
+                    "from {}: {}",
+                    text(&p["author"]).to_uppercase(),
+                    text(&p["excerpt"])
+                )
+            };
+            let (first, second) = (said(p), said(&p["against"]));
+            // The evidence can name a number. Use those the checker was sent.
+            let mut jobs = view["jobs"].as_array().into_iter().flatten();
+            let request = jobs
+                .find(|j| j["job"] == p["check_job"])
+                .map_or(&view["question"], |j| &j["question"]);
+            match points::reversed(
+                text(request),
+                text(&p["excerpt"]),
+                text(&p["against"]["excerpt"]),
+            ) {
+                Some(false) => format!("Statement 1 {first}\nStatement 2 {second}"),
+                Some(true) => format!("Statement 1 {second}\nStatement 2 {first}"),
+                None => format!("Statement {first}\nOpposing statement {second}"),
+            }
+        } else {
+            text(&p["excerpt"]).to_owned()
+        };
         let mut task = format!(
-            "P{} v{} · {}\n{}\n{}",
+            "P{} v{} · {}\n{claim}\n{}",
             p["number"],
             p["version"],
             text(&p["question"]),
-            text(&p["excerpt"]),
             text(&evidence["evidence"])
         );
         if !text(&basis["criterion"]).is_empty() {
@@ -331,6 +356,33 @@ fn words(phrase: &str) -> Vec<String> {
         .filter(|w| !w.is_empty())
         .map(str::to_owned)
         .collect()
+}
+fn clauses(phrase: &str) -> Vec<Vec<String>> {
+    phrase
+        .split([',', ';', ':', '.', '!'])
+        .flat_map(|part| {
+            words(part)
+                .split(|x| ["und", "and", "aber", "but", "while", "während"].contains(&x.as_str()))
+                .filter(|clause| !clause.is_empty())
+                .map(<[String]>::to_vec)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+/// "fix the bug that does not save": describes the bug, does not refuse the work.
+fn negated(clause: &[String]) -> bool {
+    let end = clause
+        .iter()
+        .position(|x| ["that", "which", "where", "because", "if", "so"].contains(&x.as_str()))
+        .unwrap_or(clause.len());
+    clause[..end].iter().any(|x| {
+        matches!(
+            x.as_str(),
+            "not" | "never" | "cannot" | "nicht" | "kein" | "keine" | "keinen"
+        )
+    }) || clause[..end]
+        .windows(2)
+        .any(|p| p[0].ends_with('n') && p[1] == "t")
 }
 const MODELS: &[&str] = &["claude", "codex"];
 /// A question about what the participants can see or access, answered locally
@@ -557,56 +609,48 @@ pub fn intent(phrase: &str) -> bool {
     // neither makes nor breaks it ("…, das hat Zeit bis morgen").
     let mut named = Vec::new();
     let mut roles = Vec::new();
-    for part in phrase.split([',', ';', ':', '.', '!']) {
-        let words = words(part);
-        for clause in
-            words.split(|x| ["und", "and", "aber", "but", "while", "während"].contains(&x.as_str()))
-        {
-            let Some(first) = clause.first() else {
-                continue;
-            };
-            // "Ich teste Claude", "we tested Codex": the speaker acts, no assignment.
-            // "implementiert gern", "prefers to review": a preference, no assignment.
-            if ["ich", "wir", "i", "we"].contains(&first.as_str())
-                // "fix the bug that does not save": describes the bug, does not refuse the work.
-                || clause
-                    .iter()
-                    .take_while(|x| {
-                        !["that", "which", "where", "because", "if", "so"].contains(&x.as_str())
-                    })
-                    .any(|x| {
-                        matches!(
-                            x.as_str(),
-                            "not" | "never" | "nicht" | "kein" | "keine" | "keinen"
-                        )
-                    })
-                || clause.windows(2).any(|p| p == ["don", "t"])
-                || clause.iter().any(|x| {
-                    ["gern", "gerne", "lieber", "likes", "prefers", "enjoys"].contains(&x.as_str())
-                })
-            {
-                continue;
-            }
-            let found: Vec<(usize, Role)> = (0..clause.len())
-                .filter_map(|i| role(clause, i).map(|r| (i, r)))
-                .collect();
-            let verbs: Vec<&str> = found.iter().map(|(i, _)| clause[*i].as_str()).collect();
-            let report = !SEQUENCE.contains(&first.as_str())
-                && !verbs.is_empty()
-                && ((clause.iter().any(|x| AUXILIARY.contains(&x.as_str()))
-                    && verbs.iter().all(|v| PAST.contains(v)))
-                    || verbs.iter().all(|v| PRETERITE.contains(v)));
-            if report {
-                continue;
-            }
-            named.extend(
-                clause
-                    .iter()
-                    .filter(|x| MODELS.contains(&x.as_str()))
-                    .cloned(),
-            );
-            roles.extend(found.into_iter().map(|(_, r)| r));
+    // "Codex should not review, only implement": the name carries over to the
+    // next verb unless a clause names somebody first.
+    let mut refused = Vec::new();
+    for clause in clauses(phrase) {
+        let names: Vec<String> = clause
+            .iter()
+            .filter(|x| MODELS.contains(&x.as_str()))
+            .cloned()
+            .collect();
+        if !names.is_empty() {
+            refused.clear();
         }
+        if negated(&clause) {
+            refused.extend(names);
+            continue;
+        }
+        // "Ich teste Claude", "we tested Codex": the speaker acts, no assignment.
+        // "implementiert gern", "prefers to review": a preference, no assignment.
+        if ["ich", "wir", "i", "we"].contains(&clause[0].as_str())
+            || clause.iter().any(|x| {
+                ["gern", "gerne", "lieber", "likes", "prefers", "enjoys"].contains(&x.as_str())
+            })
+        {
+            continue;
+        }
+        let found: Vec<(usize, Role)> = (0..clause.len())
+            .filter_map(|i| role(&clause, i).map(|r| (i, r)))
+            .collect();
+        let verbs: Vec<&str> = found.iter().map(|(i, _)| clause[*i].as_str()).collect();
+        let report = !SEQUENCE.contains(&clause[0].as_str())
+            && !verbs.is_empty()
+            && ((clause.iter().any(|x| AUXILIARY.contains(&x.as_str()))
+                && verbs.iter().all(|v| PAST.contains(v)))
+                || verbs.iter().all(|v| PRETERITE.contains(v)));
+        if report {
+            continue;
+        }
+        named.extend(names);
+        if !found.is_empty() {
+            named.append(&mut refused);
+        }
+        roles.extend(found.into_iter().map(|(_, r)| r));
     }
     !question
         // Both models named in assigning clauses: one sentence assigns writer and reviewer.
@@ -614,14 +658,27 @@ pub fn intent(phrase: &str) -> bool {
         && roles.contains(&Role::Write)
         && roles.contains(&Role::Review)
 }
-/// Each named model takes the role of the nearest verb, ties go to the verb after the name.
+/// Each named model takes the verb of its own clause. A name without one, as in
+/// "Codex, implement it", takes the verb of a clause next to it that names nobody.
 /// Returns [writer, reviewer] or empty strings when the sentence is ambiguous.
 fn infer(view: &Value, phrase: &str) -> [String; 2] {
     let profiles = named(view);
-    let w = words(phrase);
-    let verbs: Vec<(usize, Role)> = (0..w.len())
-        .filter_map(|i| role(&w, i).map(|r| (i, r)))
+    let parts = clauses(phrase);
+    let w = parts.concat();
+    let part: Vec<usize> = parts
+        .iter()
+        .enumerate()
+        .flat_map(|(n, clause)| std::iter::repeat_n(n, clause.len()))
         .collect();
+    let (refused, verbs): (Vec<_>, Vec<_>) = (0..w.len())
+        .filter_map(|i| role(&w, i).map(|r| (i, r)))
+        .partition(|(i, _)| negated(&parts[part[*i]]));
+    let is_name = |k: usize| {
+        profiles
+            .iter()
+            .any(|(_, n, p)| !p.is_empty() && (n == &w[k] || p.starts_with(&format!("{}:", w[k]))))
+    };
+    let mut taken = Vec::new();
     let mut chosen: [Vec<String>; 2] = Default::default();
     for (i, word) in w.iter().enumerate() {
         let candidates: Vec<_> = profiles
@@ -636,23 +693,39 @@ fn infer(view: &Value, phrase: &str) -> [String; 2] {
         let Some((_, _, profile)) = candidates.first() else {
             continue;
         };
-        // The verb of the name's own clause: after the name up to the next name,
-        // else the closest one before it. Far verbs are no reliable assignment: ask instead.
-        let is_name = |k: usize| {
-            profiles.iter().any(|(_, n, p)| {
-                !p.is_empty() && (n == &w[k] || p.starts_with(&format!("{}:", w[k])))
-            })
+        let own = verbs.iter().any(|(at, _)| part[*at] == part[i]);
+        let fits = |at: usize| {
+            !taken.contains(&at)
+                && if own {
+                    part[at] == part[i]
+                } else {
+                    !(0..w.len()).any(|k| part[k] == part[at] && is_name(k))
+                }
         };
+        // Far verbs are no reliable assignment, nor is a name between two
+        // different verbs or next to a refused one. Ask instead.
         let next_name = (i + 1..w.len()).find(|&k| is_name(k)).unwrap_or(w.len());
-        let nearest = verbs
+        let after = verbs
             .iter()
-            .find(|(at, _)| *at > i && *at < next_name && at - i <= 6)
-            .or_else(|| verbs.iter().rev().find(|(at, _)| *at < i && i - at <= 4))
-            .map(|(_, r)| *r);
-        let slot = match nearest {
-            Some(Role::Write) => 0,
-            Some(Role::Review) => 1,
-            None => return Default::default(),
+            .find(|(at, _)| *at > i && *at < next_name && at - i <= 6 && fits(*at));
+        let before = verbs
+            .iter()
+            .rev()
+            .find(|(at, _)| *at < i && i - at <= 4 && fits(*at));
+        let Some((at, role)) = after.or(before) else {
+            return Default::default();
+        };
+        if before.is_some_and(|(_, other)| other != role)
+            || refused
+                .iter()
+                .any(|(k, r)| r == role && (part[*k] == part[i] || (i < *k && k < at)))
+        {
+            return Default::default();
+        }
+        taken.push(*at);
+        let slot = match role {
+            Role::Write => 0,
+            Role::Review => 1,
         };
         if !chosen[slot].contains(profile) {
             chosen[slot].push(profile.clone());
@@ -865,7 +938,7 @@ fn change(view: &Value, plan: &mut Value, field: &str, value: &str) -> Result<()
                 "expected minutes 1–240, budget 2–8 (up to 40 with file reviews), fixes 0–3"
             );
             plan[field] = json!(n);
-            if field == "budget" && !file_rules(plan).is_empty() {
+            if field == "budget" {
                 plan["custom_budget"] = json!(true);
             }
         }
@@ -1693,20 +1766,23 @@ pub fn apply_with_policy(
                 });
                 let had_rules = !file_rules(&data).is_empty();
                 data["policy"] = json!(allowed);
-                if had_rules && file_rules(&data).is_empty() {
-                    let budget = data["budget"].as_u64().unwrap_or(4);
-                    data["budget"] = json!(if data["custom_budget"] == true {
-                        budget.min(8)
-                    } else {
-                        4
-                    });
-                    data.as_object_mut().unwrap().remove("custom_budget");
+                if file_rules(&data).is_empty() {
+                    if data["custom_budget"] != true {
+                        if had_rules {
+                            data["budget"] = json!(4);
+                        }
+                    } else if !data["base"].is_null() {
+                        data["budget"] = json!(data["budget"].as_u64().unwrap_or(4).min(8));
+                    }
                 }
             }
             if !file_rules(&data).is_empty() && data["custom_budget"] != true {
                 data["budget"] = json!(calls(&data));
             }
-            check_red_green(&data)?;
+            // Without a base the project and its test are still open.
+            if !data["base"].is_null() {
+                check_red_green(&data)?;
+            }
             data["version"] = json!(data["version"].as_u64().unwrap_or(0) + 1);
             data["secrets"] = json!(crate::secrets::Scan::default().assignment(&mut data.clone()));
             stamp = digest(&data)?;
@@ -1883,9 +1959,17 @@ fn current_source(view: &Value, plan: &Value) -> Result<bool> {
     let reference = text(&plan["reference"]);
     let approved = &plan["choices"][reference];
     let checked = &approved["revision"];
-    // A direct task depends on no decision in the room.
-    let unchanged =
-        reference == "direct" || (!approved.is_null() && source(view)?[reference] == *approved);
+    // A direct task depends on no decision in the room. A point keeps its text
+    // for one assessment, so its version and basis tell whether it changed. The
+    // wording of the task can differ between releases.
+    let current = &source(view)?[reference];
+    let unchanged = reference == "direct"
+        || (!approved.is_null() && current == approved)
+        || (approved.is_object()
+            && current.is_object()
+            && ["version", "revision", "fingerprint"]
+                .iter()
+                .all(|k| current[k] == approved[k]));
     Ok(*room == view["revision"]
         && unchanged
         && (plan["base"] == *room || (checked.is_string() && plan["base"] == *checked)))
@@ -2323,6 +2407,185 @@ mod tests {
         ] {
             assert!(!intent(report), "{report}");
         }
+    }
+
+    #[test]
+    fn a_refused_role_keeps_the_name_for_the_next_clause() {
+        for phrase in [
+            "Codex shouldn't review but implement. Claude shouldn't implement but review.",
+            "Codex should not review, only implement. Claude should not implement, only review.",
+            "Codex soll nicht prüfen, sondern implementieren. Claude prüft.",
+            "Codex should not review, please, only implement. Claude reviews.",
+        ] {
+            assert!(intent(phrase), "{phrase}");
+        }
+        for phrase in [
+            "Codex should not implement. Review it with Claude and fix it.",
+            "Codex shouldn't implement this, Claude review it.",
+            "Codex should not implement, only review. Claude should not review.",
+        ] {
+            assert!(!intent(phrase), "{phrase}");
+        }
+    }
+
+    #[test]
+    fn an_order_in_an_earlier_format_stays_approved() -> Result<()> {
+        let mut view = json!({"revision":"abc","points":[{"number":1,"version":1,"status":"confirmed",
+            "author":"a","question":"Which holds?","excerpt":"Zero passes.","revision":"abc",
+            "against":{"author":"b","excerpt":"Zero fails."},
+            "decisions":[{"evidence":"Statement 1 is correct."}]}]});
+        let mut plan =
+            json!({"base":"abc","room_revision":"abc","reference":"p1","choices":source(&view)?});
+        plan["choices"]["p1"]["task"] =
+            json!("P1 v1 · Which holds?\nZero passes.\nStatement 1 is correct.");
+        assert!(current_source(&view, &plan)?);
+        for (field, value) in [
+            ("version", json!(2)),
+            ("criterion", json!("Windows")),
+            ("status", json!("rejected")),
+            ("revision", json!("def")),
+        ] {
+            let old = view["points"][0][field].take();
+            view["points"][0][field] = value;
+            assert!(!current_source(&view, &plan)?, "{field}");
+            view["points"][0][field] = old;
+        }
+        plan["reference"] = json!("p2");
+        assert!(!current_source(&view, &plan)?);
+        Ok(())
+    }
+
+    #[test]
+    fn roles_respect_clauses_and_negation() {
+        let v = json!({"participants":[{"seat":"a","label":"Lead"},{"seat":"b","label":"Second"}],
+            "jobs":[{"seat":"a","native":{"provider":"claude","model":"sonnet","effort":"high","state":"done"}},
+                    {"seat":"b","native":{"provider":"codex","model":"astra","effort":"high","state":"done"}}]});
+        let (claude, codex) = ("claude:sonnet:high", "codex:astra:high");
+        for phrase in [
+            "Codex should not review, only implement. Claude should not implement, only review.",
+            "Claude, do not implement, only review. Codex, do not review, only implement.",
+            "Claude, don't implement, only review. Codex, don't review, only implement.",
+            "Codex shouldn't review but implement. Claude shouldn't implement but review.",
+            "Codex soll nicht prüfen, sondern implementieren. Claude soll nicht implementieren, sondern prüfen.",
+            "Implement this with Codex, review it with Claude and fix what it finds.",
+            "Implement with Codex, review with Claude",
+            "Bau das mit Codex, prüf es mit Claude.",
+            "Second, implementiere das und du, Lead, reviewst.",
+            "Codex implementiert, Claude reviewt, was Codex geschrieben hat.",
+        ] {
+            assert_eq!(
+                infer(&v, phrase),
+                [codex.to_owned(), claude.to_owned()],
+                "{phrase}"
+            );
+        }
+        for phrase in [
+            "Codex should not implement, Claude should not review.",
+            "Codex implementiert das nicht, Claude prüft.",
+            "Implement, Codex; review, Claude; then fix.",
+            "Implement with Codex then review with Claude then fix.",
+            "Implement the whole new parser module with Codex, review it and fix it with Claude.",
+            "Codex should not implement. Review with Claude and fix.",
+        ] {
+            assert_eq!(
+                infer(&v, phrase),
+                [String::new(), String::new()],
+                "{phrase}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_point_with_two_statements_assigns_both() -> Result<()> {
+        let mut view = json!({"points":[{"number":1,"version":1,"status":"confirmed","author":"a",
+            "question":"Which holds?","excerpt":"Zero passes.","revision":"abc",
+            "against":{"author":"b","excerpt":"Zero fails."},
+            "check_job":"check","decisions":[{"evidence":"The second statement is correct."}]}],
+            "jobs":[{"job":"check"}]});
+        let asked = |first: &str, second: &str| {
+            json!(format!(
+                "Which holds?\n\nStatement 1: {}\nStatement 2: {}",
+                json!(first),
+                json!(second)
+            ))
+        };
+        view["jobs"][0]["question"] = asked("Zero passes.", "Zero fails.");
+        assert_eq!(
+            source(&view)?["p1"]["task"],
+            "P1 v1 · Which holds?\nStatement 1 from A: Zero passes.\nStatement 2 from B: Zero fails.\nThe second statement is correct."
+        );
+        // An earlier version sent the statements in alphabetical order.
+        view["jobs"][0]["question"] = asked("Zero fails.", "Zero passes.");
+        assert_eq!(
+            source(&view)?["p1"]["task"],
+            "P1 v1 · Which holds?\nStatement 1 from B: Zero fails.\nStatement 2 from A: Zero passes.\nThe second statement is correct."
+        );
+        // The request of a check in the previous room is not at hand.
+        view["points"][0]["check_job"] = Value::Null;
+        assert_eq!(
+            source(&view)?["p1"]["task"],
+            "P1 v1 · Which holds?\nStatement from A: Zero passes.\nOpposing statement from B: Zero fails.\nThe second statement is correct."
+        );
+        view["points"][0].as_object_mut().unwrap().remove("against");
+        assert_eq!(
+            source(&view)?["p1"]["task"],
+            "P1 v1 · Which holds?\nZero passes.\nThe second statement is correct."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_draft_waits_for_its_base_and_keeps_the_budget() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = crate::open(&dir.path().join("db"))?;
+        db.execute_batch("INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','room',0,0,'decided');")?;
+        db.execute_batch("INSERT INTO jobs(job,review,seat,path,question,state) VALUES('j','r','a','','q','done');")?;
+        let mut plan = draft("fix it", &json!("room"));
+        plan["ticket"] = json!("t");
+        plan["reviewer"] = json!("a");
+        plan["choices"] = json!({"decision":"Fix it","p1":{"task":"Fix P1","revision":"point"}});
+        plan["red_green"] = json!(true);
+        choose(&mut plan, "decision")?;
+        let ruled = json!({"test":["check"],"review_files":["core=b"]});
+        plan["policy"] = ruled.clone();
+        plan["transport"] = json!("native");
+        plan["budget"] = json!(calls(&plan));
+        db.execute(
+            "INSERT INTO work_orders(ticket,review,state,plan,stamp) VALUES('t','r','draft',?,'s')",
+            [plan.to_string()],
+        )?;
+        let set = |field: &str, value: &str, policy: &Value| {
+            let cmd = Command::Set {
+                field: field.into(),
+                value: value.into(),
+                expected: None,
+            };
+            apply(&db, "r", cmd, Some(policy.clone())).map(|o| o["plan"].clone())
+        };
+        // Without an explicit budget the draft follows the possible calls.
+        let waiting = set("reference", "p1", &ruled)?;
+        assert!(waiting["base"].is_null() && waiting["policy"].is_null());
+        assert_eq!(set("base", "room", &ruled)?["budget"], 6);
+        // The owner's budget survives while the base is open, even if set there.
+        assert_eq!(set("budget", "3", &ruled)?["budget"], 3);
+        assert_eq!(set("reference", "p1", &ruled)?["budget"], 3);
+        assert_eq!(set("base", "point", &ruled)?["budget"], 3);
+        set("reference", "decision", &ruled)?;
+        set("reference", "p1", &ruled)?;
+        assert_eq!(set("budget", "2", &ruled)?["budget"], 2);
+        assert_eq!(set("base", "room", &ruled)?["budget"], 2);
+        // A project without file reviews allows at most 8 calls.
+        set("budget", "20", &ruled)?;
+        assert_eq!(set("reference", "p1", &ruled)?["budget"], 20);
+        assert_eq!(
+            set("base", "room", &json!({"test":["check"]}))?["budget"],
+            8
+        );
+        // With the base the project test is required again.
+        set("reference", "p1", &ruled)?;
+        let err = set("base", "room", &json!({"test":[]})).unwrap_err();
+        assert!(err.to_string().contains("configured project test"));
+        Ok(())
     }
 
     #[test]

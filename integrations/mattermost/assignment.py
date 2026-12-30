@@ -239,6 +239,8 @@ def reason(message):
         return t("The project test must pass.")
     if message.startswith("Unresolved conflict markers"):
         return t("Unresolved conflict markers in the saved worktree.")
+    if message.startswith("The writer undid the whole change"):
+        return t("The correction undid the whole change.")
     if message.startswith(("Client output line exceeds", "answer exceeds the pilot limit")):
         return t("The client output was too large.")
     if message.startswith("Usage limit reached"):

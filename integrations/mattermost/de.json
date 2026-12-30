@@ -244,6 +244,7 @@
 "binary": "binär",
 "non-UTF-8": "kein UTF-8",
 "Unresolved conflict markers in the saved worktree.": "Die gespeicherte Arbeitskopie enthält ungelöste Konfliktmarkierungen.",
+"The correction undid the whole change.": "Die Korrektur hat die Änderung vollständig zurückgenommen.",
 " · new skip marker": " · neue Markierung zum Überspringen",
 "Changed test files\n": "Geänderte Testdateien\n",
 "See changed test files above.\n": "Geänderte Testdateien siehe oben.\n",

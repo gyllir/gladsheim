@@ -25,6 +25,7 @@ conversation mode. Each name takes the verb of its own clause, in any
 order ("Codex implements, Claude reviews"). Without `!glad
 work` a sentence counts only if it names Claude or Codex and is no
 question, negated request or report of finished work ("Claude fixed it yesterday ...").
+A verb after "not" or "nicht" assigns nothing.
 With seat names (Lead, Second) use `!glad work`. If the roles are unclear
 Gladsheim asks instead of guessing.
 
@@ -46,16 +47,19 @@ For a bug fix, add `--red-green` to `gladsheim work REVIEW plan` or to both
 In Mattermost start with `!glad fix red-green` or `!glad work red-green`.
 The option is off by default. It needs a configured project test. Changing
 it with `work REVIEW set red-green on` or `off` changes the approval stamp.
+While the base is open the draft waits. Gladsheim checks for the test once you
+choose it.
 
 Check the direction before approving. To request a direct fix, prefix the
 instruction with **+** in the terminal or use `!glad fix` in the thread.
 If several decisions apply, choose only the reference, e.g. `reference p2`.
 A point reference records the assessment version and a fingerprint of its
 question, criterion, additional text and commit. The assignment includes the
-claim, criterion and evidence. Additional text stays in the room. The selected
-point must stay confirmed and unchanged through acceptance. Confirming another
-point or recording the room decision does not block the assignment. A direct
-task depends on no point or decision.
+claim, criterion and evidence. For a comparison it includes both statements
+with their seats and the numbers the checker was sent. Additional text stays
+in the room. The selected point must stay confirmed and unchanged through
+acceptance. Confirming another point or recording the room decision does not
+block the assignment. A direct task depends on no point or decision.
 If the point and room commits differ,
 the preview shows both. Choose a full commit as the base before approval.
 The point commit needs a clean working copy in this room.
@@ -155,7 +159,9 @@ clone's Git settings
 files in dot directories, agent instruction files (`CLAUDE.md`,
 `AGENTS.md` and variants) or anything outside `files`, links and
 submodules. It checks for unresolved conflict blocks, commits locally and
-runs the owner's test command in that clone with the time limit. CRLF,
+runs the owner's test command in that clone with the time limit. If a
+correction undoes the whole change, the assignment holds without a test or
+review. CRLF,
 trailing spaces and heading underlines are allowed. Files that Git would
 only normalize stay out of the change if their bytes still match the commit.
 
@@ -190,7 +196,9 @@ and its own run of `--test-minutes`. That decides what works:
 
 - **In the sandbox there is no network.** The setup can only install from a
   cache that `--test-read` makes readable, as npm does above. The home is
-  hidden, so name the cache directory in the command. The default cache of
+  hidden and `HOME` is `/tmp`. A permitted path from your home also appears
+  there, so tools find `~/.cargo/registry` or `~/.npm/_cacache` in the usual
+  place, read-only. The default cache of
   uv cannot be made readable, so `uv sync` needs `--unsandboxed-test`.
 - **With `--unsandboxed-test`** setup and test both have network and the
   owner's account. macOS and Windows hosts need this option for both. On
@@ -351,7 +359,8 @@ Before the diff, the terminal, CLI and acceptance card list changed test
 files with line counts. Deleted files come first, then files that lost more
 lines than they gained. Gladsheim looks for `test`, `tests`, `spec` and
 `__tests__` directories and names like `test_*`, `*_test.*`, `*.test.*`
-and `*.spec.*`. It flags new skip markers. Reviewers get the same list
+and `*.spec.*`. It flags new skip markers. In Rust files only `#[ignore]`
+counts, with or without a reason. Reviewers get the same list
 and check for weakened tests. The list alone never blocks acceptance.
 If the diff needs more than four posts, the card lists the files and the number of omitted
 lines. Read the full diff under **8** in the terminal. You can still accept

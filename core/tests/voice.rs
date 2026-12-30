@@ -287,6 +287,41 @@ fn two_statements_share_one_guard_and_no_attribution() -> Result<()> {
             job: key(last(&sent)),
         },
     )?;
+    // A check queued by an earlier version keeps the order recorded with it.
+    let queued = apply(
+        &mut db,
+        Check {
+            approve: None,
+            again: true,
+            id: id.clone(),
+            seat: "a".into(),
+            source: a.clone(),
+            question: "Which one?".into(),
+            against: Some(format!("{b}:1")),
+            paragraph: Some(1),
+            material: Some(MaterialChoice::Argument),
+            after: None,
+        },
+    )?;
+    let job = key(last(&queued));
+    let pair = |x: &str, y: &str| format!("Statement 1: \"{x}\"\nStatement 2: \"{y}\"");
+    let prompt = |db: &mut Connection| {
+        let ask = Prompt {
+            id: id.clone(),
+            seat: "a".into(),
+        };
+        apply(db, ask).map(|p| p["prompt"].as_str().unwrap().to_owned())
+    };
+    assert!(prompt(&mut db)?.contains(&pair("PUBLIC_a", "PUBLIC_b")));
+    db.execute(
+        "UPDATE jobs SET question=replace(question,?,?) WHERE job=?",
+        [
+            &pair("PUBLIC_a", "PUBLIC_b"),
+            &pair("PUBLIC_b", "PUBLIC_a"),
+            &job,
+        ],
+    )?;
+    assert!(prompt(&mut db)?.contains(&pair("PUBLIC_b", "PUBLIC_a")));
     apply(&mut db, Delete { id })?;
     let left: i64 = db.query_row("SELECT count(*) FROM counter_statements", [], |r| r.get(0))?;
     assert_eq!(left, 0);

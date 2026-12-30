@@ -487,13 +487,18 @@ pub(super) fn shared_rows(
         .query_map(
             params![id, job, meeting::latest(db, id)?.history_start, since],
             |r| {
+                let asked_by = r.get::<_, Option<String>>(7)?;
+                let mut question = r.get::<_, String>(2)?;
+                if asked_by.is_none() {
+                    question = forseti::choices::past(question);
+                }
                 let mut row = json!({
                     "seat":r.get::<_,String>(1)?,
-                    "asked_by":r.get::<_,Option<String>>(7)?,
+                    "asked_by":asked_by,
                     "provider":r.get::<_,Option<String>>(6)?,
                     "perspective":r.get::<_,Option<String>>(4)?,
                     "addressed_to":r.get::<_,String>(5)?,
-                    "question":r.get::<_,String>(2)?,
+                    "question":question,
                     "answer":r.get::<_,String>(3)?
                 });
                 if let Some(text) = r.get::<_, Option<String>>(9)? {

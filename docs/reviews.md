@@ -539,6 +539,7 @@ as before.
 After reveal a new finding at the same path and line as a rejected point
 shows the earlier number and reason, even if the block was left out.
 A missing path or line is marked **place not found in this commit**.
+Points carried into a revised review are checked again at the new commit.
 Gladsheim reads the pinned Git commit for up to two seconds per reveal.
 Unchecked places and text without a place get no such mark. Both notes
 leave the finding and its status intact.

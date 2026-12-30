@@ -317,9 +317,11 @@ fn plan(db: &Connection, req: &Request, commit: Option<String>) -> Result<TurnPl
         "Finish the open round first"
     );
     let p = points::find(&view, req.number)?;
+    // A check from the previous version is gone. Its quotation is still pinned.
     let source = prior(p, jobs)
         .0
         .as_str()
+        .or(p["source"].as_str())
         .context("Select a point checked in this room")?;
     let previous_seat = jobs
         .iter()
@@ -344,9 +346,17 @@ fn plan(db: &Connection, req: &Request, commit: Option<String>) -> Result<TurnPl
         );
         seat
     };
-    let path: PathBuf = db.query_row("SELECT path FROM jobs WHERE job=?", [source], |r| {
-        r.get::<_, String>(0).map(PathBuf::from)
-    })?;
+    // The previous version can have lost its working copies. This room has its own.
+    let path = db
+        .prepare(
+            "SELECT path FROM jobs WHERE path<>'' AND (job=?1 OR review=?2) ORDER BY job<>?1,rowid",
+        )?
+        .query_map(params![source, id], |r| {
+            r.get::<_, String>(0).map(PathBuf::from)
+        })?
+        .filter_map(rusqlite::Result::ok)
+        .find(|path| path.is_dir())
+        .context("This room has no working copy")?;
     let old = basis(p);
     let mut new = old.clone();
     if let Some(q) = &req.question {
