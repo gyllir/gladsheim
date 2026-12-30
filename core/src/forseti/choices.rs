@@ -266,12 +266,18 @@ fn entries(context: &Value) -> Vec<Entry> {
 // ponytail: a reworded question passes. Compare meaning once owners see loops.
 fn plain(text: &str) -> String {
     let lower = text.to_lowercase();
-    let words = lower.split(|c: char| !c.is_alphanumeric() && !matches!(c, '+' | '#'));
-    words
-        .map(|w| w.trim_start_matches(['+', '#']))
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+    let sign = |c: char| matches!(c, '+' | '#');
+    let mut words = vec![];
+    for word in lower.split(|c: char| !c.is_alphanumeric() && !sign(c)) {
+        // Only signs at the end belong to a name: "issue#42" is "issue 42".
+        let stem = word.trim_end_matches(sign);
+        let mut parts: Vec<_> = stem.split(sign).filter(|p| !p.is_empty()).collect();
+        if let Some(last) = parts.last_mut() {
+            *last = &word[stem.len() - last.len()..];
+        }
+        words.extend(parts);
+    }
+    words.join(" ")
 }
 
 /// The owner's short answer to the latest step. A number or name picks an
@@ -1177,6 +1183,8 @@ mod tests {
             assert_ne!(plain(asked), plain(other));
         }
         assert_eq!(plain(asked), plain("# do we support: **C**"));
+        assert_eq!(plain("Fix issue#42?"), plain("Fix issue #42?"));
+        assert_eq!(plain("Use a+b?"), plain("Use a + b?"));
     }
 
     #[test]

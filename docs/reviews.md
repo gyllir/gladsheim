@@ -542,14 +542,16 @@ and keep that flag when approving. In the terminal use **Omit rejected
 points** under **Review at a new revision**. The choice is part of the approval.
 
 This block quotes the claim, place when known and reason for up to twelve
-rejections, newest first, including those from earlier versions. A newer
+rejections, newest first, including those from earlier versions. Point
+numbers can repeat between versions, so each entry names its review. A newer
 point at the same path and line replaces an older rejection. Long fields are shortened. The block reports
 how many points did not fit. Reviewers should name the earlier point and
 bring new evidence to raise it again. Without rejections the review opens
 as before.
 
 After reveal a new finding at the same path and line as a rejected point
-shows the earlier number and reason, even if the block was left out.
+shows the earlier number and reason, even if the block was left out. If
+the rejection is older than the previous version, it also names that review.
 A missing path or line is marked **place not found in this commit**.
 Points carried into a revised review are checked again at the new commit.
 Gladsheim reads the pinned Git commit for up to two seconds per reveal.

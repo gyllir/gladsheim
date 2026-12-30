@@ -2200,11 +2200,16 @@ mod tests {
         for n in 0..70 {
             std::fs::write(p.join(format!("{n}.o")), "x")?;
         }
+        // A folder with only ignored files is one entry.
+        std::fs::create_dir(p.join("zz"))?;
+        for n in 0..9 {
+            std::fs::write(p.join(format!("zz/{n}.o")), "x")?;
+        }
         std::fs::write(p.join("a.txt"), "two\n")?;
         let writer = commit(p, &base, &json!({"base":base}))?;
         let dropped = writer["dropped_ignored"].as_array().unwrap();
         assert_eq!(dropped.len(), 51);
-        assert_eq!(dropped[50], "and 20 more");
+        assert_eq!(dropped[50], "and 21 more");
         Ok(())
     }
 

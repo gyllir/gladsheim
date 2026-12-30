@@ -3729,6 +3729,7 @@ FINDING high No place here' ELSE 'Nothing' END WHERE review=?", [&id])?;
 #[test]
 fn a_rejection_is_remembered_over_several_revisions() -> Result<()> {
     let (dir, mut db, mut id, _) = fixture()?;
+    let first = id.clone();
     db.execute("UPDATE reviews SET remaining=20", [])?;
     let repo = dir.path().join("repo");
     let answers = [
@@ -3744,7 +3745,10 @@ fn a_rejection_is_remembered_over_several_revisions() -> Result<()> {
         let view = apply(&mut db, Reveal { id: id.clone() })?;
         if round == 2 {
             let points = &view["points"];
-            assert_eq!(points[0]["place_note"], "earlier rejected as P1: reason 0");
+            assert_eq!(
+                points[0]["place_note"],
+                format!("earlier rejected as P1 in {first}: reason 0")
+            );
             // A newer verdict at the same place replaces the older rejection.
             assert_eq!(points[1]["place_note"], "earlier rejected as P1: reason 1");
             break;
@@ -3781,6 +3785,15 @@ fn a_rejection_is_remembered_over_several_revisions() -> Result<()> {
         let context = preview["context"].as_str().unwrap();
         assert!(context.contains("original") && context.contains("reason 0"));
         assert_eq!(context.contains("reason 1"), round == 1);
+        // Both versions have a P1. The review tells them apart.
+        for (review, reason) in [(&first, "reason 0"), (&id, &format!("reason {round}"))] {
+            assert!(
+                context.lines().any(|l| l.contains("\"P1\"")
+                    && l.contains(&format!("\"review\":\"{review}\""))
+                    && l.contains(reason)),
+                "{context}"
+            );
+        }
         let code = preview["code"].as_str().unwrap().to_owned();
         let next = apply(&mut db, revise(Some(code)))?;
         id = next["id"].as_str().unwrap().to_owned();

@@ -3889,6 +3889,8 @@ class Bridge:
                 if p.get("missing_source"):
                     report=report.replace("Not checkable · missing "+p["missing_source"],point_question(p))
             report = report.replace("\nAccepted commit ", t("\nAccepted commit ")).replace("\nAcceptance reason\n",t("\nAcceptance reason\n"))
+            report = report.replace("\nAssignment state · held\n", t("\nAssignment state · held\n"))
+            report = report.replace("\nAssignment state · cancelled\n", t("\nAssignment state · cancelled\n"))
             for turn, job in enumerate(view["jobs"], 1):
                 if job.get("coverage_text"):
                     original = f"Coverage · Turn {turn}\n    " + job["coverage_text"].replace("\n", "\n    ")

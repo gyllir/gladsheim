@@ -1047,6 +1047,8 @@
 "Check !glad why.": "Stand mit !glad why prüfen.",
 "\nCite points in square brackets, such as [P2].": "\nPunkte als Quelle in eckigen Klammern nennen, etwa [P2].",
 "\nAccepted commit ": "\nAbgenommener Commit ",
+"\nAssignment state · held\n": "\nStand des Auftrags · angehalten\n",
+"\nAssignment state · cancelled\n": "\nStand des Auftrags · abgebrochen\n",
 "\nAcceptance reason\n": "\nAbnahmegrund\n",
 "Coverage · Turn {turn}\n    ": "Prüfumfang · Antwort {turn}\n    ",
 "Opposing statement · {seat} · paragraph {paragraph}": "Gegenposition · {seat} · Absatz {paragraph}",

@@ -534,6 +534,12 @@ pub fn visibility_question(phrase: &str) -> bool {
             ("habt", "ihr") | ("hast", "du") | ("you", "have") | ("have", "you") | ("ihr", "habt")
         )
     });
+    let given = w.iter().any(|x| {
+        [
+            "my", "mein", "meine", "meinen", "our", "unser", "unsere", "unseren",
+        ]
+        .contains(&x.as_str())
+    });
     // Any other word ("Risiko", "Anmerkungen", "race condition") makes it a question
     // about the content, which goes to the models. A name after "von"/"of" may qualify the object.
     let pure = w.iter().enumerate().all(|(i, x)| {
@@ -544,10 +550,11 @@ pub fn visibility_question(phrase: &str) -> bool {
     });
     phrase.trim_end().ends_with('?')
         && (sees || holds)
-        // "Do you have a source?" asks for evidence, "seht ihr die Quellen?" for access.
+        // "Do you have a source?" asks for evidence, "seht ihr die Quellen?" for access
+        // and "do you have my sources?" for what the owner already gave.
         && w.iter().any(|x| {
             object(x)
-                && (sees || !["source", "sources", "quelle", "quellen"].contains(&x.as_str()))
+                && (sees || given || !["source", "sources", "quelle", "quellen"].contains(&x.as_str()))
         })
         && pure
         && w.len() <= 16
@@ -1233,7 +1240,7 @@ pub(super) fn acceptances(db: &Connection, id: &str) -> Result<String> {
     let mut q = db.prepare("SELECT result->>'accepted', result->>'acceptance_reason',plan,result,state FROM work_orders WHERE review=? AND state IN ('complete','accepted','held','cancelled') ORDER BY rowid")?;
     let mut rows = q.query([id])?;
     while let Some(row) = rows.next()? {
-        // A cancelled draft has no result.
+        // A draft cancelled before approval has no result.
         let result = row.get::<_, Option<String>>(3)?;
         let result: Value = serde_json::from_str(result.as_deref().unwrap_or("null"))?;
         if let Some(table) =
@@ -1247,10 +1254,10 @@ Assignment criterion verdicts
 ",
                 super::block(&json!(table))
             );
-            let state: String = row.get(4)?;
-            if matches!(state.as_str(), "held" | "cancelled") {
-                out += &format!("Assignment state · {state}\n");
-            }
+        }
+        let state: String = row.get(4)?;
+        if result.is_object() && matches!(state.as_str(), "held" | "cancelled") {
+            out += &format!("\nAssignment state · {state}\n");
         }
         if let Some(commit) = row.get::<_, Option<String>>(0)? {
             out += &format!(
@@ -2057,8 +2064,14 @@ pub fn apply_with_policy(
             order["summary"] = json!(format!("{}\n{WAITING}", text(&order["summary"])));
         }
         order["seat_profiles"] = json!(seat_profiles(&state(db, id)?));
-        if let Some(commit) = data["choices"][text(&data["reference"])]["revision"].as_str() {
-            order["point_copy"] = json!(working_copy(db, id, commit)?.is_some());
+        if text(&data["base"]).is_empty()
+            && let Some(commit) = data["choices"][text(&data["reference"])]["revision"].as_str()
+        {
+            // Approval checks the same.
+            let copy = working_copy(db, id, commit)?;
+            order["point_copy"] = json!(copy.is_some_and(|path| {
+                crate::verify_checkout(std::path::Path::new(&path), commit).is_ok()
+            }));
         }
         crate::secrets::Scan::default().assignment_preview(&mut order);
     } else {
@@ -2251,6 +2264,15 @@ mod tests {
             assert!(export.contains("C2 | not met | not checked"), "{state}");
             assert!(export.contains(&format!("Assignment state · {state}")));
         }
+        // One criterion or no answer yet: no table, but still a state.
+        db.execute(
+            "UPDATE work_orders SET plan=json_set(plan,'$.criteria','Help')",
+            [],
+        )?;
+        assert_eq!(acceptances(&db, "r")?, "\nAssignment state · cancelled\n");
+        // A draft that was never approved leaves nothing.
+        db.execute("UPDATE work_orders SET result=NULL", [])?;
+        assert_eq!(acceptances(&db, "r")?, "");
         Ok(())
     }
 
@@ -2327,18 +2349,42 @@ mod tests {
     fn a_draft_tells_whether_the_point_commit_has_a_working_copy() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = crate::open(&dir.path().join("db"))?;
+        let copy = dir.path().join("copy");
+        let git = |args: &[&str]| -> Result<String> {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&copy)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()?;
+            ensure!(out.status.success(), "{args:?}");
+            Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+        };
+        std::fs::create_dir(&copy)?;
+        git(&["init", "-q", "--template="])?;
+        std::fs::write(copy.join("a"), "one")?;
+        git(&["add", "a"])?;
+        git(&["commit", "-qm", "base", "--no-gpg-sign"])?;
+        let point = git(&["rev-parse", "HEAD"])?;
         db.execute_batch("INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','room',0,0,'decided');
-            INSERT INTO jobs(job,review,seat,path,question,state) VALUES('j','r','a','/copy','q','done');")?;
+            INSERT INTO jobs(job,review,seat,path,question,state) VALUES('j','r','a','','q','done');")?;
+        db.execute("UPDATE jobs SET path=?", [copy.to_str()])?;
         let mut plan = draft("fix it", &json!("room"));
-        plan["choices"] = json!({"p1":{"task":"Fix P1","revision":"point"}});
+        plan["choices"] = json!({"p1":{"task":"Fix P1","revision":point}});
         choose(&mut plan, "p1")?;
         db.execute(
             "INSERT INTO work_orders(ticket,review,state,plan,stamp) VALUES('t','r','draft',?,'s')",
             [plan.to_string()],
         )?;
-        assert_eq!(apply(&db, "r", Command::Status, None)?["point_copy"], false);
-        db.execute("UPDATE reviews SET revision='point'", [])?;
-        assert_eq!(apply(&db, "r", Command::Status, None)?["point_copy"], true);
+        let offered = || anyhow::Ok(apply(&db, "r", Command::Status, None)?["point_copy"].clone());
+        assert_eq!(offered()?, false);
+        db.execute("UPDATE reviews SET revision=?", [&point])?;
+        assert_eq!(offered()?, true);
+        // Approval refuses a changed or missing copy, so it is no choice either.
+        std::fs::write(copy.join("a"), "two")?;
+        assert_eq!(offered()?, false);
+        std::fs::remove_dir_all(&copy)?;
+        assert_eq!(offered()?, false);
         Ok(())
     }
 
@@ -2691,6 +2737,9 @@ mod tests {
             "Welche Quellen seht ihr?",
             "Könnt ihr eigentlich den Installationscode von Gjallarhorn sehen?",
             "Habt ihr Zugriff auf die Quellen?",
+            "Habt ihr meine Quellen jetzt?",
+            "Do you have my sources now?",
+            "Do you have our source?",
         ] {
             assert!(visibility_question(q), "{q}");
         }
@@ -2765,7 +2814,7 @@ mod tests {
             "Codex hat es implementiert, Claude hat es reviewt.",
             "Claude fixed the bug and Codex tested it.",
             "Codex finished implementing the fix and Claude finished reviewing it yesterday.",
-            "Codex is done implementing the change and Claude completed testing it.",
+            "Codex is done implementing the change and Claude completed reviewing it.",
             "Ich teste gerade Claude, schreibe dir später.",
             "Claude reviewt den Code, den Codex geschrieben hat.",
             "Lass uns feiern, Codex hat es gebaut und Claude hat es geprüft.",
