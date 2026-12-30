@@ -309,10 +309,16 @@ the message for CLI handoff.
   the same action in this thread to recover its text while the room stays
   open. If the conversation has not advanced, the selected options and room
   setup also return. If a message was saved but a start failed, inspect the pending turns.
-  Use **s** and **F5** for an explicit start of a pending job.
+  For independent checks, moderators and decision steps, **Esc** at
+  confirmation returns to the filled form. For Git access, enter `yes`
+  or `no` in any case. A blank field leaves access off.
+  Use **s** and **F5** for an explicit start of a pending job. A fresh
+  session for a shared follow-up receives the selected published history.
+  VM turns and follow-ups to multi-point checks require a fresh session.
 - Explicit edits take priority. Follow-ups prefer the current thread's
-  profiles. For a new thread, configured profiles take priority over the
-  last successful selection in this home. Use `gladsheim last-profiles`
+  profiles. Passing a turn keeps the previous profile. Saved brainstorms
+  retain their participant count. For a new thread, configured profiles
+  take priority over the last successful selection in this home. Use `gladsheim last-profiles`
   to see that selection. New threads start fresh sessions.
 
 ## Write in a conversation

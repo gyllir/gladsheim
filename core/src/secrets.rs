@@ -2,14 +2,14 @@
 use serde::Serialize;
 use serde_json::Value;
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct Scan {
     pub count: usize,
     pub places: Vec<Place>,
     pub committed: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Place {
     pub file: String,
     pub line: usize,

@@ -1049,6 +1049,14 @@ esac
         out=self.ok(*ask,"--approve",preview["code"])
         self.assertIn("Claude",out["answer"])
         self.assertTrue(self.ok("show",out["room"])["jobs"][1]["vm"])
+        self.ok("vm",out["room"],"off")
+        self.assertEqual(self.ok(*ask,"--approve",preview["code"]),out)
+        self.assertNotIn("vm",self.ok("show",out["room"]))
+        self.ok("stop",out["room"])
+        self.assertNotIn("answer",self.ok("show",out["room"])["jobs"][1])
+        self.assertEqual(self.ok(*ask,"--approve",preview["code"]),out)
+        self.assertNotIn("answer",self.ok("show",out["room"])["jobs"][1])
+        self.assertEqual(log.read_text().count("create "),1)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_expired_after_login(self):
@@ -2799,6 +2807,103 @@ esac
         shown = self.ok(*args)
         self.assertTrue(self.ok(*args,"--approve",shown["code"])["sent"])
 
+    def second_review(self):
+        self.launch_fixture_pair()
+        token="gh"+"p_"+"Z7ka"*9
+        self.commit("change",example=token)
+        room=self.ok("new","Opening","--criteria",token,"--base",self.sha)
+        for job in room["jobs"]:
+            self.ok("start",job["job"])
+            self.ok("answer",job["job"],"Hello")
+        self.ok("reveal",room["id"])
+        return ["second","Again?","--client","codex:fixture:low","--room",room["id"]]
+
+    def test_second_review_material(self):
+        preview=self.ok(*self.second_review())
+        self.assertIn("criteria",preview["secret_notice"])
+        self.assertIn("example",preview["secret_notice"])
+
+    def test_second_vm_change(self):
+        ask=self.second_review()
+        self.fake_vm()
+        preview=self.ok(*ask)
+        self.ok("vm",ask[-1],"on")
+        self.assertFalse(preview["vm"])
+        self.assertTrue(self.ok(*ask)["vm"])
+        self.reject(*ask,"--approve",preview["code"])
+        self.assertEqual(len(self.ok("show",ask[-1])["jobs"]),2)
+
+    def test_second_seated_replay(self):
+        ask=self.second_review()
+        send=[*ask,"--approve",self.ok(*ask)["code"]]
+        answer=self.ok(*send)
+        next_code=self.ok(*ask)["code"]
+        self.ok("seat",ask[-1],"b")
+        self.reject(*ask)
+        self.reject(*ask,"--approve",next_code)
+        self.assertEqual(self.ok(*send),answer)
+        self.ok("stop",ask[-1])
+        self.assertEqual(self.ok(*send),answer)
+
+    def tested_second(self,*extra,delay=0):
+        self.launch_fixture_pair()
+        self.ok("source","local","sample",str(self.repo))
+        self.ok("source","allow","sample","--profile","codex:fixture:low","--unsandboxed-test","--",
+                "python3","-c",f"from pathlib import Path; import time; time.sleep({delay}); print(Path('example').read_text())")
+        ask=["second","lineup-receipt: safe?","--repo",".","--client","codex:fixture:low","--test",*extra]
+        preview=self.ok(*ask)
+        self.assertIn(preview["revision"],preview["project_test"]["preview"])
+        return [*ask,"--approve",preview["code"]]
+
+    def test_second_test_edits(self):
+        done=self.ok(*self.tested_second("--with-edits"))
+        self.assertIn("private change",(self.root/(done["job"]+".receipt")).read_text())
+
+    def test_second_vm_unavailable(self):
+        send=self.tested_second("--vm")
+        self.fake_vm()
+        (self.root/"no-sbx").touch()
+        self.reject(*send)
+        for room in self.ok("list"):
+            self.assertFalse(self.ok("show",room["id"])["project_test"].get("running"))
+
+    def interrupted_second(self):
+        self.launch_fixture_pair()
+        self.fake_vm()
+        (self.root/"no-vm").touch()
+        ask=["second","Check","--repo",".","--vm","--client","codex:fixture:low"]
+        send=[*ask,"--approve",self.ok(*ask)["code"]]
+        self.reject(*send)
+        rid=self.ok("list")[0]["id"]
+        self.assertEqual(self.ok("show",rid)["jobs"][1]["state"],"ready")
+        return rid,send
+
+    def test_second_cancelled(self):
+        send=self.tested_second("--seconds","0",delay=3)
+        rid=self.ok(*send)["room"]
+        self.ok("stop",rid)
+        self.assertIn("stopped",self.exec(*send).stderr)
+
+    def test_second_manual_answer(self):
+        rid,send=self.interrupted_second()
+        self.ok("vm",rid,"off")
+        job=self.ok("show",rid)["jobs"][1]["job"]
+        self.ok("start",job)
+        self.ok("answer",job,"Typed answer")
+        result=self.ok(*send)
+        self.assertEqual((result["client"],result["answer"]),("manual","Typed answer"))
+        self.assertEqual(result["requested_client"],"codex:fixture:low")
+
+    def test_second_actual_client(self):
+        rid,send=self.interrupted_second()
+        (self.root/"no-vm").unlink()
+        job=self.ok("show",rid)["jobs"][1]["job"]
+        self.ok("run",job,"claude","--model","fixture","--effort","low")
+        self.ok("wait",rid,"--seconds","6")
+        result=self.ok(*send)
+        self.assertEqual(result["client"],"claude:fixture:low")
+        self.assertEqual(result["requested_client"],"codex:fixture:low")
+
     def test_second_context(self):
         calls=self.launch_fixture_pair()
         room=self.ok("chat","Opening")
@@ -4519,6 +4624,224 @@ exec "{git}" "$@"
         self.assertNotIn("Private objection",question)
         step(b"Leave active thread?",b"k")
         self.assertEqual(wait_terminal(ui,master),0)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_switch_unread_chat(self):
+        room=self.ok("chat","Overnight","--order","together")
+        rid=room["id"]
+        for job in room["jobs"]:
+            self.ok("reply",job["job"],"old")
+        self.ok("catch-up",rid,"--through",room["jobs"][-1]["job"])
+        for job in self.ok("discuss",rid,"Updates","--order","together")["jobs"][-2:]:
+            self.ok("reply",job["job"],("Incoming "+job["seat"]+"\n")*60)
+        self.answered_chat()
+        ui,step,master=self.open_room()
+        step(b"Ask both",b"/")
+        step(b"Find a thread",b"Overnight\r")
+        page=step(b"Incoming ",b"q")
+        self.assertIn(b"Incoming a",page)
+        self.assertNotIn(b"Incoming b",page)
+        step(b"Leave active thread?",b"k")
+        self.assertEqual(wait_terminal(ui,master),0)
+        self.assertGreater(self.ok("show",rid)["unread"],0)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_blocked_enter(self):
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        rid=self.answered_chat()
+        for state,key in (("paused","u"),("expired","l")):
+            with self.subTest(state):
+                if state=="paused":
+                    self.ok("pause",rid)
+                else:
+                    self.ok("resume",rid)
+                    with closing(sqlite3.connect(self.home/"state.sqlite3")) as db,db:
+                        db.execute("UPDATE reviews SET deadline=1 WHERE id=?",(rid,))
+                ui,step,master=self.open_room()
+                step(b"Esc commands",b"draft\r")
+                page=step(b"Your text stays here")
+                ui.kill()
+                self.assertNotIn(b"Too few turns left",page)
+                self.assertIn(("Room paused" if state=="paused" else "Time expired").encode(),page)
+                self.assertIn(("Esc, then "+key).encode(),page)
+
+    def preview_room(self,opening="Opening",*flags):
+        self.launch_fixture_pair()
+        (self.home/"config.toml").write_text('[profiles]\na="claude:fixture:low"\nb="codex:fixture:low"\n')
+        room=self.ok("new",opening,"--budget","12",*flags)
+        for job in room["jobs"]:
+            self.ok("start",job["job"])
+            self.ok("answer",job["job"],"FINDING high first\n\nFINDING low second")
+        self.ok("reveal",room["id"])
+        return room["id"]
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_moderator_checkout(self):
+        rid=self.preview_room()
+        ui,step,master=self.open_room()
+        step(b"Ask both",b"!")
+        step(b"Independent moderator",b"\x1b[A\r")
+        step(b"Read Git checkout",b"saved focus\t\tYes\t\r")
+        step(b"Send to Forseti?",b"\x1b")
+        step(b"saved focus",b"\t\t\x15y\t\r")
+        step(b"yes or no")
+        self.assertEqual(len(self.ok("show",rid)["jobs"]),2)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_independent_draft(self):
+        rid=self.preview_room()
+        ui,step,master=self.open_room()
+        def edit():
+            step(b"Ask both",b"c")
+            step(b"Whole answer",b"i")
+        edit()
+        step(b"Question for the new reviewer",b"saved question")
+        step(b"saved question",b"\x1b")
+        edit()
+        page=step(b"Question for the new reviewer")
+        self.assertIn(b"saved question",page)
+        self.ok("pause",rid)
+        os.write(master,b" edited\r")
+        step(b"Resume")
+        self.ok("resume",rid)
+        edit()
+        self.assertIn(b"saved question edited",step(b"Question for the new reviewer"))
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_resume_vm_changed(self):
+        rid=self.preview_room()
+        self.fake_vm()
+        job=self.ok("challenge",rid,"b","again","--shared-context")["jobs"][-1]
+        self.ok("run",job["job"],"codex","--model","fixture","--effort","low")
+        self.ok("wait",rid,"--seconds","8")
+        ui,step,master=self.open_room()
+        step(b"Ask both",b"b")
+        step(b"Follow-up question",b"next\t\t\x15resume")
+        step(b"resume previous session")
+        self.ok("vm",rid,"on")
+        os.write(master,b"\t\r")
+        step(b"Use fresh in VM mode")
+        self.assertEqual(len(self.ok("show",rid)["jobs"]),3)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_resume_choices(self):
+        rid=self.preview_room()
+        self.fake_vm()
+        for mode in ("points","vm"):
+            with self.subTest(mode):
+                if mode=="points":
+                    args=["check",rid,"P1,P2","b"]
+                    job=self.ok(*args,"--approve",self.ok(*args)["approve"])["jobs"][-1]
+                else:
+                    job=self.ok("challenge",rid,"b","again","--shared-context")["jobs"][-1]
+                self.ok("run",job["job"],"codex","--model","fixture","--effort","low")
+                self.ok("wait",rid,"--seconds","8")
+                if mode=="vm":
+                    self.ok("vm",rid,"on")
+                ui,step,master=self.open_room()
+                step(b"Ask both",b"b")
+                page=step(b"Follow-up question")
+                ui.kill()
+                self.assertNotIn(b"Session      fresh",page)
+
+    def native_conversation(self):
+        self.launch_fixture_pair()
+        room=self.ok("--send-id","first","--profile","claude:fixture:low",
+                     "--profile","codex:fixture:low","chat","test","--order","together")
+        self.ok("wait",room["id"],"--seconds","8")
+        return room["id"]
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_pass_keeps_profile(self):
+        rid=self.native_conversation()
+        (self.home/"config.toml").write_text('[profiles]\nb="claude:fixture:low"\n')
+        job=self.ok("challenge",rid,"b","pass","--shared-context")["jobs"][-1]
+        self.ok("pass",job["job"])
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        ui,step,master=self.open_room()
+        step(b"Esc commands",b"@B more\r")
+        step(b"more")
+        for _ in range(100):
+            jobs=self.ok("show",rid)["jobs"]
+            if len(jobs)==4 and jobs[-1]["state"]=="done":break
+            time.sleep(.05)
+        self.assertEqual(jobs[-1]["native"]["provider"],"codex")
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_check_held_seat(self):
+        rid=self.preview_room()
+        for seat in "ab":
+            self.ok("seat",rid,seat)
+        ui,step,master=self.open_room()
+        step(b"Cross-check",b"c")
+        step(b"Whole answer",b"\r")
+        step(b"Your question",b"\x1b[17~")
+        page=step(b"Check preview")
+        self.assertIn(b"running session",page)
+        self.assertNotIn(b"Fresh session",page)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_addressed_preview(self):
+        rid=self.native_conversation()
+        (self.home/"config.toml").write_text('[knowledge]\nroot='+json.dumps(str(self.repo))+'\nread=true\n')
+        (self.repo/"note.md").write_text("gh"+"p_"+"Z7ka"*9)
+        self.ok("knowledge","grant",rid,"b","codex:fixture:low","note.md","read")
+        ui,step,master=self.open_room()
+        step(b"Ask both",b"m")
+        step(b"F6 context",b"@B question")
+        step(b"@B question",b"\x1b[17~")
+        page=step(b"History   2/2")
+        self.assertNotIn(b"Everyone can start",page)
+        self.assertIn(b"codex:fixture:low",page)
+        with self.subTest("recipient"):
+            self.assertNotIn(b"claude:fixture:low",page)
+        with self.subTest("notebook"):
+            self.assertIn(b"note.md:1 GitHub",page)
+        os.write(master,b"\x1b")
+        step(b"F6 context",b"\x15group\x1b[17~")
+        step((b"note.md:1 GitHub",b"History   2/2"),b"\x1b[C")
+        self.assertNotIn(b"note.md",step(b"History   1/2"))
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_review_preview(self):
+        token="gh"+"p_"+"Z7ka"*9
+        self.commit("change",example=token)
+        self.preview_room("Inspect "+token,"--base",self.sha)
+        ui,step,master=self.open_room()
+        step(b"Ask both",b"m")
+        step(b"F6 context",b"again\x1b[17~")
+        step(b"History   2/2",b"\x1b[C\x1b[C")
+        page=step(b"History   0/2")
+        self.assertNotIn(token.encode(),page)
+        for place in (b"example:1 GitHub",b"opening question:1 GitHub"):
+            with self.subTest(place):
+                self.assertIn(place,page)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_launch_shared_challenge(self):
+        rid=self.native_conversation()
+        self.ok("challenge",rid,"b","more","--shared-context")
+        ui,step,master=self.open_room()
+        step(b"Start turn",b"s")
+        page=step(b"Profile B")
+        self.assertNotIn(b"no prior answers",page)
+        self.assertIn(b"shared history",page)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_saved_brainstorm(self):
+        for size in (1,3):
+            with self.subTest(size):
+                members=sum((["--member",s] for s in "ABC"[:size]),[])
+                room=self.ok("chat","Ideas","--brainstorm",*members)
+                self.ok("save-lineup",room["id"],"Group"+str(size))
+                ui,step,master=self.open_room()
+                step(b"Groups",b"z")
+                step(b"Group"+str(size).encode(),(b"\t" if size==3 else b"")+b"\r")
+                step(b"Turns",b"New ideas\r")
+                step(b"Pass turn")
+                ui.kill()
+                view=self.ok("show",self.ok("list")[0]["id"])
+                self.assertEqual((view["purpose"],len(view["jobs"])),("brainstorm",size))
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_scoped_context(self):

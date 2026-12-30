@@ -78,6 +78,9 @@ pub(super) struct Check {
 }
 
 pub(super) struct Editor<'a> {
+    pub view: &'a Value,
+    pub mentions: bool,
+    pub notebook: bool,
     pub home: &'a Path,
     pub config: &'a mut Config,
     pub target: Option<repositories::Target>,
@@ -972,6 +975,10 @@ impl Editor<'_> {
     }
 }
 impl Editor<'_> {
+    pub(super) fn held(&self, index: usize) -> bool {
+        self.view["participants"][index]["session"] == true
+    }
+
     /// Display only the already shared turns. A partial selection is a
     /// context window, not a way of retracting previous disclosures.
     pub(super) fn context(&mut self, values: &[String]) -> Result<()> {
@@ -988,10 +995,15 @@ impl Editor<'_> {
             } else {
                 "Argument only · excerpt in BRIEF.md".into()
             };
-            let profile = if self.native {
-                values[1].as_str()
+            let delivery = if self.held(c.target) {
+                "A running session holds this seat and may remember earlier messages. Use i in the answer picker for a fresh client.".into()
+            } else if self.native {
+                format!(
+                    "{} · Fresh session. No history or other attachments.",
+                    values[1]
+                )
             } else {
-                "manual"
+                "Manual handoff. No history or other attachments.".into()
             };
             let mut scan = Scan {
                 committed: c.original,
@@ -1001,7 +1013,7 @@ impl Editor<'_> {
             let question = scan.redact("question", &values[0]);
             let quote = scan.redact("quote", self.quote.unwrap_or_default());
             let text = format!(
-                "{}\n{} · {profile}\n{role}\n{scope}\nFresh session. No history or other attachments. Reply visible in this room.\n\nQuestion\n{}\n\nSelected quote\n{}",
+                "{}\n{}\n{role}\n{scope}\n{delivery}\nReply visible in this room.\n\nQuestion\n{}\n\nSelected quote\n{}",
                 scan.notice(),
                 c.names[c.target],
                 question,
@@ -1010,6 +1022,33 @@ impl Editor<'_> {
             return read("Check preview", "Check preview", &text);
         }
         let audience = self.audience_size(values);
+        let (addressed, message) = if self.mentions {
+            address::resolve(self.view, &values[0])?
+        } else {
+            (None, values[0].clone())
+        };
+        let recipient = addressed.map(|(_, seat)| seat).or(self.recipient);
+        let mut initial = Scan::default();
+        initial.inspect("question", &message);
+        if self.purpose == "review" && self.revision.is_some() {
+            crate::second::scan_review(self.home, self.view, &mut initial)?;
+        }
+        let notebook = if self.notebook {
+            let id = field(&self.view["id"]).to_owned();
+            let rights = crate::knowledge::exchange::request(
+                self.home,
+                crate::knowledge::Operation::Rights { id: id.clone() },
+            )?;
+            if rights["grants"].as_array().is_some_and(|g| !g.is_empty()) {
+                let saved: Setup =
+                    serde_json::from_value(call(self.home, Action::RoomSetup { id })?)?;
+                Some((rights, Config::load_for(self.home, None)?.knowledge, saved))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let eligible: Vec<_> = self
             .jobs
             .iter()
@@ -1028,14 +1067,13 @@ impl Editor<'_> {
         loop {
             let (mut screen, x, w, h) = panel("Context   ·   what leaves this room")?;
             let mut rows = Vec::new();
-            let mut scan = Scan::default();
-            scan.inspect("question", &values[0]);
+            let mut scan = initial.clone();
             for (i, key) in gladsheim_core::participants::SEATS
                 .iter()
                 .take(audience)
                 .enumerate()
             {
-                if self.recipient.is_some_and(|r| r != *key) {
+                if recipient.is_some_and(|r| r != *key) {
                     continue;
                 }
                 let profile = if self.native {
@@ -1053,6 +1091,31 @@ impl Editor<'_> {
                 ));
                 if let Some(role) = role {
                     rows.extend(wrap(&scan.redact("role", &role.brief), w));
+                }
+                // Changing the room setup invalidates the notebook grants.
+                if let Some((rights, access, saved)) = &notebook
+                    && !self.held(i)
+                    && saved == &self.plan
+                    && saved.history_start == from
+                {
+                    for grant in rights["grants"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|g| {
+                            g["seat"] == *key
+                                && g["profile"] == profile
+                                && g["permission"] != "disabled"
+                        })
+                    {
+                        let note = field(&grant["note"]);
+                        let (body, _) = access.original(&access.path(Path::new(note), false)?)?;
+                        scan.inspect(note, &body);
+                        rows.extend(wrap(
+                            &format!("Notebook   {note}   ·   {}", field(&grant["permission"])),
+                            w,
+                        ));
+                    }
                 }
             }
             let mut selected = String::new();
@@ -1072,13 +1135,20 @@ impl Editor<'_> {
             );
             rows.push(format!(
                 "Message   {} bytes   ·   {}",
-                values[0].len(),
+                message.len(),
                 if self.git_chat {
                     "Git chat"
                 } else {
                     self.purpose
                 }
             ));
+            if self.revision.is_some() && matches!(self.purpose, "review" | "topic") {
+                if let Some(base) = self.view["base"].as_str() {
+                    rows.push(format!("Base · {base}"));
+                }
+                let opening = scan.redact("opening question", field(&self.view["question"]));
+                rows.extend(wrap(&format!("Opening question   {opening}"), w));
+            }
             if let Some(criteria) = &self.plan.criteria {
                 let criteria = scan.redact("criteria", criteria);
                 rows.extend(wrap(&format!("Acceptance criteria   {criteria}"), w));
@@ -1182,7 +1252,7 @@ impl Editor<'_> {
                 "History   {included}/{} answers   ·   {bytes} bytes of questions and answers",
                 eligible.len()
             ));
-            if self.recipient.is_none() && audience > 1 {
+            if recipient.is_none() && audience > 1 {
                 rows.push(
                     if !self.git_chat
                         && self.jobs.is_empty()

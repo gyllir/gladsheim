@@ -102,6 +102,28 @@ fn check(what: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
+fn read_db(home: &Path) -> rusqlite::Result<rusqlite::Connection> {
+    rusqlite::Connection::open_with_flags(
+        home.join("state.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+}
+
+pub(crate) fn scan_review(home: &Path, view: &Value, scan: &mut Scan) -> Result<()> {
+    scan.committed = view["material"]["project_revision"].is_string();
+    if let Some(base) = view["base"].as_str() {
+        let revision = view["revision"].as_str().context("missing revision")?;
+        let checkout: String = read_db(home)?.query_row(
+            "SELECT path FROM jobs JOIN job_inputs USING(job)
+             WHERE review=? AND input_sha=? AND path<>'' ORDER BY jobs.rowid LIMIT 1",
+            (view["id"].as_str(), revision),
+            |r| r.get(0),
+        )?;
+        scan.review(Path::new(&checkout), base, revision)?;
+    }
+    Ok(())
+}
+
 fn context(
     home: &Path,
     view: &Value,
@@ -110,7 +132,16 @@ fn context(
     profile: &str,
     scan: &mut Scan,
 ) -> Result<(String, BTreeMap<String, String>)> {
-    scan.committed = view["material"]["project_revision"].is_string();
+    scan_review(home, view, scan)?;
+    if let Some(criteria) = setup["criteria"].as_str() {
+        scan.inspect("criteria", criteria);
+    }
+    if matches!(view["purpose"].as_str(), Some("review" | "topic")) {
+        scan.inspect(
+            "opening question",
+            view["question"].as_str().unwrap_or_default(),
+        );
+    }
     if let Some(role) = setup["b"]["brief"].as_str() {
         scan.inspect("role", role);
     }
@@ -170,6 +201,8 @@ fn context(
         people,
         view["mattermost"],
         view["material"],
+        view["base"],
+        view["vm"],
         setup,
         notes,
         bases,
@@ -326,7 +359,9 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
         Some(id) => Some(call(home, Action::Show { id: id.clone() })?),
         None => None,
     };
-    if let Some(view) = &view {
+    if let Some(view) = &view
+        && req.approve.is_none()
+    {
         let b = view["participants"]
             .as_array()
             .and_then(|all| all.iter().find(|p| p["seat"] == "b"))
@@ -336,7 +371,17 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
             "A running session holds seat B here. Ask it with gladsheim challenge ROOM b QUESTION --shared-context"
         );
     }
-    let test = if req.test {
+    let test = if req.test && edits.as_ref().is_some_and(|files| !files.is_empty()) {
+        let entries: Vec<_> = serde_json::from_value(call(home, Action::SourceList)?)?;
+        Some(crate::project_test_preview(
+            &gladsheim_core::sources::edited_test(
+                &entries,
+                &presets::Config::sources_dir(home)?,
+                repo.as_deref().context("--test requires --repo")?,
+                revision.as_deref().context("missing snapshot")?,
+            )?,
+        ))
+    } else if req.test {
         Some(call(
             home,
             Action::ProjectTest {
@@ -451,6 +496,7 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
         };
         let grant = approval(home, grant)?;
         let code = grant["code"].as_str().context("missing code")?;
+        let vm = req.vm || view.as_ref().is_some_and(|v| v["vm"] == true);
         let room = view.map(|v| {
             json!({"id":v["id"],"turns":v["jobs"].as_array().map_or(0, Vec::len),
                 "channel":v["mattermost"].is_string(),"exchanges":v["exchanges"],
@@ -461,8 +507,8 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
             "sources":shown_sources,"view":shown_view,"view_sent":req.challenge,"repo":repo,"revision":revision,"base":base,
             "project_test":test,"edits":edits,"local_edits":repo.as_deref().map(gladsheim_core::local_edits).transpose()?,
             "code":after.zip(stamp).map_or(code.to_owned(), |(a, s)| format!("{code}:{a}:{s}"))});
-        if req.vm {
-            preview["vm"] = json!(true);
+        if vm || preview["room"]["revision"].is_string() {
+            preview["vm"] = json!(vm);
         }
         let known = |key| env::var(key).is_ok_and(|s| !s.trim().is_empty());
         if same_provider(
@@ -553,15 +599,22 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
         })),
     )?;
     let id = opened["id"].as_str().context("missing room")?.to_owned();
-    if req.vm {
-        call(
+    // A receipt carries the engine's retry notice.
+    let fresh = opened["notice"].is_null();
+    if req.vm
+        && fresh
+        && let Err(error) = call(
             home,
             Action::Vm {
                 id: id.clone(),
                 state: gladsheim_core::Switch::On,
             },
         )
-        .with_context(|| format!("Room {id} is open. No agent started"))?;
+    {
+        if opened["project_test"]["running"] == true {
+            call(home, Action::Pause { id: id.clone() })?;
+        }
+        return Err(error.context(format!("Room {id} is open. No agent started")));
     }
     let show = || call(home, Action::Show { id: id.clone() });
     let job = turn(&opened, "b", after.as_deref())?["job"].clone();
@@ -570,6 +623,10 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
         && (turn(&opened, "a", None)?["state"] != "done"
             || turn(&opened, "b", None)?["state"] == "ready")
     {
+        ensure!(
+            !req.vm || opened["vm"] == true || fresh,
+            "VM disabled in room {id}. Check the saved turn before starting it."
+        );
         open(home, &req, &id, job, &spec)
             .with_context(|| format!("Room {id} is open. Check it with gladsheim show {id}"))?;
     }
@@ -591,6 +648,16 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
             testing = false;
         }
         let turn = turn(&view, "b", after.as_deref())?;
+        let saved;
+        let turn = if view["phase"] == "stopped"
+            && turn["state"] == "done"
+            && turn["omission"].is_null()
+        {
+            saved = gladsheim_core::send::stopped_second(&read_db(home)?, &code, turn)?;
+            &saved
+        } else {
+            turn
+        };
         // On stderr: a session reads the answer from stdout and sees signs of life meanwhile.
         let seen = &turn["progress"];
         if seen["steps"].is_u64() && seen["steps"] != steps {
@@ -608,6 +675,15 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
         }
         match turn["state"].as_str() {
             Some("done") if turn["answer"].is_string() => {
+                let actual = if turn["native"]["state"] == "done" {
+                    gladsheim_core::channel::profile_spec(&turn["native"])
+                } else {
+                    "manual".into()
+                };
+                if actual != spec {
+                    out["requested_client"] = json!(spec);
+                    out["client"] = json!(actual);
+                }
                 out["answer"] = turn["answer"].clone();
                 for key in ["coverage", "coverage_text", "native"] {
                     if let Some(value) = turn.get(key) {
@@ -619,6 +695,7 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
                 }
                 return Ok(out);
             }
+            Some("cancelled") => bail!("Room {id} stopped without an answer."),
             Some("done") => bail!("The turn ended without an answer. See gladsheim show {id}"),
             Some("uncertain") => {
                 provider_limits::report(&view["current_limits"]);
@@ -702,8 +779,12 @@ pub fn text(out: &Value) -> String {
         };
         return match out["answer"].as_str() {
             Some(answer) => format!(
-                "{} answered in room {room}{}\n\n{warning}{answer}{}\n\nAsk again: gladsheim second --room {room} \"QUESTION\"",
-                s("client"),
+                "{} in room {room}{}\n\n{warning}{answer}{}\n\nAsk again: gladsheim second --room {room} \"QUESTION\"",
+                if s("client") == "manual" {
+                    "Manual answer".into()
+                } else {
+                    format!("{} answered", s("client"))
+                },
                 out["native"]["model_note"]
                     .as_str()
                     .map(|s| format!(" · {s}"))
@@ -729,6 +810,8 @@ pub fn text(out: &Value) -> String {
             "The other agent works in a disposable virtual machine and may run commands there."
                 .into(),
         );
+    } else if out["vm"] == false {
+        lines.push("Virtual machine off. The client runs outside a VM.".into());
     }
     if let Some(warning) = out["warning"].as_str() {
         lines.push(warning.into());

@@ -13,6 +13,7 @@ pub(super) enum Submit<'a, 'b> {
     Save(usize),
     Addition(&'a mut bool),
     Start(&'a str),
+    Fresh(&'static str, &'a mut bool),
     Message(&'static str, Option<&'a mut setup::Editor<'b>>),
 }
 
@@ -24,6 +25,7 @@ pub(super) fn edit_fields(
 ) -> Result<Option<Vec<String>>> {
     let mut selected = 0;
     let mut add = None;
+    let mut keep = None;
     let (send_help, start, mut editor) = match submit {
         Submit::Addition(now) => {
             add = Some(now);
@@ -38,6 +40,14 @@ pub(super) fn edit_fields(
             (String::new(), None, None)
         }
         Submit::Start(label) => (String::new(), Some(label), None),
+        Submit::Fresh(label, draft) => {
+            keep = Some(draft);
+            (
+                format!("{label}   Ctrl-N newline   Esc keep   Ctrl-D discard"),
+                None,
+                None,
+            )
+        }
         Submit::Message(label, editor) => {
             if editor.as_ref().is_some_and(|e| e.check.is_some()) {
                 (
@@ -158,6 +168,7 @@ pub(super) fn edit_fields(
             send_help
         };
         let check = editor.as_ref().and_then(|e| e.check.as_ref());
+        let held = check.is_some_and(|c| editor.as_ref().unwrap().held(c.target));
         let target = check.map(|c| format!("Cross-check   ·   {}", c.names[c.target]));
         screen.panel(
             x,
@@ -171,7 +182,16 @@ pub(super) fn edit_fields(
         let hint = if skipped.contains(&selected) {
             "Optional. Use F2 / F3 to add this participant or leave blank."
         } else if let Some(c) = check {
-            scope = if c.original {
+            scope = if held {
+                let material = if c.original {
+                    "Original Git checkout"
+                } else {
+                    "Argument only"
+                };
+                format!(
+                    "{material} · running session may remember earlier messages. Use i for a fresh client."
+                )
+            } else if c.original {
                 format!(
                     "Original Git checkout · {}",
                     editor.as_ref().unwrap().revision.unwrap_or_default()
@@ -249,6 +269,10 @@ pub(super) fn edit_fields(
                 let (short, value) = match *label {
                     "Hours" => ("Hours", values[i].clone()),
                     "Local Git repository" => ("Repository", values[i].clone()),
+                    other if held && other.starts_with("Profile ") => (
+                        "Delivery",
+                        "Running session · selected profile unused".into(),
+                    ),
                     other if check.is_some() && other.starts_with("Profile ") => {
                         ("Profile", values[i].clone())
                     }
@@ -367,6 +391,8 @@ pub(super) fn edit_fields(
             } else {
                 "F2/F3 client  F9 model  F10 effort  Enter back  F1"
             }
+        } else if keep.is_some() {
+            "Enter back   Tab next   Ctrl-U clear   Esc keep   Ctrl-D discard"
         } else if editor.is_some() {
             "Enter back   Tab next   Ctrl-U clear   Esc keep   F1"
         } else if sending {
@@ -564,7 +590,11 @@ pub(super) fn edit_fields(
                     .map(|(i, n)| {
                         (
                             n.clone(),
-                            format!("Only this participant will answer. {}", c.profiles[i]),
+                            if e.view["participants"][i]["session"] == true {
+                                "A running session holds this seat and may remember earlier messages.".into()
+                            } else {
+                                format!("Only this participant will answer. {}", c.profiles[i])
+                            },
                         )
                     })
                     .collect();
@@ -706,7 +736,9 @@ pub(super) fn edit_fields(
             {
                 e.together = values[i] == "together";
             }
-            e.context(&values)?;
+            if let Err(error) = e.context(&values) {
+                tell("Cannot preview context", &error.to_string())?;
+            }
             continue;
         }
         if (key.code == KeyCode::F(4)
@@ -725,11 +757,16 @@ pub(super) fn edit_fields(
                 ))?;
             }
             KeyCode::Char('d')
-                if editor.is_some() && key.modifiers.contains(KeyModifiers::CONTROL) =>
+                if (editor.is_some() || keep.is_some())
+                    && key.modifiers.contains(KeyModifiers::CONTROL) =>
             {
                 return Ok(None);
             }
             KeyCode::Esc => {
+                if let Some(draft) = keep {
+                    *draft = true;
+                    return Ok(Some(values));
+                }
                 if let Some(e) = editor {
                     e.keep_draft = true;
                     return Ok(Some(values));
@@ -1006,6 +1043,13 @@ fn invalid_launch_field(
             && !matches!(values[i].as_str(), "together" | "rotate" | "d20" | "w20")
         {
             return Some((i, "Choose together, rotate or d20."));
+        } else if label.starts_with("Read Git checkout")
+            && !matches!(
+                values[i].trim().to_ascii_lowercase().as_str(),
+                "" | "yes" | "no"
+            )
+        {
+            return Some((i, "Enter yes or no. Leave blank for no."));
         } else if label.starts_with("Session ") {
             match values[i].as_str() {
                 "resume" if values[i - 1] != fields[i - 1].1 => {

@@ -35,9 +35,12 @@ the fresh client use the same provider, the preview warns that they may
 share blind spots. An unknown session gets no warning.
 
 The second sends the approved material and waits for the answer. Repeating it after a
-lost connection asks nobody twice. While it waits it prints the other
-agent's current step on stderr. It reports empty answers, oversized output, timeouts and
-sign-in failures when the client identifies them. A tool error adds a
+lost connection asks nobody twice. The result names the client that answered.
+For a manual answer, JSON shows `client` as `manual`. If the responding
+client differs from the requested one, `requested_client` gives the
+original profile. Stopping the room cancels a queued turn and ends the wait.
+While waiting, Gladsheim prints the other agent's current step on stderr.
+It reports empty answers, oversized output, timeouts and sign-in failures when the client identifies them. A tool error adds a
 warning to the answer and sets `tool_issue` in JSON. It never triggers a
 retry. If the code no longer fits by then, look
 for the room with `gladsheim list` before you ask again. This needs a running
@@ -53,16 +56,22 @@ account and `GLADSHEIM_HOME`.
 | `--repo .` | Hands over a copy of the current commit with its history. Uncommitted changes stay out, and the preview counts them. |
 | `--repo . --with-edits` | Also hands over uncommitted edits, deletions and new files, except those Git ignores. The preview names each file. The preview stores nothing. If a file changes before you approve, preview again. Up to 64 MiB; a nested Git repository has to be ignored first. Your checkout, index and branches stay as they are. The other agent also gets the diff since your last commit. |
 | `--repo . --vm` | Lets the other agent run commands and tests in a [disposable virtual machine](reviews.md#run-commands-in-a-virtual-machine). |
-| `--repo . --test` | Runs the permitted [project test](reviews.md#review-a-change) on that commit before asking, after its [setup](assignments.md#prepare-a-fresh-checkout) if there is one. Check the commands and time limit in the preview. |
+| `--repo . --test` | Runs the permitted [project test](reviews.md#review-a-change) on that commit before asking, after its [setup](assignments.md#prepare-a-fresh-checkout) if there is one. With `--with-edits`, the test runs on the approved snapshot of the registered checkout. Check the commands and time limit in the preview. |
 | `--repo . --base main` | Also hands over the diff since the work left that branch or commit. |
 | `--room ROOM` | Asks again in the same room. The other agent reads the room's history and whatever participant B may already read there. |
 
-For `--room`, preview again if the shared history, roles, sources, note
-access, note text or exchange limit changes. The engine checks the note
+For `--room`, the preview checks the opening review question, acceptance
+criteria and supplied Git diff for secrets. It shows the Git room's VM
+setting. Preview again if that setting, the shared history, roles, sources,
+note access, note text or exchange limit changes. The engine checks the note
 text in the final prompt before starting the fresh client. If a note changes
 while the turn is being prepared, the turn stays ready. Pass it before
-asking again. A repeat after an answer leaves later seat and exchange
-choices in place.
+asking again. You can retrieve the answer even if a running session now
+holds B. Retrieval leaves seat, VM and exchange settings in place.
+If the room stops after the answer arrives, repeat the approved command
+while the code is valid to retrieve that answer. Other replies stay hidden.
+If enabling the VM fails before the project test starts, the room pauses
+and the pending test is cancelled.
 
 The other agent knows your question, the room and nothing else from your
 session. State facts and constraints in the question. Your wording steers

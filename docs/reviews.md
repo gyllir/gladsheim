@@ -605,8 +605,9 @@ and eventually reach model context limits.
   or **0** for the whole answer. To compare two paragraphs, select the
   first, press **+**, then choose the other answer and paragraph in the
   same picker. Use **Enter** for a seat or **i** for a fresh client.
-  By default the reviewer gets the question,
-  their role instructions and the excerpt in a fresh session. **F4** adds
+  A fresh client receives the question, role instructions and excerpt.
+  If a running session holds the selected seat, it answers instead and
+  may remember earlier messages. Use **i** for an independent check. **F4** adds
   the reviewed Git checkout at the pinned revision in a code review.
   **F8** changes the recipient. **F6** previews the scope before you send.
   Select a previous check with **c**, then **p** to reuse its original

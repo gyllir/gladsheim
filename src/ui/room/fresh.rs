@@ -8,6 +8,7 @@ use gladsheim_core::{
     voice::{Request, Task},
 };
 
+#[derive(Clone)]
 pub(super) enum Ask {
     Moderate,
     Check(usize, Option<usize>, MaterialChoice, Option<(usize, usize)>),
@@ -99,73 +100,96 @@ pub(super) fn write(
             String::new(),
         ));
     }
-    let Some(input) = edit_fields(title, &hint, &fields, Submit::Message(submit, None))? else {
-        return Ok(None);
-    };
-    let question = input[0].trim().to_owned();
-    let profile = input[1].clone();
-    let focus = (!question.is_empty()).then_some(question.clone());
-    let task = match ask {
-        Ask::Check(index, paragraph, material, other) => Task::Check {
-            against: other.map(|(i, n)| format!("{}:{n}", field(&jobs[i]["job"]))),
-            source: field(&jobs[index]["job"]).into(),
-            paragraph,
-            material,
-            question,
-            role: None,
-        },
-        Ask::Moderate => Task::Moderation { focus },
-        Ask::Step => Task::Step { focus },
-        Ask::Answer(_) => {
-            if let choices::Move::Stop(summary) = choices::reply(view, &question)? {
-                crate::decide::stop(home, view)?;
-                return Ok(Some((id, choices::stopped(&summary))));
+    let key = (id.clone(), title, hint.clone());
+    let (req, profile) = loop {
+        if let Some((after, saved)) = drafts.fresh.get(&key) {
+            for (i, ((_, field), value)) in fields.iter_mut().zip(saved).enumerate() {
+                if i == 0 || after == &latest["job"] {
+                    field.clone_from(value);
+                }
             }
-            Task::Answer { answer: question }
         }
-    };
-    let mut req = Request {
-        id: id.clone(),
-        task,
-        profile: Some(profile.clone()),
-        template: None,
-        again: false,
-        checkout: input.get(2).is_some_and(|s| s.trim() == "yes"),
-        preview: true,
-        guard: None,
-    };
-    let shown = call(home, Action::Voice(Box::new(req.clone())))?;
-    let proof = &shown["voice"];
-    ensure!(
-        proof["after"] == latest["job"],
-        "The room changed. Review the latest replies first. Nothing sent."
-    );
-    if let Some(n) = proof["repeat_turn"].as_u64() {
-        if !setup::confirm_check(
-            "Send again?".into(),
-            format!(
-                "{}\nNothing changed since turn {n}.",
-                field(&proof["secret_notice"])
-            ),
-        )? {
+        let mut keep = false;
+        let Some(input) = edit_fields(title, &hint, &fields, Submit::Fresh(submit, &mut keep))?
+        else {
+            drafts.fresh.remove(&key);
+            return Ok(None);
+        };
+        drafts
+            .fresh
+            .insert(key.clone(), (latest["job"].clone(), input.clone()));
+        if keep {
             return Ok(None);
         }
-        req.again = true;
-    }
-    if req.checkout
-        && !setup::confirm_check(
-            "Send to Forseti?".into(),
-            format!(
-                "{}\nRead-only Git checkout and history at {}",
-                field(&proof["secret_notice"]),
-                field(&proof["revision"])
-            ),
-        )?
-    {
-        return Ok(None);
-    }
-    req.guard = Some(proof["guard"].as_str().context("missing preview")?.into());
-    req.preview = false;
+        let question = input[0].trim().to_owned();
+        let profile = input[1].clone();
+        let focus = (!question.is_empty()).then_some(question.clone());
+        let task = match ask.clone() {
+            Ask::Check(index, paragraph, material, other) => Task::Check {
+                against: other.map(|(i, n)| format!("{}:{n}", field(&jobs[i]["job"]))),
+                source: field(&jobs[index]["job"]).into(),
+                paragraph,
+                material,
+                question,
+                role: None,
+            },
+            Ask::Moderate => Task::Moderation { focus },
+            Ask::Step => Task::Step { focus },
+            Ask::Answer(_) => {
+                if let choices::Move::Stop(summary) = choices::reply(view, &question)? {
+                    crate::decide::stop(home, view)?;
+                    drafts.fresh.remove(&key);
+                    return Ok(Some((id, choices::stopped(&summary))));
+                }
+                Task::Answer { answer: question }
+            }
+        };
+        let mut req = Request {
+            id: id.clone(),
+            task,
+            profile: Some(profile.clone()),
+            template: None,
+            again: false,
+            checkout: input
+                .get(2)
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("yes")),
+            preview: true,
+            guard: None,
+        };
+        let shown = call(home, Action::Voice(Box::new(req.clone())))?;
+        let proof = &shown["voice"];
+        ensure!(
+            proof["after"] == latest["job"],
+            "The room changed. Review the latest replies first. Nothing sent."
+        );
+        if let Some(n) = proof["repeat_turn"].as_u64() {
+            if !setup::confirm_check(
+                "Send again?".into(),
+                format!(
+                    "{}\nNothing changed since turn {n}.",
+                    field(&proof["secret_notice"])
+                ),
+            )? {
+                continue;
+            }
+            req.again = true;
+        }
+        if req.checkout
+            && !setup::confirm_check(
+                "Send to Forseti?".into(),
+                format!(
+                    "{}\nRead-only Git checkout and history at {}",
+                    field(&proof["secret_notice"]),
+                    field(&proof["revision"])
+                ),
+            )?
+        {
+            continue;
+        }
+        req.guard = Some(proof["guard"].as_str().context("missing preview")?.into());
+        req.preview = false;
+        break (req, profile);
+    };
     let mut send = Submission {
         mattermost: bridge.map(str::to_owned),
         message: Action::Voice(Box::new(req)),
@@ -182,5 +206,6 @@ pub(super) fn write(
         .clone();
     let view = call(home, Action::Send(Box::new(send)))?;
     drafts.retries.remove(&hash);
+    drafts.fresh.remove(&key);
     Ok(Some((id, field(&view["notice"]).to_owned())))
 }

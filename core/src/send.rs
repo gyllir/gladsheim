@@ -4,6 +4,38 @@ use super::*;
 use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 
+/// After the engine has matched a second opinion receipt, read just its completed
+/// reply. A stopped room's normal view omits answers and their details.
+pub fn stopped_second(db: &Connection, code: &str, turn: &Value) -> Result<Value> {
+    let job = turn["job"].as_str().context("missing turn")?;
+    let (id, answer, issue, raw): (String, String, bool, Option<String>) = db.query_row(
+        "SELECT r.id,j.answer,EXISTS(SELECT 1 FROM tool_issues WHERE job=j.job),n.usage
+         FROM sent_messages s JOIN reviews r ON r.id=s.review JOIN jobs j ON j.review=r.id
+         LEFT JOIN native_runs n ON n.job=j.job
+         WHERE s.token=? AND r.phase='stopped' AND j.job=? AND j.seat='b'
+         AND j.state='done' AND j.answer IS NOT NULL AND
+         (EXISTS(SELECT 1 FROM round_turns WHERE job=j.job)
+          OR EXISTS(SELECT 1 FROM room_replies WHERE job=j.job))",
+        params![format!("second-{code}"), job],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    let mut reply = turn.clone();
+    if discussion::purpose(db, &id)? == "review" && discussion::second_review(db, &id, job)? {
+        reply["coverage"] = coverage(&answer);
+        reply["coverage_text"] = json!(coverage_text(&reply["coverage"]));
+    }
+    if reply["native"].is_object() {
+        let data = raw
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        usage::models(&mut reply["native"], &data);
+        usage::context(&mut reply["native"], &data);
+    }
+    reply["tool_issue"] = json!(issue);
+    reply["answer"] = json!(answer);
+    Ok(reply)
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Submission {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -282,6 +314,14 @@ impl Submission {
             );
             let id = id.context("This room was deleted. Nothing was sent.")?;
             return Ok((state(db, &id)?, false));
+        }
+        if let (Some(prior), Challenge { id, .. }) = (&self.resume, &self.message) {
+            ensure!(!delivery::vm(db, id)?, "Use fresh in VM mode.");
+            ensure!(
+                !db.prepare("SELECT 1 FROM check_material WHERE job=?")?
+                    .exists([prior])?,
+                "Start a fresh session after a check."
+            );
         }
         ensure!(
             self.mattermost.is_none()

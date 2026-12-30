@@ -93,8 +93,13 @@ and **sends the original material**. Remove anything you want to keep
 private and preview again. A plain message has no extra step.
 
 While writing, press **F6** to inspect recipients, roles, source labels,
-byte counts, the selected quote and shared history. The preview distinguishes
-the temporary text brief from a project checkout. In an editable draft,
+byte counts, the selected quote and shared history. An address such as
+`@B` limits the preview to the immediate recipient. F6 lists applicable
+notebook grants and checks the current note text for secrets. Follow-ups
+include the pinned Git diff when present. The opening review question
+stays visible and is checked even when you exclude all earlier answers.
+The preview distinguishes the temporary text brief from a project
+checkout. In an editable draft,
 press **F4** there to select sources. Press **1** to **8** in the context
 preview to read the exact attachment retained in the draft. This works
 even if the file on disk has since changed. A Git preview resolves the selected

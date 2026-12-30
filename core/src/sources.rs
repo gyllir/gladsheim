@@ -1641,7 +1641,38 @@ pub fn test_preview(sources: &Path, db: &Connection, revision: &str) -> Result<V
         matches!(revision.len(), 40 | 64) && revision.bytes().all(|c| c.is_ascii_hexdigit()),
         "Expected a full commit"
     );
-    let mut policy=work_policy(sources,db,revision)?
+    test_policy(work_policy(sources, db, revision)?, revision)
+}
+
+fn work_source(sources: &Path, e: &Entry) -> bool {
+    e.work.is_some()
+        && ours(sources, e)
+        && (!e.managed || fs::read_to_string(e.path.join(".git").join(MARKER)).ok() == e.remote)
+        && workspace::check_root(&e.path).is_ok()
+}
+
+/// An edited snapshot belongs to the registered checkout that produced it.
+/// The engine checks the same stamp against the retained commit before running it.
+pub fn edited_test(
+    entries: &[Entry],
+    sources: &Path,
+    repo: &Path,
+    revision: &str,
+) -> Result<Value> {
+    let mut matches = entries
+        .iter()
+        .filter(|e| e.path == repo && work_source(sources, e))
+        .filter_map(|e| e.work.as_ref().map(|w| w.policy(&e.name)));
+    let policy = matches.next();
+    ensure!(
+        matches.next().is_none(),
+        "Several permitted projects use this checkout"
+    );
+    test_policy(policy, revision)
+}
+
+fn test_policy(policy: Option<Value>, revision: &str) -> Result<Value> {
+    let mut policy=policy
         .filter(|p|p["test"].as_array().is_some_and(|t|!t.is_empty()))
         .context("Grant a project test with gladsheim source allow NAME --profile PROFILE --profile REVIEWER -- COMMAND")?;
     policy["stamp"] = json!(format!(
@@ -1682,11 +1713,7 @@ pub fn work_policy(sources: &Path, db: &Connection, base: &str) -> Result<Option
     let found: Vec<_> = list(db)?
         .into_iter()
         .filter(|e| {
-            e.work.is_some()
-                && ours(sources, e)
-                && (!e.managed
-                    || fs::read_to_string(e.path.join(".git").join(MARKER)).ok() == e.remote)
-                && workspace::check_root(&e.path).is_ok()
+            work_source(sources, e)
                 && crate::workspace::git(
                     &e.path,
                     &["cat-file", "-e", &format!("{base}^{{commit}}")],

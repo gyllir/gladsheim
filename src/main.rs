@@ -924,6 +924,15 @@ impl Write for Timed {
         Ok(())
     }
 }
+fn project_test_preview(test: &Value) -> Value {
+    let mut out = json!({"stamp":test["stamp"], "preview":test["preview"],
+                    "test":test["command"], "test_minutes":test["test_minutes"], "test_unsandboxed":test["test_unsandboxed"]});
+    if test["setup_command"].is_array() {
+        out["setup"] = test["setup_command"].clone();
+    }
+    out
+}
+
 fn engine(home: &Path, enable_native: bool) -> Result<()> {
     let lock = fs::OpenOptions::new()
         .create(true)
@@ -1035,12 +1044,7 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
                     &db,
                     revision,
                 )?;
-                let mut out = json!({"stamp":test["stamp"], "preview":test["preview"],
-                    "test":test["command"], "test_minutes":test["test_minutes"], "test_unsandboxed":test["test_unsandboxed"]});
-                if test["setup_command"].is_array() {
-                    out["setup"] = test["setup_command"].clone();
-                }
-                return Ok(out);
+                return Ok(project_test_preview(&test));
             }
             let (message, submitted) = match &mut cmd {
                 Action::Send(s) => (&mut s.message, true),

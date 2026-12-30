@@ -400,6 +400,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             offset = (start + relative).min(next.saturating_sub(1));
         }
         if jump_unread {
+            bottom = usize::MAX;
             jump_unread = false;
             // Search historically opens the latest answer when the user has
             // never bookmarked this room. The index starts at the top instead.
@@ -763,11 +764,11 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                                 continue;
                             }
                             if !commands.iter().any(|(c, _)| *c == 'm') {
-                                // With every answer in, only the turn limit can block sending.
-                                notice = if commands.iter().any(|(c, _)| *c == 'l') {
-                                    "Too few turns left to ask everyone. Esc, then l adds turns. Your text stays here."
-                                } else {
-                                    "Answers are still pending. Your text stays here."
+                                notice = match view["can"]["ask"].as_str() {
+                                    Some("paused") => "Room paused. Esc, then u resumes it. Your text stays here.",
+                                    Some("expired") => "Time expired. Esc, then l adds time. Your text stays here.",
+                                    Some("budget") => "Too few turns left to ask everyone. Esc, then l adds turns. Your text stays here.",
+                                    _ => "Answers are still pending. Your text stays here.",
                                 }
                                 .into();
                                 continue;
@@ -905,6 +906,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                         selection = Some(id);
                         reading = true;
                         let saved = selection.as_ref().and_then(|id| search.positions.get(id));
+                        bottom = usize::MAX;
                         jump_unread = saved.is_none();
                         (offset, focus) = saved.copied().unwrap_or_default();
                         follow = false;

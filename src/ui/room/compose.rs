@@ -15,11 +15,14 @@ struct Draft {
     check: Option<setup::Check>,
     after: Option<String>,
 }
+type FreshDrafts = std::collections::BTreeMap<(String, &'static str, String), (Value, Vec<String>)>;
+
 #[derive(Default)]
 pub(in crate::ui) struct Drafts {
     pub(in crate::ui) direct: bool,
     additions: Vec<(String, Vec<Value>, String)>,
     text: std::collections::BTreeMap<(String, char, String), Draft>,
+    pub(super) fresh: FreshDrafts,
     pub(super) retries: std::collections::BTreeMap<String, String>,
 }
 
@@ -188,7 +191,7 @@ pub(super) fn write(
     let point = preset.filter(|_| !opening);
     let count = match key {
         'o' => 1,
-        '3' | 'n' => saved
+        '3' | 'n' | 'i' => saved
             .and_then(|g| g["size"].as_u64())
             .unwrap_or(if key == '3' { 3 } else { 2 }) as usize,
         _ if opening => 2,
@@ -373,7 +376,7 @@ pub(super) fn write(
         ),
         'i' => (
             "Brainstorm",
-            "Build on each other's ideas. Both see your message. No project files.",
+            "Share ideas and build on earlier suggestions. No project files.",
             "What would you like ideas for?",
         ),
         't' => (
@@ -602,6 +605,9 @@ pub(super) fn write(
         selected
     };
     let mut editor = setup::Editor {
+        view,
+        mentions: matches!(key, 'm' | 'w' | '@') && point.is_none(),
+        notebook: native && !opening && key != '!' && key != 'c',
         test: false,
         flexible_group: key == '3'
             && native
@@ -717,12 +723,20 @@ pub(super) fn write(
                 } else {
                     editor.config.profile(seat, profile_spec(&defaults[seat]))
                 }
-            } else if let Some(job) = previous_native(jobs, seat) {
+            } else if let Some(job) = jobs
+                .iter()
+                .rposition(|j| {
+                    j["seat"] == seat && j["state"] == "done" && j["omission"] != "passed"
+                })
+                .and_then(|i| previous_native(&jobs[..=i], seat))
+            {
+                // A pass keeps the profile, but only the latest turn can be resumed.
                 if key != '!'
                     && recipient.is_some()
                     && quote.is_none()
                     && editor.plan.history_start == 0
-                    && !job["point"]["material"].is_string()
+                    && resumable(view, job)
+                    && previous_native(jobs, seat).is_some()
                 {
                     prior = Some(field(&job["job"]).to_owned())
                 }
@@ -929,7 +943,7 @@ pub(super) fn write(
     }
     // Keep the draft and settings indexed by the original form, when trailing seats are empty.
     let count = editor.audience_size(&v);
-    let (addressed, question) = if matches!(key, 'm' | 'w' | '@') && point.is_none() {
+    let (addressed, question) = if editor.mentions {
         ensure!(
             key != '@' || v[0].trim_start().starts_with('@'),
             "Start with @ and the participant name"

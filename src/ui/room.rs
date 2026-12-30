@@ -887,9 +887,9 @@ pub(super) fn perform(
                     ("review", Some(2)) if group["git_chat"] == true => 'G',
                     ("review", _) => 'n',
                     ("topic", _) => 't',
+                    ("brainstorm", _) => 'i',
                     (_, Some(1)) => 'o',
                     (_, Some(3..)) => '3',
-                    ("brainstorm", _) => 'i',
                     _ => 'g',
                 };
                 return compose::write(home, view, key, native_enabled, drafts, None, Some(group));
@@ -1442,6 +1442,10 @@ pub(super) fn perform(
 }
 
 use gladsheim_core::channel::{previous_native, profile_spec};
+fn resumable(view: &Value, job: &Value) -> bool {
+    view["vm"] != true && job["point"]["material"].is_null() && job["point_questions"].is_null()
+}
+
 fn launch(home: &Path, view: &Value) -> Result<Option<(String, String)>> {
     let id = field(&view["id"]).to_owned();
     let jobs = view["jobs"].as_array().context("missing jobs")?;
@@ -1452,6 +1456,11 @@ fn launch(home: &Path, view: &Value) -> Result<Option<(String, String)>> {
     let shared = ready
         .first()
         .is_some_and(|job| job["discussion"].is_object());
+    let direct = ready.first().is_some_and(|job| {
+        job["room_reply"] == true
+            && job["point_questions"].is_null()
+            && job["point"]["material"].is_null()
+    });
     if shared
         && view["participants"]
             .as_array()
@@ -1472,7 +1481,7 @@ fn launch(home: &Path, view: &Value) -> Result<Option<(String, String)>> {
         let previous = previous_native(jobs, seat);
         let remembered = previous.is_none();
         let profile = if let Some(last) = previous {
-            if !shared {
+            if !shared && resumable(view, last) && resumable(view, job) {
                 prior = Some(field(&last["job"]).to_string());
             }
             profile_spec(&last["native"])
@@ -1495,7 +1504,11 @@ fn launch(home: &Path, view: &Value) -> Result<Option<(String, String)>> {
     }
     if prior.is_some() {
         fields.push((
-            "Session   fresh (no prior answers) / resume (same audience only)",
+            if direct {
+                "Session   fresh with shared history / resume previous session"
+            } else {
+                "Session   fresh (no prior answers) / resume (same audience only)"
+            },
             "fresh".into(),
         ));
     }
@@ -1516,7 +1529,9 @@ fn launch(home: &Path, view: &Value) -> Result<Option<(String, String)>> {
     };
     let Some(values) = edit_fields(
         &title,
-        if shared {
+        if direct {
+            "A fresh client receives the shared history, including published answers. F2 Claude   F3 Codex"
+        } else if shared {
             "Fresh sessions share initial answers and shared rounds. F2 Claude   F3 Codex"
         } else {
             "F2 Claude   F3 Codex   or provider:model:effort   Ctrl-U clears"
