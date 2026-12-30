@@ -247,10 +247,6 @@ pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Resul
             "INSERT INTO chat_dispatch(job) SELECT ?1 FROM chat_dispatch WHERE job=?2",
             params![new, job],
         )?;
-        tx.execute(
-            "INSERT INTO chat_turns SELECT ?1 FROM chat_turns WHERE job=?2",
-            params![new, job],
-        )?;
         asked.push(new);
     }
     Ok(asked)

@@ -254,7 +254,6 @@ fn repeat(db: &Connection, old: &str) -> Result<String> {
         "UPDATE reassessments SET job=? WHERE job=?",
         "UPDATE round_turns SET job=? WHERE job=?",
         "INSERT INTO chat_dispatch(job) SELECT ? FROM chat_dispatch WHERE job=?",
-        "INSERT INTO chat_turns SELECT ? FROM chat_turns WHERE job=?",
     ] {
         db.execute(sql, args)?;
     }

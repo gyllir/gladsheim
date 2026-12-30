@@ -87,9 +87,6 @@ impl Receipt {
             "INSERT INTO sent_messages VALUES(?,?,?)",
             params![self.0, self.1, id],
         )?;
-        if self.0.starts_with("mm-") {
-            dispatch::asked_there(db, id, self.3)?;
-        }
         if let Some(code) = self.0.strip_prefix("mm-files-") {
             // The send transaction just queued exactly this many turns.
             let sources = channel_sources(db, code)?;

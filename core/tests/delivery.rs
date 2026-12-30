@@ -562,26 +562,10 @@ fn a_linked_thread_gets_what_its_round_leads_to() -> Result<()> {
             assert!(job["asked_by"].is_string());
             reply(&mut db, &job, text)?;
         }
-        // Each turn keeps where the owner asked, also the questions it leads to.
-        let view = apply(&mut db, Show { id: id.clone() })?;
-        let round = view["jobs"].as_array().unwrap().iter().rev().take(4);
-        assert!(
-            round
-                .map(|j| j["asked_in_mattermost"] == true)
-                .eq([token.starts_with("mm-"); 4]),
-            "{token}"
-        );
         let now = queued(&mut db)?;
         assert_eq!(now - before, own + asked, "{token}");
         before = now;
     }
-    // A home from before the origin was kept opens, and its turns name none.
-    db.execute("DROP TABLE chat_turns", [])?;
-    drop(db);
-    let mut db = open(&dir.path().join("db"))?;
-    let view = apply(&mut db, Show { id })?;
-    let jobs = view["jobs"].as_array().unwrap();
-    assert!(jobs.iter().all(|j| j["asked_in_mattermost"].is_null()));
     Ok(())
 }
 #[test]
@@ -2695,7 +2679,7 @@ fn an_interrupt_returns_only_turns_no_client_claimed() -> Result<()> {
 }
 
 #[test]
-fn an_export_counts_turns_in_a_vm_unless_their_question_never_arrived() -> Result<()> {
+fn an_export_leaves_out_only_turns_whose_vm_could_not_be_created() -> Result<()> {
     let (_dir, mut db, id, jobs) = fixture()?;
     db.execute("UPDATE reviews SET phase='open',remaining=9", [])?;
     let ask = |db: &mut rusqlite::Connection, question: &str| -> Result<String> {
@@ -2713,16 +2697,17 @@ fn an_export_counts_turns_in_a_vm_unless_their_question_never_arrived() -> Resul
         let job = view["jobs"].as_array().unwrap().last().unwrap()["job"].clone();
         Ok(job.as_str().unwrap().to_owned())
     };
-    // One turn could not create its VM, one lacked a login inside it.
+    let released = "INSERT INTO events(review,kind,job) VALUES(?,'released_before_start',?)";
+    // One turn could not create its VM. In the other a client can have read the question
+    // before its login failed, and the next attempt got no VM.
     let [a, b] = jobs;
-    in_vm(&db, &a)?;
-    sandbox_failed(&db, &a)?;
     in_vm(&db, &b)?;
-    db.execute(
-        "INSERT INTO events(review,kind,job) VALUES(?,'released_before_start',?)",
-        [&id, &b],
-    )?;
+    login_required(&db, &b)?;
+    db.execute(released, [&id, &b])?;
     for job in [a, b] {
+        in_vm(&db, &job)?;
+        sandbox_failed(&db, &job)?;
+        db.execute(released, [&id, &job])?;
         apply(&mut db, Pass { job })?;
     }
     // One failed first and answered at the next attempt.
@@ -2757,7 +2742,7 @@ fn an_export_counts_turns_in_a_vm_unless_their_question_never_arrived() -> Resul
     )?;
     let text = apply(&mut db, Export { id })?;
     let text = text.as_str().unwrap();
-    assert!(text.contains("Git clones, 2 turns in disposable"), "{text}");
+    assert!(text.contains("Git clones, 3 turns in disposable"), "{text}");
     Ok(())
 }
 
