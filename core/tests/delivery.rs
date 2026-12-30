@@ -1371,6 +1371,100 @@ fn one_approval_covers_only_the_open_points_shown() -> Result<()> {
 }
 
 #[test]
+fn a_reply_stays_with_the_assessment_it_answered() -> Result<()> {
+    let (_dir, mut db, id, [a, b]) = fixture()?;
+    db.execute("UPDATE reviews SET remaining=10", [])?;
+    for (job, text) in [(a, "FINDING high file:1 broken"), (b, "Checked")] {
+        apply(
+            &mut db,
+            Respond {
+                job,
+                text: text.into(),
+            },
+        )?;
+    }
+    apply(&mut db, Reveal { id: id.clone() })?;
+    let mut ask = |question: &str| -> Result<()> {
+        let check = |approve| Check {
+            id: id.clone(),
+            seat: "b".into(),
+            source: "P1".into(),
+            question: question.into(),
+            approve,
+            after: None,
+            paragraph: None,
+            against: None,
+            again: false,
+            material: Some(gladsheim_core::MaterialChoice::Argument),
+        };
+        let code = apply(&mut db, check(None))?["approve"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let sent = apply(&mut db, check(Some(code)))?;
+        let job = sent["jobs"].as_array().unwrap().last().unwrap()["job"].clone();
+        apply(
+            &mut db,
+            Respond {
+                job: job.as_str().unwrap().into(),
+                text: "P1: yes".into(),
+            },
+        )?;
+        Ok(())
+    };
+    ask("On Linux?")?;
+    let mut request = gladsheim_core::recheck::Request {
+        id: id.clone(),
+        number: 1,
+        seat: Some("b".into()),
+        independent: false,
+        client: None,
+        question: Some("Does it hold on Windows?".into()),
+        criterion: None,
+        material: None,
+        repo: None,
+        revision: None,
+        again: false,
+        approve: None,
+    };
+    let preview = apply(&mut db, Recheck(Box::new(request.clone())))?;
+    request.approve = Some(preview["approve"].as_str().unwrap().into());
+    let view = apply(&mut db, Recheck(Box::new(request)))?;
+    let job = view["jobs"].as_array().unwrap().last().unwrap()["job"].clone();
+    apply(
+        &mut db,
+        Respond {
+            job: job.as_str().unwrap().into(),
+            text: "Confirmed".into(),
+        },
+    )?;
+    apply(
+        &mut db,
+        Decide {
+            id: id.clone(),
+            decision: "Ship".into(),
+            evidence: "Read".into(),
+            record: Default::default(),
+        },
+    )?;
+    let draft = Adr {
+        id: id.clone(),
+        points: vec![1],
+    };
+    for action in [Export { id }, draft] {
+        let export = apply(&mut db, action)?;
+        let export = export.as_str().unwrap();
+        let at = |text: &str| {
+            let found = export.find(text);
+            found.unwrap_or_else(|| panic!("{text}: {export}"))
+        };
+        assert!(at("Assessment v1") < at("Answer · Turn 3"));
+        assert!(at("Answer · Turn 3") < at("Assessment v2"));
+    }
+    Ok(())
+}
+
+#[test]
 fn recheck_a_finding_and_choose_the_assignment_base() -> Result<()> {
     use gladsheim_core::{Verdict, recheck::Request, work::Command as Assignment};
     let (d, mut db, id, jobs) = fixture()?;
@@ -3847,7 +3941,7 @@ fn rejections_outlive_a_second_revision() -> Result<()> {
     let view = round(&mut db, &third, finding)?;
     assert_eq!(
         view["points"][0]["place_note"],
-        "earlier rejected as P1: by design"
+        format!("earlier rejected as P1 in {id}: by design")
     );
     // A later verdict on the same place replaces the rejection.
     resolve(
@@ -3857,6 +3951,81 @@ fn rejections_outlive_a_second_revision() -> Result<()> {
         "reproduced",
     )?;
     assert_eq!(revise(&mut db, &third, "three")?.1, 0);
+    Ok(())
+}
+
+#[test]
+fn a_rejection_is_remembered_over_several_revisions() -> Result<()> {
+    let (dir, mut db, mut id, _) = fixture()?;
+    let first = id.clone();
+    db.execute("UPDATE reviews SET remaining=20", [])?;
+    let repo = dir.path().join("repo");
+    let answers = [
+        "FINDING high file:2 original\n\nFINDING low file:1 other",
+        "FINDING low file:1 other",
+        "FINDING high file:2 again\n\nFINDING low file:1 again",
+    ];
+    for (round, answer) in answers.iter().enumerate() {
+        db.execute(
+            "UPDATE jobs SET state='done',answer=CASE seat WHEN 'a' THEN ? ELSE 'Nothing' END WHERE review=?",
+            [answer, id.as_str()],
+        )?;
+        let view = apply(&mut db, Reveal { id: id.clone() })?;
+        if round == 2 {
+            let points = &view["points"];
+            assert_eq!(
+                points[0]["place_note"],
+                format!("earlier rejected as P1 in {first}: reason 0")
+            );
+            // A newer verdict at the same place replaces the older rejection.
+            assert_eq!(points[1]["place_note"], "earlier rejected as P1: reason 1");
+            break;
+        }
+        for point in view["points"].as_array().unwrap() {
+            apply(
+                &mut db,
+                Resolve {
+                    id: id.clone(),
+                    number: point["number"].as_u64().unwrap() as usize,
+                    verdict: gladsheim_core::Verdict::Rejected,
+                    evidence: format!("reason {round}"),
+                    guard: None,
+                    objection: None,
+                    revisit: None,
+                },
+            )?;
+        }
+        std::fs::write(repo.join("file"), format!("one\ntwo {round}\n"))?;
+        let (revision, _) = gladsheim_core::workspace::snapshot(&repo, true)?;
+        let revise = |approve| Revise {
+            id: id.clone(),
+            repo: repo.clone(),
+            root: Some(dir.path().into()),
+            revision: revision.clone(),
+            question: None,
+            point: None,
+            again: false,
+            omit_rejected: false,
+            approve,
+        };
+        let preview = apply(&mut db, revise(None))?;
+        assert_eq!(preview["rejected"], 2);
+        let context = preview["context"].as_str().unwrap();
+        assert!(context.contains("original") && context.contains("reason 0"));
+        assert_eq!(context.contains("reason 1"), round == 1);
+        // Both versions have a P1. The review tells them apart.
+        for (review, reason) in [(&first, "reason 0"), (&id, &format!("reason {round}"))] {
+            assert!(
+                context.lines().any(|l| l.contains("\"P1\"")
+                    && l.contains(&format!("\"review\":\"{review}\""))
+                    && l.contains(reason)),
+                "{context}"
+            );
+        }
+        let code = preview["code"].as_str().unwrap().to_owned();
+        let next = apply(&mut db, revise(Some(code)))?;
+        id = next["id"].as_str().unwrap().to_owned();
+    }
     Ok(())
 }
 

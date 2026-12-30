@@ -458,7 +458,7 @@ The room and all reviewers get the same command, result and quoted last
 lines of output. Before saving or sharing test output, Gladsheim replaces
 likely secrets with `[removed]` and records the removal in the result.
 This also applies during an assignment. Lines longer than 64 KiB are
-removed before the output is shortened. A failed test still starts the review. The room and
+removed before the output is shortened and counted apart from likely secrets. A failed test still starts the review. The room and
 client time limits start after the test.
 
 Pause or interrupt ends the test and pauses the room. Stop closes it.
@@ -542,14 +542,16 @@ and keep that flag when approving. In the terminal use **Omit rejected
 points** under **Review at a new revision**. The choice is part of the approval.
 
 This block quotes the claim, place when known and reason for up to twelve
-rejections from this and earlier versions, newest first. A later point at the
-same path and line replaces an earlier rejection. Long fields are shortened. The block reports
+rejections, newest first, including those from earlier versions. Point
+numbers can repeat between versions, so each entry names its review. A newer
+point at the same path and line replaces an older rejection. Long fields are shortened. The block reports
 how many points did not fit. Reviewers should name the earlier point and
 bring new evidence to raise it again. Without rejections the review opens
 as before.
 
 After reveal a new finding at the same path and line as a rejected point
-shows the earlier number and reason, even if the block was left out.
+shows the earlier number and reason, even if the block was left out. If
+the rejection is older than the previous version, it also names that review.
 A missing path or line is marked **place not found in this commit**.
 Points carried into a revised review are checked again at the new commit.
 Gladsheim reads the pinned Git commit for up to two seconds per reveal.

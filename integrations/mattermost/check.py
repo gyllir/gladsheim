@@ -4318,7 +4318,8 @@ class Test(unittest.TestCase):
                 return dict(items=[],coverage=view["jobs"])
             self.assertEqual(args, ("why","room"))
             return ("Coverage · Turn 1\n    Checked: Beleg\n    Not checked: nothing\n"
-                    "Coverage · Turn 2\n    no coverage stated\n    Checked: Original\n")
+                    "Coverage · Turn 2\n    no coverage stated\n    Checked: Original\n"
+                    "\nAssignment state · held\n")
         b = Bridge(wire, dict(desktop=False), ":memory:", local)
         self.addCleanup(b.db.close)
         root = wire.post("!glad waiting")
@@ -4330,6 +4331,7 @@ class Test(unittest.TestCase):
             self.assertIn("Nicht geprüft: nichts",body)
             self.assertIn("Kein Prüfumfang angegeben",body)
         self.assertIn("Checked: Original",wire.out[-1][1])
+        self.assertIn("Stand des Auftrags · angehalten",wire.out[-1][1])
 
     def test_recheck_finding_target(self):
         wire = Wire()

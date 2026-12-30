@@ -41,7 +41,8 @@ to take criteria from a home template. `--criteria TEXT` takes precedence.
 The preview shows the criteria. Edit them with `work REVIEW set criteria TEXT`.
 Separate lines request individual verdicts for up to 20 criteria.
 The terminal, `gladsheim work REVIEW status`, export and the acceptance
-card show the latest attempt by reviewer. A `pass` with a `not met`
+card show the latest attempt by reviewer. If an approved assignment is
+held or cancelled, the export also names that state. A `pass` with a `not met`
 criterion adds an owner note. It leaves acceptance available.
 
 For a bug fix, add `--red-green` to `gladsheim work REVIEW plan` or to both
@@ -66,7 +67,8 @@ work continues after an update that words the task differently. For a draft,
 choose the reference again and check the new text before approval.
 If the point and room commits differ,
 the preview shows both. Choose a full commit as the base before approval.
-The point commit needs a clean working copy in this room.
+The point commit needs a clean working copy in this room. The terminal
+offers it only if that copy is still there and unchanged.
 Use `gladsheim work REVIEW set base SHA` or `!glad adjust base SHA`.
 Gladsheim checks project permissions for that commit.
 
@@ -164,7 +166,7 @@ clone's Git settings
 (config, info, hooks, HEAD) are unchanged, stages all changes and refuses
 dotfiles, files in dot directories, agent instruction files (`CLAUDE.md`,
 `AGENTS.md` and variants) or anything outside `files`, links and
-submodules. It checks for unresolved conflict blocks, commits locally and
+submodules, including their deletion. It checks for unresolved conflict blocks, commits locally and
 runs the owner's test command in that clone with the time limit. If a
 correction undoes the whole change, the assignment holds without a test or
 review. CRLF,
@@ -269,8 +271,8 @@ known caches is refused if anything inside is hidden (`.env`, `.git`). Without
 `--unsandboxed-test` to `source allow`; then it runs with network and the
 owner's account, still with the minimal environment, and the test summary
 says *unsandboxed*. Ignored files the writer left behind are removed before the
-commit and named in the record (`dropped_ignored`), including what the
-setup created. Build output is
+commit. The record (`dropped_ignored`) has up to 50 entries and counts the
+others, including what the setup created. A fully ignored folder is one entry. Build output is
 removed afterwards; a test that changes tracked files
 stops the work, and stopping the work or its deadline ends a running
 test. A failing test on a writer's change sends the command and output
@@ -350,7 +352,7 @@ The same role and profile get the question and answer in a fresh call.
 The writer keeps earlier answers to writer questions. Reviewers see all
 answered questions as requirements within the approved scope.
 It costs one approved call. Gladsheim refuses if too few calls remain
-to finish. It adds the time spent waiting for the owner to the deadline.
+to finish. The status then says so and offers no answer. It adds the time spent waiting for the owner to the deadline.
 Pausing an open room delays the next assignment step until the room
 resumes. A running step can finish. An ordinary pause adds no time.
 The approved scope, files, profiles and permissions still apply. Assignments from older builds keep their original

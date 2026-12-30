@@ -119,13 +119,31 @@ pub(super) fn line_counts(
 
 /// Files a copy of the current commit would lack or show in an older state.
 pub fn local_edits(dir: &Path) -> Result<usize> {
-    let args = [
+    let own = owner_files(dir)?;
+    let mut args: Vec<&str> = own.iter().flat_map(|set| ["-c", set]).collect();
+    args.extend([
         "--no-optional-locks",
         "status",
         "--porcelain",
         "--untracked-files=all",
-    ];
+    ]);
     Ok(git(dir, &args)?.lines().count())
+}
+/// local_git leaves the owner's Git config out. What decides which files belong into a
+/// commit, and with which line endings, still counts.
+fn owner_files(repo: &Path) -> Result<Vec<String>> {
+    let mut own = vec![];
+    for (key, kind) in [
+        ("core.excludesFile", "--type=path"),
+        ("core.autocrlf", "--no-type"),
+        ("core.eol", "--no-type"),
+    ] {
+        let value = owner_config(repo, kind, key)?;
+        if !value.is_empty() {
+            own.push(format!("{key}={value}"));
+        }
+    }
+    Ok(own)
 }
 /// The checkout as it is now, as a commit on top of HEAD: edits, deletions and new files
 /// that Git does not ignore. The owner's index, branches and files stay as they are; the
@@ -164,19 +182,7 @@ fn snapshot_with_scan(
             .open(&index)?
             .set_modified(time)?;
     }
-    // local_git leaves the owner's Git config out. What decides which files belong into a
-    // commit, and with which line endings, still counts.
-    let mut own = vec![];
-    for (key, kind) in [
-        ("core.excludesFile", "--type=path"),
-        ("core.autocrlf", "--no-type"),
-        ("core.eol", "--no-type"),
-    ] {
-        let value = owner_config(repo, kind, key)?;
-        if !value.is_empty() {
-            own.push(format!("{key}={value}"));
-        }
-    }
+    let own = owner_files(repo)?;
     let objects = repo.join(git(repo, &["rev-parse", "--git-path", "objects"])?);
     let objects = std::path::absolute(objects)?;
     let command = || -> Result<Command> {
@@ -627,7 +633,9 @@ fn change_text(
         let done = (&mut patch).take(16384).read_until(b'\n', &mut line)? == 0;
         if done || start && line.starts_with(b"diff --git ") {
             let (bytes, _) = display_patch(&file);
-            let body = bytes.trim_start_matches("diff --git ").trim_end();
+            // Trailing spaces belong to the change.
+            let body = bytes.trim_start_matches("diff --git ");
+            let body = body.strip_suffix('\n').unwrap_or(body);
             if file.len() > limit + 16 || body.len() > room {
                 left_out += 1;
             } else if !body.is_empty() {
@@ -1294,12 +1302,16 @@ pub fn writer_result(
         "The writer moved HEAD itself. Inspect the retained checkout"
     );
     // Build output of the writer is not part of the change; name what is dropped.
-    let dropped: Vec<String> = git(dir, &["clean", "-nffdX"])?
+    let mut dropped: Vec<String> = git(dir, &["clean", "-nffdX"])?
         .lines()
         .filter_map(|l| l.strip_prefix("Would remove "))
         .map(str::to_owned)
-        .take(50)
         .collect();
+    if dropped.len() > 50 {
+        let more = dropped.len() - 50;
+        dropped.truncate(50);
+        dropped.push(format!("and {more} more"));
+    }
     git(dir, &["clean", "-ffdXq"])?;
     git(dir, &["add", "-A", "--", "."])?;
     let checked = (|| -> Result<bool> {
@@ -1309,9 +1321,17 @@ pub fn writer_result(
         let mut fields = raw.split('\0').filter(|f| !f.is_empty());
         while let Some(meta) = fields.next() {
             let name = fields.next().context("unexpected diff")?;
-            let new_mode = meta.split(' ').nth(1).unwrap_or_default();
+            let mut modes = meta.trim_start_matches(':').split(' ');
+            let old_mode = modes.next().unwrap_or_default();
+            let new_mode = modes.next().unwrap_or_default();
+            // Deleting a link counts like adding one.
+            let mode = if new_mode == "000000" {
+                old_mode
+            } else {
+                new_mode
+            };
             ensure!(
-                !matches!(new_mode, "120000" | "160000"),
+                !matches!(mode, "120000" | "160000"),
                 "{name}: links and submodules need the owner's decision"
             );
             if meta.ends_with(" M") && normalization(dir, name)? {
@@ -1693,7 +1713,10 @@ pub(crate) fn project_test(
     policy: &serde_json::Value,
     stop: &dyn Fn() -> bool,
 ) -> Result<(bool, String, String)> {
-    let (status, summary, log) = run_command(dir, policy, "test", stop, false)?;
+    let (status, mut summary, log) = run_command(dir, policy, "test", stop, true)?;
+    if status == "unavailable" {
+        summary = format!("Test could not run. {summary}");
+    }
     Ok((status == "passed", summary, log))
 }
 
@@ -2083,11 +2106,15 @@ fn run_command(
             format!("stopped after {minutes} min{mode}: {line}"),
         ),
     };
-    let summary = if scan.count == 0 {
-        summary
-    } else {
-        format!("{summary} · Possible secrets removed ({})", scan.count)
-    };
+    let mut summary = summary;
+    for (what, count) in [
+        ("Possible secrets", scan.count - scan.long),
+        ("Long lines", scan.long),
+    ] {
+        if count > 0 {
+            summary += &format!(" · {what} removed ({count})");
+        }
+    }
     Ok((outcome, summary, out))
 }
 
@@ -2141,6 +2168,61 @@ mod tests {
         let (sha, _) = snapshot(p, true)?;
         let names = changes(p, &base, &sha, 0)?;
         assert!(names.len() < 70_000 && names.trim_end().ends_with("more files"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_supplied_patch_keeps_trailing_whitespace() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        std::fs::write(p.join("a.txt"), "one  \n")?;
+        std::fs::write(p.join("b.txt"), "b\n")?;
+        let (sha, _) = snapshot(p, true)?;
+        let text = changes(p, &base, &sha, 10_000)?;
+        assert!(text.contains("-one\n+one  \ndiff --git a/b.txt"), "{text}");
+        assert!(text.ends_with("+b\n") && !text.ends_with("\n\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_record_counts_ignored_files_it_does_not_name() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        std::fs::write(p.join(".gitignore"), "*.o\n")?;
+        let base = commit(
+            p,
+            &base,
+            &json!({"base":base,"policy":{"files":[".gitignore"]}}),
+        )?["revision"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        for n in 0..70 {
+            std::fs::write(p.join(format!("{n}.o")), "x")?;
+        }
+        // A folder with only ignored files is one entry.
+        std::fs::create_dir(p.join("zz"))?;
+        for n in 0..9 {
+            std::fs::write(p.join(format!("zz/{n}.o")), "x")?;
+        }
+        std::fs::write(p.join("a.txt"), "two\n")?;
+        let writer = commit(p, &base, &json!({"base":base}))?;
+        let dropped = writer["dropped_ignored"].as_array().unwrap();
+        assert_eq!(dropped.len(), 51);
+        assert_eq!(dropped[50], "and 21 more");
+        Ok(())
+    }
+
+    #[test]
+    fn deleting_a_link_needs_the_owner() -> Result<()> {
+        let (dir, _) = repo();
+        let p = dir.path();
+        std::os::unix::fs::symlink("a.txt", p.join("current"))?;
+        let (base, _) = snapshot(p, true)?;
+        git(p, &["checkout", "-q", "--force", "--detach", &base])?;
+        std::fs::remove_file(p.join("current"))?;
+        let err = commit(p, &base, &json!({"base":base})).unwrap_err();
+        assert!(err.to_string().contains("current: links"), "{err}");
         Ok(())
     }
 
@@ -2405,6 +2487,32 @@ mod tests {
         assert!(!passed);
         assert!(summary.contains("Possible secrets removed (2)"));
         assert_eq!(output, "[removed]\n[removed]\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_line_is_no_secret() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let policy = serde_json::json!({"test_unsandboxed":true,
+            "test":["sh","-c","printf '%70000s\\nlast\\n' x"]});
+        let (passed, summary, output) = project_test(dir.path(), &policy, &|| false)?;
+        assert!(passed && !summary.contains("secrets"), "{summary}");
+        assert!(summary.ends_with("Long lines removed (1)"), "{summary}");
+        assert_eq!(output, "[removed]\nlast\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_review_test_that_never_started_did_not_fail() -> Result<()> {
+        if which("bwrap").is_none() {
+            return Ok(());
+        }
+        let (dir, _) = repo();
+        let run = |command: &str| project_test(dir.path(), &json!({"test":[command]}), &|| false);
+        let (passed, summary, _) = run("missing-test-program")?;
+        assert!(!passed);
+        assert!(summary.starts_with("Test could not run."), "{summary}");
+        assert!(run("false")?.1.starts_with("failed"));
         Ok(())
     }
 

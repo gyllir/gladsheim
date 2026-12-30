@@ -2078,9 +2078,9 @@ fn apply_room(
             owner_question.to_owned()
         };
         valid(&question)?;
-        let rejected = points::rejected(db, &old)?;
-        let shown: Vec<&Value> = rejected.iter().collect();
-        let (block, included) = points::rejection_block(&shown, omit_rejected);
+        let rejected = points::rejected(db, old.clone())?;
+        let (block, included) =
+            points::rejection_block(&rejected.iter().collect::<Vec<_>>(), omit_rejected);
         let mut scan = secrets::Scan::default();
         let shown_question = scan.redact("Question", &question);
         let shown_block = scan.redact("Rejected points", &block);

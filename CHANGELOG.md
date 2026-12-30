@@ -14,6 +14,7 @@ Changes to know about:
 - A new version waits until open turns and assignments are finished. It keeps the acceptance criteria.
 - Assignments with the default text-only scope refuse binary changes.
 - Adoption previews that are open during the update must be requested again. An approval is void if the steps shown in the preview have changed.
+- Adoption previews that are open during the update must be requested again. An approval is void if the steps shown in the preview have changed.
 - A reviewer reply with malformed JSON or a repeated field holds the assignment instead of passing it.
 
 Speed
@@ -46,6 +47,8 @@ Mattermost
 - `!glad stop` in a closed room says that it is closed. A closing phrase links the assignment that still waits for you.
 - If a client is signed out, the proposal stays and `!glad refresh` continues after you sign in.
 - A diff that would need more than four posts appears as a file list.
+- A project test that timed out, was stopped or could not run is no longer reported as failed. Notices show the full reason why an assignment holds.
+- `!glad change-group` keeps a saved brainstorm a brainstorm.
 
 Assignments and points
 
@@ -69,6 +72,16 @@ Assignments and points
 - A verdict on a carried point names the new commit only if a reviewer answered there, otherwise the last commit it was checked on.
 - Repeating a check with the two statements swapped asks for confirmation.
 - Cancelling an assignment, or reaching its deadline, also interrupts the running Codex turn. A new assignment can start after an earlier one expired.
+- Rejected findings are remembered across several revisions, and the reviewer sees which review each came from.
+- Exports include the criterion verdicts of held and cancelled assignments and name their state. Replies to a point appear under the assessment they answered.
+- The assignment record says how many further ignored entries were removed. Overlong lines of a test output are reported as “Long lines removed” instead of possible secrets.
+- A review test that cannot start in the sandbox is reported as “Test could not run”.
+- Deleting a tracked link or submodule holds the assignment, like adding one. The review prompt keeps trailing spaces of the patch.
+- Assignment text and answers accept tabs and Windows line endings. The secret warning of a draft also counts the listed choices.
+- Status offers an answer to an assignment only if enough calls are left. The commit of a point is offered as a base only if its working copy is unchanged.
+- Coverage lines are recognized with bold keywords, headings and lists.
+- Decision steps tell C, C++ and C# apart, accept a bold tag with the colon outside, refuse numbers such as `-1` and close when the room is decided.
+- “Do you have sources for that?” goes to the participants, “Do you have my sources now?” is still answered locally. Reports such as “Codex finished implementing it” open no draft.
 
 Repositories and handover
 
@@ -101,6 +114,14 @@ Terminal and second opinions
 - Calling an unfinished second opinion again warns before the other agent would read your answer.
 - The `voice` preview names the `--client` needed for sending.
 - Changing the group of a room from the channel explains a problem with the directory.
+- **F6** names a running session that holds a seat. For a decision step it also shows and checks the points, sources and earlier answers added to the request.
+- `@Codex` and `@Claude` address the seat that client last answered for. The @ picker replaces an address you already chose.
+- Chats open at the first unread reply or at the end. The view jumps to a new turn and otherwise stays where you were reading.
+- Refused dates and verdicts, and rechecks with a wrong path or revision, keep the filled form. “Fixed” is offered only when a newer commit is involved.
+- The desktop alert no longer reports complete replies when a client failed.
+- The full form asks only for the profile of the participant you address. In narrow terminals the footer shows the typing keys while you write.
+- Repeating an approved second opinion with `--issue` after ten minutes says that the code was already used.
+- **F8** and failed sends name the actual reason and the key that reopens your draft. The guide explains a decision step without turns left.
 
 Clients, VMs and maintenance
 

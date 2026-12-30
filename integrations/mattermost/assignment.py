@@ -418,7 +418,7 @@ def acceptance(b, room, root, post, signature, order, say, explanation):
     if test=="diff-check passed, no project test configured":
         test=t("diff-check passed, no project test configured")
     else:
-        test=test.replace("passed",t("passed"),1).replace("(unsandboxed)",t("(unsandboxed)"),1).replace("Possible secrets removed",t("Possible secrets removed"),1)
+        test=test.replace("passed",t("passed"),1).replace("(unsandboxed)",t("(unsandboxed)"),1).replace("Possible secrets removed",t("Possible secrets removed"),1).replace("Long lines removed",t("Long lines removed"),1)
     reviews=[]
     for review in history[start+1:]:
         if review.get("answer"):

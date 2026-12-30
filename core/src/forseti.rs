@@ -450,9 +450,12 @@ fn tagged<'a>(answer: &'a str, tags: &[&'static str]) -> Vec<(&'static str, &'a 
     answer
         .lines()
         .filter_map(|line| {
-            let line = line.trim().trim_start_matches(['*', '#', '-', '>', ' ']);
+            let line = line
+                .trim()
+                .trim_start_matches(['*', '_', '#', '-', '>', ' ']);
             tags.iter().find_map(|tag| {
-                let value = line.strip_prefix(tag)?.strip_prefix(':')?;
+                let rest = line.strip_prefix(tag)?.trim_start_matches(['*', '_']);
+                let value = rest.strip_prefix(':')?;
                 Some((*tag, value.trim_matches(['*', ' '])))
             })
         })
