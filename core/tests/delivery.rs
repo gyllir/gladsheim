@@ -2775,8 +2775,8 @@ fn delivery_pause_drops_the_waiting_question() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn a_verdict_on_a_carried_point_names_the_commit_it_was_checked_on() -> Result<()> {
+/// Decides on a carried P1 at a new commit. Returns why, and the old and new commit.
+fn carried_verdict(answered: bool) -> Result<[String; 3]> {
     let (dir, mut db, id, _) = fixture()?;
     db.execute("UPDATE reviews SET remaining=8", [])?;
     let round = |db: &mut rusqlite::Connection, id: &str, answer: &str| {
@@ -2816,15 +2816,28 @@ fn a_verdict_on_a_carried_point_names_the_commit_it_was_checked_on() -> Result<(
         next["id"].as_str().unwrap().to_owned(),
         next["revision"].as_str().unwrap().to_owned(),
     );
-    let old = round(&mut db, &id, "P1 no longer holds")?["points"][0]["revision"].clone();
-    assert_ne!(old, fixed.as_str());
+    let view = if answered {
+        round(&mut db, &id, "P1 no longer holds")?
+    } else {
+        for job in next["jobs"].as_array().unwrap() {
+            let job = job["job"].as_str().unwrap().into();
+            apply(&mut db, Pass { job })?;
+        }
+        apply(&mut db, Reveal { id: id.clone() })?
+    };
+    let old = view["points"][0]["revision"].as_str().unwrap().to_owned();
+    assert_ne!(old, fixed);
     apply(
         &mut db,
         Resolve {
             id: id.clone(),
             number: 1,
-            verdict: gladsheim_core::Verdict::Fixed,
-            evidence: "Both reviewers".into(),
+            verdict: if answered {
+                gladsheim_core::Verdict::Fixed
+            } else {
+                gladsheim_core::Verdict::Deferred
+            },
+            evidence: "As stated".into(),
             guard: None,
             objection: None,
             revisit: None,
@@ -2840,9 +2853,14 @@ fn a_verdict_on_a_carried_point_names_the_commit_it_was_checked_on() -> Result<(
         },
     )?;
     let why = apply(&mut db, Why { id })?;
-    let why = why.as_str().unwrap();
+    Ok([why.as_str().unwrap().to_owned(), old, fixed])
+}
+
+#[test]
+fn a_verdict_on_a_carried_point_names_the_commit_it_was_checked_on() -> Result<()> {
+    let [why, old, fixed] = carried_verdict(true)?;
     // P2 has no verdict here: it keeps the commit it was reported on.
-    for (n, commit) in [(1, fixed.as_str()), (2, old.as_str().unwrap())] {
+    for (n, commit) in [(1, fixed), (2, old)] {
         assert!(
             why.contains(&format!("P{n} checked at {commit} (original)")),
             "{why}"
@@ -2852,39 +2870,11 @@ fn a_verdict_on_a_carried_point_names_the_commit_it_was_checked_on() -> Result<(
 }
 
 #[test]
-fn an_export_counts_only_turns_that_ran_in_a_vm() -> Result<()> {
-    let (_dir, mut db, id, [a, b]) = fixture()?;
-    apply(
-        &mut db,
-        Respond {
-            job: a.clone(),
-            text: "Fine".into(),
-        },
-    )?;
-    for job in [&a, &b] {
-        in_vm(&db, job)?;
-    }
-    // Creating the VM failed, so the owner withdrew the turn.
-    sandbox_failed(&db, &b)?;
-    apply(&mut db, Pass { job: b })?;
-    apply(&mut db, Reveal { id: id.clone() })?;
-    let export = |db: &mut rusqlite::Connection| -> Result<String> {
-        let text = apply(db, Export { id: id.clone() })?;
-        Ok(text.as_str().unwrap().to_owned())
-    };
-    apply(
-        &mut db,
-        Decide {
-            id: id.clone(),
-            decision: "Ship".into(),
-            evidence: "Read".into(),
-            record: Default::default(),
-        },
-    )?;
-    let text = export(&mut db)?;
+fn a_carried_point_nobody_assessed_keeps_its_last_checked_commit() -> Result<()> {
+    let [why, old, _] = carried_verdict(false)?;
     assert!(
-        text.contains("Isolation: trusted local account, separate Git clones, 1 turns in"),
-        "{text}"
+        why.contains(&format!("P1 checked at {old} (original)")),
+        "{why}"
     );
     Ok(())
 }

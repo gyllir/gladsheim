@@ -741,6 +741,8 @@ fn plan(
         scratch,
     };
     plan.steps = steps(&plan);
+    // The steps name references that can change on their own.
+    plan.approval = sources::digest(&json!([plan.approval, plan.steps]));
     plan.summary = [
         format!("Adopt accepted work into {name} ({}).", dir.display()),
         format!("commit    {}", plan.commit),
@@ -1188,13 +1190,13 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
             format!("refs/heads/{onto}"),
         ]
         .into_iter()
-        .find(|name| workspace::resolve_commit(dir, name).is_ok())
+        .find_map(|name| Some((workspace::resolve_commit(dir, &name).ok()?, name)))
     });
-    if let Some(target) = target {
-        let earlier = format!("{target}..{}", work.base);
+    if let Some((tip, target)) = target {
+        let earlier = format!("{tip}..{}", work.base);
         let earlier = workspace::git(dir, &["rev-list", "--count", &earlier])?;
         if earlier != "0" {
-            range = format!("{target}..{commit}");
+            range = format!("{tip}..{commit}");
             read += &format!(
                 ". This includes {earlier} earlier commit(s) outside this review that {target} lacks"
             );
@@ -2744,12 +2746,17 @@ mod tests {
             purpose.contains("1 earlier commit(s)") && purpose.contains("outside this review"),
             "{purpose}"
         );
-        assert_eq!(range, format!("{tracking}..{commit}"));
+        // A later fetch moves the branch, so the range names the counted commit.
+        let behind = sh(&p, &["rev-parse", tracking]);
+        assert!(purpose.contains(tracking), "{purpose}");
+        assert_eq!(range, format!("{behind}..{commit}"));
         // Without one the local target branch counts.
         sh(&p, &["update-ref", "-d", tracking]);
         sh(&p, &["checkout", "-qb", "work"]);
         sh(&p, &["branch", "-f", "main", &format!("{}~1", w.base)]);
-        assert_eq!(read(&mut w)?.1, format!("refs/heads/main..{commit}"));
+        let (purpose, range) = read(&mut w)?;
+        assert!(purpose.contains("refs/heads/main"), "{purpose}");
+        assert_eq!(range, format!("{behind}..{commit}"));
         Ok(())
     }
 
@@ -2801,6 +2808,10 @@ mod tests {
         assert_eq!(preview["state"], "conflict");
         let summary = preview["summary"].as_str().unwrap();
         assert!(summary.contains("`git merge refs/heads/main`"), "{summary}");
+        // The steps changed with the tag: a code for the other wording is void.
+        sh(&w.project, &["tag", "-d", "main"]);
+        let error = fails(w.branch("topic", preview["approval"].as_str()));
+        assert!(error.contains("Preview again"), "{error}");
         Ok(())
     }
 
@@ -2838,6 +2849,12 @@ mod tests {
                 "{wanted}: {error}"
             );
         }
+        // Git also allows names that are not UTF-8.
+        sh(&w.project, &["pack-refs", "--all"]);
+        let packed = w.project.join(".git/packed-refs");
+        let mut refs = fs::read(&packed)?;
+        refs.extend([w.base.as_bytes(), b" refs/heads/z\xff\n"].concat());
+        fs::write(&packed, refs)?;
         w.branch("fixed", None)?;
         w.branch("area/two", None)?;
         Ok(())

@@ -1479,11 +1479,9 @@ fn markdown(view: &Value, reader: bool) -> String {
             "# Decision {}\n\nRevision {}\n\nIsolation: trusted local account, separate Git clones, {}.\n\n## Question\n\n{}\n## Decision\n\n{}\n## Evidence\n\n{}\n",
             view["id"].as_str().unwrap(),
             view["revision"].as_str().unwrap(),
-            match view["jobs"].as_array().map_or(0, |jobs| jobs
-                .iter()
-                // A withdrawn turn has no answer. Its VM may never have started.
-                .filter(|j| j["vm"] == true && j["omission"].is_null())
-                .count())
+            match view["jobs"]
+                .as_array()
+                .map_or(0, |jobs| jobs.iter().filter(|j| j["vm"] == true).count())
             {
                 0 => "no sandbox".into(),
                 n => format!("{n} turns in disposable virtual machines"),

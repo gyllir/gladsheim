@@ -221,8 +221,11 @@ pub fn reported_at(point: &Value) -> &Value {
 /// passed or lost is named apart: nobody looked at what it asked about.
 pub(super) fn checked(point: &Value, view: &Value) -> Value {
     let jobs = view["jobs"].as_array().map_or(&[][..], Vec::as_slice);
-    // The reviewers of a new version assess each point carried into it.
+    // The reviewers of a new version assess each point carried into it, if one answered.
     let carried = point["check_job"].is_null()
+        && jobs
+            .iter()
+            .any(|j| j["coverage"].is_object() && j["point"].is_null())
         && point["past"].is_array()
         && point["decisions"].as_array().is_some_and(|d| !d.is_empty());
     let revision = &(if carried { view } else { point })["revision"];

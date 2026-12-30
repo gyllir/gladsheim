@@ -703,8 +703,9 @@ pub fn run(
 
 /// A reference under `prefix` that Git cannot keep next to `target`: one is a folder of the other.
 pub(crate) fn conflicting_ref(dir: &Path, prefix: &str, target: &str) -> Result<Option<String>> {
-    let refs = workspace::git(dir, &["for-each-ref", "--format=%(refname)", prefix])?;
-    Ok(refs
+    let refs = workspace::git_bytes(dir, &["for-each-ref", "--format=%(refname)", prefix])?;
+    // Git also allows names that are not UTF-8.
+    Ok(String::from_utf8_lossy(&refs)
         .lines()
         .find(|name| {
             target.starts_with(&format!("{name}/")) || name.starts_with(&format!("{target}/"))

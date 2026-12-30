@@ -2620,7 +2620,6 @@ esac
         step(b"Esc commands",b"@B hello")
         step("Mattermost thread · Message to B".encode())
 
-    @unittest.skipUnless(os.name=="posix", "requires PTY")
     @unittest.skipUnless(os.name=="posix", "requires a Unix socket")
     def test_turn_names_the_job_of_its_prompt(self):
         # The owner's next message can replace the ready turn between both requests.
@@ -2647,6 +2646,7 @@ esac
         self.assertIn("gladsheim reply next-turn -",out)
         self.assertNotIn("passed-turn",out)
 
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_turn_limit_is_named(self):
         # One turn left cannot reach two seats: the room says so and points at Limits.
         i=self.ok("chat","hello","--order","together","--budget","3")["id"]
