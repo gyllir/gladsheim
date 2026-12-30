@@ -314,6 +314,11 @@ impl Screen {
     ) -> Vec<(usize, usize, usize, char)> {
         let mut hits = Vec::new();
         let h = self.rows.len();
+        if self.input > 0 && self.top <= ACTIONS {
+            self.put(self.left + 2, 1, self.width, notice, GOLD);
+            self.put(1, h - 1, self.columns, help, ACCENT);
+            return hits;
+        }
         // A conversation writes at the bottom: its actions sit above the history.
         let (top, end) = if self.input > 0 {
             (1, 1 + ACTIONS)

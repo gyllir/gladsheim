@@ -87,16 +87,21 @@ pub(super) fn ask_points(
     };
     let mut question = String::new();
     let preview = loop {
-        let Some(mut v) = form(
+        let mut fields = [("Question", question)];
+        let Some(preview) = retry_form(
             "Ask about the marked points",
             "Leave the question empty to keep each point's question.",
-            &[("Question", question)],
+            &mut fields,
+            |v| {
+                let mut preview = call(home, check(&v[0], None))?;
+                preview["asked"] = json!(v[0]);
+                Ok(preview)
+            },
         )?
         else {
             return Ok(None);
         };
-        question = v.remove(0);
-        let preview = call(home, check(&question, None))?;
+        question = field(&preview["asked"]).to_owned();
         let mut body = format!(
             "{}\n{}\n",
             field(&preview["secret_notice"]),

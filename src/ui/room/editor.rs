@@ -375,7 +375,15 @@ pub(super) fn edit_fields(
                     }
                     start = idx;
                 }
-                shown = shown[start..].to_string();
+                // Cut at the cell. A cut between words would hide the word at the cursor.
+                let mut cells = 0;
+                shown = shown[start..]
+                    .chars()
+                    .take_while(|ch| {
+                        cells += unicode_width::UnicodeWidthChar::width(*ch).unwrap_or(0);
+                        cells <= width
+                    })
+                    .collect();
             }
             screen.put(
                 x + 2,

@@ -6,9 +6,7 @@ mod reading;
 mod room;
 use crossterm::{
     cursor,
-    event::{
-        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, MouseButton, MouseEventKind,
-    },
+    event::{self, DisableMouseCapture, Event, KeyCode, MouseButton, MouseEventKind},
     execute, terminal,
 };
 use gladsheim_core::{first_unread, followup};
@@ -62,16 +60,66 @@ struct Guard {
 }
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = terminal::disable_raw_mode();
-        let _ = execute!(
-            io::stdout(),
-            DisableMouseCapture,
-            event::DisableBracketedPaste
-        );
-        if self.owns_screen {
-            let _ = execute!(io::stdout(), cursor::Show, terminal::LeaveAlternateScreen);
-        }
+        restore(self.owns_screen);
     }
+}
+
+fn restore(owns_screen: bool) {
+    let _ = terminal::disable_raw_mode();
+    let _ = execute!(
+        io::stdout(),
+        DisableMouseCapture,
+        event::DisableBracketedPaste
+    );
+    if owns_screen {
+        let _ = execute!(io::stdout(), cursor::Show, terminal::LeaveAlternateScreen);
+    }
+}
+
+/// `kill` ends the view like any other exit: with a usable terminal.
+#[cfg(unix)]
+fn leave_on_termination(owns_screen: bool) -> Result<()> {
+    let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM])?;
+    std::thread::spawn(move || {
+        if signals.forever().next().is_some() {
+            restore(owns_screen);
+            std::process::exit(143);
+        }
+    });
+    Ok(())
+}
+
+/// Clicks and the wheel. Reporting every movement would flood the input.
+struct Clicks;
+impl crossterm::Command for Clicks {
+    fn write_ansi(&self, f: &mut impl std::fmt::Write) -> std::fmt::Result {
+        f.write_str("\x1b[?1000h\x1b[?1006h")
+    }
+    #[cfg(windows)]
+    fn execute_winapi(&self) -> io::Result<()> {
+        event::EnableMouseCapture.execute_winapi()
+    }
+    #[cfg(windows)]
+    fn is_ansi_code_supported(&self) -> bool {
+        false
+    }
+}
+
+/// Typing at the end of a draft.
+// ponytail: append and Backspace only; arrows scroll the history.
+fn typed(draft: &mut String, event: &Event) -> bool {
+    match event {
+        Event::Paste(text) => draft.push_str(&text.replace("\r\n", "\n").replace('\r', "\n")),
+        Event::Key(k) if k.kind == event::KeyEventKind::Press => match k.code {
+            KeyCode::Char(c) if !c.is_control() && !chord(k) => draft.push(c),
+            KeyCode::Backspace => {
+                draft.pop();
+            }
+            _ => return false,
+        },
+        _ => return false,
+    }
+    true
 }
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum Step {
@@ -125,14 +173,12 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
     let _guard = Guard {
         owns_screen: demo.is_none(),
     };
+    #[cfg(unix)]
+    leave_on_termination(demo.is_none())?;
     if demo.is_none() {
         execute!(io::stdout(), terminal::EnterAlternateScreen, cursor::Hide)?;
     }
-    execute!(
-        io::stdout(),
-        EnableMouseCapture,
-        event::EnableBracketedPaste
-    )?;
+    execute!(io::stdout(), Clicks, event::EnableBracketedPaste)?;
     let mut reading = demo.is_some() || review.is_some();
     let mut selection = review;
     let mut focus = None::<usize>;
@@ -168,6 +214,10 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
     let mut turns_before = None::<usize>;
     let mut search = browse::Search::default();
     let mut anchor: Option<(usize, usize)> = None;
+    // The room whose input field took the keys in the last frame.
+    let mut written = None::<String>;
+    // Width, first line of each turn and number of lines in the last frame.
+    let mut drawn = (0, Vec::<usize>::new(), 0);
     loop {
         let index = request(
             home,
@@ -199,11 +249,16 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             )?;
             out.flush()?;
             previous = " ".into();
-            if event::poll(Duration::from_secs(1))?
-                && matches!(event::read()?, Event::Key(k) if k.code == KeyCode::Char('c')
+            if event::poll(Duration::from_secs(1))? {
+                let read = event::read()?;
+                if matches!(read, Event::Key(k) if k.code == KeyCode::Char('c')
                     && k.modifiers.contains(event::KeyModifiers::CONTROL))
-            {
-                return Ok('q');
+                {
+                    return Ok('q');
+                }
+                if let Some(id) = &written {
+                    typed(drafts.input(id), &read);
+                }
             }
             continue;
         }
@@ -418,21 +473,62 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             && view["phase"] == "open"
             && matches!(field(&view["purpose"]), "chat" | "brainstorm");
         let room_id = field(&view["id"]).to_owned();
+        written = (entry && typing).then(|| room_id.clone());
         drafts.check_additions(&view, &mut notice);
+        if owner
+            && reading
+            && demo.is_none()
+            && matches!(field(&view["phase"]), "decided" | "stopped" | "superseded")
+            && let Some(text) = drafts.stranded(&room_id)
+        {
+            room::unsent(&text)?;
+            previous.clear();
+            continue;
+        }
         let mut input_rows = Vec::new();
         if entry {
             let text = drafts.message(&room_id);
             let cursor = if typing { "▏" } else { "" };
             input_rows = wrap(&format!("› {text}{cursor}"), width);
+            // A low window keeps the text you write and drops the actions. Ctrl+P has them all.
+            let height = usize::from(h);
+            let low = height < 15;
             // ponytail: the last three rows of a long message; F2 opens the full form.
-            input_rows.drain(..input_rows.len().saturating_sub(3));
+            let shown = if low {
+                height.saturating_sub(8).clamp(1, 3)
+            } else {
+                3
+            };
+            input_rows.drain(..input_rows.len().saturating_sub(shown));
             // Its own frame between the history and the actions.
-            page = page.saturating_sub(input_rows.len() + 2).max(1);
-            screen.input = screen.page - page;
+            let frame = input_rows.len() + 2;
+            page = if low {
+                height.saturating_sub(screen.top + 2 + frame)
+            } else {
+                page.saturating_sub(frame)
+            }
+            .max(1);
+            screen.input = frame;
             screen.page = page;
-            screen.top += layout::ACTIONS;
+            if !low {
+                screen.top += layout::ACTIONS;
+            }
         }
         let last = lines.len().saturating_sub(page);
+        if drawn.0 != 0
+            && drawn.0 != width
+            && drawn.1.len() == turns.len()
+            && let Some(i) = drawn.1.iter().rposition(|start| *start <= offset)
+        {
+            // The same passage stays in view when its lines break elsewhere.
+            let size = |starts: &[usize], lines: usize| {
+                (starts.get(i + 1).copied().unwrap_or(lines) - starts[i]).max(1)
+            };
+            let relative =
+                (offset - drawn.1[i]) * size(&turns, lines.len()) / size(&drawn.1, drawn.2);
+            offset = turns[i] + relative;
+        }
+        drawn = (width, turns.clone(), lines.len());
         if let Some((i, relative)) = anchor.take()
             && let Some(start) = turns.get(i)
         {
@@ -774,23 +870,13 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 && commands.iter().any(|(c, _)| *c == 'm');
             if !form && entry && typing {
                 match &read {
-                    Event::Paste(text) => {
-                        drafts
-                            .input(&room_id)
-                            .push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                    // Asked first, so that a look at the room leaves no empty draft.
+                    read if typed(&mut String::new(), read) => {
+                        typed(drafts.input(&room_id), read);
                         continue;
                     }
                     Event::Key(k) if k.kind == event::KeyEventKind::Press => match k.code {
-                        // ponytail: append and Backspace only; arrows scroll the history.
-                        KeyCode::Char(c) if !c.is_control() && !chord(k) => {
-                            drafts.input(&room_id).push(c);
-                            continue;
-                        }
                         KeyCode::Char(_) if !palette_key(k) => continue,
-                        KeyCode::Backspace => {
-                            drafts.input(&room_id).pop();
-                            continue;
-                        }
                         KeyCode::Esc => {
                             typing = false;
                             continue;
@@ -800,7 +886,11 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                                 continue;
                             }
                             if !commands.iter().any(|(c, _)| *c == 'm') {
+                                let unclear = view["jobs"].as_array().is_some_and(|jobs| {
+                                    jobs.iter().any(|j| j["state"] == "uncertain")
+                                });
                                 notice = match view["can"]["ask"].as_str() {
+                                    Some("paused") if unclear => "An answer is missing. Esc, then k settles it and u resumes. Your text stays here.",
                                     Some("paused") => "Room paused. Esc, then u resumes it. Your text stays here.",
                                     Some("expired") => "Time expired. Esc, then l adds time. Your text stays here.",
                                     Some("budget") => "Too few turns left to ask everyone. Esc, then l adds turns. Your text stays here.",

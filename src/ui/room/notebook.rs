@@ -130,19 +130,20 @@ pub(super) fn open(home: &Path, view: &Value) -> Result<()> {
             }
             2 => edit(home, view, None)?,
             3 if manual => {
-                if let Some(s) = form(
+                retry_form(
                     "Save checkpoint",
                     "Only in this room",
-                    &[("Progress", String::new())],
-                )? {
-                    call(
-                        home,
-                        Action::Checkpoint {
-                            id: id.clone(),
-                            text: s[0].clone(),
-                        },
-                    )?;
-                }
+                    &mut [("Progress", String::new())],
+                    |s| {
+                        call(
+                            home,
+                            Action::Checkpoint {
+                                id: id.clone(),
+                                text: s[0].clone(),
+                            },
+                        )
+                    },
+                )?;
             }
             _ if i < offset + pending.len() => {
                 inspect(home, field(&pending[i - offset]["ticket"]))?

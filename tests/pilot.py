@@ -616,6 +616,93 @@ class Pilot(unittest.TestCase):
         os.close(master)
         self.assertEqual(ui.wait(5),1)
 
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_a_terminated_view_leaves_a_usable_terminal(self):
+        import fcntl, pty, select, signal, struct, termios
+        master,slave=pty.openpty()
+        self.addCleanup(os.close,master)
+        self.addCleanup(os.close,slave)
+        fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack("HHHH",36,160,0,0))
+        before=termios.tcgetattr(slave)[3]
+        ui=sp.Popen([BIN,"room"],cwd=self.repo,stdin=slave,stdout=slave,stderr=slave,env=self.env)
+        self.addCleanup(ui.wait,3)
+        self.addCleanup(ui.kill)
+        seen=b""
+        while b"GLADSHEIM" not in seen: seen+=os.read(master,65536)
+        self.assertNotEqual(termios.tcgetattr(slave)[3],before)
+        # Reports of every mouse movement once flooded the input.
+        self.assertIn(b"\x1b[?1000h",seen)
+        self.assertNotIn(b"\x1b[?1003h",seen)
+        ui.send_signal(signal.SIGTERM)
+        rest=bytearray()
+        self.assertEqual(wait_terminal(ui,master,transcript=rest),143)
+        self.assertEqual(termios.tcgetattr(slave)[3],before)
+        while select.select([master],[],[],.1)[0]: rest+=os.read(master,65536)
+        self.assertIn(b"\x1b[?1049l",rest)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_place_and_cursor_stay_in_view(self):
+        import fcntl, re, signal, struct, termios
+        room=self.ok("new","Which limit?")
+        text="\n\n".join(f"Paragraph {n:02} "+"some words that wrap in a narrow window "*4 for n in range(60))
+        self.ok("reply",room["jobs"][0]["job"],text)
+        self.ok("reply",room["jobs"][1]["job"],"Short")
+        self.ok("reveal",room["id"])
+        ui,step,master=self.open_room("--review",room["id"])
+        def paragraph(frame):
+            return int(re.findall(rb"Paragraph (\d\d)",frame)[0])
+        for _ in range(3):
+            page=step((b"Paragraph",b"q leave"),b"\x1b[6~")
+        page=step((b"Paragraph",b"q leave"))
+        before=paragraph(page)
+        self.assertGreater(before,5)
+        fcntl.ioctl(master,termios.TIOCSWINSZ,struct.pack("HHHH",36,80,0,0))
+        os.kill(ui.pid,signal.SIGWINCH)
+        page=step((b"Paragraph",b"Your actions"),b"d")
+        self.assertLessEqual(abs(paragraph(page)-before),1)
+        # In a line longer than its field the word at the cursor stays visible.
+        step(b"Review coverage before deciding",b"\r")
+        step(b"Reason or evidence",b"word "*40+b"\x1b[D"*12+b"ZZZ")
+        step("ZZZ▏".encode())
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_typed_text_outlives_a_refusal(self):
+        import fcntl, signal, struct, termios
+        room=self.ok("chat","Plan a picnic","--order","together")["id"]
+        ui,step,master=self.open_room("--review",room)
+        # A form stays open with its text while the engine is away.
+        step(b"Your actions",b".")
+        step(b"New note",b"Remember the bread")
+        self.kill()
+        step(b"bread",b"\r")
+        step((b"run gladsheim engine",b"Remember the bread"))
+        self.launch()
+        os.write(master,b"\r")
+        step(b"Private note saved locally",b"N")
+        step(b"Names",b"\x15\tBob\r")
+        step(b"Bob",b"\x1b")
+        self.assertEqual([p["label"] for p in self.ok("show",room)["participants"]],["A","B"])
+        # The input field keeps what you type in the meantime.
+        step(b"Your actions",b"m")
+        step(b"Enter",b"BEFORE ")
+        step(b"BEFORE")
+        self.kill()
+        step(b"Engine unreachable",b"MIDDLE \x1b[200~PASTED\x1b[201~ ")
+        time.sleep(.5)
+        self.launch()
+        step(b"BEFORE MIDDLE PASTED")
+        # Twelve rows are enough to see it.
+        fcntl.ioctl(master,termios.TIOCSWINSZ,struct.pack("HHHH",12,100,0,0))
+        os.kill(ui.pid,signal.SIGWINCH)
+        step(b"GLADSHEIM",b"after")
+        step(b"PASTED after")
+        # A room closed elsewhere takes no message, so it shows the text once.
+        self.ok("stop",room)
+        step((b"Not sent",b"BEFORE MIDDLE PASTED after"),b"\x1b")
+        step(b"GLADSHEIM",b"\x1b")
+        step(b"GLADSHEIM",b"q")
+        wait_terminal(ui,master)
+
     def open_room(self,*options,command="room"):
         import pty, select, fcntl, termios, struct
         master,slave=pty.openpty()
@@ -6243,6 +6330,10 @@ esac
         self.env["EDIT"]="invalid"
         self.assertNotEqual(edit().returncode,0)
         self.assertEqual(config.read_text(),saved)
+        # The rejected edit is still there to fix.
+        (kept,)=self.home.glob("settings-*.toml")
+        self.assertEqual(kept.read_text(),"invalid")
+        kept.unlink()
         self.env["EDIT"]='[defaults]\nchat="Idea workshop"'
         self.assertEqual(edit("--project").returncode,0)
         self.assertEqual(config.read_text(),saved)
@@ -8075,7 +8166,8 @@ esac
         ui,step,master=self.open_room("--review",self.work_id)
         step(b"Implementation",b"8")
         step(b"Which text?",b"\r")
-        step(b"Implementation controls",b"answer Use new text\r")
+        step(b"Implementation controls",b"Use new text\r")
+        step((b"Not a command here. answer TEXT",b"Use new text"),b"\x1b[Hanswer \r")
         step(b"Assignment",b"q")
         wait_terminal(ui,master)
         result=self.wait_work("complete")

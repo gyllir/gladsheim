@@ -25,6 +25,14 @@ Terminal
 - A view whose terminal vanished without a signal now ends. It used to keep one processor core busy.
 - A linked room no longer claims that the Mattermost thread shares an answer that stayed local. The delivery line below a turn says what was sent.
 - An answer repeated after a usage limit counts as the opening answer of its participant, in the room, the criteria table, exports and Mattermost. A repeated recheck keeps its points and what it may read.
+- Notes, names, checkpoints, questions about marked points and answers to a writer stay in their form until they were accepted.
+- What you type while the engine is unreachable stays in the input field.
+- If a room is closed elsewhere, your unsent message appears once for copying.
+- When an answer is missing, the notice names the key that settles it.
+- The word at the cursor stays visible in a long line, and the input field in a window of 8 rows or more.
+- Resizing the window keeps the passage you are reading.
+- `kill` leaves a usable terminal. Moving the mouse no longer delays the keys.
+- `gladsheim configure` keeps a rejected edit in a file and names it.
 
 Mattermost
 

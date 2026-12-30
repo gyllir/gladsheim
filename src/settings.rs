@@ -313,12 +313,22 @@ pub fn edit(home: &Path, project: bool) -> Result<()> {
     if original.as_ref() == Some(&edited) || (original.is_none() && edited == template.as_bytes()) {
         return Ok(());
     }
-    presets::Config::parse_for(std::str::from_utf8(&edited)?, project)
-        .context("invalid edits, original retained")?;
-    ensure!(
-        read_settings(&path)? == original,
-        "configuration changed during edit"
-    );
+    let checked = std::str::from_utf8(&edited)
+        .map_err(anyhow::Error::from)
+        .and_then(|text| presets::Config::parse_for(text, project))
+        .context("invalid edits, original retained")
+        .and_then(|_| {
+            ensure!(
+                read_settings(&path)? == original,
+                "configuration changed during edit"
+            );
+            Ok(())
+        });
+    if let Err(error) = checked {
+        // Fixing a typo must not mean writing everything again.
+        let (_, kept) = tmp.keep()?;
+        return Err(error.context(format!("Not saved. Your edits are in {}", kept.display())));
+    }
     // Editors can replace the temporary inode. Publish a fresh private file.
     let mut saved = tempfile::NamedTempFile::new_in(home)?;
     saved.write_all(&edited)?;

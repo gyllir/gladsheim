@@ -23,6 +23,7 @@ members=["core"]
 path="core"
 [target.'cfg(unix)'.dependencies]
 rustix={version="1",features=["process","fs","event"]}
+signal-hook="0.3"
 [target.'cfg(windows)'.dependencies]
 widestring="1"
 winsafe={version="0.0.29",features=["kernel"]}

@@ -578,6 +578,14 @@ fn retry_form(
     }
 }
 
+pub(super) fn unsent(text: &str) -> Result<()> {
+    setup::read(
+        "Not sent",
+        "This room is closed. Copy your message if you still need it.",
+        text,
+    )
+}
+
 pub(super) fn perform(
     home: &Path,
     view: &Value,
@@ -682,25 +690,27 @@ pub(super) fn perform(
                     &saved,
                 )?;
             }
-            let Some(v) = form(
+            let saved = retry_form(
                 "Private note",
                 "Only on this engine. Never sent to chat or models.",
-                &[("New note", empty())],
-            )?
-            else {
-                return Ok(None);
-            };
-            if v[0].trim().is_empty() {
-                return Ok(None);
-            }
-            call(
-                home,
-                Action::PrivateNote {
-                    id: id.clone(),
-                    text: v[0].clone(),
+                &mut [("New note", empty())],
+                |v| {
+                    if v[0].trim().is_empty() {
+                        return Ok(Value::Null);
+                    }
+                    call(
+                        home,
+                        Action::PrivateNote {
+                            id: id.clone(),
+                            text: v[0].clone(),
+                        },
+                    )?;
+                    Ok(json!(true))
                 },
             )?;
-            return Ok(Some((id, "Private note saved locally".into())));
+            return Ok(saved
+                .filter(|saved| !saved.is_null())
+                .map(|_| (id, "Private note saved locally".into())));
         }
         '=' => {
             let report = call(home, Action::Compare { id, previous: None })?;
@@ -1249,28 +1259,27 @@ pub(super) fn perform(
                 .iter()
                 .map(|p| (field(&p["seat"]), field(&p["label"]).to_owned()))
                 .collect();
-            let Some(v) = form(
+            let saved = retry_form(
                 "Names",
                 "Shown in the history. @name asks one participant. Seats and history stay the same.",
-                &fields,
-            )?
-            else {
-                return Ok(None);
-            };
-            let labels = fields
-                .into_iter()
-                .zip(v)
-                .filter(|((_, old), label)| old != label)
-                .map(|((seat, _), label)| (seat.to_owned(), label))
-                .collect();
-            call(
-                home,
-                Action::Names {
-                    id: id.clone(),
-                    labels,
+                &mut fields.clone(),
+                |v| {
+                    let labels = fields
+                        .iter()
+                        .zip(v)
+                        .filter(|((_, old), label)| old != *label)
+                        .map(|((seat, _), label)| ((*seat).to_owned(), label.clone()))
+                        .collect();
+                    call(
+                        home,
+                        Action::Names {
+                            id: id.clone(),
+                            labels,
+                        },
+                    )
                 },
             )?;
-            return Ok(Some((id, "Names saved".into())));
+            return Ok(saved.map(|_| (id, "Names saved".into())));
         }
         'O' => {
             let order = match reading::order(view) {

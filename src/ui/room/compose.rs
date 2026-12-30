@@ -169,6 +169,13 @@ impl Drafts {
             .map_or("", |draft| &draft.values[0])
     }
 
+    /// The unsent message of a room that takes no more messages.
+    pub(in crate::ui) fn stranded(&mut self, id: &str) -> Option<String> {
+        let draft = self.text.remove(&(id.to_owned(), 'm', String::new()))?;
+        let text = draft.values.into_iter().next()?;
+        (!text.trim().is_empty()).then_some(text)
+    }
+
     pub(in crate::ui) fn input(&mut self, id: &str) -> &mut String {
         &mut self.draft(id).values[0]
     }

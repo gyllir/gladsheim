@@ -140,47 +140,50 @@ pub(super) fn open(home: &Path, id: &str, view: &Value) -> Result<String> {
             if state == "complete" {
                 fields.push(("Acceptance reason (optional)", String::new()));
             }
-            let Some(v) = form("Implementation controls", hint, &fields)? else {
-                return Ok("No change.".into());
-            };
-            let command = match v[0].as_str() {
-                "adopt" | "handover" if state == "accepted" => {
-                    let ticket = field(&order["plan"]["ticket"]);
-                    return Ok(match adopt(home, id, ticket, v[0] == "handover") {
-                        Ok(message) => message,
-                        Err(e) => {
-                            setup::read("Accepted work", "Not changed", &format!("{e:#}"))?;
-                            "No change.".into()
-                        }
-                    });
-                }
-                _ if state == "accepted" => return Ok("No change.".into()),
-                "accept" if state == "complete" => Command::Accept {
-                    reason: v.get(1).cloned(),
-                    revision: field(&order["result"]["reviewed"]).into(),
-                    stamp: field(&order["stamp"]).into(),
-                },
-                line if question.is_some() && line.starts_with("answer ") => Command::Answer {
-                    text: line[7..].trim().into(),
-                    expected: question.map(String::from),
-                },
-                "pause" => Command::Pause,
-                "resume" => Command::Resume,
-                "resume at reset" | "cancel" => {
-                    let cancel = v[0] == "cancel";
-                    let out = work(Command::ResumeWith(continuation::Options {
-                        at_reset: !cancel,
-                        cancel,
-                    }))?;
-                    return Ok(provider_limits::scheduled(&out));
-                }
-                "stop" => Command::Cancel {
-                    stamp: field(&order["stamp"]).into(),
-                },
-                _ => return Ok("No change.".into()),
-            };
-            let out = work(command)?;
-            return Ok(format!("Assignment · {}", field(&out["state"])));
+            // An answer can be long. It stays in the form until it was taken.
+            let done = retry_form("Implementation controls", hint, &mut fields, |v| {
+                let command = match v[0].as_str() {
+                    "adopt" | "handover" if state == "accepted" => {
+                        let ticket = field(&order["plan"]["ticket"]);
+                        let message = match adopt(home, id, ticket, v[0] == "handover") {
+                            Ok(message) => message,
+                            Err(e) => {
+                                setup::read("Accepted work", "Not changed", &format!("{e:#}"))?;
+                                "No change.".into()
+                            }
+                        };
+                        return Ok(json!(message));
+                    }
+                    _ if state == "accepted" => return Ok(json!("No change.")),
+                    "accept" if state == "complete" => Command::Accept {
+                        reason: v.get(1).cloned(),
+                        revision: field(&order["result"]["reviewed"]).into(),
+                        stamp: field(&order["stamp"]).into(),
+                    },
+                    line if question.is_some() && line.starts_with("answer ") => Command::Answer {
+                        text: line[7..].trim().into(),
+                        expected: question.map(String::from),
+                    },
+                    "pause" => Command::Pause,
+                    "resume" => Command::Resume,
+                    "resume at reset" | "cancel" => {
+                        let cancel = v[0] == "cancel";
+                        let out = work(Command::ResumeWith(continuation::Options {
+                            at_reset: !cancel,
+                            cancel,
+                        }))?;
+                        return Ok(json!(provider_limits::scheduled(&out)));
+                    }
+                    "stop" => Command::Cancel {
+                        stamp: field(&order["stamp"]).into(),
+                    },
+                    "" => return Ok(json!("No change.")),
+                    _ => bail!("Not a command here. {hint}"),
+                };
+                let out = work(command)?;
+                Ok(json!(format!("Assignment · {}", field(&out["state"]))))
+            })?;
+            return Ok(done.map_or("No change.".into(), |text| field(&text).to_owned()));
         }
         let seats = order["seat_profiles"]
             .as_object()
