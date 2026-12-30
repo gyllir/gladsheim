@@ -91,11 +91,32 @@ impl Step {
     }
 }
 
+/// The terminal library reads a vanished terminal forever and keeps one core busy.
+/// Closing a window ends the program by a signal, but not every wrapper passes it on.
+#[cfg(unix)]
+fn leave_with_terminal() {
+    use rustix::event::{PollFd, PollFlags, poll};
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::thread::spawn(|| {
+            let input = io::stdin();
+            let mut fds = [PollFd::new(&input, PollFlags::empty())];
+            // Without requested events this wakes up only for a hangup or an error.
+            while poll(&mut fds, None) == Err(rustix::io::Errno::INTR) {}
+            if fds[0].revents().contains(PollFlags::HUP) {
+                std::process::exit(1);
+            }
+        });
+    });
+}
+
 pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String>) -> Result<char> {
     ensure!(
         io::stdout().is_terminal() && io::stdin().is_terminal(),
         "attach requires a terminal"
     );
+    #[cfg(unix)]
+    leave_with_terminal();
     terminal::enable_raw_mode()?;
     let _guard = Guard {
         owns_screen: demo.is_none(),

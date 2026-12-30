@@ -20,6 +20,10 @@ Speed
 
 - Opening a room or a new version from a large repository no longer holds up other windows, agents and Mattermost. The history is fetched once and copied for each seat, so such rooms also open sooner. While a room is being prepared, `shutdown` is refused.
 
+Terminal
+
+- A view whose terminal vanished without a signal now ends. It used to keep one processor core busy.
+
 Mattermost
 
 - When one participant fails, the finished answers of the others still appear, also if you decided the room in the terminal first.

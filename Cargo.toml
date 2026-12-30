@@ -22,7 +22,7 @@ members=["core"]
 [dependencies.gladsheim-core]
 path="core"
 [target.'cfg(unix)'.dependencies]
-rustix={version="1",features=["process","fs"]}
+rustix={version="1",features=["process","fs","event"]}
 [target.'cfg(windows)'.dependencies]
 widestring="1"
 winsafe={version="0.0.29",features=["kernel"]}

@@ -599,6 +599,20 @@ class Pilot(unittest.TestCase):
         (self.repo / "example").write_text("private change")
         self.launch()
 
+    def test_a_vanished_terminal_ends_the_view(self):
+        # Without a controlling terminal no signal arrives. The view used to spin on one core.
+        import pty, select
+        master,slave=pty.openpty()
+        ui=sp.Popen([BIN,"room"],cwd=self.repo,stdin=slave,stdout=slave,stderr=slave,env=self.env,start_new_session=True)
+        self.addCleanup(ui.wait,3)
+        self.addCleanup(ui.kill)
+        os.close(slave)
+        self.assertTrue(select.select([master],[],[],8)[0])
+        time.sleep(1)
+        self.assertIsNone(ui.poll())
+        os.close(master)
+        self.assertEqual(ui.wait(5),1)
+
     def open_room(self,*options,command="room"):
         import pty, select, fcntl, termios, struct
         master,slave=pty.openpty()
