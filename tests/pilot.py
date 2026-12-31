@@ -12014,7 +12014,7 @@ b="Entwicklung"
         self.assertIn("First run",info)
         self.assertIn("GLADSHEIM_WORK",info)
         self.assertIn("Private paths",info)
-        self.assertIn(str(self.root/"missing-sources"),info)
+        self.assertIn(json.dumps(str(self.root/"missing-sources")),info)
         self.assertFalse(target.exists())
 
     def test_reopen_pilot(self):
