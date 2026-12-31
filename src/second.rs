@@ -92,15 +92,21 @@ fn unused(refused: &anyhow::Error) -> Result<()> {
     Ok(())
 }
 
-/// The first turn of this seat, after `after` if given. Later turns are not ours.
+/// The first turn of this seat, after `after` if given, or the one that took over from
+/// it after a usage limit. Later turns are not ours.
 fn turn<'a>(view: &'a Value, seat: &str, after: Option<&str>) -> Result<&'a Value> {
     let jobs = view["jobs"].as_array().context("missing jobs")?;
     let from = match after {
         Some(after) => jobs.iter().position(|j| j["job"] == after).map(|i| i + 1),
         None => Some(0),
     };
-    from.and_then(|i| jobs[i..].iter().find(|j| j["seat"] == seat))
-        .context("missing turn")
+    let mut at = from
+        .and_then(|i| (i..jobs.len()).find(|&i| jobs[i]["seat"] == seat))
+        .context("missing turn")?;
+    while let Some(next) = gladsheim_core::continuation::replacement(jobs, at) {
+        at = next;
+    }
+    Ok(&jobs[at])
 }
 
 fn check(what: &str, text: &str) -> Result<()> {
@@ -122,13 +128,10 @@ pub(crate) fn scan_review(home: &Path, view: &Value, scan: &mut Scan) -> Result<
     scan.committed = view["material"]["project_revision"].is_string();
     if let Some(base) = view["base"].as_str() {
         let revision = view["revision"].as_str().context("missing revision")?;
-        let checkout: String = read_db(home)?.query_row(
-            "SELECT path FROM jobs JOIN job_inputs USING(job)
-             WHERE review=? AND input_sha=? AND path<>'' ORDER BY jobs.rowid LIMIT 1",
-            (view["id"].as_str(), revision),
-            |r| r.get(0),
-        )?;
-        scan.review(Path::new(&checkout), base, revision)?;
+        let id = view["id"].as_str().context("missing room")?;
+        let checkout = gladsheim_core::work::working_copy(&read_db(home)?, id, revision)?
+            .context("This room has no working copy")?;
+        scan.changes(Path::new(&checkout), base, revision)?;
     }
     Ok(())
 }
@@ -316,6 +319,21 @@ fn same_provider(profile: &str, codex: bool, claude: bool) -> bool {
         (codex, claude, profile.split(':').next()),
         (true, false, Some("codex")) | (false, true, Some("claude"))
     )
+}
+
+#[test]
+fn a_repeat_after_a_usage_limit_answers_for_its_turn() -> Result<()> {
+    let mut view = json!({"jobs":[
+        {"job":"a","seat":"a","question":"q"},
+        {"job":"refused","seat":"b","question":"q","repeated":true},
+        {"job":"other","seat":"b","question":"else"},
+        {"job":"again","seat":"b","question":"q"},
+        {"job":"later","seat":"b","question":"q"}]});
+    assert_eq!(turn(&view, "b", None)?["job"], "again");
+    assert_eq!(turn(&view, "b", Some("again"))?["job"], "later");
+    view["jobs"][1]["repeated"] = json!(false);
+    assert_eq!(turn(&view, "b", Some("a"))?["job"], "refused");
+    Ok(())
 }
 
 #[test]

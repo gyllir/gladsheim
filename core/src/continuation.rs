@@ -81,7 +81,7 @@ pub(super) fn origin(jobs: &[Value], mut at: usize) -> usize {
 }
 
 /// The turn that took over from a refused one: the next with the same seat and question.
-pub(super) fn replacement(jobs: &[Value], old: usize) -> Option<usize> {
+pub fn replacement(jobs: &[Value], old: usize) -> Option<usize> {
     let j = &jobs[old];
     if j["repeated"] != true {
         return None;

@@ -3318,9 +3318,26 @@ esac
         self.assertNotIn(token,page)
 
     def test_second_review_material(self):
-        preview=self.ok(*self.second_review())
+        ask=self.second_review()
+        preview=self.ok(*ask)
         self.assertIn("criteria",preview["secret_notice"])
         self.assertIn("example",preview["secret_notice"])
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+            first=db.execute("SELECT path FROM jobs WHERE seat='a'").fetchone()[0]
+        shutil.rmtree(first)
+        self.assertIn("example",self.ok(*ask)["secret_notice"])
+
+    def test_second_after_a_revision_without_changes(self):
+        ask=self.second_review()
+        sp.check_call(["git","-c","user.name=Sample","-c","user.email=t@example.invalid","-c","commit.gpgSign=false",
+                       "commit","-qm","empty","--allow-empty"],cwd=self.repo)
+        room=self.ok("revise",ask[-1])
+        for job in room["jobs"]:
+            self.ok("reply",job["job"],"Hello")
+        self.ok("reveal",room["id"])
+        self.ok("extend",room["id"],"--turns","2")
+        preview=self.ok(*ask[:-1],room["id"])
+        self.assertTrue(self.ok(*ask[:-1],room["id"],"--approve",preview["code"])["sent"])
 
     def test_second_vm_change(self):
         ask=self.second_review()
@@ -4327,6 +4344,7 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         last=view["jobs"][-1]
         self.assertEqual((last["seat"],last["asked_by"],last["state"],last["answer"],last["shared"]),("a","a","done","- Tests are green",True))
         self.ok("reply",b,"from b")
+        self.assertEqual(self.ok("wait",i,"--seconds","0")["completed"],2)
         # Everyone reads it with the next question. The session still gets what it has not seen.
         self.ok("discuss",i,"two","--order","together")
         self.assertIn("Tests are green",self.ok("prompt",i,"b")["prompt"])
@@ -12591,6 +12609,18 @@ b="Entwicklung"
         (self.root/"auth-mode").write_text("failed")
         self.assertEqual(self.ok(*cmd,"--approve",code)["room"]["id"],child)
         self.assertIn("claude auth login",self.exec(*cmd,"--approve","0"*64).stderr)
+
+    @unittest.skipUnless(os.name=="posix", "uses executable stand-ins")
+    def test_continue_names_a_failed_start(self):
+        self.launch_fixture_pair()
+        room=self.decided_note()
+        cmd=["--send-id","next","--profile","codex:fixture:low","--profile","claude:fixture:low",
+             "continue",room,"What changed?"]
+        code=self.ok(*cmd)["code"]
+        (self.root/"sandbox-mode").write_text("failed")
+        page=sp.run([BIN,*cmd,"--approve",code],cwd=self.repo,env=self.env,text=True,capture_output=True,timeout=10)
+        self.assertEqual(page.returncode,0,page.stderr)
+        self.assertIn("Update Codex",page.stdout)
 
     def test_continue_root(self):
         room=self.decided_note()

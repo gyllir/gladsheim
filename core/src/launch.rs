@@ -223,6 +223,15 @@ pub(super) fn annotate(db: &Connection, id: &str, view: &mut Value) -> Result<()
 /// A seat held by a running session starts no client; `stand_in` or any client
 /// of the room only fills its place, so the round still names one per seat.
 pub fn recipients(view: &Value, seat: Option<&str>, stand_in: &str) -> Result<Vec<String>> {
+    recipients_or(view, seat, || Ok(stand_in.into()))
+}
+
+/// The same with a stand-in that is looked up only where the room knows no client.
+pub fn recipients_or(
+    view: &Value,
+    seat: Option<&str>,
+    stand_in: impl Fn() -> Result<String>,
+) -> Result<Vec<String>> {
     let pair = view["launch"]["pair"]
         .as_array()
         .context("missing recipients")?;
@@ -237,11 +246,10 @@ pub fn recipients(view: &Value, seat: Option<&str>, stand_in: &str) -> Result<Ve
         .filter(|(p, _)| seat.is_none_or(|s| p["seat"] == s))
         .map(|(p, spec)| match spec.as_str() {
             Some(spec) => Ok(spec.to_owned()),
-            None if p["session"] == true => Ok(pair
+            None if p["session"] == true => pair
                 .iter()
                 .find_map(Value::as_str)
-                .unwrap_or(stand_in)
-                .to_owned()),
+                .map_or_else(&stand_in, |spec| Ok(spec.to_owned())),
             None => anyhow::bail!(
                 "No client known for seat {}. Send once from the terminal",
                 p["seat"].as_str().unwrap_or_default().to_uppercase()
@@ -259,6 +267,8 @@ mod tests {
             "launch":{"pair":["claude:x:low","codex:y:low"]}});
         assert_eq!(recipients(&view, None, "")?.len(), 2);
         assert_eq!(recipients(&view, Some("b"), "")?, ["codex:y:low"]);
+        let broken = || anyhow::bail!("invalid settings");
+        assert_eq!(recipients_or(&view, None, broken)?.len(), 2);
         // Nobody guesses a model for a seat without one, unless no model runs there.
         view["launch"]["pair"][1] = Value::Null;
         assert!(recipients(&view, None, "home:z:low").is_err());

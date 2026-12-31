@@ -43,6 +43,7 @@ Rooms and points
 - A saved correction stays valid when participants ask each other or report in the same round.
 - The history of a carried point names the commit that was checked, also when the quotation comes from another one.
 - An answer that a client finished while it still saves its session is kept when you interrupt or stop.
+- `wait` no longer counts reports of a session as answers.
 - A one-off request the provider refused no longer counts as withdrawn by you.
 
 Follow-up rooms
@@ -51,6 +52,8 @@ Follow-up rooms
 - A point that compares two statements takes both along, with the numbers its checker was sent. Shared sources with the same label can be chosen one by one.
 - `continue --cancel` says when there was nothing to cancel and names a follow-up room that is already open. In the terminal, **Esc** now withdraws the preview.
 - A newer preview also replaces one whose room failed to open.
+- `continue --approve` in the terminal names a client that could not start.
+- `--room-profiles` works with broken home settings when the room knows its clients.
 
 Assignments
 
@@ -82,6 +85,9 @@ Second opinions and follow-ups
 - Repeating an approved second opinion no longer starts the other agent when the room does not hold the answer of yours that you approved.
 - A saved second opinion can be fetched after you stopped the room. A room opened by a follow-up is shown again without a signed-in client.
 - When a client is signed out, `second --test` pauses the room and its project test instead of leaving the test running.
+- Repeating an approved second opinion returns the answer that came after a usage limit.
+- A second opinion in a review works when the working copy of another participant is missing and after a new version without changes.
+- `second --with-edits --base` refuses edits that leave no difference before you approve.
 
 Notes and sharing
 

@@ -301,7 +301,14 @@ fn snapshot_with_scan(
         ensure!(child.wait()?.success(), "Cannot read snapshot");
         // New and context lines are already covered by the blobs.
         let fork = match base {
-            Some(base) => run(&["merge-base", base, &sha])?,
+            Some(base) => {
+                let fork = run(&["merge-base", base, &sha])?;
+                ensure!(
+                    run(&["rev-parse", &format!("{fork}^{{tree}}")])? != tree,
+                    "Nothing changed since {base}. Choose an older base"
+                );
+                fork
+            }
             None => head,
         };
         scan.diff(&change_text(command, &fork, &sha, limit)?, &scanned);
@@ -545,8 +552,14 @@ pub fn changes(repo: &Path, base: &str, sha: &str, limit: usize) -> Result<Strin
 impl Scan {
     pub fn review(&mut self, repo: &Path, base: &str, sha: &str) -> Result<String> {
         let fork = review_base(repo, base, sha)?;
-        self.diff(&changes(repo, &fork, sha, 100_000)?, &Default::default());
+        self.changes(repo, &fork, sha)?;
         Ok(fork)
+    }
+
+    /// The diff of an open review. After a revision it can be empty.
+    pub fn changes(&mut self, repo: &Path, base: &str, sha: &str) -> Result<()> {
+        self.diff(&changes(repo, base, sha, 100_000)?, &Default::default());
+        Ok(())
     }
 }
 
@@ -2597,6 +2610,16 @@ mod tests {
         assert_eq!(scan.count, 1);
         assert!(scan.notice().contains("a.txt:2 GitHub"));
         assert!(scan.review(p, &sha, &sha).is_err());
+        git(p, &["clean", "-fdxq"])?;
+        git(p, &["checkout", "-q", "--", "."])?;
+        let before = std::fs::read(p.join("a.txt"))?;
+        std::fs::write(p.join("a.txt"), "committed\n")?;
+        let user = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        let commit = ["-c", "commit.gpgsign=false", "commit", "-qam", "change"];
+        git(p, &[&user[..], &commit].concat())?;
+        std::fs::write(p.join("a.txt"), before)?;
+        let error = preview_edits(p, &mut Scan::default(), Some(&head), 100_000).unwrap_err();
+        assert!(error.to_string().starts_with("Nothing changed since"));
         Ok(())
     }
 

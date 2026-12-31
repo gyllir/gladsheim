@@ -2411,7 +2411,13 @@ fn run() -> Result<()> {
                 }
                 ensure!(view["paused"] == false, "review paused");
                 if !jobs.is_empty() && jobs.iter().all(|j| j["state"] == "done") {
-                    let answers = jobs.iter().filter(|j| j["omission"].is_null()).count();
+                    // A report of a session answers no question.
+                    let answers = jobs
+                        .iter()
+                        .filter(|j| {
+                            j["omission"].is_null() && !gladsheim_core::mention::is_report(j)
+                        })
+                        .count();
                     if args.json {
                         let mut data = json!({"id":id,"phase":view["phase"],"completed":answers});
                         if alerts.is_array() {
@@ -2834,11 +2840,9 @@ fn run() -> Result<()> {
                     _ => bail!("--room-profiles applies to a follow-up in a room"),
                 };
                 let view = call(&home, Action::Show { id: id.clone() })?;
-                args.profile = gladsheim_core::launch::recipients(
-                    &view,
-                    seat,
-                    &presets::Config::load_for(&home, None)?.profile("a", String::new()),
-                )?;
+                args.profile = gladsheim_core::launch::recipients_or(&view, seat, || {
+                    Ok(presets::Config::load_for(&home, None)?.profile("a", String::new()))
+                })?;
             }
             if let Some(token) = args.send_id.filter(|_| !follow_up) {
                 let submission = Box::new(gladsheim_core::send::Submission {
@@ -3005,6 +3009,9 @@ fn run() -> Result<()> {
                 }
                 if let Some(room) = data["room"]["id"].as_str() {
                     println!("Room {room}");
+                }
+                if let Some(notice) = data["room"]["notice"].as_str() {
+                    println!("{}", clean(notice));
                 }
             } else if let Some(s) = data.as_str() {
                 println!("{}", clean(s))
