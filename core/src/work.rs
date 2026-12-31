@@ -1194,6 +1194,16 @@ fn summary(p: &Value) -> String {
     lines.join("\n")
 }
 
+/// Only a held assignment waits for an answer. Stopping the room also ends it.
+fn end_question(stage: &str, result: &mut Value) {
+    if stage != "held"
+        && let Some(obj) = result.as_object_mut()
+    {
+        obj.remove("awaiting_answer");
+        obj.remove("answer_stamp");
+    }
+}
+
 pub(super) fn normalize_questions(result: &mut Value) {
     if let Some(history) = result.get_mut("history").and_then(Value::as_array_mut) {
         for record in history.iter_mut().filter(|r| r["verdict"] == "question") {
@@ -1880,13 +1890,7 @@ pub fn apply_with_policy(
     if data.is_null() {
         return Ok(json!({"state":"none"}));
     }
-    // Stopping the room also ends a held assignment.
-    if stage != "held"
-        && let Some(obj) = result.as_object_mut()
-    {
-        obj.remove("awaiting_answer");
-        obj.remove("answer_stamp");
-    }
+    end_question(&stage, &mut result);
     if changed {
         if stage == "draft" {
             if !text(&data["criteria"]).is_empty() {

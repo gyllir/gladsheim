@@ -271,6 +271,7 @@ fn status(db: &Connection, room: &str, task: &str) -> Result<Value> {
         "This code already started another task in room {room}"
     );
     let mut result = serde_json::from_str::<Value>(&result)?;
+    super::end_question(&state, &mut result);
     super::normalize_questions(&mut result);
     let plan = serde_json::from_str(&plan)?;
     if result["awaiting_answer"] == true && answerable(&plan, &result).is_err() {
@@ -331,6 +332,21 @@ fn a_repeated_code_shows_unmet_criteria() -> Result<()> {
     )?;
     let table = status(&db, "r", "do it")?["criterion_table"].take();
     assert!(text(&table).contains("C2 | not met"), "{table}");
+    Ok(())
+}
+
+#[test]
+fn a_stopped_assignment_waits_for_no_answer() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = crate::open(&dir.path().join("db"))?;
+    db.execute_batch(
+        r#"INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','do it','abc',0,0,'stopped');
+        INSERT INTO work_orders(ticket,review,state,plan,stamp,result) VALUES('t','r','cancelled','{}','s',
+            '{"awaiting_answer":true,"answer_stamp":"a","history":[{"role":"writer","verdict":"question","finding":"Which?"}]}');"#,
+    )?;
+    let result = status(&db, "r", "do it")?["result"].take();
+    assert!(result.get("awaiting_answer").is_none() && result.get("answer_stamp").is_none());
+    assert_eq!(result["history"][0]["finding"], "Which?");
     Ok(())
 }
 
