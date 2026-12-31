@@ -94,7 +94,7 @@ pub fn is_step(question: &str) -> bool {
 /// An earlier step's request as the shared history shows it. Its known list
 /// repeats text of turns the owner may have left out since. A message that only
 /// starts like a step stays as it is.
-pub fn past(question: String) -> String {
+pub fn past(question: String, hidden: &mut usize) -> String {
     if !is_step(&question) {
         return question;
     }
@@ -112,6 +112,15 @@ pub fn past(question: String) -> String {
             .is_some_and(|known| known.iter().all(|p| p["ref"].is_string()));
     if !step {
         return question;
+    }
+    let trail = data["trail"].as_array_mut().map(std::mem::take);
+    let trail = trail.unwrap_or_default();
+    *hidden = trail.len().min(*hidden);
+    data["trail"] = trail[*hidden..].into();
+    if *hidden > 0
+        && let Some(data) = data.as_object_mut()
+    {
+        data.remove("ask");
     }
     for item in data["known"].as_array_mut().into_iter().flatten() {
         if let Some(item) = item.as_object_mut() {
@@ -213,17 +222,21 @@ pub fn begin(view: &Value, seat: &str, ask: Option<&str>) -> Result<Action> {
 
 pub(crate) fn first_brief(view: &Value, ask: Option<&str>) -> Result<String> {
     let ask = ask.map(str::trim).filter(|a| !a.is_empty());
-    // A step before the history the owner selected stays out.
+    match (ask, latest(view).and_then(context)) {
+        (None, Some(asked)) => carry(view, &asked, &entries(&asked)),
+        _ => request(view, ask, &[]),
+    }
+}
+
+/// Go on from an earlier step, without what was settled before the history the owner selected.
+fn carry(view: &Value, asked: &Value, trail: &[Entry]) -> Result<String> {
     let from = view["setup"]["history_start"].as_u64().unwrap_or_default() as usize;
-    let shown = view["jobs"].as_array().and_then(|jobs| jobs.get(from..));
-    let earlier = shown.is_some_and(|jobs| jobs.iter().any(|j| j["forseti"] == "step"));
-    let (carried, trail) = match (ask, latest(view).filter(|_| earlier)) {
-        (None, Some(job)) => context(job)
-            .map(|c| (c["ask"].as_str().map(String::from), entries(&c)))
-            .unwrap_or_default(),
-        _ => (ask.map(String::from), vec![]),
-    };
-    request(view, carried.as_deref(), &trail)
+    let jobs = view["jobs"].as_array().into_iter().flatten().skip(from);
+    let first = jobs.filter_map(context).map(|c| entries(&c).len()).min();
+    let ask = asked["ask"].as_str().filter(|_| first == Some(0));
+    // What the owner answers right now is new.
+    let before = entries(asked).len();
+    request(view, ask, &trail[first.unwrap_or(before)..])
 }
 
 /// Start from a concrete question without a discussion: a room with one
@@ -413,7 +426,7 @@ pub(crate) fn next_brief(view: &Value, answer: &str) -> Result<Move<String>> {
     if view["remaining"].as_i64() <= Some(0) {
         return Ok(stop("No turns left in this room.", &trail));
     }
-    Ok(Move::Step(request(view, asked["ask"].as_str(), &trail)?))
+    Ok(Move::Step(carry(view, &asked, &trail)?))
 }
 
 /// Read the recorded reply of a step.
@@ -1381,6 +1394,33 @@ mod tests {
     }
 
     #[test]
+    fn earlier_steps_stay_out_of_later_requests() {
+        let mut view = started(DECISION);
+        for answer in ["FIRST-ANSWER", "SECOND-ANSWER"] {
+            let request = next(&view, answer);
+            let question = answer.replace("ANSWER", "QUESTION?");
+            let reply =
+                DECISION.replace("Do you accept a restart test before choosing?", &question);
+            view = answered(view, request, Some(&reply));
+        }
+        let at = view["jobs"].as_array().unwrap().len() - 1;
+        view["setup"]["history_start"] = json!(at);
+        let again = brief(begin(&view, "b", None).unwrap());
+        let on = brief(next(&view, "THIRD-ANSWER"));
+        let old = view["jobs"][at]["question"].as_str().unwrap().to_owned();
+        assert!(old.contains("FIRST-ANSWER") && on.contains("THIRD-ANSWER"));
+        for text in [&again, &on, &past(old, &mut usize::MAX.clone())] {
+            for hidden in ["FIRST-ANSWER", "SECOND-ANSWER", "Which queue do I pick?"] {
+                assert!(!text.contains(hidden), "{hidden}: {text}");
+            }
+        }
+        // Steps that began in the selected history keep what they settled.
+        view["setup"]["history_start"] = json!(at - 2);
+        let on = brief(next(&view, "THIRD-ANSWER"));
+        assert!(on.contains("FIRST-ANSWER") && on.contains("Which queue do I pick?"));
+    }
+
+    #[test]
     fn option_names_match_in_any_case() {
         let german = DECISION
             .replace("OPTION: Test first", "OPTION: Übernehmen")
@@ -1448,7 +1488,7 @@ mod tests {
             r#"{"trail":[],"known":[{"quote":"mine"}, 1],"sources":[]}"#,
         ] {
             let question = format!("{TURN}{STEP}1.\n{data}");
-            assert_eq!(past(question.clone()), question);
+            assert_eq!(past(question.clone(), &mut usize::MAX.clone()), question);
         }
     }
 

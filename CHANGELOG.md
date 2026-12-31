@@ -119,6 +119,7 @@ Terminal
 - Alerts say that the open room needs you when its client failed, stay silent when a background question brought no reply and no longer count deleted rooms.
 - **Ctrl** or **Alt** with a letter does nothing in the leave dialog. After archiving, the selection stays in place.
 - A repeated turn takes the place of the refused one: in the round's order and start, the exchange limit, the reading copy, guides, series, Forseti plans and the board.
+- A repeat of your own turn goes first. A question among participants that nobody started gives way to it.
 - A participant's question that nobody started no longer blocks guides, checks, rechecks, commissioned replies, moderation or scheduling a repeat.
 - A question from a participant that arrives in a paused or expired room is recorded as not asked.
 - `gladsheim pass JOB` withdraws an unstarted turn in a paused or expired room. It also settles an interrupted turn, so the room can be deleted.
@@ -126,10 +127,11 @@ Terminal
 - An independent second opinion is not repeated once your own answer is known.
 - Decision records name the checked original commit, list open objections of resolved points and stay readable after their evidence expired.
 - Shared histories say who asked a question, keep the question of a passed first turn and can be shared after a passed turn.
-- A private question is refused with a Mattermost destination instead of appearing in the channel.
+- The title post of a shared room masks known credentials in names and mentions nobody.
+- A private question is refused with a Mattermost destination instead of appearing in the channel. One that an earlier version queued is no longer posted.
 - `quote` without an answer number uses the latest published answer. Names that end in a number work.
 - Forseti replies with bold names are read, `*` inside the text is kept and capital letters do not matter in any language.
-- New decision steps leave out steps from before the selected history.
+- Decision steps leave out the questions and answers from before the selected history, also in the requests of earlier steps.
 - `--step answer stop` ends the step. `--step` and `--forseti` find the saved turn when you repeat a command with the same send ID.
 - A blind review is listed for its reveal once nothing is pending. Paused and stopped ones are not.
 - A notification says when a reply is missing.

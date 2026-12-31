@@ -237,15 +237,6 @@ pub(super) fn annotate(db: &Connection, id: &str, jobs: &mut [Value]) -> Result<
                 json!({"summary":row.get::<_,String>(2)?,"first":row.get::<_,usize>(1)?==0});
         }
     }
-    // A round starts where it was asked, also after another attempt took over a place in it.
-    for old in (0..jobs.len()).rev() {
-        if let Some(new) = continuation::replacement(jobs, old)
-            && jobs[new]["discussion"].is_object()
-        {
-            jobs[old]["discussion"] = jobs[new]["discussion"].clone();
-            jobs[new]["discussion"]["first"] = json!(false);
-        }
-    }
     Ok(())
 }
 
@@ -483,18 +474,20 @@ pub(super) fn shared_rows(
             (SELECT substr(kind,10) FROM events WHERE job=t.job AND kind LIKE 'asked by %'),
             (SELECT kind FROM voices WHERE job=t.job),
             (SELECT group_concat(text,char(10)) FROM
-                (SELECT text FROM additions WHERE job=t.job AND state='taken in' ORDER BY seq))
+                (SELECT text FROM additions WHERE job=t.job AND state='taken in' ORDER BY seq)),
+            ?4 IS NULL OR (seq>=?4 AND seat<>(SELECT seat FROM jobs WHERE job=?2))
         FROM turns t LEFT JOIN room_replies mention USING(job)
         WHERE state='done' AND answer IS NOT NULL AND n>=?3
-        -- A replacement for a refused speaker was booked after the waiting seats.
-        AND (seq < (SELECT rowid FROM jobs WHERE job=?2) OR EXISTS(
-             SELECT 1 FROM round_turns prior JOIN round_turns current USING(first_job)
-             WHERE prior.job=t.job AND current.job=?2 AND prior.position<current.position))
-        AND (?4 IS NULL OR (seq>=?4 AND seat<>(SELECT seat FROM jobs WHERE job=?2)))
+        -- Within a round the speaking order decides. A replacement for a refused speaker
+        -- was booked after the waiting seats.
+        AND coalesce((SELECT prior.position<current.position FROM round_turns prior
+             JOIN round_turns current USING(first_job) WHERE prior.job=t.job AND current.job=?2),
+            seq<(SELECT rowid FROM jobs WHERE job=?2))
         AND EXISTS(SELECT 1 FROM shared_turns WHERE job=t.job)
         ORDER BY coalesce((SELECT f.rowid FROM round_turns r JOIN jobs f ON f.job=r.first_job WHERE r.job=t.job),seq),
             (SELECT position FROM round_turns WHERE job=t.job)",
     )?;
+    let mut hidden = usize::MAX;
     let rows = stmt
         .query_map(
             params![id, job, meeting::latest(db, id)?.history_start, since],
@@ -502,7 +495,7 @@ pub(super) fn shared_rows(
                 let asked_by = r.get::<_, Option<String>>(7)?;
                 let mut question = r.get::<_, String>(2)?;
                 if asked_by.is_none() {
-                    question = forseti::choices::past(question);
+                    question = forseti::choices::past(question, &mut hidden);
                 }
                 let mut row = json!({
                     "seat":r.get::<_,String>(1)?,
@@ -521,11 +514,11 @@ pub(super) fn shared_rows(
                     row["commissioned"] = json!(kind);
                     row["addressed_to"] = json!("owner");
                 }
-                Ok(row)
+                Ok(r.get::<_, bool>(10)?.then_some(row))
             },
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+    Ok(rows.into_iter().flatten().collect())
 }
 
 fn context(db: &Connection, id: &str, job: &str, first: Option<&str>) -> Result<String> {

@@ -261,7 +261,8 @@ in the reply, `show`, the TUI or `!glad status`. Cancel with
 A question from a Mattermost thread is answered in that thread, unless the
 thread has moved on to a new question or another room.
 
-The same seat gets the same question and profile as a new turn. The rest
+The same seat gets the same question and profile as a new turn. If the
+question was yours, unstarted questions among participants give way. The rest
 of an approved round can then continue. An assignment resumes the held
 step within its approved budget and deadline. Both use one more turn.
 If the room deadline is too early, use `extend` first. The engine checks

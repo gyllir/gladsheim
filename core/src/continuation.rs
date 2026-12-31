@@ -62,13 +62,25 @@ pub(super) fn cancel(db: &Connection, id: &str, reason: &str) -> Result<()> {
     Ok(())
 }
 
-/// The turn that took over from a refused one: the next with the same seat and question.
-pub(super) const REPLACEMENT: &str =
-    "EXISTS(SELECT 1 FROM jobs o JOIN repeated USING(job) WHERE o.review=j.review
-     AND j.rowid=(SELECT min(n.rowid) FROM jobs n WHERE n.review=o.review AND n.seat=o.seat
-                  AND n.question=o.question AND n.rowid>o.rowid))";
+/// A turn that was not asked again.
+pub(super) const CURRENT: &str = "NOT EXISTS(SELECT 1 FROM repeated WHERE job=j.job)";
+
+/// Where the turn was first asked: its own row, or that of the refused attempt it took over from.
+pub(super) const ORIGIN: &str =
+    "coalesce((SELECT min(o.rowid) FROM jobs o JOIN repeated USING(job)
+     WHERE o.review=j.review AND o.seat=j.seat AND o.question=j.question AND o.rowid<j.rowid
+     AND NOT EXISTS(SELECT 1 FROM jobs n WHERE n.review=j.review AND n.seat=j.seat AND n.question=j.question
+         AND n.rowid>o.rowid AND n.rowid<j.rowid AND NOT EXISTS(SELECT 1 FROM repeated WHERE job=n.job))),j.rowid)";
 
 /// The same for a turn a surface already has.
+pub(super) fn origin(jobs: &[Value], mut at: usize) -> usize {
+    while let Some(old) = (0..at).find(|&old| replacement(jobs, old) == Some(at)) {
+        at = old;
+    }
+    at
+}
+
+/// The turn that took over from a refused one: the next with the same seat and question.
 pub(super) fn replacement(jobs: &[Value], old: usize) -> Option<usize> {
     let j = &jobs[old];
     if j["repeated"] != true {
@@ -307,6 +319,12 @@ pub fn change(
 fn repeat(db: &Connection, old: &str) -> Result<String> {
     let job = fresh();
     let args = params![job, old];
+    // The owner's turn comes back, and a waiting question gives way to it as to any other.
+    if mention::asked_by(db, old)?.is_none() {
+        let id: String =
+            db.query_row("SELECT review FROM jobs WHERE job=?", [old], |r| r.get(0))?;
+        mention::give_way(db, &id)?;
+    }
     db.execute("INSERT INTO jobs(job,review,seat,path,question) SELECT ?,review,seat,path,question FROM jobs WHERE job=?",args)?;
     // Preserve the original audience, material and any recipient restriction.
     for sql in [
@@ -581,19 +599,23 @@ C2 met: b');
 
     #[test]
     fn a_round_keeps_its_start_order_and_kind_after_a_repeat() -> Result<()> {
-        let (mut db, _) = round()?;
+        let (mut db, new) = round()?;
         let rows = discussion::shared_rows(&db, "r", "l", None)?;
         let answers: Vec<_> = rows.iter().map(|r| r["answer"].as_str().unwrap()).collect();
         assert_eq!(answers, ["from A", "from B"]);
+        // B went on before A's second attempt. A still speaks first.
+        assert!(discussion::shared_rows(&db, "r", &new, None)?.is_empty());
         assert_eq!(
             material::Opening::recorded(&db, "r")?,
             material::Opening::Ordered
         );
         assert_eq!(lineup::from_room(&db, "r")?["git_chat"], true);
         let view = state(&db, "r")?;
-        assert_eq!(view["jobs"][0]["discussion"]["first"], true);
-        assert_eq!(view["jobs"][3]["discussion"]["first"], false);
         assert!(!guide::incomplete(&view));
+        let copy = channel::transcript(&view)?;
+        assert_eq!(copy, "You\nq\n\nB\nfrom B\n\nA\nfrom A\n\n");
+        let copy = reader::render(&db, view)?;
+        assert_eq!(copy.matches("Shared question\n").count(), 1, "{copy}");
 
         // An earlier round, so that the opening is not the whole room.
         db.execute_batch(
@@ -646,6 +668,12 @@ C2 met: b');
                 [&new],
             )?;
             assert!(mention::deliver(&db, "r", &new, "@B? And now?")?.is_empty());
+            // An older engine kept only the event of the new attempt.
+            db.execute(
+                "UPDATE events SET kind='moved' WHERE job='j' AND kind LIKE 'asked by %'",
+                [],
+            )?;
+            assert!(mention::deliver(&db, "r", &new, "@B? And now?")?.is_empty());
         }
         Ok(())
     }
@@ -687,6 +715,65 @@ C2 met: b');
         )?;
         event(&db, "r", "asked by b", Some("j"), "engine")?;
         assert!(arm(&mut db).unwrap_err().to_string().contains("waits"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_owners_turn_comes_back_before_a_waiting_question() -> Result<()> {
+        let mut db = limited()?;
+        db.execute(
+            "INSERT INTO jobs(job,review,seat,path,question) VALUES('k','r','a','','more?')",
+            [],
+        )?;
+        event(&db, "r", "asked by b", Some("k"), "engine")?;
+        arm(&mut db)?;
+        db.execute("UPDATE continuations SET due=unixepoch()-1", [])?;
+        let (new, _) = check(&mut db, "r", |_, _| Ok(None))?.context("no repeat")?;
+        let ready = "SELECT group_concat(job) FROM jobs WHERE state='ready'";
+        let ready: String = db.query_row(ready, [], |r| r.get(0))?;
+        assert_eq!(ready, new);
+        assert_eq!(state(&db, "r")?["jobs"][1]["omission"], "passed");
+        Ok(())
+    }
+
+    #[test]
+    fn a_private_question_is_never_queued_for_the_channel() -> Result<()> {
+        for shared in [false, true] {
+            let db = limited()?;
+            let scope = "0".repeat(64);
+            db.execute("INSERT INTO direct_replies VALUES('j')", [])?;
+            if shared {
+                db.execute("INSERT INTO room_replies VALUES('j')", [])?;
+            }
+            db.execute("INSERT INTO chat_origins VALUES('r',?)", [&scope])?;
+            db.execute("INSERT INTO chat_dispatch(job) VALUES('j')", [])?;
+            let queued = |db: &Connection| -> Result<usize> {
+                Ok(dispatch::pending(db, &scope)?.as_array().unwrap().len())
+            };
+            assert_eq!(queued(&db)?, usize::from(shared));
+            db.execute("UPDATE chat_dispatch SET status='sent'", [])?;
+            repeat(&db, "j")?;
+            db.execute("UPDATE jobs SET state='done'", [])?;
+            assert_eq!(queued(&db)?, usize::from(shared));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_repeated_first_step_can_be_answered() -> Result<()> {
+        let db = limited()?;
+        let Action::Chat { question, .. } = forseti::choices::open("Which queue?", 3, None)? else {
+            unreachable!()
+        };
+        db.execute("UPDATE jobs SET question=?", [&question])?;
+        db.execute(
+            "INSERT INTO round_turns VALUES('j','j',0,'Round robin')",
+            [],
+        )?;
+        let new = repeat(&db, "j")?;
+        let view = state(&db, "r")?;
+        assert_eq!(view["jobs"][1]["job"], new);
+        assert_eq!(view["jobs"][1]["forseti"], "step", "{view}");
         Ok(())
     }
 

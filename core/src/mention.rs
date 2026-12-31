@@ -7,7 +7,7 @@
 //! `exchanges 2`), so the prototype needs no schema change; own columns when
 //! this stays.
 use super::*;
-use continuation::REPLACEMENT;
+use continuation::{CURRENT, ORIGIN};
 use rusqlite::OptionalExtension;
 
 pub const DEFAULT_LIMIT: i64 = 2;
@@ -217,8 +217,8 @@ pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Resul
         // Turns among participants since the owner's last message.
         let used: i64 = tx.query_row(
             &format!(
-                "SELECT count(*) FROM jobs j WHERE review=?1 AND {ASKED} AND NOT {REPORT} AND NOT {REPLACEMENT} AND j.rowid>coalesce(
-                 (SELECT max(j.rowid) FROM jobs j WHERE review=?1 AND NOT {ASKED} AND NOT {REPLACEMENT}),0)"
+                "SELECT count(*) FROM jobs j WHERE review=?1 AND {CURRENT} AND {ASKED} AND NOT {REPORT} AND {ORIGIN}>coalesce(
+                 (SELECT max({ORIGIN}) FROM jobs j WHERE review=?1 AND {CURRENT} AND NOT {ASKED}),0)"
             ),
             [id],
             |r| r.get(0),

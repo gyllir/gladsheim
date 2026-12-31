@@ -1341,12 +1341,14 @@ impl Editor<'_> {
             let mut bytes = 0;
             let mut included = 0;
             let mut history = vec![];
+            let mut hidden = usize::MAX;
             for &(i, j) in &eligible {
                 if i < from {
                     continue;
                 }
                 // As the engine shares it: a step without the findings it listed.
-                let ask = &gladsheim_core::forseti::choices::past(field(&j["question"]).into());
+                let ask = field(&j["question"]).into();
+                let ask = &gladsheim_core::forseti::choices::past(ask, &mut hidden);
                 let answer = field(&j["answer"]);
                 bytes += ask.len() + answer.len();
                 included += 1;

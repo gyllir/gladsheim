@@ -63,12 +63,9 @@ fn history(view: &Value, importing: bool, language: &str) -> Result<Vec<(usize, 
     // A shared question stands once, before the first answer to it.
     let mut asked = false;
     let mut round = None;
-    for (i, j) in view["jobs"]
-        .as_array()
-        .context("Missing history")?
-        .iter()
-        .enumerate()
-    {
+    let mut said = None;
+    let jobs = view["jobs"].as_array().context("Missing history")?;
+    for (i, j) in jobs.iter().enumerate() {
         if importing
             && (j["point_questions"].is_array()
                 || j["point"]["material"].is_string()
@@ -86,8 +83,13 @@ fn history(view: &Value, importing: bool, language: &str) -> Result<Vec<(usize, 
         {
             continue;
         }
-        if j["discussion"]["first"] == true {
-            round = Some(field(&j["question"]));
+        // A round's question stands once, also if a later speaker answered before the first.
+        if j["discussion"].is_object()
+            && (said != Some(&j["question"])
+                || j["discussion"]["first"] == true && continuation::origin(jobs, i) == i)
+        {
+            said = Some(&j["question"]);
+            round = said.map(field);
         }
         let Some(answer) = j["answer"].as_str() else {
             continue;
@@ -542,12 +544,7 @@ pub(crate) fn preview(
     let topic = match (delegated.is_some(), german) {
         (true, true) => "Übergabe".to_owned(),
         (true, false) => "Handover".to_owned(),
-        // The cut can open a code span and with it a mention.
-        // The words before it decide what is code.
-        _ => quiet(&format!("Gladsheim · {topic}"))
-            .strip_prefix("Gladsheim · ")
-            .map(str::to_owned)
-            .unwrap_or_default(),
+        _ => topic,
     };
     let remaining = &view["remaining"];
     let left = match (german, *remaining == 1) {
@@ -569,6 +566,8 @@ pub(crate) fn preview(
             (false, false) => " · Independent first opinions, revealed",
         };
     }
+    // Names come from the owner or a participant, and the cut topic can open a code span.
+    let header = quiet(&scan.redact("header", &header));
     let mut data = json!({"opening":opening,"room":view["id"],"scope":channel["scope"],"channel":channel["channel"],
         "destination":channel["destination"],"project":project,"pair":pair,"header":header,
         "messages":messages,"after":jobs.last().context("Missing turn")?["job"],"remaining":view["remaining"],
@@ -670,7 +669,7 @@ mod tests {
         db.execute_batch(
             "INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','v',5,unixepoch()+99,'open');
              INSERT INTO purposes VALUES('r','chat');
-             INSERT INTO participants VALUES('r','a','s','A','local-owner'),('r','b','t','B','session:2');
+             INSERT INTO participants VALUES('r','a','s','A','local-owner'),('r','b','t','@channel https://me:hunter2secret@example.org/x','session:2');
              INSERT INTO jobs(job,review,seat,path,question,state,answer) VALUES
                 ('j','r','a','','q','done','x'),('k','r','b','','q','done','y'),('l','r','a','','q','done',NULL);
              INSERT INTO deliveries VALUES('j','claude','v','done'),('k','codex','v','done');
@@ -682,6 +681,9 @@ mod tests {
             json!({"scope":"0".repeat(64),"destination":"d","channel":"c","interactive":true});
         let shown = preview(&db, "r", &channel, None)?;
         assert_eq!(shown["pair"], json!(["claude:fixture:low", ""]));
+        let header = shown["header"].as_str().unwrap();
+        assert!(header.contains("@\u{200b}channel"), "{header}");
+        assert!(!header.contains("hunter2secret"), "{header}");
         Ok(())
     }
 

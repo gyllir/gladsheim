@@ -43,6 +43,12 @@ pub(super) fn enqueue(db: &Connection, id: &str, scope: &str, count: usize) -> R
     Ok(())
 }
 pub(super) fn pending(db: &Connection, scope: &str) -> Result<Value> {
+    // An older engine also queued private questions.
+    db.execute(
+        "UPDATE chat_dispatch AS d SET status='held' WHERE status='queued'
+         AND NOT EXISTS(SELECT 1 FROM shared_turns WHERE job=d.job)",
+        [],
+    )?;
     let mut q = db.prepare(
         "SELECT j.review,j.job FROM chat_dispatch d JOIN jobs j USING(job)
         JOIN chat_origins o USING(review) JOIN reviews r ON j.review=r.id
