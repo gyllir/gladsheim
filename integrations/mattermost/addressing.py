@@ -254,8 +254,15 @@ def preview(bridge, root, view, op, text, say, post, signature):
     if op == "quote" and text.startswith("+ ") and not request(bridge, root, view, post):
         say(t("Select a paragraph first and wait for the preview."))
         return
-    pin = (bridge.call("cite", "set", *thread, *origin, room, "--", text) if op == "quote" else
+    select = lambda target: bridge.call("cite", "set", *thread, *origin, room, "--", target)
+    pin = (select(text) if op == "quote" else
            bridge.call("cite", "switch", *thread, *origin, "--material", op, room, *(["--", text] if text else [])))
+    if (op == "quote" and not pin.get("refused") and not text[-1:].isdigit()
+            and not published(bridge, view["jobs"][pin["answer"]-1], root)):
+        # The latest answer of the room is in another thread. This one may have its own.
+        own = [i for i, j in enumerate(view["jobs"], 1) if j.get("shared") is not False and published(bridge, j, root)]
+        if own:
+            pin = select(f"{text} {own[-1]}")
     def refuse(why):
         bridge.call("cite", "drop", *thread)
         say(safe(why))

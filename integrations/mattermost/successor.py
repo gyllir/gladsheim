@@ -12,7 +12,7 @@ import subprocess
 import addressing
 import sources
 from texts import t
-from transport import Blocked
+from transport import Blocked, transient, unposted
 
 YES = ("ja", "start", "yes")
 NO = ("nein", "abbrechen", "cancel", "no")
@@ -47,8 +47,10 @@ def links(bridge, root, room, view, say):
     lines, elsewhere = [], found.get("elsewhere", 0)
 
     def thread(item):
+        # A review keeps its original thread after `!glad back`.
         target = bridge.one("SELECT root FROM rooms WHERE room=?1 UNION ALL "
-                            "SELECT root FROM review_threads WHERE room=?1", item["id"])
+                            "SELECT root FROM review_threads WHERE room=?1 UNION ALL "
+                            "SELECT root FROM desktop_origins WHERE room=?1", item["id"])
         if not target:
             return None
         try:
@@ -162,14 +164,18 @@ def confirm(bridge, p, root, msg, room, view, choice, say, signature):
                 or card.get("edit_at") or card.get("delete_at") or card.get("message") != row[5]
                 or not card.get("create_at") or p["create_at"] <= card["create_at"]):
             raise Blocked("Invalid preview")
-    except Blocked:
+    except Blocked as error:
+        if transient(error):
+            say(t("Follow-up start unconfirmed. Check in the terminal or repeat `!glad continue yes` with this preview."))
+            return
         cancel(bridge, root, room, view)
         say(t("Preview no longer valid. Ask again with `!glad continue Question`. Nothing started."))
         return
     try:
         bridge.checked(root, msg, signature(p))
-    except Blocked:
-        cancel(bridge, root, room, view)
+    except Blocked as error:
+        if not transient(error):
+            cancel(bridge, root, room, view)
         raise
     try:
         request = question
@@ -203,7 +209,14 @@ def confirm(bridge, p, root, msg, room, view, choice, say, signature):
         try:
             if not bridge.db.execute("INSERT OR IGNORE INTO desktop_posts(room) VALUES(?)", (new["id"],)).rowcount:
                 raise Blocked("Thread already requested")
-            target = bridge.channel.post_thread(header, receipt)
+            try:
+                target = bridge.channel.post_thread(header, receipt)
+            except Blocked as error:
+                if unposted(error):
+                    bridge.db.execute("DELETE FROM desktop_posts WHERE room=?", (new["id"],))
+                    say(t("Follow-up opened without a thread. Repeat `!glad continue yes` to open the thread."))
+                    return
+                raise
             post = bridge.channel.get(target)
             if (post.get("user_id") != bridge.channel.bot or post.get("message") != header or post.get("root_id")
                     or post.get("props", {}).get("gladsheim_receipt") != receipt):

@@ -753,6 +753,29 @@ class Test(unittest.TestCase):
         b.recheck(wire.get(msg), root, msg, "room", ["a","b"], text, False, notes.append)
         self.assertIn("!glad status", notes[0])
 
+    def test_recheck_commit_needs_the_current_source_list(self):
+        import sources
+        for state in ("listed", "removed", "unknown"):
+            with self.subTest(state=state):
+                listed = [dict(name="app", path=str(Path.cwd()), revision="a"*40)]
+                calls = []
+                def call(*args, **_):
+                    if args[0] == "source":
+                        if listed is None:
+                            raise Blocked("Check local engine and turn state")
+                        return dict(sources=listed)
+                    if args[0] == "show":
+                        return dict(id="room", jobs=[], launch=dict(project=dict(name="app")))
+                    calls.append(args)
+                    return dict(approve="0123456789ab", reviewer="a", turns=1, remaining=3, previous={}, proposed={},
+                                changed=[], previous_version=1, previous_status="open")
+                wire, b, root = self.linked(call)
+                sources.refresh(b)
+                listed = dict(listed=listed, removed=[], unknown=None)[state]
+                replies = []
+                b.recheck({}, root, "", "room", ["a", "b"], "P1 B commit 1a2b3c4", False, replies.append)
+                self.assertEqual(any(str(Path.cwd()) in args for args in calls), state == "listed", replies)
+
     def test_fresh_repeat_question(self):
         pin = dict(question="[removed]", repeat_question=True, profile="profile", source="job",
                    paragraph=1, material="original")
@@ -2323,6 +2346,47 @@ class Test(unittest.TestCase):
                     self.assertIn({"!glad step": "Which host?", "!glad step 1": bridge_module.refused()[reason]}.get(
                         text, "Abgebrochen"), wire.out[-1][1])
 
+    def test_an_expired_quote_does_not_block_files(self):
+        wire, b, root = self.linked(lambda *args: dict(id="room", jobs=[dict(job="turn", seat="a", state="done", answer="Answer")]))
+        wire.files = lambda post: ([dict(name="a.txt", text="Text")], [])
+        reach, quote = b.call, dict(refused="stale")
+        def call(*args, **options):
+            if args[0] != "cite":
+                return reach(*args, **options)
+            if args[1] == "drop":
+                quote["refused"] = "none"
+            return dict(quote, dropped=1)
+        with patch.object(b, "call", side_effect=call):
+            post = wire.get(wire.post("What about this?", root))
+            post["file_ids"] = ["f"*26]
+            b.incoming(post)
+        self.assertIn("Zitat abgelaufen", wire.out[-1][1])
+        self.assertEqual(quote["refused"], "none")
+
+    def test_only_the_quoted_question_uses_up_the_quote(self):
+        for text in ("!glad a Check the implementation first", "What about this?"):
+            with self.subTest(text=text):
+                view = dict(id="room", jobs=[dict(job="turn", seat="a", state="done", answer="Answer")])
+                dropped = []
+                def local(*args):
+                    if args[0] == "--send-id":
+                        return dict(view, jobs=[dict(job="new", seat="a", state="reserved")])
+                    return view
+                wire, b, root = self.linked(local)
+                reach = b.call
+                def call(*args, **options):
+                    if args[:2] == ("cite", "drop"):
+                        dropped.append(args)
+                    if args[:2] == ("cite", "show"):
+                        return dict(room="room", source="turn", seat="a", paragraph=1, after="turn", material="argument", question="")
+                    return reach(*args, **options)
+                import addressing
+                pin = dict(room="room", source="turn", seat="a", paragraph=1, after="turn", material="argument", question="")
+                with patch.object(b, "call", side_effect=call), patch.object(addressing, "request", return_value=pin):
+                    b.incoming(wire.get(wire.post(text, root)))
+                self.assertTrue(b.one("SELECT 1 FROM pending"), wire.out)
+                self.assertEqual(bool(dropped), text[0] != "!")
+
     def test_lost_reveal_reply_still_publishes(self):
         for lost in ("reply", "bridge"):
             with self.subTest(lost=lost):
@@ -2647,6 +2711,19 @@ class Test(unittest.TestCase):
         wire.posts[key]["delete_at"] = now()
         b.incoming(wire.get(wire.post("!glad refresh", key)))
         self.assertIn("geändert oder gelöscht", wire.out[-1][1])
+
+    def test_an_edited_proposal_with_a_file_can_be_refreshed(self):
+        wire, b, root = self.linked(lambda *args: dict(id="room", jobs=[]),
+                                    projects=dict(demo=dict(path=str(Path.cwd()), revision="a"*40)))
+        wire.files = Mock(return_value=([dict(name="a.txt", label="a.txt", text="Notes")], []))
+        key = wire.post("!glad source demo Check startup")
+        wire.posts[key]["file_ids"] = ["f"*26]
+        b.incoming(wire.get(key))
+        wire.posts[key].update(message="!glad source demo Check shutdown", edit_at=now())
+        b.incoming(wire.get(wire.post("!glad refresh", key)))
+        self.assertIn("Check shutdown", wire.out[-1][1])
+        self.assertEqual(wire.files.call_count, 2)
+        self.assertTrue(approve(wire.out[-1][1]))
 
     def test_refresh_never_revives_older_messages(self):
         """After an edit every earlier message in the thread stays refused, whatever the refresh says."""
@@ -3109,6 +3186,30 @@ class Test(unittest.TestCase):
                 addressing.preview(b, thread, view, "quote", "A 1.1", lambda body: replies.append(body) or True,
                                    wire.get(wire.post("!glad quote A 1.1", thread)), bridge_module.signature)
             self.assertEqual("Nur bereits im Chat" not in replies[-1], shown)
+
+    def test_a_quote_without_a_number_takes_the_latest_answer_of_its_thread(self):
+        import addressing
+        view = dict(id="room", participants=[dict(seat="b", label="B")],
+                    jobs=[dict(job=s, seat="b", state="done", answer="Answer "+s, delivery_status="sent") for s in ("one", "two", "three")])
+        wire, b, root = self.linked(lambda *args: view)
+        other = wire.post("Second thread")
+        for thread, job in ((root, "one"), (root, "two"), (other, "three")):
+            b.publish_answer(thread, "room", job, f"x-{job}-0", "Answer "+job)
+        for text, chosen in (("B", ["B", "B 2"]), ("B 3", ["B 3"])):
+            asked = []
+            def call(*args, **options):
+                if args[:2] == ("cite", "set"):
+                    asked.append(args[-1])
+                    number = int(args[-1].split()[-1]) if args[-1][-1].isdigit() else 3
+                    return dict(room="room", seat="b", answer=number, question="", paragraph=1, of=1, excerpt="x",
+                                material="argument", profile="example", against=None)
+                return dict(dropped=1)
+            replies = []
+            with patch.object(b, "call", side_effect=call):
+                addressing.preview(b, root, view, "quote", text, lambda body: replies.append(body) or True,
+                                   wire.get(wire.post("!glad quote "+text, root)), bridge_module.signature)
+            self.assertEqual(asked, chosen)
+            self.assertEqual("Nur bereits im Chat" in replies[-1], text == "B 3")
 
     def test_nested_review_keeps_its_parent(self):
         wire, b, root = self.linked(lambda *args: dict(id=args[1], jobs=[]),
@@ -4164,8 +4265,19 @@ class Test(unittest.TestCase):
             b.tick()
             self.assertIn("wartet auf Freigabe",wire.out[-1][1])
             self.assertFalse(launches)
-        wire.votes["notice-"+message]=now()
         import projects
+        # The source disappears for a while. The question and its place wait.
+        spec=b.projects.pop("demo")
+        wire.votes["notice-"+message]=now()
+        projects.reactions(b,signature)
+        self.assertFalse(launches)
+        del wire.votes["notice-"+message]
+        b.projects["demo"]=spec
+        again=wire.post("!glad refresh",message)
+        b.tick()
+        for word in ("W20","What changed overnight?","✅"):
+            self.assertIn(word,wire.out[-1][1])
+        wire.votes["notice-"+again]=now()
         projects.reactions(b,signature)
         projects.reactions(b,signature)
         self.assertEqual(len(launches),1)
@@ -4385,6 +4497,27 @@ class Test(unittest.TestCase):
         with patch("projects.time.time",return_value=time.time()+601):
             post("No late start",key)
         self.assertIn("abgelaufen",wire.out[-1][1])
+
+    def test_a_failed_pick_keeps_the_numbers(self):
+        wire = Wire()
+        spec, gone = dict(path=str(Path.cwd()), revision="a"*40), [True]
+        projects = dict(one=dict(spec), two=dict(spec, revision="b"*40))
+        def call(*args, **_):
+            if args[0] == "source":
+                return dict(sources=[dict(spec, name=name, remote=None, pinned=None, branch="main", newer=False)
+                                     for name, spec in projects.items()])
+            if gone[0]:
+                raise Blocked("Check local engine and turn state")
+            return dict(revision=args[-1])
+        b = Bridge(wire, dict(conversation=True, desktop=False, projects=projects), ":memory:", call)
+        self.addCleanup(b.db.close)
+        b.since = 0
+        root = wire.post("!glad link")
+        b.tick()
+        for gone[0] in (True, False):
+            wire.post("!glad pick 2", root)
+            b.tick()
+            self.assertEqual("two" in wire.out[-1][1] and "✅" in wire.out[-1][1], not gone[0], wire.out[-1][1])
 
     def test_channel_source_recovery(self):
         from bridge import signature
@@ -5254,6 +5387,9 @@ class Test(unittest.TestCase):
             self.assertTrue(read(bad)[1])
         self.assertTrue(read(b"",302)[1])
         self.assertTrue(channel.files(dict(post,file_ids=[key]*5))[1])
+        # The caller compares the edited post with what the owner approved.
+        channel.connection.getresponse.side_effect = [response(json.dumps(info).encode()), response(b"Text")]
+        self.assertEqual(channel.files(dict(post,edit_at=1))[1], [])
         self.assertRaises(InvalidPost, channel.files, dict(post,user_id="x"*26))
         self.assertRaises(InvalidPost, channel.files, dict(post,channel_id="d"*26))
         info["post_id"]="x"*26
@@ -7652,6 +7788,21 @@ exec """ + shlex.quote(git) + ' "$@"\n')
             stop.assert_called_once_with(b, "job", 42, "token")
         self.assertFalse(wire.out)
         self.assertEqual(b.one("SELECT done FROM source_jobs"), 0)
+
+    def test_a_timeout_keeps_its_cause_until_the_readers_are_known(self):
+        import sources
+        wire = Wire()
+        b = Bridge(wire, dict(desktop=False), ":memory:", lambda *args, **options: dict(sources=[]))
+        self.addCleanup(b.db.close)
+        root = wire.post("!glad repo update app")
+        b.db.execute("INSERT INTO source_jobs VALUES('job',?,?,42,0,0,'token','source')", (root, '["update","app"]'))
+        with patch("sources.running", return_value=True), patch("sources.stop", return_value=True), \
+                patch.object(wire, "check", side_effect=Blocked("Readers changed")):
+            sources.poll(b)
+        self.assertFalse(wire.out)
+        with patch("sources.running", return_value=False):
+            sources.poll(b)
+        self.assertIn("15 Minuten", wire.out[0][1])
 
     def test_repository_result_survives_a_failed_post(self):
         import sources

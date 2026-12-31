@@ -1322,6 +1322,7 @@
 "Download stopped. Nothing added.": "Download beendet. Nichts hinzugefügt.",
 "Source preview discarded. Nothing changed.": "Quellenvorschau verworfen. Nichts geändert.",
 "Cannot check the enabled sources. Nothing started. Check again with !glad refresh.": "Freigegebene Quellen nicht prüfbar. Nichts gestartet. Mit !glad refresh erneut prüfen.",
+"Cannot check the enabled sources. Nothing started. Send the command again.": "Freigegebene Quellen nicht prüfbar. Nichts gestartet. Befehl erneut senden.",
 "Criteria replace those of a template. Add `--template NAME` or write them into the question.": "Kriterien ersetzen die einer Vorlage. Ergänze `--template NAME` oder schreib sie in die Frage.",
 "Link check failed: {error}\nThe question stays here. Use `!glad link` in this thread to try again.": "Linkprüfung fehlgeschlagen: {error}\nDie Frage bleibt hier. Mit `!glad link` in diesem Thread erneut versuchen.",
 "**{name}** is already a source. Use `!glad refresh` in this thread to preview the review.": "**{name}** ist bereits eine Quelle. `!glad refresh` in diesem Thread zeigt die Vorschau der Prüfung."

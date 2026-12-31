@@ -1797,8 +1797,8 @@ class Bridge:
                 return
         if plain:
             op, question = "next", text
-            if msg != root and self.quoted(root):
-                if attached:
+            if msg != root and (quote := self.quoted(root)):
+                if attached and quote != "stale":
                     say(t("A question about a quote takes no files. Nothing sent. Ask without files or discard the quote with `!glad cancel`."))
                     return
                 op = "ask"
@@ -2791,12 +2791,11 @@ class Bridge:
                 self.call("correction","discard",room)
             except (Blocked, OSError, ValueError, subprocess.SubprocessError):
                 print("Could not discard the sent correction.", file=sys.stderr)
-        if room:
-            # Whatever was sent, the quote belonged to the state before it.
+        if op == "ask":
+            # Any other new turn ends the quote in the engine, and the next plain reply says so.
             try:
                 self.call("cite","drop","--thread",self.thread(root))
             except (Blocked, OSError, ValueError, subprocess.SubprocessError):
-                # The engine ends the quote itself once the room moves on. The turns are running.
                 print("Could not drop the used quote.", file=sys.stderr)
 
     def open_room(self, root, msg, args):
@@ -3614,7 +3613,6 @@ class Bridge:
                 say(t("Approval or start unconfirmed. Check !glad status and preview again if needed."))
                 return
             self.started(post,root,sent,1,say)
-            self.call("cite","drop","--thread",self.thread(root))
             return
         try:
             preview = self.call(*args,"--",question or "")
@@ -3668,7 +3666,14 @@ class Bridge:
         value = value.strip()
         if field == "commit":
             # Only the released project of this conversation, at a commit it holds.
-            project = self.projects.get((self.call("show",room)["launch"].get("project") or {}).get("name"))
+            name = (self.call("show",room)["launch"].get("project") or {}).get("name")
+            if not sources.refresh(self) and name not in self.room_projects:
+                say(t("Cannot check the enabled sources. Nothing started. Send the command again."))
+                return
+            project = self.projects.get(name)
+            if name and not project:
+                say(t("Project list changed. Check !glad repos."))
+                return
             if not project or not re.fullmatch(r"[0-9a-f]{7,64}", value):
                 say(t("Use a hexadecimal SHA in a project review, such as `!glad recheck P2 commit 1a2b3c4`."))
                 return

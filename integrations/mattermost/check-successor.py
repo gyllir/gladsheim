@@ -1,6 +1,7 @@
 """Continue from a decision over the simulated wire: the real local engine,
 the offline stand-in clients and a temporary home. No network."""
 from pathlib import Path
+import contextlib
 import importlib
 import os
 import shutil
@@ -61,14 +62,31 @@ class Test(unittest.TestCase):
         confirm()
         self.assertEqual(b.one("SELECT jobs FROM pending"), '["a", "b"]')
 
-    def test_follow_up_thread_failure(self):
-        for method in ("permalink", "post_thread"):
-            with self.subTest(method=method):
+    def test_an_outage_keeps_the_confirmation(self):
+        for step in ("preview", "question"):
+            with self.subTest(step=step):
                 b, wire, confirm = self.continuation()
-                with patch.object(wire, method, side_effect=Blocked("Mattermost HTTP 502")):
+                original, broken = wire.get, Blocked("Mattermost HTTP 503")
+                def get(key):
+                    if key in wire.cards:
+                        raise broken
+                    return original(key)
+                with (patch.object(wire, "get", side_effect=get) if step == "preview"
+                      else patch.object(b, "checked", side_effect=broken)):
+                    with contextlib.suppress(Blocked):
+                        confirm()
+                self.assertEqual(b.one("SELECT code FROM continuations"), "original")
+                confirm()
+                self.assertTrue(b.one("SELECT 1 FROM pending"))
+
+    def test_follow_up_thread_failure(self):
+        for method, status, again in (("permalink", 502, True), ("post_thread", 502, False), ("post_thread", 429, True)):
+            with self.subTest(method=method, status=status):
+                b, wire, confirm = self.continuation()
+                with patch.object(wire, method, side_effect=Blocked(f"Mattermost HTTP {status}")):
                     self.assertIn("Folgegespräch", confirm())
                 confirm()
-                self.assertEqual(bool(b.one("SELECT 1 FROM pending")), method == "permalink")
+                self.assertEqual(bool(b.one("SELECT 1 FROM pending")), again)
 
     def test_confirmation_requires_posted_preview(self):
         import successor
@@ -119,6 +137,11 @@ class Test(unittest.TestCase):
         said = []
         successor.links(b, child, "child", {}, said.append)
         self.assertEqual(said, ["Ausgang (Beschluss): " + wire.permalink(root)])
+        # `!glad back` leaves the review. Its first thread stays known.
+        b.db.execute("INSERT INTO desktop_origins VALUES('review',?,'')", (root,))
+        b.db.execute("DELETE FROM review_threads")
+        successor.links(b, child, "child", {}, said.append)
+        self.assertEqual(said[1:], said[:1])
 
     def test_continue_from_a_decision(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -64,7 +64,8 @@ def send(bridge, post, root, view, choice, profile, task, say, signature):
         say(t("Start unconfirmed. Check `!glad status` before trying again."))
         return
     bridge.started(post, root, updated, 1, say)
-    bridge.call("cite", "drop", "--thread", bridge.thread(root))
+    if task[0] == "check":
+        bridge.call("cite", "drop", "--thread", bridge.thread(root))
 
 
 def command(bridge, post, root, view, choice, op, question, say, signature):

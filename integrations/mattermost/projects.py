@@ -396,7 +396,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             say(t("Original question edited. Nothing started. Preview the change with !glad refresh."))
             return
         words=addressing.command_words(original["message"].strip(), 3)
-        if (original.get("file_ids") or original.get("type") or original.get("props",{}).get("from_webhook")
+        if (ticket["remote"] and original.get("file_ids") or original.get("type") or original.get("props",{}).get("from_webhook")
                 or (not ticket["remote"] and (words[:2] not in (["!glad","source"],["!glad","project"]) or len(words)<3))):
             say(t("Source no longer unique. Propose it again with !glad source NAME Question."))
             return
@@ -474,7 +474,9 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             return
     if not names:
         # Keep a reference to the original post, never an old approval or its contents.
-        waiting = {k: ticket[k] for k in ("origin", "stamp", "remote", "room", "name") if k in ticket}
+        waiting = {k: ticket[k] for k in ("origin", "stamp", "remote", "room", "name",
+                                          # A renewal keeps its question, its place in the channel and its order.
+                                          "renewal", "channel", "topic", "discussion") if k in ticket}
         waiting["unavailable"] = True
         db.execute("INSERT OR REPLACE INTO proposals VALUES(?,?)", (root, json.dumps(waiting)))
         if ticket["remote"]:
@@ -662,7 +664,6 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         name = names[0]
     if ticket.get("attach"):
         ticket["name"] = name
-        ticket.pop("names", None)
         # Bind scope in the preview itself. Existing thread-only receipts never widen.
         ticket["discussion"] = True
         ticket["channel"] = (bridge.conversation and ticket["origin"] == root
@@ -815,6 +816,8 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             order=order, copy=copy, history=history, code=code,
         ))
     body = addressing.secret_notice(pin) + material_summary(pin) + body
+    # Until here a failed attempt keeps the numbers of the list.
+    ticket.pop("names", None)
     card(bridge, root, ticket, pin, p, say, signature, body, prefix)
 
 

@@ -135,7 +135,7 @@ class Channel:
         """Read only the owner's files on this post. Never follow a file URL."""
         ids = post["file_ids"]
         if (post.get("channel_id") != self.channel or post.get("user_id") != self.owner
-                or post.get("delete_at") or post.get("edit_at") or post.get("type")
+                or post.get("delete_at") or post.get("type")
                 or post.get("props", {}).get("from_webhook")):
             raise InvalidPost("Wrong file owner or channel")
         if not isinstance(ids, list) or len(ids) > 4:

@@ -197,16 +197,16 @@ def poll(bridge):
             continue
         if active and (time.time() - started <= LIMIT or not stop(bridge, key, pid, started_ident)):
             continue
-        # Keep the result until the channel can receive it.
-        try:
-            bridge.channel.check()
-        except (Blocked, OSError, ValueError):
-            continue
         data, error = result(bridge, key)
         if active and data is None:
             # A second attempt must send the same notice.
             kind = "timeout"
             bridge.db.execute("UPDATE source_jobs SET kind=? WHERE key=?", (kind, key))
+        # Keep the result until the channel can receive it.
+        try:
+            bridge.channel.check()
+        except (Blocked, OSError, ValueError):
+            continue
         try:
             if kind == "timeout":
                 bridge.send(root, "source-timeout-" + key,
