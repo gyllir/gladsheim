@@ -108,14 +108,11 @@ fn text(v: &Value) -> Option<&str> {
     v.as_str().filter(|s| !s.trim().is_empty())
 }
 
-/// A label nobody else has: the label itself or a numbered one.
+/// A label nobody else has: the label itself or a numbered one, at most 192 bytes.
 fn distinct(label: &str, taken: impl Fn(&str) -> bool) -> String {
-    std::iter::once(label.to_owned())
-        .chain((2..).map(|n| {
-            // A label has at most 192 bytes.
-            let number = format!(" ({n})");
-            label[..label.floor_char_boundary(192 - number.len())].to_owned() + &number
-        }))
+    std::iter::once(String::new())
+        .chain((2..).map(|n| format!(" ({n})")))
+        .map(|number| label[..label.floor_char_boundary(192 - number.len())].to_owned() + &number)
         .find(|name| !taken(name))
         .expect("numbers do not run out")
 }
@@ -179,16 +176,17 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
         );
     }
     // Two shared sources can have the same label. Each one gets its own name here.
-    let mut shared: Vec<(String, meeting::Source)> = vec![];
+    // Credentials go first: in a shortened label the rest of one would not be recognized.
+    let mut masked: Vec<(String, meeting::Source)> = vec![];
     for source in meeting::latest(db, &req.origin)?.sources {
-        let known = shared.iter().any(|(name, _)| *name == source.label);
-        let labels = &view["setup"]["sources"];
-        let name = distinct(&source.label, |name| {
-            shared.iter().any(|(n, _)| n == name)
-                || known
-                    && labels
-                        .as_array()
-                        .is_some_and(|l| l.iter().any(|s| s["label"] == *name))
+        let label = crate::secrets::Scan::default().redact("label", &source.label);
+        masked.push((label, source));
+    }
+    let mut shared: Vec<(String, &meeting::Source)> = vec![];
+    for (label, source) in &masked {
+        let known = shared.iter().any(|(name, _)| name == label);
+        let name = distinct(label, |name| {
+            shared.iter().any(|(n, _)| n == name) || known && masked.iter().any(|(l, _)| l == name)
         });
         shared.push((name, source));
     }
@@ -201,8 +199,7 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
         .flatten()
         .map(|p| p["number"].clone())
         .collect();
-    let masked = |name: &str| crate::secrets::Scan::default().redact("label", name);
-    let labels: Vec<String> = shared.iter().map(|(name, _)| masked(name)).collect();
+    let labels: Vec<&String> = shared.iter().map(|(name, _)| name).collect();
     let mut sources = vec![meeting::Source {
         label: "Decision".into(),
         text: view["decision"].as_str().unwrap().to_owned(),
@@ -305,13 +302,15 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
             text: findings,
         });
     }
-    let mut labels = std::collections::BTreeSet::new();
+    let mut taken = std::collections::BTreeSet::new();
     for label in &req.take.sources {
-        ensure!(labels.insert(label), "duplicate source {label}");
-        let (name, source) = shared
+        let i = shared
             .iter()
-            .find(|(name, _)| name == label || masked(name) == *label)
+            .position(|(name, _)| name == label)
+            .or_else(|| shared.iter().position(|(_, s)| s.label == *label))
             .with_context(|| format!("The origin shares no source named {label}"))?;
+        let (name, source) = &shared[i];
+        ensure!(taken.insert(i), "duplicate source {name}");
         let label = distinct(name, |name| sources.iter().any(|s| s.label == name));
         sources.push(meeting::Source {
             label,
@@ -346,10 +345,7 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
     let items: Vec<Value> = setup
         .sources
         .iter()
-        .map(|s| {
-            let label = scan.redact("source label", &s.label);
-            json!({"label":label,"sha256":sha(s.text.as_bytes()),"text":scan.redact(&label, &s.text)})
-        })
+        .map(|s| json!({"label":s.label,"sha256":sha(s.text.as_bytes()),"text":scan.redact(&s.label, &s.text)}))
         .collect();
     let stand = sha(&serde_json::to_vec(&json!([
         view["decision"],

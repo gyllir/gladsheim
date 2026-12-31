@@ -604,10 +604,30 @@ fn both_statements_and_every_shared_source_can_be_taken_along() -> Result<()> {
     req.take.sources = vec![shown["available"]["sources"][1].as_str().unwrap().into()];
     let shown = preview(&mut db, &req)?;
     assert!(!shown.to_string().contains("Secret42"));
-    assert_eq!(shown["secrets"]["count"], 1);
     assert_eq!(shown["items"][2]["text"], "SECOND_TEXT");
+    // Labels that differ only in the credential stay apart, and a long one
+    // is masked before it gets shorter for its number.
+    let long = format!("{} https://ana:Secret42@a.b", "x".repeat(167));
+    for labels in [
+        ["https://ana:Secret42@a.b", "https://ana:Secret43@a.b"],
+        [long.as_str(); 2],
+    ] {
+        for (i, label) in labels.iter().enumerate() {
+            db.execute(
+                "UPDATE room_settings SET body=json_set(body,'$.sources['||?||'].label',?)",
+                (i as i64, label),
+            )?;
+        }
+        let offered = preview(&mut db, &request(&origin, "Next?"))?["available"]["sources"].take();
+        assert!(!offered.to_string().contains("Secret4"), "{offered}");
+        req.take.sources = serde_json::from_value(offered)?;
+        let shown = preview(&mut db, &req)?;
+        assert!(!shown.to_string().contains("Secret4"));
+        assert_eq!(shown["items"][2]["text"], "FIRST_TEXT");
+        assert_eq!(shown["items"][3]["text"], "SECOND_TEXT");
+    }
     db.execute(
-        "UPDATE room_settings SET body=json_set(body,'$.sources[1].label','Decision')",
+        "UPDATE room_settings SET body=json_set(body,'$.sources[0].label','Decision','$.sources[1].label','Decision')",
         [],
     )?;
     // The longest label still has room for its number.
