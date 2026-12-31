@@ -7,7 +7,7 @@ Mattermost
 - After a usage limit the thread also gets the answer of the repeated question and of everyone who waited for it, wherever the owner scheduled the repeat. It says so when the question could not start again. A new question, another room in the thread or the end of the room ends the wait.
 - A failed start or a usage limit of one participant no longer hides the answers of the others, also when a running session gives them.
 - Answers that finish while you interrupt or stop a round are posted, also when you stop the room in the terminal.
-- `!glad status` leaves out failures, usage limits and scheduled repeats of private exchanges. Known credentials are masked in `!glad why`, in the questions of an assignment, in acceptance reasons, in points and in the reasons of earlier rejections.
+- `!glad status` leaves out failures, usage limits and scheduled repeats of private exchanges. Known credentials are masked in `!glad why`, in points and in the reasons of earlier rejections.
 - After a repository selection, `!glad reveal` checks that the first question is unchanged.
 - Approving a review checks the current source list. A source removed in the terminal no longer starts one.
 - An assignment notice or a shared room waits when Mattermost fails before the post. It no longer counts as uncertain.
@@ -49,10 +49,10 @@ Assignments
 - A client that ends without an answer holds the assignment and names the reason. Before, the receipt counted as uncertain.
 - No setup or project test starts after you stop the work or its time ran out.
 - `--red-green` reports **could not run** when the test changes tracked files on the base.
-- A reviewer's verdict counts only as one object of its own. A second verdict, an unclosed brace or a list around it holds the assignment.
-- A writer that changes nothing after a finding or a failed test holds the assignment. The unchanged commit gets no second review.
+- A reviewer's verdict counts only as one object of its own. A second or nested verdict, an unclosed bracket or a list around it holds the assignment.
+- A writer that changes nothing after a finding or a failed test holds the assignment. The unchanged commit gets no second test or review.
+- Known credentials are masked in every text of an assignment, also in answers, findings, diffs and test output. The local record keeps them.
 - An added comment or text with `#[ignore]` is no longer reported as a skipped Rust test.
-- `work ROOM history` and a rehearsal hide likely secrets in the task and the criteria.
 - A `work-policy.json` for another commit is named as such.
 
 Handing work over

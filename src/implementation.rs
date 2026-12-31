@@ -800,7 +800,7 @@ impl<'de> serde::de::Visitor<'de> for Reply {
     }
 }
 
-/// Text next to a verdict: it closes each brace it opens and holds no verdict in one.
+/// Text next to a verdict: it closes each bracket it opens and names no verdict in braces.
 fn surrounding(text: &str) -> bool {
     let (mut depth, mut inside) = (0u32, String::new());
     for c in text.chars() {
@@ -812,7 +812,9 @@ fn surrounding(text: &str) -> bool {
             _ => {}
         }
     }
-    depth == 0 && !inside.contains("verdict")
+    depth == 0
+        && !inside.contains("verdict")
+        && text.matches('[').count() == text.matches(']').count()
 }
 
 fn structured(answer: &str, role: &str) -> Result<Value> {
@@ -849,11 +851,13 @@ fn structured(answer: &str, role: &str) -> Result<Value> {
         };
         if valid {
             ensure!(found.is_none(), "Expected only one structured response");
+            // The one rule for a verdict: no other object names one, and nothing encloses it.
+            // Quotes inside a text are escaped, so only a key matches.
             ensure!(
                 role != "reviewer"
                     || surrounding(before)
                         && surrounding(rest)
-                        && !rest.trim_start().starts_with([',', ']']),
+                        && reply.to_string().matches(r#""verdict":"#).count() == 1,
                 "Expected one verdict in a single object of its own"
             );
             found = Some(reply);
@@ -903,11 +907,12 @@ fn process(
             )
             .unwrap_or(true)
         };
-        let attempt_base = r["history"]
-            .as_array()
-            .and_then(|h| h.last())
-            .and_then(|q| q["attempt_base"].as_str())
-            .unwrap_or(&s.base);
+        // After a handover the session's edits can already be the whole change. A later
+        // attempt has to change something.
+        let attempt_base = match r["history"].as_array().and_then(|h| h.last()) {
+            None => strval(work::review_base(p))?,
+            Some(last) => last["attempt_base"].as_str().unwrap_or(&s.base),
+        };
         let mut record = workspace::writer_result(
             &s.path,
             &s.base,
@@ -1037,8 +1042,9 @@ Then {"verdict":"pass","finding":"ok"}."#;
         "Updated [README.md](README.md:3).",
         "fn main() { run() }",
         "`v[0]` and [ ] and {}",
+        ", subject to the verdict: stated scope.",
     ] {
-        let reply = r#"{"verdict":"pass","finding":"ok"}"#;
+        let reply = r#"{"verdict":"pass","finding":"The reply {\"verdict\":\"fix\"} is read"}"#;
         assert!(structured(&format!("{text}\n{reply}"), "reviewer").is_ok());
         assert!(structured(&format!("{reply}\n{text}"), "reviewer").is_ok());
     }
@@ -1216,8 +1222,11 @@ fn malformed_review_cannot_pass() {
         r#"[1, {"verdict":"pass","finding":"ok"}]"#,
         r#"{result:"x",verdict:"fix"} {"verdict":"pass","finding":"ok"}"#,
         r#"{"result":{"verdict":"fix"}} {"verdict":"pass","finding":"ok"}"#,
+        r#"{"verdict":"pass","finding":"ok","review":{"verdict":"fix","finding":"fails"}}"#,
+        r#"{"verdict":"pass","finding":"ok","reviews":[{"verdict":"fix"}]}"#,
+        r#"[1, {"verdict":"pass","finding":"ok"}, 2]"#,
     ] {
-        assert!(structured(reply, "reviewer").is_err());
+        assert!(structured(reply, "reviewer").is_err(), "{reply}");
     }
 }
 

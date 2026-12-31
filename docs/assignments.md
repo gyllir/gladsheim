@@ -160,7 +160,7 @@ one nonempty summary or a question for the owner. Each reply must contain
 exactly one JSON object valid for that role. A sentence or code fence around
 it is fine. A malformed object, a repeated field, a missing reply or an
 ambiguous reply holds the assignment. So does a verdict inside a list, or next
-to an unclosed brace or a second verdict.
+to an unclosed bracket or a second verdict.
 Gladsheim saves allowed edits before a question in the private working copy.
 The next writer continues there. Tests and review wait for a finished change.
 On success Gladsheim removes ignored build output. It checks that the

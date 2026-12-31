@@ -1400,9 +1400,8 @@ pub fn writer_result(
         if question.is_some() {
             return Ok(edited);
         }
-        // After a handover the session's edits can already be the whole change.
         ensure!(
-            edited || base != attempt_base || (plan["base"] == base && approved != base),
+            edited || base != attempt_base,
             "writer supplied no tracked difference"
         );
         check_conflicts(dir, approved)?;
@@ -2828,10 +2827,17 @@ mod tests {
         let (session, _) = snapshot(p, true)?;
         git(p, &["reset", "-q", "--hard", &session])?;
         let plan = json!({"base":session,"review_base":base});
+        let finish = |before: &str| {
+            let state = git_state(p)?;
+            let go = || Ok(());
+            writer_result(p, &session, &plan, &state, &|| false, &go, None, before)
+        };
         // The writer finds nothing left to do.
-        let ready = commit(p, &session, &plan)?;
+        let ready = finish(&base)?;
         assert_eq!(ready["revision"], session);
         assert!(ready["diff"].as_str().unwrap().contains("+two"));
+        // A correction has to change something before the test runs again.
+        assert!(finish(&session).is_err());
 
         let block = "<<<<<<< ours\none\n=======\ntwo\n>>>>>>> theirs\n";
         std::fs::write(p.join("a.txt"), block)?;

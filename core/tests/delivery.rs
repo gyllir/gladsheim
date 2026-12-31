@@ -1259,7 +1259,17 @@ fn file_reviews_bind_the_budget_and_each_pass_to_the_candidate() -> Result<()> {
     let mut asked = result.clone();
     let token = format!("ghp_{}", "Ab7k".repeat(9));
     asked["message"] = json!(format!("Owner decision required. Is {token} still valid?"));
+    asked["history"][0]["summary"] = json!(format!("Used {token}"));
+    asked["history"][0]["diff"] = json!(format!("+{token}"));
+    asked["history"][1]["verdict"] = json!("question");
+    asked["history"][1]["finding"] = json!(format!("Is {token} still valid?"));
+    asked["history"][1]["answer"] = json!(format!("No, {token} is not"));
     save(&asked)?;
+    assert!(!run(Assignment::History)?.to_string().contains(&token));
+    let mut other = open(std::path::Path::new(db.path().unwrap()))?;
+    let room = apply(&mut other, Show { id: id.clone() })?;
+    assert!(room["implementation"].to_string().contains("[removed]"));
+    assert!(!room.to_string().contains(&token));
     let shown = run(Assignment::Status)?;
     assert_eq!(
         shown["result"]["message"],

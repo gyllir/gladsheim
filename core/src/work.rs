@@ -1443,19 +1443,6 @@ pub fn next(plan: &Value, result: &Value) -> Result<Option<Value>> {
         .context("missing assignment history")?;
     let revision = &result["revision"];
     let follow_up = plan["follow_up"] == true;
-    if let Some((writer, earlier)) = history.split_last()
-        && writer["role"] == "writer"
-        && writer["verdict"] != "question"
-    {
-        // Another try on a rejected commit could only pass by chance. After an answered
-        // question the owner can have said to leave it.
-        ensure!(
-            earlier.last().is_none_or(|h| {
-                h["verdict"] == "question" || h["revision"] != writer["revision"]
-            }),
-            "The writer changed nothing in response to the finding"
-        );
-    }
     let mut remaining = Vec::new();
     let mut write = history.last().is_none_or(|h| h["verdict"] == "fix");
     if let Some(writer) = history.last().filter(|h| {
@@ -1785,8 +1772,7 @@ pub fn apply_with_policy(
             let mut rows = query.query([id])?;
             let mut out = vec![];
             while let Some(row) = rows.next()? {
-                let mut p: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
-                crate::secrets::Scan::default().field("task", &mut p["task"]);
+                let p: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
                 let mut r: Value = serde_json::from_str(
                     row.get::<_, Option<String>>(3)?
                         .as_deref()
@@ -1804,7 +1790,9 @@ pub fn apply_with_policy(
                     .map(|h| json!({"revision":h["revision"],"changed_tests":h["changed_tests"],"red_green":h["red_green"],"red_green_output":h["red_green_output"]})).collect();
                 out.push(json!({"ticket":row.get::<_,String>(0)?,"state":row.get::<_,String>(1)?,"task":p["task"],"base":review_base(&p),"findings":findings,"tests":tests,"accepted":r["accepted"],"acceptance_reason":r["acceptance_reason"],"adopted":r["adopted"]}));
             }
-            return Ok(json!(out));
+            let mut out = json!(out);
+            crate::secrets::Scan::default().fields("history", &mut out);
+            return Ok(out);
         }
         Command::Accept {
             revision,
@@ -2095,17 +2083,10 @@ pub fn apply_with_policy(
         }
         crate::secrets::Scan::default().assignment_preview(&mut order);
     } else {
-        if let Some(criterion) = order["result"].pointer_mut("/example/criterion") {
-            crate::secrets::Scan::default().field("criteria", criterion);
-        }
         crate::secrets::Scan::default().assignment(&mut order["plan"]);
-        crate::secrets::Scan::default().field("summary", &mut order["summary"]);
-        for name in ["acceptance_reason", "message"] {
-            if let Some(text) = order["result"].get_mut(name) {
-                crate::secrets::Scan::default().field(name, text);
-            }
-        }
     }
+    // Every text that leaves the engine, whatever a later release adds. The record stays.
+    crate::secrets::Scan::default().fields("assignment", &mut order);
     Ok(order)
 }
 
@@ -2653,24 +2634,6 @@ mod tests {
             assert!(!tested(&p, &r["history"][0], &r["revision"]));
         }
         Ok(())
-    }
-
-    #[test]
-    fn a_correction_without_a_change_gets_no_review() {
-        let plan = json!({"follow_up":true,"writer":"w","reviewer":"r","budget":8,"fixes":3});
-        for test in ["passed", "failed"] {
-            let writer = json!({"role":"writer","profile":"w","revision":"one",
-                "tests":test,"test_status":test,"tests_passed":test == "passed"});
-            let fix = json!({"role":"reviewer","profile":"r","revision":"one","verdict":"fix","finding":"broken"});
-            let r = json!({"revision":"one","started":3,"history":[writer, fix, writer]});
-            let error = next(&plan, &r).unwrap_err().to_string();
-            assert!(error.contains("changed nothing"), "{error}");
-        }
-        // After an answered question the same commit can be the finished work.
-        let asked = json!({"role":"writer","profile":"w","revision":"one","verdict":"question","finding":"Which?","answer":"This"});
-        let done = json!({"role":"writer","profile":"w","revision":"one","tests":"passed","tests_passed":true});
-        let r = json!({"revision":"one","started":2,"history":[asked, done]});
-        assert_eq!(next(&plan, &r).unwrap().unwrap()["role"], "reviewer");
     }
 
     #[test]

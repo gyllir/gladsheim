@@ -2698,6 +2698,7 @@ fn apply_room(
                     view["implementation"]["next_step"]=json!(step);
                 }
                 view["implementation"]["progress"]=work::running(&tx,&id)?;
+                secrets::Scan::default().fields("assignment", &mut view["implementation"]);
             }
             view
         }
