@@ -7260,6 +7260,13 @@ esac
         room=self.ok("chat","Opening","--member","A")
         self.ok("reply",room["jobs"][0]["job"],"Hello")
         cmd=["rounds",room["id"],"--template","Project guide","--participant","claude:fixture:low"]
+        self.fake_vm()
+        guard=self.ok(*cmd)["guard"]
+        send=("discuss",room["id"],"What changed?","--guard",guard)
+        self.ok("vm",room["id"],"on")
+        self.reject(*send)
+        self.ok("vm",room["id"],"off")
+        self.assertEqual(self.ok("--channel-report",*cmd)["guard"],guard)
         self.assertEqual(self.ok(*cmd,"--approve",self.ok(*cmd)["approve"])["completed"],1)
 
     @unittest.skipUnless(os.name=="posix", "requires an editor script")

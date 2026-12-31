@@ -3311,8 +3311,11 @@ fn apply_room(
                     );
                     discussion::check_latest(&tx, id, after.as_deref())?;
                     let series = guard.as_deref().and_then(|g| g.strip_prefix("series:"));
-                    if let Some(expected) = series.or(guard.as_deref()) {
-                        let current = if series.is_some() {
+                    // A single question of a guide is approved for the same people and VM setting.
+                    let step = guard.as_deref().and_then(|g| g.strip_prefix("guide:"));
+                    let bound = series.or(step);
+                    if let Some(expected) = bound.or(guard.as_deref()) {
+                        let current = if bound.is_some() {
                             guide::series(&seen)?
                         } else {
                             guide::guard(&seen)?
