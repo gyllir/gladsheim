@@ -3419,7 +3419,14 @@ esac
     def test_second_changed_view(self):
         rid,send=self.failed_vm_switch("--challenge")
         self.ok("reply",self.ok("show",rid)["jobs"][0]["job"],"Private answer")
-        self.assertIn("not the approved one",self.exec(*send).stderr)
+        self.assertIn("does not hold your approved answer",self.exec(*send).stderr)
+        self.assertEqual(self.ok("show",rid)["jobs"][1]["state"],"ready")
+        self.assertFalse((self.root/"calls").exists())
+
+    def test_second_withdrawn_view(self):
+        rid,send=self.failed_vm_switch("--challenge")
+        self.ok("pass",self.ok("show",rid)["jobs"][0]["job"])
+        self.assertIn("does not hold your approved answer",self.exec(*send).stderr)
         self.assertEqual(self.ok("show",rid)["jobs"][1]["state"],"ready")
         self.assertFalse((self.root/"calls").exists())
 
@@ -3485,14 +3492,22 @@ exit 1
         self.assertEqual(result["requested_client"],"codex:fixture:low")
 
     def test_second_stopped_with_answer(self):
+        self.second_stopped("cancelled")
+
+    def test_second_stopped_while_recording(self):
+        self.second_stopped("uncertain")
+
+    def second_stopped(self,own):
         rid,send=self.failed_vm_switch()
+        if own=="uncertain":
+            self.ok("start",self.ok("show",rid)["jobs"][0]["job"])
         self.ok("run",self.ok("show",rid)["jobs"][1]["job"],"codex","--model","fixture","--effort","low")
         for _ in range(120):
             if self.ok("show",rid)["jobs"][1]["state"]=="done":
                 break
             time.sleep(.05)
         self.ok("stop",rid)
-        self.assertEqual(self.ok("show",rid)["jobs"][0]["state"],"cancelled")
+        self.assertEqual(self.ok("show",rid)["jobs"][0]["state"],own)
         self.assertEqual(self.ok(*send)["answer"],"Codex fixture")
 
     def test_second_actual_client(self):

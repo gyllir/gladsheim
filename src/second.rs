@@ -667,10 +667,10 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
         }
     }
     let show = || call(home, Action::Show { id: id.clone() });
-    let own = &turn(&opened, "a", None)?["state"];
-    // A closed room cancels turns that never started. Only the answer is left to fetch.
+    // In a stopped room only the answer is left to fetch.
     if req.room.is_none()
-        && (!matches!(own.as_str(), Some("done" | "cancelled")) || other["state"] == "ready")
+        && opened["phase"] != "stopped"
+        && (turn(&opened, "a", None)?["state"] != "done" || other["state"] == "ready")
         && let Err(error) = open(home, &req, &id, job, &spec)
     {
         // Nobody will start a test whose client was refused.
@@ -808,8 +808,8 @@ fn open(home: &Path, req: &Request, id: &str, job: &str, spec: &str) -> Result<(
         ensure!(req.challenge || !own_answer(&view)?, independent_retry(job));
         let own = &turn(&view, "a", None)?["answer"];
         ensure!(
-            own.is_null() || own.as_str() == req.view.as_deref(),
-            "Your answer in the room is not the approved one. Withdraw the turn with gladsheim pass {job} and preview again in a new room."
+            !req.challenge || own.as_str() == req.view.as_deref(),
+            "The room does not hold your approved answer. Withdraw the turn with gladsheim pass {job} and preview again in a new room."
         );
         call(home, run_request(job, spec, None)?)?;
         Ok(())

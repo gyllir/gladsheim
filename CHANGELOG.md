@@ -64,7 +64,7 @@ Handing work over
 Second opinions and follow-ups
 
 - The preview of a second opinion in a topic room also checks the proposal for likely secrets and names it.
-- Repeating an approved second opinion no longer sends an answer of yours that differs from the approved one.
+- Repeating an approved second opinion no longer starts the other agent when the room does not hold the answer of yours that you approved.
 - A saved second opinion can be fetched after you stopped the room. A room opened by a follow-up is shown again without a signed-in client.
 - When a client is signed out, `second --test` pauses the room and its project test instead of leaving the test running.
 
