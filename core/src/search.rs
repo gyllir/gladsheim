@@ -22,6 +22,8 @@ pub(super) fn find(db: &Connection, term: &str) -> Result<Value> {
         ORDER BY reviews.rowid DESC")?;
     let mut text=db.prepare("SELECT jobs.question,answer FROM jobs JOIN reviews ON reviews.id=jobs.review WHERE review=?1
         AND ?2 AND state='done'
+        UNION ALL SELECT text,NULL FROM additions a JOIN jobs j ON j.job=a.job WHERE review=?1
+        AND ?2 AND j.state='done' AND a.state='taken in'
         UNION ALL SELECT evidence,objection FROM point_decisions WHERE review=?1")?;
     let mut hits = Vec::new();
     let mut reviews = q.query([])?;
@@ -74,8 +76,15 @@ mod tests {
         assert_eq!(hits("heron")?, json!([]));
         assert_eq!(hits("unresolved")?, json!([]));
         assert_eq!(hits("windows")?, json!(["r"]));
+        event(&db, "r", "addition", Some("j"), "owner")?;
+        db.execute(
+            "INSERT INTO additions SELECT max(seq),'j','Note the egret','taken in' FROM events",
+            [],
+        )?;
+        assert_eq!(hits("egret")?, json!([]));
         event(&db, "r", "reveal", None, "owner")?;
         assert_eq!(hits("heron")?, json!(["r"]));
+        assert_eq!(hits("egret")?, json!(["r"]));
         Ok(())
     }
 }

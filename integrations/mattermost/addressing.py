@@ -286,6 +286,10 @@ def preview(bridge, root, view, op, text, say, post, signature):
     if not published(bridge, source, root) or (other and not published(bridge, view["jobs"][other["answer"] - 1], root)):
         refuse(t("Only answers posted here can be quoted."))
         return
+    # The question of the last check comes back with it. It may have been asked at the terminal.
+    if pin["question"] and not published(bridge, view["jobs"][-1], root):
+        refuse(t("Select a published paragraph with `!glad quote A 2.1` first."))
+        return
     body = preview_text(bridge, view, pin)
     if len(body) > 3800:
         refuse(t("Paragraph too long to preview. Select it in the terminal."))

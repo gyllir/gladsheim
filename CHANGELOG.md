@@ -13,11 +13,13 @@ Mattermost
 - An assignment notice or a shared room waits when Mattermost fails before the post. It no longer counts as uncertain.
 - When the engine does not answer in time after a message was taken, the thread says so.
 - `!glad inbox` and `!glad board` keep a room whose opening thread moved on to another room.
+- `!glad board` counts only answers the thread can read as new and keeps the start time of a round while its speakers change.
 - `!glad guide` offers the next question after a missing answer, while a question among participants has not started and when the turns do not cover the whole guide. `rounds --template` names what prevents approval as `blocked`.
 - `!glad pass A` works after a stop. `!glad resume at reset` finds a held assignment in a decided room.
 - `!glad cancel` says what it ended. A download that already finished still reports its result.
 - A selected repository that expired in a thread no longer blocks replies there. A deleted selection is answered once.
 - A quote needs every part of the answer. A question about a quote may contain a GitHub link. `!glad fresh now CODE` checks the code against the question shown.
+- `!glad argument` and `!glad original` without a quote repeat only a check whose answer was posted in the thread.
 - An adoption with a long commit message can be approved with ✅.
 - Replies name the reason more often: a refused verdict, missing turns, a deleted room, a recheck without disk space, a failed link check, a wrong base next to attached files and a seat without a model profile.
 - `!glad help` shows the profiles, `!glad defaults reset` the time limit, `!glad context` running sessions and `!glad status` a readable last step.
@@ -57,9 +59,12 @@ Rooms and points
 - Two decision questions that differ only in `<`, `>` or `=` count as different.
 - `rounds` stops at once when a client cannot start, and its preview says when the time of the room is over.
 - A one-off request the provider refused no longer counts as withdrawn by you.
+- `gladsheim pass JOB` settles a one-off request whose client has ended at once. The room can then be deleted.
 - An independent review repeated after the reveal keeps its instructions, and its findings become numbered points.
 - A moderator refused by a usage limit gets no newer answers without a new preview. A session that took the seat meanwhile does not receive the request.
 - When everyone answers at once, nobody sees an answer to the same question first.
+- A session no longer misses shared answers after a private exchange or a check of selected material.
+- A question to a participant who was busy with a private question starts once that is answered.
 
 Follow-up rooms
 
@@ -182,8 +187,10 @@ Terminal
 - A running session gets the full history until it has answered. Turns it never answered no longer count.
 - An independent second opinion is not repeated once your own answer is known.
 - Decision records name the checked original commit, list open objections of resolved points and stay readable after their evidence expired.
+- Decision records count a turn whose question reached a VM, also when it was repeated without one.
 - Shared histories say who asked a question, keep the question of a passed first turn and can be shared after a passed turn.
 - The title post of a shared room masks known credentials in names and mentions nobody.
+- Passwords with an `@` are masked when you share a room.
 - A private question is refused with a Mattermost destination instead of appearing in the channel. One that an earlier version queued is no longer posted.
 - `quote` without an answer number uses the latest published answer. Names that end in a number work.
 - Forseti replies with bold names are read, `*` inside the text is kept and capital letters do not matter in any language.
@@ -193,6 +200,7 @@ Terminal
 - A notification says when a reply is missing.
 - Suggested and saved profiles come from turns that were answered. A saved group keeps the room's order and the brainstorm.
 - Search finds published answers of stopped rooms and no longer matches internal field names.
+- Search also finds what you added to a running turn, once its answer is published.
 - `gladsheim rounds` ignores missing replies from before the series, waits for long turns and stops when participants, a session on a seat or the VM setting change.
 - `gladsheim source pin` accepts a tag of the remote. Files with a backslash, a leading space or bytes outside UTF-8 in their name no longer block updates and removal.
 - `gladsheim source remove` keeps a downloaded copy that is also registered as a local source.

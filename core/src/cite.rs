@@ -110,7 +110,12 @@ fn set(
     let jobs = jobs(view)?;
     let published =
         |j: &Value| j["omission"].is_null() && j["shared"] == true && j["answer"].is_string();
-    let index = answer.unwrap_or_else(|| jobs.iter().rposition(published).map_or(0, |i| i + 1));
+    // Participants who answer at once do not finish in the order of their turns.
+    let latest = || {
+        let shown = jobs.iter().enumerate().filter(|(_, j)| published(j));
+        shown.max_by_key(|(_, j)| j["answer_seq"].as_i64())
+    };
+    let index = answer.unwrap_or_else(|| latest().map_or(0, |(i, _)| i + 1));
     let source = jobs.get(index.wrapping_sub(1)).filter(|j| published(j));
     let Some(answer) = source.and_then(|j| j["answer"].as_str()) else {
         return Ok(refused("answer"));
@@ -366,6 +371,10 @@ mod tests {
         quote("a 1.1", Argument)?;
         assert_eq!(quote("+ 1.1", Argument)?["refused"], "same");
         assert_eq!(quote("skeptic", Argument)?["answer"], 2, "latest answer");
+        // A finished after B.
+        room.borrow_mut()["jobs"][0]["answer_seq"] = json!(9);
+        room.borrow_mut()["jobs"][1]["answer_seq"] = json!(8);
+        assert_eq!(quote("skeptic", Argument)?["answer"], 1, "latest answer");
         for (target, why) in [
             ("nobody 1.1", "recipient"),
             ("a 9", "answer"),

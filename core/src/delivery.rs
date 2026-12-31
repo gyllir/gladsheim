@@ -29,10 +29,11 @@ pub fn ran_in_vm(db: &Connection, job: &str) -> Result<bool> {
         .unwrap_or(false))
 }
 
-/// Every attempt in a VM failed while creating it. Any other end is no proof that
-/// the client never got its question: a login can fail after it was read.
-pub(super) fn vm_failed(db: &Connection, job: &str) -> Result<bool> {
-    Ok(!db
+/// Whether an attempt in a VM got past creating it, also if the turn ran elsewhere later.
+/// Any other end is no proof that the client never got its question: a login can fail
+/// after it was read.
+pub(super) fn used_vm(db: &Connection, job: &str) -> Result<bool> {
+    Ok(db
         .prepare_cached(
             "SELECT 1 FROM events v WHERE job=?1 AND kind='vm' AND coalesce((SELECT kind FROM events
              WHERE job=?1 AND seq>v.seq AND kind IN ('reserved','claimed','vm','sandbox_failed')

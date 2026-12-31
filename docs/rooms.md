@@ -140,7 +140,8 @@ Reviews and rooms with a decision or an assignment stay; archive them
 instead. Deletion waits for active clients, clients with unknown status
 and unresolved deliveries. In a stopped room, use `gladsheim pass JOB` after
 the client ends to close an uncertain delivery. Cancelled turns do not block
-deletion. A Mattermost thread stays in Mattermost. A reply there starts nothing
+deletion. An answer that the Mattermost bridge has not posted yet is deleted too.
+A Mattermost thread stays in Mattermost. A reply there starts nothing
 and tells you the room was deleted. If it was the current topic, start a new one
 with `!glad chat Question` or select a project with `!glad repos`.
 `gladsheim delete ROOM` does the same without the confirmation. Both turn on SQLite's `secure_delete`

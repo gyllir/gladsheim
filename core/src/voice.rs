@@ -510,6 +510,10 @@ pub(super) fn withdraw(db: &Connection, job: &str) -> Result<Value> {
         "INSERT INTO omissions VALUES(?,?)",
         params![job, if unsent { "passed" } else { "missing" }],
     )?;
+    // Nothing is open once the client has ended. A second withdrawal would say the same.
+    if old == "uncertain" && delivery::ended(db, job).is_ok() {
+        db.execute("UPDATE deliveries SET state='cancelled' WHERE job=?", [job])?;
+    }
     db.execute("UPDATE jobs SET state='done' WHERE job=?", [job])?;
     queue::withdraw(db, &id)?;
     event(db, &id, "voice withdrawn", Some(job), "owner")?;

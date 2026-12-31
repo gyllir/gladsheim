@@ -551,6 +551,11 @@ fn context(db: &Connection, id: &str, job: &str, first: Option<&str>) -> Result<
              FROM jobs l JOIN participants p ON p.review=l.review AND p.seat=l.seat
              WHERE l.review=?1 AND l.seat=(SELECT seat FROM jobs WHERE job=?2) AND l.job<>?2 AND l.state='done'
              AND l.answer IS NOT NULL
+             -- a private exchange or a check of selected material showed it nothing of the room
+             AND EXISTS(SELECT 1 FROM shared_turns WHERE job=l.job)
+             AND NOT EXISTS(SELECT 1 FROM check_material WHERE job=l.job)
+             AND NOT EXISTS(SELECT 1 FROM point_questions WHERE job=l.job)
+             AND NOT EXISTS(SELECT 1 FROM reassessments WHERE job=l.job)
              AND p.owner LIKE 'session:%' AND l.rowid>CAST(substr(p.owner,9) AS INTEGER)
              -- a report answers nothing, so it does not show what the session has read
              AND NOT EXISTS(SELECT 1 FROM events e WHERE e.job=l.job AND e.kind='asked by '||l.seat)
@@ -619,6 +624,55 @@ fn context(db: &Connection, id: &str, job: &str, first: Option<&str>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session holds A and answered there. B answered after it.
+    fn chat() -> Result<Connection> {
+        let db = open(Path::new(":memory:"))?;
+        db.execute_batch(
+            "INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','v',9,unixepoch()+99,'open');
+             INSERT INTO purposes VALUES('r','chat');
+             INSERT INTO participants VALUES('r','a','s','A','session:0'),('r','b','t','B','local-owner');
+             INSERT INTO jobs(job,review,seat,path,question,state,answer) VALUES
+                ('j1','r','a','','one','done','A1'),('j2','r','b','','two','done','B2'),
+                ('j3','r','a','','three','done','A3'),('j4','r','a','','four','ready',NULL);
+             INSERT INTO direct_replies SELECT job FROM jobs; INSERT INTO room_replies SELECT job FROM jobs;",
+        )?;
+        Ok(db)
+    }
+
+    #[test]
+    fn a_session_misses_nothing_after_a_turn_without_the_discussion() -> Result<()> {
+        for (sql, seen) in [
+            ("SELECT 1", false),
+            (
+                "INSERT INTO check_material VALUES('j3','argument','x')",
+                true,
+            ),
+            ("INSERT INTO point_questions VALUES('j3',1,1)", true),
+            ("DELETE FROM room_replies WHERE job='j3'", true),
+        ] {
+            let db = chat()?;
+            db.execute_batch(sql)?;
+            let text = context(&db, "r", "j4", None)?;
+            assert_eq!(text.contains("B2"), seen, "{sql}: {text}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_simultaneous_round_shows_no_answer_to_its_own_question() -> Result<()> {
+        for (summary, rows) in [(TOGETHER, 3), ("Round robin", 4)] {
+            let db = chat()?;
+            db.execute_batch(&format!(
+                "INSERT INTO jobs(job,review,seat,path,question,state,answer) VALUES
+                    ('k','r','a','','next','done','FAST'),('l','r','b','','next','ready',NULL);
+                 INSERT INTO round_turns VALUES('k','k',0,'{summary}'),('l','k',1,'{summary}');"
+            ))?;
+            assert_eq!(shared_rows(&db, "r", "l", None)?.len(), rows, "{summary}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn reroll_only_ties_and_rotate() {
         let mut rolls = [8, 8, 2, 17].into_iter();

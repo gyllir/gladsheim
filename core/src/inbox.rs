@@ -336,9 +336,11 @@ pub(super) fn board(db: &Connection, rooms: &[String], scope: Option<&str>) -> R
     let mut finished = Vec::new();
     let mut q = db.prepare(
         "SELECT r.id,r.question,r.phase,r.paused,w.state,w.changed,w.result->>'next',
-         (SELECT max(at) FROM events WHERE review=r.id AND kind IN ('done','manual_recovery','decision','reveal','partial reveal')),
+         (SELECT max(at) FROM events WHERE review=r.id AND kind IN ('done','manual_recovery','decision','reveal','partial reveal')
+            AND (job IS NULL OR EXISTS(SELECT 1 FROM shared_turns WHERE job=events.job))),
          (SELECT min(at) FROM events WHERE review=r.id AND kind='reserved' AND job IN
-            (SELECT job FROM jobs WHERE review=r.id AND state='reserved'))
+            (SELECT coalesce(o.job,j.job) FROM jobs j LEFT JOIN round_turns t ON t.job=j.job
+             LEFT JOIN round_turns o ON o.first_job=t.first_job WHERE j.review=r.id AND j.state='reserved'))
          FROM reviews r LEFT JOIN work_orders w ON w.rowid=(
             SELECT max(rowid) FROM work_orders WHERE review=r.id)
          WHERE r.id IN (SELECT value FROM json_each(?1))
@@ -462,6 +464,31 @@ mod tests {
         progress::end("shared");
         assert_eq!(data["running"][0]["last"], "public step");
         assert_eq!(data["running"][0]["steps"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn board_times_follow_the_shared_round() -> Result<()> {
+        let db = open(Path::new(":memory:"))?;
+        db.execute_batch(
+            "INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','abc',1,0,'open');
+             INSERT INTO jobs(job,review,seat,path,question,state,answer) VALUES
+                ('a','r','a','','q','done','x'),('b','r','b','','q','done','y'),
+                ('p','r','a','','private','done','z');
+             INSERT INTO direct_replies VALUES('p');
+             INSERT INTO round_turns VALUES('a','a',0,'Order'),('b','a',1,'Order');
+             INSERT INTO events(review,kind,job,at) VALUES('r','reserved','a',unixepoch()-200000),
+                ('r','done','a',unixepoch()-190000),('r','reserved','b',unixepoch()-190000),
+                ('r','done','b',unixepoch()-180000),('r','done','p',unixepoch());",
+        )?;
+        let shown = || board(&db, &["r".into()], None);
+        assert_eq!(shown()?["finished"], json!([]));
+        db.execute(
+            "UPDATE jobs SET state='reserved',answer=NULL WHERE job='b'",
+            [],
+        )?;
+        let start: i64 = db.query_row("SELECT min(at) FROM events", [], |r| r.get(0))?;
+        assert_eq!(shown()?["running"][0]["since"], start);
         Ok(())
     }
 

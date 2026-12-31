@@ -480,12 +480,12 @@ pub(crate) fn preview(
         } else {
             ("Handed over assignment", "Criteria", "Scope")
         };
-        text = quiet(&format!(
+        text = format!(
             "{title}\n{}\n\n{criteria}\n{}\n\n{scope}\n{}\n\n{next}",
             field(&plan["task"]),
             field(&plan["criteria"]),
             field(&plan["scope"])
-        ));
+        );
         messages.push(json!({"job":jobs[0]["job"],"text":text}));
     }
     for (index, body) in history {
@@ -493,7 +493,7 @@ pub(crate) fn preview(
             "{} {}\n{}",
             if german { "Antwort" } else { "Answer" },
             index + 1,
-            quiet(&body)
+            body
         );
         text.push_str(&message);
         messages.push(json!({"job":jobs[index]["job"],"text":message}));
@@ -505,12 +505,9 @@ pub(crate) fn preview(
     let original = text;
     let mut scan = crate::secrets::Scan::default();
     for message in &mut messages {
-        let before = scan.count;
-        scan.field("history", &mut message["text"]);
-        if scan.count > before {
-            // A removed key can take the end of a code span with it.
-            message["text"] = json!(quiet(field(&message["text"])));
-        }
+        // Look for credentials first: a changed @ would hide one. A removed key can also
+        // take the end of a code span with it.
+        message["text"] = json!(quiet(&scan.redact("history", field(&message["text"]))));
     }
     let text = messages
         .iter()

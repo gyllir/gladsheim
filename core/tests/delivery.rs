@@ -920,6 +920,42 @@ fn legacy_history_and_atomic_origins() -> Result<()> {
 }
 
 #[test]
+fn a_decision_counts_a_vm_that_failed_before_a_host_retry() -> Result<()> {
+    let (_d, mut db, id, [a, _]) = fixture()?;
+    // B won the opening initiative.
+    db.execute("UPDATE jobs SET rowid=rowid+10 WHERE seat='a'", [])?;
+    db.execute_batch(
+        "UPDATE jobs SET state='done',answer='x';
+         INSERT INTO native_runs(job,provider,model,effort,session) SELECT job,'claude','fixture','low',seat FROM jobs;
+         INSERT INTO deliveries SELECT job,'claude','sha','done' FROM jobs;
+         UPDATE reviews SET phase='decided',decision='yes',evidence='checked';",
+    )?;
+    let export = |db: &mut rusqlite::Connection| apply(db, Export { id: id.clone() });
+    for (kinds, text) in [
+        (
+            &["claimed", "vm", "sandbox_failed", "claimed"][..],
+            "no sandbox",
+        ),
+        (
+            &["claimed", "vm", "login_required", "claimed"],
+            "1 turns in",
+        ),
+    ] {
+        for kind in kinds {
+            db.execute(
+                "INSERT INTO events(review,kind,job) VALUES(?,?,?)",
+                [id.as_str(), *kind, a.as_str()],
+            )?;
+        }
+        let record = export(&mut db)?.to_string();
+        assert!(record.contains(text), "{record}");
+    }
+    let view = apply(&mut db, Show { id: id.clone() })?;
+    assert_eq!(view["same_model_pair"]["separate_sessions"], true);
+    Ok(())
+}
+
+#[test]
 fn local_history_requires_reveal_and_same_preview() -> Result<()> {
     use serde_json::json;
     let (d, mut db, id, _) = fixture()?;
@@ -937,7 +973,7 @@ fn local_history_requires_reveal_and_same_preview() -> Result<()> {
     };
     assert!(apply(&mut db, reconnect()).is_err());
     db.execute(
-        "UPDATE jobs SET state='done',answer='public' WHERE review=?",
+        "UPDATE jobs SET state='done',answer='public password=\"River9@Green42\"' WHERE review=?",
         [&id],
     )?;
     db.execute("INSERT INTO native_runs(job,provider,model,effort) SELECT job,'claude','fixture','low' FROM jobs WHERE review=?", [&id])?;
@@ -959,6 +995,7 @@ fn local_history_requires_reveal_and_same_preview() -> Result<()> {
     assert_eq!(data["opening"], "independent");
     assert_eq!(data["messages"].as_array().unwrap().len(), 2);
     assert!(!data.to_string().contains("never share me"));
+    assert!(!data.to_string().contains("Green42"), "{data}");
     let digest = data["digest"].as_str();
     assert!(apply(&mut db, share(&catalog, Some("incorrect"))).is_err());
     catalog["projects"]["selected"]["revision"] = json!("changed");
@@ -2518,41 +2555,6 @@ fn ordered_round_survives_a_session_answer_and_restart() -> Result<()> {
 }
 
 #[test]
-fn worker_completion_and_recovery() -> Result<()> {
-    let (_dir, mut db, _, [a, b]) = fixture()?;
-    let mut fake = Fake {
-        calls: 0,
-        fail: false,
-    };
-    for job in [&a, &b] {
-        let t = prepare(&db, job, &fake)?;
-        assert!(reserve_native(&mut db, &t, "fixture", "low")?);
-        assert_eq!(dispatch(&mut db, job, &mut fake)?, "started");
-    }
-    let trace = |job: &String| Trace { job: job.clone() };
-    let ended = || ConfirmEnded { job: b.clone() };
-    assert!(apply(&mut db, ended()).is_err());
-    gladsheim_core::complete_native(&mut db, a.clone(), "finished".into())?;
-    assert_eq!(apply(&mut db, trace(&a))?["local_worker"], "finished");
-    // Simulate the old gap between storing the answer and finishing the worker.
-    db.execute("UPDATE local_workers SET status='active'", [])?;
-    recover(&mut db)?;
-    assert_eq!(apply(&mut db, trace(&a))?["local_worker"], "finished");
-    assert_eq!(apply(&mut db, trace(&b))?["local_worker"], "unknown");
-    apply(&mut db, ended())?;
-    assert!(apply(&mut db, ended()).is_err());
-    let saved = apply(&mut db, trace(&b))?;
-    assert_eq!(saved["delivery"], "uncertain");
-    assert_eq!(saved["local_worker"], "finished");
-    assert_eq!(
-        saved["history"].as_array().unwrap().last().unwrap()["kind"],
-        "client ended"
-    );
-    assert_eq!(fake.calls, 2);
-    Ok(())
-}
-
-#[test]
 fn a_review_repeated_after_the_reveal_still_reports_points() -> Result<()> {
     use gladsheim_core::continuation::{Options, change, check};
     let (_dir, mut db, id, [a, b]) = fixture()?;
@@ -2641,6 +2643,41 @@ fn an_approved_series_starts_nobody_under_another_vm_setting() -> Result<()> {
     assert!(ready_round(&db, None)?.is_empty());
     vm(&mut db, Switch::On)?;
     assert_eq!(ready_round(&db, None)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn worker_completion_and_recovery() -> Result<()> {
+    let (_dir, mut db, _, [a, b]) = fixture()?;
+    let mut fake = Fake {
+        calls: 0,
+        fail: false,
+    };
+    for job in [&a, &b] {
+        let t = prepare(&db, job, &fake)?;
+        assert!(reserve_native(&mut db, &t, "fixture", "low")?);
+        assert_eq!(dispatch(&mut db, job, &mut fake)?, "started");
+    }
+    let trace = |job: &String| Trace { job: job.clone() };
+    let ended = || ConfirmEnded { job: b.clone() };
+    assert!(apply(&mut db, ended()).is_err());
+    gladsheim_core::complete_native(&mut db, a.clone(), "finished".into())?;
+    assert_eq!(apply(&mut db, trace(&a))?["local_worker"], "finished");
+    // Simulate the old gap between storing the answer and finishing the worker.
+    db.execute("UPDATE local_workers SET status='active'", [])?;
+    recover(&mut db)?;
+    assert_eq!(apply(&mut db, trace(&a))?["local_worker"], "finished");
+    assert_eq!(apply(&mut db, trace(&b))?["local_worker"], "unknown");
+    apply(&mut db, ended())?;
+    assert!(apply(&mut db, ended()).is_err());
+    let saved = apply(&mut db, trace(&b))?;
+    assert_eq!(saved["delivery"], "uncertain");
+    assert_eq!(saved["local_worker"], "finished");
+    assert_eq!(
+        saved["history"].as_array().unwrap().last().unwrap()["kind"],
+        "client ended"
+    );
+    assert_eq!(fake.calls, 2);
     Ok(())
 }
 

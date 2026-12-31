@@ -1305,9 +1305,9 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
         }
         if delivery::ran_in_vm(db, item["job"].as_str().unwrap())? {
             item["vm"] = json!(true);
-            if delivery::vm_failed(db, item["job"].as_str().unwrap())? {
-                item["vm_failed"] = json!(true);
-            }
+        }
+        if delivery::used_vm(db, item["job"].as_str().unwrap())? {
+            item["vm_used"] = json!(true);
         }
         if let Some(reason) = db
             .query_row(
@@ -1365,9 +1365,9 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
             },
         ).optional()?{item["native"]=native;}
     }
-    if let [a, b, ..] = jobs.as_slice()
-        && a["seat"] == "a"
-        && b["seat"] == "b"
+    // B can speak first.
+    let opening = |seat: &str| jobs.iter().find(|j| j["seat"] == seat);
+    if let (Some(a), Some(b)) = (opening("a"), opening("b"))
         && a["native"]["model"].is_string()
         && a["native"]["model"] == b["native"]["model"]
         && a["native"]["provider"] == b["native"]["provider"]
@@ -1546,7 +1546,7 @@ fn markdown(view: &Value, reader: bool) -> String {
             view["revision"].as_str().unwrap(),
             match view["jobs"].as_array().map_or(0, |jobs| jobs
                 .iter()
-                .filter(|j| j["vm"] == true && j["vm_failed"] != true)
+                .filter(|j| j["vm_used"] == true)
                 .count())
             {
                 0 => "no sandbox".into(),

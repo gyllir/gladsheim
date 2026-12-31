@@ -6473,6 +6473,16 @@ class Test(unittest.TestCase):
             preview()
             self.assertIn("Nur bereits im Chat veröffentlichte",replies[-1])
             self.assertNotIn("Nein",replies[-1])
+            # The last check was asked at the terminal.
+            view["jobs"][1]["delivery_status"]="sent"
+            pin["question"]="Local question"
+            view["jobs"].append(dict(job="c",seat="a",answer="Checked"))
+            preview()
+            self.assertIn("!glad quote A 2.1",replies[-1])
+            self.assertNotIn("Local question",replies[-1])
+            view["jobs"][2]["delivery_status"]="sent"
+            preview()
+            self.assertIn("Local question",replies[-1])
 
     def test_quote_requires_receipt(self):
         import addressing

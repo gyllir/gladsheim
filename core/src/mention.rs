@@ -202,15 +202,13 @@ pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Resul
     if !matches!(discussion::purpose(tx, id)?.as_str(), "chat" | "brainstorm") {
         return Ok(asked);
     }
-    let (open, active, author, question): (bool, bool, String, String) = tx.query_row(
-        "SELECT phase='open' AND EXISTS(SELECT 1 FROM shared_turns WHERE job=jobs.job),
+    let (open, shared, active, author, question): (bool, bool, bool, String, String) = tx.query_row(
+        "SELECT phase='open',EXISTS(SELECT 1 FROM shared_turns WHERE job=jobs.job),
          paused=0 AND deadline>unixepoch(),seat,jobs.question FROM jobs JOIN reviews ON review=id WHERE job=?",
         [job],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
     )?;
-    // A moderator's reply hands nobody a turn: one explicit call, one answer.
-    // The same holds for every commissioned voice.
-    if !open || forseti::turn(&question) || voice::is(tx, job)? {
+    if !open {
         return Ok(asked);
     }
     // Only this answer can hand off to a question already waiting for its seat.
@@ -229,6 +227,11 @@ pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Resul
             .optional()?
     {
         asked.push(next);
+    }
+    // What a private answer or a moderator says hands nobody a turn: one explicit call, one
+    // answer. The same holds for every commissioned voice.
+    if !shared || forseti::turn(&question) || voice::is(tx, job)? {
+        return Ok(asked);
     }
     let people = recipients(tx, id)?;
     // Reports during an approved round also stay within its turn count.
@@ -448,6 +451,24 @@ mod tests {
             assert_eq!(asked.len(), if runs { 2 } else { 0 }, "{sql}");
             assert_eq!(view["jobs"][0]["unasked"].is_null(), runs, "{sql}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_private_answer_passes_on_only_a_question_that_waits() -> Result<()> {
+        let db = open(Path::new(":memory:"))?;
+        db.execute_batch(
+            "INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','v',5,unixepoch()+99,'open');
+             INSERT INTO purposes VALUES('r','chat');
+             INSERT INTO participants VALUES('r','a','s','A','local-owner'),('r','b','t','B','local-owner');
+             INSERT INTO jobs(job,review,seat,path,question,state,answer) VALUES
+                ('j','r','a','','q','done','x'),('k','r','b','','q','done','y'),
+                ('p','r','b','','private','done','z'),('w','r','b','','And the timeout?','ready',NULL);",
+        )?;
+        event(&db, "r", "asked by a", Some("w"), "engine")?;
+        assert_eq!(deliver(&db, "r", "p", "@A? More?")?, ["w"]);
+        let jobs: i64 = db.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0))?;
+        assert_eq!(jobs, 4);
         Ok(())
     }
 

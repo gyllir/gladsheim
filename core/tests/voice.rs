@@ -626,6 +626,24 @@ fn forseti_moderates_rooms_whose_seats_are_all_held() -> Result<()> {
 }
 
 #[test]
+fn passing_an_ended_voice_settles_its_delivery() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut db = open(&home.path().join("test.db"))?;
+    let id = held_room(home.path(), &mut db, 2)?;
+    let (view, _) = confirmed(&mut db, "voice", moderation(&id, None))?;
+    let job = key(last(&view));
+    start(&mut db, &job, CLAUDE)?;
+    db.execute_batch(
+        "UPDATE jobs SET state='uncertain' WHERE state='reserved';
+         UPDATE deliveries SET state='uncertain' WHERE state='started';
+         UPDATE local_workers SET status='finished';",
+    )?;
+    apply(&mut db, Pass { job })?;
+    apply(&mut db, Delete { id })?;
+    Ok(())
+}
+
+#[test]
 fn stopped_voice_can_be_passed_after_exit() -> Result<()> {
     let home = tempfile::tempdir()?;
     let mut db = open(&home.path().join("test.db"))?;
