@@ -100,7 +100,10 @@ fn refused(jobs: &[Value], start: usize) -> Result<&Value> {
         "More than one seat reached a usage limit"
     );
     ensure!(
-        job["asked_by"].is_null() || !jobs.iter().any(|o| o["seat"] == job["seat"] && unstarted(o)),
+        job["asked_by"].is_null()
+            || !jobs
+                .iter()
+                .any(|o| o["seat"] == job["seat"] && unstarted(o)),
         "Another question waits for this seat. Start or pass it first"
     );
     Ok(job)
