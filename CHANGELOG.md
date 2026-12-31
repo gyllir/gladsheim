@@ -191,7 +191,8 @@ Terminal
 - Suggested and saved profiles come from turns that were answered. A saved group keeps the room's order and the brainstorm.
 - Search finds published answers of stopped rooms and no longer matches internal field names.
 - `gladsheim rounds` ignores missing replies from before the series, waits for long turns and stops when participants, a session on a seat or the VM setting change.
-- `gladsheim source pin` accepts a tag of the remote. Files with a backslash or a leading space in their name no longer block updates and removal.
+- `gladsheim source pin` accepts a tag of the remote. Files with a backslash, a leading space or bytes outside UTF-8 in their name no longer block updates and removal.
+- `gladsheim source remove` keeps a downloaded copy that is also registered as a local source.
 - The check for a public GitHub repository no longer uses a login from `~/.netrc`.
 - `gladsheim tally` counts repeated assignment steps correctly and dates all steps of an assignment by its start. Answers given after a session left its seat count as yours.
 

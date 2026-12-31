@@ -584,8 +584,14 @@ pub fn run(
             let entry = find(&name)?;
             // A copy that is already gone, or one of another home after a
             // restore, leaves only the entry to forget (N18).
-            let delete =
-                entry.managed && entry.path.symlink_metadata().is_ok() && ours(dir, &entry);
+            // A checkout the owner also registered as a local source stays.
+            let used = entries.iter().any(|e| {
+                e.name != entry.name && e.path.canonicalize().ok() == entry.path.canonicalize().ok()
+            });
+            let delete = entry.managed
+                && !used
+                && entry.path.symlink_metadata().is_ok()
+                && ours(dir, &entry);
             if delete {
                 owned(dir, &entry)?;
                 let modules = entry.path.join(".git/modules");
@@ -1529,12 +1535,8 @@ fn owned(sources: &Path, entry: &Entry) -> Result<()> {
     );
     // Every file on disk is a tracked file. Walked here, so local Git settings
     // (core.ignoreCase, excludes, caches) cannot hide own files from the check (R06).
-    let listing = String::from_utf8(workspace::git_bytes(dir, &["ls-files", "-z"])?)?;
-    let tracked: std::collections::HashSet<String> = listing
-        .split('\0')
-        .filter(|p| !p.is_empty())
-        .map(str::to_owned)
-        .collect();
+    let listing = workspace::git_bytes(dir, &["ls-files", "-z"])?;
+    let tracked: std::collections::HashSet<&[u8]> = listing.split(|b| *b == 0).collect();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(folder) = stack.pop() {
         for item in fs::read_dir(&folder)? {
@@ -1547,13 +1549,17 @@ fn owned(sources: &Path, entry: &Entry) -> Result<()> {
                 stack.push(path);
                 continue;
             }
-            let mut rel = path.strip_prefix(dir)?.to_string_lossy().into_owned();
+            let rel = path.strip_prefix(dir)?;
+            let mut name = rel.as_os_str().as_encoded_bytes().to_vec();
             if cfg!(windows) {
-                rel = rel.replace('\\', "/");
+                name.iter_mut()
+                    .filter(|b| **b == b'\\')
+                    .for_each(|b| *b = b'/');
             }
             ensure!(
-                tracked.contains(&rel),
-                "{shown} has an own file {rel} that Git does not track. Left untouched"
+                tracked.contains(&name[..]),
+                "{shown} has an own file {} that Git does not track. Left untouched",
+                rel.display()
             );
         }
     }
@@ -2491,6 +2497,32 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "fixture passes a Windows path to Git or into a file:// URL"
+    )]
+    fn removal_keeps_a_copy_registered_under_another_name() -> Result<()> {
+        let w = added();
+        let path = w.one().path;
+        w.run(Op::Local {
+            name: "stable".into(),
+            path: path.clone(),
+        })?;
+        let remove = |approve| {
+            w.run(Op::Remove {
+                name: "g".into(),
+                approve,
+            })
+        };
+        let preview = remove(None)?;
+        assert_eq!(preview["delete_copy"], false);
+        remove(Some(preview["approval"].as_str().unwrap().to_owned()))?;
+        assert!(path.join(".git").is_dir());
+        assert_eq!(w.one().name, "stable");
+        Ok(())
+    }
+
+    #[test]
     fn local_checkout_is_only_read() -> Result<()> {
         let w = world();
         w.run(Op::Local {
@@ -3145,6 +3177,14 @@ mod tests {
         for name in [" README.md", "system-systemd\\x2dcryptsetup.slice"] {
             fs::write(w.work.join(name), "x")?;
         }
+        // Not UTF-8. macOS refuses such a name.
+        #[cfg(target_os = "linux")]
+        fs::write(
+            w.work.join(
+                <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"caf\xe9.txt"),
+            ),
+            "x",
+        )?;
         sh(&w.work, &["add", "."]);
         w.push("names");
         w.add()?;
