@@ -18,7 +18,7 @@ pub struct Accepted {
     pub base: String,
     /// The commit the owner accepted. Nothing else is ever adopted.
     pub revision: String,
-    /// Retained private checkout at that commit, empty after quarantine.
+    /// Retained private checkout at that commit, empty after quarantine or expiry.
     pub checkout: PathBuf,
     pub task: String,
     #[serde(default)]
@@ -152,11 +152,7 @@ pub(crate) fn accepted(db: &Connection, room: &str, ticket: Option<&str>) -> Res
         base: field(crate::work::review_base(&plan))?,
         revision: field(&result["accepted"])?,
         acceptance_reason: result["acceptance_reason"].as_str().map(String::from),
-        checkout: if result["quarantine"].is_string() && result["checkout"].is_null() {
-            PathBuf::new()
-        } else {
-            field(&result["checkout"])?.into()
-        },
+        checkout: result["checkout"].as_str().unwrap_or_default().into(),
         evidence: evidence(&plan, &result),
         task: plan["task"].as_str().unwrap_or_default().into(),
         adopted: match &result["adopted"] {
@@ -545,7 +541,7 @@ fn plan(
     // The retained checkout still holds exactly the accepted commit, unchanged.
     ensure!(
         !work.checkout.as_os_str().is_empty(),
-        "The writer checkout was quarantined"
+        "The writer checkout was quarantined or removed"
     );
     workspace::verify(&work.checkout, revision).context(
         "The retained checkout no longer holds the accepted commit unchanged. Inspect it and submit its revision for a new review",
@@ -2371,7 +2367,7 @@ mod tests {
     }
 
     #[test]
-    fn handover_after_quarantine() -> Result<()> {
+    fn handover_without_the_writer_checkout() -> Result<()> {
         let mut w = World::accepted();
         let code = w.code("topic");
         w.branch("topic", Some(&code))?;
@@ -2379,17 +2375,23 @@ mod tests {
             &w.project,
             &["remote", "add", "origin", "git@github.com:Acme/App.git"],
         );
-        w.db.execute("UPDATE work_orders SET result=json_set(json_remove(result,'$.checkout'),'$.quarantine','moved'),plan=json_set(plan,'$.task',char(10)||'## Fix the parser')",[])?;
-        let plan = w.run(Op::Handover {
-            id: w.room.clone(),
-            source: None,
-            branch: None,
-            remote: "origin".into(),
-            ticket: None,
-        })?;
-        // A pull request needs a title even if the task starts with a blank line.
-        assert!(plan.to_string().contains("--title 'Fix the parser'"));
-        assert!(w.branch("another", None).is_err());
+        // Quarantined, then expired.
+        for result in [
+            "json_set(json_remove(result,'$.checkout'),'$.quarantine','moved')",
+            "json_remove(result,'$.quarantine')",
+        ] {
+            w.db.execute(&format!("UPDATE work_orders SET result={result},plan=json_set(plan,'$.task',char(10)||'## Fix the parser')"),[])?;
+            let plan = w.run(Op::Handover {
+                id: w.room.clone(),
+                source: None,
+                branch: None,
+                remote: "origin".into(),
+                ticket: None,
+            })?;
+            // A pull request needs a title even if the task starts with a blank line.
+            assert!(plan.to_string().contains("--title 'Fix the parser'"));
+            assert!(w.branch("another", None).is_err());
+        }
         Ok(())
     }
 

@@ -66,6 +66,7 @@ Assignments
 - Known credentials are masked in every text of an assignment, also in answers, findings, diffs and test output. The local record keeps them.
 - An added comment or text with `#[ignore]` is no longer reported as a skipped Rust test.
 - A `work-policy.json` for another commit is named as such.
+- `retire` and quarantine keep a clean working copy for an assignment whose writer has not started. An edited or missing copy no longer counts.
 
 Handing work over
 
@@ -73,6 +74,7 @@ Handing work over
 - `delegate` names the assignment in its adoption command, the way to continue after a usage limit, and when an answer cannot continue the work.
 - The next adoption command always names the assignment you previewed. The suggested branch for a conflict avoids names Git would refuse.
 - The handover hides IPv4 addresses next to punctuation. Its title skips blank lines.
+- `adopt handover` works after the evidence of the assignment expired.
 
 Second opinions and follow-ups
 
@@ -113,6 +115,7 @@ Settings, copies and retention
 - `doctor` and error messages name the project settings when those are invalid.
 - Quarantine keeps the working copy of an assignment that waits for a usage limit.
 - In a restored home, rescue and retention accept the working copies of later checks.
+- Evidence can expire when Git only reports different line endings in a working copy.
 - Expiring evidence also clears the prompts of ordinary checks and of turns that were asked again. Decisions on points carried from an earlier room stay until decisions expire.
 Terminal
 

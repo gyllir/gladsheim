@@ -8607,6 +8607,24 @@ esac
         self.assertEqual((len(preview["eligible"]),preview["skipped"]),(2,2))
         self.assertIn(i,self.exec("backup",self.root).stderr)
 
+    def test_retention_with_normalized_line_endings(self):
+        (self.repo/"dos.txt").write_bytes(b"one\r\n")
+        self.commit("dos",**{"example":"new"})
+        for name,text in (("dos.txt",None),(".gitattributes","*.txt text eol=lf\n")):
+            if text:(self.repo/name).write_text(text)
+            sp.check_call(["git","-c","core.autocrlf=false","add",name],cwd=self.repo)
+            sp.check_call(["git","-c","user.name=Sample","-c","user.email=t@example.invalid",
+                           "-c","commit.gpgSign=false","commit","-qm",name],cwd=self.repo)
+        room=self.ok("new","closed")
+        path=Path(self.ok("prompt",room["id"],"a")["path"])
+        self.ok("stop",room["id"])
+        self.kill()
+        cmd=["retention",room["id"],"--evidence-days","0"]
+        (path/"dos.txt").write_bytes(b"two\r\n")
+        self.assertIn("rescue it",self.exec(*cmd).stderr)
+        (path/"dos.txt").write_bytes(b"one\r\n")
+        self.assertEqual(self.ok(*cmd,"--approve",self.ok(*cmd)["approve"])["checkouts_removed"],2)
+
     def test_retention_work(self):
         args=self.implementation("correct",1,4)
         with closing(sqlite3.connect(self.home/"state.sqlite3")) as db, db:
@@ -9613,6 +9631,11 @@ exec """+shlex.quote(shutil.which("git"))+' "$@"\n')
     def test_rescue_pending_base(self):
         self.pause_before_writer()
         first,last=self.ok("rescue","list")["checkouts"]
+        # An edited copy is no source for the writer.
+        draft=Path(first["path"])/"draft"
+        draft.write_text("mine")
+        self.reject(*self.quarantine_args(last["job"]))
+        draft.unlink()
         move=self.quarantine_args(first["job"])
         self.ok(*move,"--approve",self.ok(*move)["approve"])
         self.reject(*self.quarantine_args(last["job"]))
@@ -9620,6 +9643,10 @@ exec """+shlex.quote(shutil.which("git"))+' "$@"\n')
     def test_retire_pending_base(self):
         self.pause_before_writer()
         cmd=["retire","--days","0"]
+        draft=Path(self.ok("rescue","list")["checkouts"][0]["path"])/"draft"
+        draft.write_text("mine")
+        self.assertEqual(self.ok(*cmd)["eligible"],[])
+        draft.unlink()
         self.ok(*cmd,"--approve",self.ok(*cmd)["approve"])
         self.assertEqual(len(self.ok("rescue","list")["checkouts"]),1)
 

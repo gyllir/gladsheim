@@ -1,5 +1,6 @@
 //! Owner-only, offline retention. Preserve routing IDs to avoid replay of old sends.
 use super::*;
+use gladsheim_core::forseti::choices;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -165,11 +166,11 @@ fn inspect(db: &Connection, home: &Path, id: &str, path: &Path) -> Result<String
     let expected:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM jobs JOIN job_inputs USING(job) WHERE path=?1 AND input_sha=?2 UNION ALL
         SELECT 1 FROM work_steps s JOIN work_orders w USING(ticket) WHERE path=?1 AND
         (CASE WHEN role='writer' THEN coalesce(json_extract(w.result,'$.revision'),base) ELSE base END)=?2)",params![name,status["head"].as_str()],|r|r.get(0))?;
+    let head = status["head"].as_str().context("missing revision")?;
     ensure!(
-        expected && status["changes"] == json!([]),
+        expected && gladsheim_core::verify_checkout(path, head).is_ok(),
         "changed checkout. Inspect and rescue it before deletion"
     );
-    gladsheim_core::verify_checkout(path, status["head"].as_str().context("missing revision")?)?;
     archive_tree(path, None)
 }
 
@@ -241,6 +242,19 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
         ]);
     }
     if expired.contains(&"evidence") {
+        // A decision step also holds the owner's answers. Only its quotes are evidence.
+        let mut steps =
+            db.prepare("SELECT job,question FROM jobs WHERE review=? AND question IS NOT NULL")?;
+        let mut rows = steps.query([id])?;
+        while let Some(row) = rows.next()? {
+            let (job, question): (String, String) = (row.get(0)?, row.get(1)?);
+            if choices::is_step(&question) {
+                db.execute(
+                    "UPDATE jobs SET question=? WHERE job=?",
+                    params![choices::past(question, &mut 0), job],
+                )?;
+            }
+        }
         statements.extend([
             "UPDATE reviews SET evidence=NULL WHERE id=?",
             "DELETE FROM review_sources WHERE review=?",
@@ -252,7 +266,8 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
             // A turn asked again after a usage limit keeps the same prompt.
             "WITH checks AS (SELECT job,question FROM jobs WHERE review=?1 AND job IN (
                 SELECT job FROM point_questions UNION ALL SELECT job FROM reassessments
-                UNION ALL SELECT check_job FROM points UNION ALL SELECT job FROM check_material))
+                UNION ALL SELECT check_job FROM points UNION ALL SELECT job FROM check_material
+                    WHERE job NOT IN (SELECT job FROM voices WHERE kind<>'check')))
              UPDATE jobs SET question='[removed]' WHERE review=?1 AND (job IN (SELECT job FROM checks)
                 OR job IN (SELECT job FROM repeated) AND question IN (SELECT question FROM checks))",
             "DELETE FROM point_questions WHERE job IN (SELECT job FROM jobs WHERE review=?)",
@@ -589,6 +604,39 @@ fn earlier_decisions_outlive_their_evidence() -> Result<()> {
     )?;
     scrub(&db, "r", &["decision"])?;
     assert_eq!(body()?, json!({"number":1,"excerpt":"quote"}));
+    Ok(())
+}
+
+#[test]
+fn a_decision_dialogue_outlives_its_evidence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = gladsheim_core::open(&dir.path().join("db"))?;
+    let Action::Chat { question, .. } = choices::open("Which date?", 4, None)? else {
+        unreachable!()
+    };
+    let (brief, _) = question.rsplit_once('\n').context("brief")?;
+    let step = format!(
+        "{brief}\n{}",
+        json!({"trail":[{"question":"When?","answer":"In May"}],"sources":[],
+            "known":[{"ref":"P1","verdict":"confirmed","question":"private","quote":"private"}]})
+    );
+    db.execute_batch("INSERT INTO reviews(id,question,revision,remaining,deadline) VALUES('r','q','abc',0,0);
+        INSERT INTO jobs(job,review,seat,question) VALUES('step','r','Forseti',''),
+            ('moderation','r','Forseti 2','Owner focus'),('check','r','Reviewer','private');
+        INSERT INTO voices(job,kind,profile) VALUES('step','step','p'),('moderation','moderation','p'),('check','check','p');
+        INSERT INTO check_material VALUES('step','argument','x'),('moderation','argument','x'),('check','argument','x');")?;
+    db.execute("UPDATE jobs SET question=? WHERE job='step'", [step])?;
+    let question = |job: &str| {
+        db.query_row("SELECT question FROM jobs WHERE job=?", [job], |r| {
+            r.get::<_, String>(0)
+        })
+    };
+    scrub(&db, "r", &["evidence"])?;
+    assert!(question("step")?.contains("In May") && !question("step")?.contains("private"));
+    assert_eq!(question("moderation")?, "Owner focus");
+    assert_eq!(question("check")?, "[removed]");
+    scrub(&db, "r", &["conversation"])?;
+    assert_eq!(question("step")?, "[removed]");
     Ok(())
 }
 

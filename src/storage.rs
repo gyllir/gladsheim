@@ -306,21 +306,42 @@ fn quarantine(
     result
 }
 
-// A batch retirement keeps the first source that prepare() would use.
-// A single quarantine may move it if another source remains registered.
+// Keep the copy an assignment would start from: the first clean one, as in
+// work::working_copy. A single quarantine may take it if another clean one stays.
 fn needed_by_assignment(db: &Connection, path: &str, batch: bool) -> Result<bool> {
-    Ok(db
+    if db
         .prepare(
-            "SELECT 1 FROM work_orders w WHERE w.state IN ('queued','paused','running')
-         AND w.result->>'started'=0 AND ?1=(
-            SELECT j.path FROM jobs j JOIN job_inputs USING(job)
-            WHERE j.review=w.review AND input_sha=w.plan->>'base' AND j.path<>''
-            ORDER BY CASE WHEN ?2 THEN 0 ELSE j.path=?1 END,j.rowid LIMIT 1)
-         UNION ALL SELECT 1 FROM work_orders WHERE state='held'
+            "SELECT 1 FROM work_orders WHERE state='held'
          AND (result->>'awaiting_answer'=1 OR result->>'limit_job' IS NOT NULL)
-         AND result->>'checkout'=?1",
+         AND result->>'checkout'=?",
         )?
-        .exists(rusqlite::params![path, batch])?)
+        .exists([path])?
+    {
+        return Ok(true);
+    }
+    let mut waiting = db.prepare(
+        "SELECT w.review,w.plan->>'base' FROM work_orders w WHERE w.state IN ('queued','paused','running')
+         AND w.result->>'started'=0 AND EXISTS(SELECT 1 FROM jobs j JOIN job_inputs USING(job)
+            WHERE j.review=w.review AND input_sha=w.plan->>'base' AND j.path=?)",
+    )?;
+    let mut rows = waiting.query([path])?;
+    while let Some(row) = rows.next()? {
+        let (room, base): (String, String) = (row.get(0)?, row.get(1)?);
+        let copies = db
+            .prepare(
+                "SELECT j.path FROM jobs j JOIN job_inputs USING(job)
+                 WHERE j.review=?1 AND input_sha=?2 AND j.path<>'' GROUP BY j.path
+                 ORDER BY CASE WHEN ?4 THEN 0 ELSE j.path=?3 END,min(j.rowid)",
+            )?
+            .query_map(rusqlite::params![room, base, path, batch], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        let clean = |p: &&String| gladsheim_core::verify_checkout(Path::new(p), &base).is_ok();
+        let used = copies.iter().find(clean).or(copies.first());
+        if used.is_some_and(|p| p == path) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub fn retire(home: &Path, days: u32, approve: Option<String>) -> Result<Value> {

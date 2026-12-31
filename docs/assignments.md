@@ -486,8 +486,9 @@ The pull request includes the criteria, project test and result, red-green
 result if requested, each required review and its coverage, the correction
 count, short questions and owner answers, and the acceptance reason when
 available. Only the accepted assignment supplies this evidence.
-After you quarantine the writer checkout, you can still prepare a handover
-for a recorded adoption if the project branch still points to its commit.
+After you quarantine the writer checkout or its evidence expires, you can
+still prepare a handover for a recorded adoption if the project branch
+still points to its commit.
 The handover masks likely secrets, room IDs, IPv4 addresses, file URLs
 and common local paths in the pull request title and body.
 It hides the entire fetch or push address if it detects a secret in it.
