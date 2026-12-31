@@ -6946,6 +6946,21 @@ esac
         self.reject(*cmd,"--approve",latest["approve"])
         self.assertEqual(len(calls.read_text().splitlines()),4)
 
+    def test_guide_preview_after_a_missing_answer(self):
+        self.launch_fixture_pair()
+        i,_=self.guide_conflict()
+        cmd=["rounds",i,"--template","Verify a claim"]+["--participant","claude:fixture:low"]*2+["--choose","1=3"]
+        self.assertNotIn("blocked",self.ok(*cmd))
+        for _ in "ab":
+            view=self.ok("show",i)
+            if _=="a":
+                view=self.ok("discuss",i,"Anything else?")
+            self.ok("pass",next(j["job"] for j in view["jobs"] if j["state"]=="ready"))
+        plan=self.ok(*cmd)
+        self.assertIn("incomplete delivery",plan["blocked"])
+        self.assertTrue(plan["questions"])
+        self.reject(*cmd,"--approve",plan["approve"])
+
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_choose_route(self):
         i,_=self.guide_conflict()

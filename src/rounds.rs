@@ -36,18 +36,18 @@ fn deferred(view: &Value) -> bool {
         .flatten()
         .any(|p| p["status"] == "deferred")
 }
+const INCOMPLETE: &str = "incomplete delivery. Inspect this room first";
+const BUDGET: &str = "insufficient budget";
+fn omitted(view: &Value) -> Result<bool> {
+    Ok(jobs(view)?.iter().any(|j| j["omission"].is_string()))
+}
 fn ready(view: &Value) -> Result<bool> {
     ensure!(
         view["phase"] == "open" && view["paused"] == false,
         "room closed or paused"
     );
     let jobs = jobs(view)?;
-    ensure!(
-        !jobs
-            .iter()
-            .any(|j| j["omission"].is_string() || j["state"] == "uncertain"),
-        "incomplete delivery. Inspect this room first"
-    );
+    ensure!(!jobs.iter().any(|j| j["state"] == "uncertain"), INCOMPLETE);
     Ok(jobs.iter().all(|j| j["state"] == "done"))
 }
 pub fn digest(value: &Value) -> Result<String> {
@@ -69,6 +69,10 @@ impl Plan {
         };
         let mut view = show()?;
         ensure!(ready(&view)?, "finish the current round");
+        // A guide preview also serves whoever sends one question at a time.
+        let single = self.template.is_some() && self.approve.is_none();
+        let incomplete = omitted(&view)?;
+        ensure!(single || !incomplete, INCOMPLETE);
         let branch = deferred(&view);
         let mut path = Vec::new();
         let mut template = None;
@@ -158,10 +162,9 @@ impl Plan {
             parse_profile(p)?;
         }
         let max = self.ask.len() * count;
-        ensure!(
-            view["remaining"].as_u64().unwrap_or_default() >= max as u64,
-            "insufficient budget"
-        );
+        let remaining = view["remaining"].as_u64().unwrap_or_default();
+        let short = remaining < max as u64;
+        ensure!(!short || single && remaining >= count as u64, BUDGET);
         let mut preview = json!({"id":self.id,"room":view["question"],"revision":view["revision"],"context":view["setup"],"participants":view["participants"],"profiles":self.participant,"template":self.template,"deferred":branch,"order":self.order,"questions":self.ask,"max_turns":max,"history_sha256":digest(&view)?});
         preview["path"] = json!(path);
         preview["guide_sha256"] = json!(digest(&json!(template))?);
@@ -170,6 +173,10 @@ impl Plan {
         let hash = digest(&preview)?;
         let Some(token) = self.approve else {
             preview["approve"] = json!(hash);
+            if incomplete || short {
+                let reason = if incomplete { INCOMPLETE } else { BUDGET };
+                preview["blocked"] = json!(reason);
+            }
             return Ok(preview);
         };
         ensure!(token == hash, "plan or room changed. Preview again");
@@ -225,6 +232,7 @@ impl Plan {
                         .is_some_and(|j| j["job"] == expected),
                     "another message arrived"
                 );
+                ensure!(!omitted(&view)?, INCOMPLETE);
                 if ready(&view)? {
                     break;
                 }

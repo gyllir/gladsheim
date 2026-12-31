@@ -314,7 +314,8 @@ pub fn run(home: &Path, op: Op, issues: &[String]) -> Result<Value> {
                     },
                 )?;
             }
-            let sources = material(files, issues, &mut scan, &mut pin)?;
+            let sources = material(files, issues, &mut scan, &mut pin)
+                .context("Attached source unavailable")?;
             scan.preview(&mut pin);
             if let Some(old) = before {
                 let old: Value = serde_json::from_str(&old).context("invalid pin")?;

@@ -287,7 +287,8 @@ Zero ends the guide and leaves the decision to you. Higher numeric
 priorities win. Conditions use recorded `open` or `deferred` points,
 a `missing_source` label or a `missing_answer`. The older `if_deferred`
 has priority zero. A missing reply is unverified. Automatic series stop
-on incomplete delivery. Use **h** for a human-led follow-up. Duplicate
+on incomplete delivery. The preview then names the obstacle as `blocked`.
+Use **h** for a human-led follow-up. Duplicate
 claims cannot resolve a point or replenish turns. The guide checks labels
 only. A file name alone does not establish evidence quality.
 

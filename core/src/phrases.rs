@@ -172,8 +172,13 @@ fn inventory(text: &str) -> bool {
 fn why(text: &str) -> bool {
     bare(text).is_some_and(|line| {
         matches!(
-            line.strip_prefix("und ").unwrap_or(&line),
-            "das heißt"
+            line.strip_prefix("und ")
+                .or_else(|| line.strip_prefix("and "))
+                .unwrap_or(&line),
+            "what does that mean"
+                | "what does this mean"
+                | "why"
+                | "das heißt"
                 | "das heisst"
                 | "was bedeutet das"
                 | "was heißt das"
@@ -329,6 +334,9 @@ mod tests {
             ("Wie nutze ich das?", "usage", false),
             ("Und was heißt das?", "why", true),
             ("Warum", "why", true),
+            ("What does that mean?", "why", true),
+            ("And why?", "why", true),
+            ("Why is the banana bent?", "why", false),
             ("Warum ist die Banane krumm?", "why", false),
         ] {
             assert_eq!(read(text)[key], want, "{text}");
