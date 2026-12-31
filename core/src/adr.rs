@@ -292,20 +292,13 @@ pub(super) fn reasons(view: &Value) -> Result<String> {
             .chain([p])
             .any(|a| a["version"].as_u64() > Some(1));
         for entry in past.iter().chain([p]) {
-            if let Some(previous) = entry["revision"]
-                .as_str()
-                .filter(|_| entry["review"].is_string())
-            {
+            let previous = recheck::assessed_at(entry).filter(|_| entry["review"].is_string());
+            if let Some(previous) = previous {
                 out += &format!("Earlier assessment at {previous}\n");
             } else if entry["decisions"].is_array() && p["past"].is_array() {
                 out += "Current assessment\n";
             }
             if rechecked {
-                let at = if entry["review"].is_string() {
-                    &entry["revision"]
-                } else {
-                    recheck::seen_at(view, p)
-                };
                 let b = if entry["basis"].is_object() {
                     &entry["basis"]
                 } else {
@@ -314,7 +307,9 @@ pub(super) fn reasons(view: &Value) -> Result<String> {
                 out += &format!(
                     "v{} at {}\n{}",
                     entry["version"],
-                    at.as_str().unwrap_or_default(),
+                    previous
+                        .or(recheck::seen_at(view, p).as_str())
+                        .unwrap_or_default(),
                     block(&b["question"])
                 );
                 if b["criterion"].as_str().is_some_and(|s| !s.is_empty()) {
@@ -433,6 +428,14 @@ mod basis_tests {
             "{text}"
         );
         assert!(text.contains("Current assessment\nv1 at new"), "{text}");
+        // The commit that was checked counts, not the one of the quotation.
+        let mut view = view;
+        view["points"][0]["past"][0]["checked"] = json!({"revision":"mid","material":"original"});
+        let text = reasons(&view).unwrap();
+        assert!(
+            text.contains("Earlier assessment at mid\nv2 at mid\n"),
+            "{text}"
+        );
     }
 
     #[test]

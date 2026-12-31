@@ -910,7 +910,7 @@ C2 met: b');
             r#"UPDATE jobs SET question='P1 v2 Additional material: customer 4711';
             INSERT INTO direct_replies VALUES('j'); INSERT INTO room_replies VALUES('j');
             INSERT INTO kept_points VALUES('r',1,'{"number":1,"finding":true,"source":"s","excerpt":"x",
-                "question":"Right?","author":"a","revision":"v"}');
+                "question":"Right?","author":"a","revision":"v","supplement":"from an earlier room"}');
             INSERT INTO reassessments VALUES('j','r',1,2,0,'{"question":"Still?","material":"customer 4711"}');"#,
         )?;
         arm(&mut db)?;
@@ -919,6 +919,10 @@ C2 met: b');
         let copy = reader::render(&db, state(&db, "r")?)?;
         assert!(copy.contains("P1 · assessment 2 · Still?"), "{copy}");
         assert!(!copy.contains("customer 4711"), "{copy}");
+        // Text chosen in an earlier room is not part of the first assessment here.
+        let point = &state(&db, "r")?["points"][0];
+        assert_eq!(point["supplement"], "customer 4711");
+        assert_eq!(point["past"][0]["basis"]["material"], "");
         Ok(())
     }
 

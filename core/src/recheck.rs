@@ -243,6 +243,19 @@ pub fn seen_at<'a>(view: &'a Value, point: &'a Value) -> &'a Value {
     }
 }
 
+/// The commit an earlier assessment was made on or asked for.
+pub(super) fn assessed_at(record: &Value) -> Option<&str> {
+    let checked = &record["checked"];
+    [
+        &checked["unanswered"]["revision"],
+        &checked["revision"],
+        &record["basis"]["commit"],
+        &record["revision"],
+    ]
+    .into_iter()
+    .find_map(Value::as_str)
+}
+
 /// Whether a reviewer of this version answered. A later check looks at one point only.
 fn reviewed(view: &Value) -> bool {
     let openings = view["participants"].as_array().map_or(0, Vec::len);

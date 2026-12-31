@@ -525,7 +525,10 @@ pub(super) fn records(db: &Connection, id: &str, jobs: &[Value]) -> Result<Vec<V
     let mut list = Vec::new();
     let mut prior = db.prepare("SELECT body FROM kept_points WHERE review=? ORDER BY num")?;
     for body in prior.query_map([id], |row| row.get::<_, String>(0))? {
-        list.push(serde_json::from_str::<Value>(&body?)?);
+        let mut item = serde_json::from_str::<Value>(&body?)?;
+        // Private text belongs to the assessment it was chosen for, in an earlier room.
+        item["supplement"] = Value::Null;
+        list.push(item);
     }
     for job in jobs {
         if let Some(point) = job.get("point") {
@@ -1231,8 +1234,6 @@ pub(super) fn carry(db: &Connection, old: &Value, id: &str, n: usize) -> Result<
     }
     item["past"] = past;
     item["check_job"] = Value::Null;
-    // Private text belongs to the assessment it was chosen for.
-    item["supplement"] = Value::Null;
     item["decisions"] = json!([]);
     item["status"] = json!("open");
     db.execute(
@@ -1374,18 +1375,7 @@ pub(super) fn report(
         {
             // The quotation can come from another commit than the one that was read.
             let skipped = &record["checked"]["unanswered"];
-            let read = if skipped.is_object() {
-                skipped
-            } else {
-                &record["checked"]
-            };
-            let previous = [
-                &read["revision"],
-                &record["basis"]["commit"],
-                &record["revision"],
-            ]
-            .into_iter()
-            .find_map(Value::as_str);
+            let previous = recheck::assessed_at(record);
             if let Some(citation) = record["check_citation"].as_str() {
                 out += &format!("Current assessment · {citation}\n\n");
             } else if let Some(citation) = record["citation"].as_str() {
