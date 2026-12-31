@@ -491,6 +491,37 @@ class Limits(pilot.Pilot):
             self.assertNotIn("abgelehnt", fallback)
             self.assertIn("No findings.", fallback)
 
+    def test_private_thread_gets_the_repeated_answer(self):
+        wire = Wire()
+        config = dict(profiles=["claude:fixture:low", "codex:fixture:low"],
+                      conversation=True, url="https://chat.invalid", channel=wire.channel)
+        with patch.dict(os.environ, self.env):
+            bridge = Bridge(wire, config, self.root / "wire.db")
+            self.addCleanup(bridge.db.close)
+
+            def ticks(done):
+                for _ in range(200):
+                    bridge.tick()
+                    if done():
+                        return
+                    time.sleep(.05)
+                self.fail(wire.out[-1])
+
+            idle = lambda: not bridge.one("SELECT count(*) FROM pending")
+            root = wire.post("!glad chat clean-review-case opening")
+            ticks(idle)
+            room = bridge.one("SELECT room FROM active_threads WHERE root=?", root)
+            wire.post("!glad a clean-review-case claude-window-block", root)
+            ticks(idle)
+            self.future_reset(room)
+            wire.post("!glad resume at reset", root)
+            ticks(lambda: self.ok("show", room).get("continuation"))
+            before = str(wire.out).count("No findings.")
+            (self.root / "reset").touch()
+            self.due(room)
+            ticks(lambda: str(wire.out).count("No findings.") > before)
+            self.assertTrue(idle())
+
     def test_overage_keeps_success_and_separate_weekly_warning(self):
         job = self.single("claude-window-overage")["jobs"][0]
         self.assertEqual(job["answer"], "No findings.")

@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+Mattermost
+
+- A follow-up that is asked again after a usage limit now answers in its thread.
+- A failed start or a usage limit of one participant no longer hides the answers of the others, also when a running session gives them.
+- Answers that finish while you interrupt or stop a round are posted, also when you stop the room in the terminal.
+- `!glad status` leaves out failures of private exchanges. Known credentials are masked in acceptance reasons, in points and in the reasons of earlier rejections.
+- After a repository selection, `!glad reveal` checks that the first question is unchanged.
+- Approving a review checks the current source list. A source removed in the terminal no longer starts one.
+- An assignment notice or a shared room waits when Mattermost fails before the post. It no longer counts as uncertain.
+- When the engine does not answer in time after a message was taken, the thread says so.
+- `!glad inbox` and `!glad board` keep a room whose opening thread moved on to another room.
+- `!glad guide` offers the next question after a missing answer and when the turns do not cover the whole guide. `rounds --template` names what prevents approval as `blocked`.
+- `!glad pass A` works after a stop. `!glad resume at reset` finds a held assignment in a decided room.
+- `!glad cancel` says what it ended. A download that already finished still reports its result.
+- A selected repository that expired in a thread no longer blocks replies there. A deleted selection is answered once.
+- A quote needs every part of the answer. A question about a quote may contain a GitHub link.
+- An adoption with a long commit message can be approved with ✅.
+- Replies name the reason more often: a refused verdict, missing turns, a deleted room, a recheck without disk space, a failed link check, a wrong base next to attached files and a seat without a model profile.
+- `!glad help` shows the profiles, `!glad defaults reset` the time limit, `!glad context` running sessions and `!glad status` a readable last step.
+
 ## v0.1.0-alpha.4
 
 Restart the engine and the bridge together (protocol 28). No database migration is needed. The bridge extends its own database when it starts.

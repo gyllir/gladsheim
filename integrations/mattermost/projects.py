@@ -173,6 +173,10 @@ def reply_action(bridge, root, question):
         post = ticket.get("preview")
         if not post or bridge.channel.approval(post) is None:
             return "next"
+    if passive and int(time.time()*1000) > deadline(bridge,ticket,"renewable"):
+        # Nobody can use or renew it any more. The conversation goes on.
+        bridge.db.execute("DELETE FROM proposals WHERE root=?", (root,))
+        return "next"
     return "use"
 
 
@@ -306,13 +310,14 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
     if op == "cancel":
         db.execute("UPDATE previews SET consumed=1 WHERE root=?", (root,))
         bridge.approvals.withdraw(f"mm:{root}")
-        sources.cancel(bridge, root)
+        ended = sources.cancel(bridge, root)
         db.execute("DELETE FROM proposals WHERE root=?", (root,))
-        say(
-            t("Proposal discarded. Conversation kept.")
-            if ticket
-            else t("No pending proposal.")
-        )
+        said = [t("Proposal discarded. Conversation kept.")] if ticket else []
+        if ended == "download":
+            said.append(t("Download stopped. Nothing added."))
+        elif ended and not ticket:
+            said.append(t("Source preview discarded. Nothing changed."))
+        say(" ".join(said) or t("No pending proposal."))
         return
     if op == "back":
         if bridge.one("SELECT id FROM pending WHERE root=?", root):
@@ -328,9 +333,12 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         # One thread keeps one parent. A second level would lose the way back.
         say(t("This thread already switched to another room. Return with `!glad back` first or send the command in the channel. Nothing started."))
         return
-    if bridge.one(
-        "SELECT id FROM pending JOIN active_threads USING(root) WHERE room=? AND stage!='asked'", room
-    ):
+    pending = db.execute("SELECT stage,jobs FROM pending JOIN active_threads USING(root) WHERE room=?", (room,)).fetchall()
+    # A question among participants gives way only until its turn starts.
+    asked = [job for stage, jobs in pending if stage == "asked" for job in json.loads(jobs)]
+    if any(stage != "asked" for stage, _ in pending) or asked and any(
+            j["job"] in asked and (j["state"] in ("queued", "reserved") or j.get("answer"))
+            for j in bridge.call("show", room)["jobs"]):
         say(
             t("Round in progress. Wait for answers before changing projects.")
             + (t(" Check again with !glad refresh.") if reaction is not None else "")
@@ -365,7 +373,19 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             t("No current proposal. Share an enabled link or use !glad source NAME Question.")
         )
         return
-    original = bridge.channel.get(ticket["origin"])
+    if (op in ("start","use") and "args" not in ticket and not sources.refresh(bridge)
+            and (ticket.get("pin") or {}).get("name") not in bridge.room_projects):
+        say(t("Cannot check the enabled sources. Nothing started. Check again with !glad refresh."))
+        return
+    try:
+        original = bridge.channel.get(ticket["origin"])
+    except InvalidPost:
+        if not ticket.get("attach") and not ticket.get("renewal"):
+            raise
+        bridge.approvals.withdraw(f"mm:{root}")
+        db.execute("DELETE FROM proposals WHERE root=?", (root,))
+        say(t("Selection withdrawn or changed. This question was not sent. Send it again to continue the conversation or select a repository with `!glad repos`."))
+        return
     if signature(original) != ticket["stamp"]:
         if ticket.get("attach") or ticket.get("renewal"):
             db.execute("DELETE FROM proposals WHERE root=? AND data=?", (root,saved))
@@ -448,6 +468,9 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
                 request = request[match.end():].strip()
             else:
                 break
+        if criteria and not template:
+            say(t("Criteria replace those of a template. Add `--template NAME` or write them into the question."))
+            return
     if not names:
         # Keep a reference to the original post, never an old approval or its contents.
         waiting = {k: ticket[k] for k in ("origin", "stamp", "remote", "room", "name") if k in ticket}
@@ -662,7 +685,8 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         if hasattr(error,"describe"):
             say(error.describe() + t(" Check again with !glad pick {number}.", number=names.index(name)+1))
             return
-        if issues or files:
+        # The engine reads attached sources last, once project, base, template and test are settled.
+        if (issues or files) and "Attached source unavailable" in (getattr(error,"detail","") or "Attached source unavailable"):
             say(material_error())
             return
         if test and "needs native clients" in getattr(error,"detail",""):

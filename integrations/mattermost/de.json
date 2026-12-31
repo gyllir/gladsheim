@@ -1305,5 +1305,21 @@
 "resumed": "fortgesetzt",
 "stopped": "beendet",
 "answers hidden": "Antworten verdeckt",
-"replaced": "ersetzt"
+"replaced": "ersetzt",
+"outcome uncertain": "Ausgang unklar",
+"question sent": "Frage gesendet",
+"round interrupted": "Runde unterbrochen",
+"extended (+{turns} turns, +{hours} h)": "verlängert (+{turns} Antworten, +{hours} h)",
+"Open round. Everyone answered at the same time. No reveal needed.": "Offene Runde. Alle haben gleichzeitig geantwortet. Aufdecken entfällt.",
+"Nothing recorded: ": "Kein Eintrag: ",
+"No turns left in this thread. Nothing sent or decided.": "Keine Antworten mehr in diesem Thread übrig. Nichts gesendet oder beschlossen.",
+"Seat {seat} has no model profile. Nothing sent.": "Platz {seat} hat kein Modellprofil. Nichts gesendet.",
+"Seats with a profile: {seats}.": "Plätze mit Profil: {seats}.",
+"Seat {seat} has no model profile. Open the follow-up in the terminal. Nothing started.": "Platz {seat} hat kein Modellprofil. Folgegespräch im Terminal öffnen. Nichts gestartet.",
+"Download stopped. Nothing added.": "Download beendet. Nichts hinzugefügt.",
+"Source preview discarded. Nothing changed.": "Quellenvorschau verworfen. Nichts geändert.",
+"Cannot check the enabled sources. Nothing started. Check again with !glad refresh.": "Freigegebene Quellen nicht prüfbar. Nichts gestartet. Mit !glad refresh erneut prüfen.",
+"Criteria replace those of a template. Add `--template NAME` or write them into the question.": "Kriterien ersetzen die einer Vorlage. Ergänze `--template NAME` oder schreib sie in die Frage.",
+"Link check failed: {error}\nThe question stays here. Use `!glad link` in this thread to try again.": "Linkprüfung fehlgeschlagen: {error}\nDie Frage bleibt hier. Mit `!glad link` in diesem Thread erneut versuchen.",
+"**{name}** is already a source. Use `!glad refresh` in this thread to preview the review.": "**{name}** ist bereits eine Quelle. `!glad refresh` in diesem Thread zeigt die Vorschau der Prüfung."
 }

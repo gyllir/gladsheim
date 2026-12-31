@@ -31,6 +31,7 @@ class Test(unittest.TestCase):
         wire = check.Wire()
         root = wire.post("Decision")
         room = dict(id="child", phase="open", jobs=[dict(job=s, seat=s, state="reserved") for s in "ab"])
+        self.jobs = room["jobs"]
         def local(*args):
             if "--approve" in args:
                 self.assertEqual(args[args.index("--approve")+1], "original")
@@ -55,8 +56,10 @@ class Test(unittest.TestCase):
             reply = confirm()
         self.assertIn("!glad weiter ja", reply)
         self.assertEqual(b.one("SELECT code FROM continuations"), "original")
+        # Meanwhile a answered and asked b something.
+        self.jobs.append(dict(job="question", seat="b", state="reserved", asked_by="a"))
         confirm()
-        self.assertTrue(b.one("SELECT 1 FROM pending"))
+        self.assertEqual(b.one("SELECT jobs FROM pending"), '["a", "b"]')
 
     def test_follow_up_thread_failure(self):
         for method in ("permalink", "post_thread"):

@@ -33,7 +33,7 @@ def current(bridge, room):
 def short_reply(step, text):
     """Only take words the step offers. Let plan handle invalid numbers too."""
     word = text.lower()
-    if word.isnumeric():
+    if word.lstrip("+-").isnumeric():
         return step["kind"] == "decision"
     if word in ("no", "nein"):
         return any(o["name"].lower() == word for o in step.get("options", []))
@@ -63,7 +63,7 @@ def plan(bridge, room, view, text, say):
     try:
         move = bridge.call("forseti", room, "--answer", answer)
     except Blocked:
-        if step["kind"] == "decision" and answer.isnumeric() and answer.lstrip("0") not in step["answers"]:
+        if step["kind"] == "decision" and answer.lstrip("+-").isnumeric() and answer.lstrip("0") not in step["answers"]:
             valid = ", ".join(a for a in step["answers"] if a.isnumeric())
             say(t("Choose one of these numbers: {valid}. Nothing sent.", valid=valid))
             return None
@@ -71,7 +71,9 @@ def plan(bridge, room, view, text, say):
         return None
     if move["move"] == "stop":
         done = move["summary"]
-        lines = [t("Cancelled. Nothing sent or decided.")]
+        lines = [t("No turns left in this thread. Nothing sent or decided.")
+                 if str(done.get("reason")).startswith("No turns left") else
+                 t("Cancelled. Nothing sent or decided.")]
         lines += [t(
             "Answered: {question} → {answer}",
             question=addressing.safe(e['question']), answer=addressing.safe(e['answer']),

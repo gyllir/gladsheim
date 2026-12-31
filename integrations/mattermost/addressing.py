@@ -232,9 +232,11 @@ def published(bridge, job, root=None):
         and not job.get("omission")
         and (
             job.get("delivery_status") == "sent"
+            # A later part without a receipt may never have arrived.
             or bridge.one(
-                "SELECT 1 FROM outbox WHERE id LIKE ? AND receipt IS NOT NULL",
-                "%-" + job["job"] + "-0",
+                "SELECT 1 FROM outbox WHERE id LIKE ?1||'0' AND receipt IS NOT NULL"
+                " AND NOT EXISTS(SELECT 1 FROM outbox WHERE id LIKE ?1||'%' AND receipt IS NULL)",
+                "%-" + job["job"] + "-",
             )
         )
     )

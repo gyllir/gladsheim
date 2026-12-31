@@ -1,5 +1,6 @@
 """Git sources in the channel. The engine decides and stores; this module only
 translates `!glad repo ...` and the check mark on a preview."""
+import hashlib
 import json
 import os
 import re
@@ -250,15 +251,21 @@ def report(bridge, args, data, error, root=None):
 
 def cancel(bridge, root):
     """Cancel in a thread also ends its source offers, pending link checks and running
-    downloads. An update or removal already running finishes: stopping it halfway helps nobody."""
-    bridge.db.execute("UPDATE source_previews SET consumed=1 WHERE root=?", (root,))
+    downloads. An update or removal already running finishes: stopping it halfway helps nobody.
+    Returns what ended: "download", "preview" or None."""
+    ended = "preview" if bridge.db.execute(
+        "UPDATE source_previews SET consumed=1 WHERE root=? AND NOT consumed", (root,)).rowcount else None
     bridge.source_checks = [c for c in getattr(bridge, "source_checks", []) if c[1] != root]
     for key, pid, started_ident in bridge.db.execute(
             "SELECT key,pid,ident FROM source_jobs WHERE root=? AND NOT done "
             "AND json_extract(args,'$[0]')='add'", (root,)).fetchall():
-        if not stop(bridge, key, pid, started_ident):
+        # A finished download still reports its result.
+        if (running(bridge, key, pid, started_ident) is False or not stop(bridge, key, pid, started_ident)
+                or result(bridge, key)[0]):
             continue
         done(bridge, key)
+        ended = "download"
+    return ended
 
 
 def run(bridge, *args, timeout=40):
@@ -376,12 +383,19 @@ def command(bridge, root, text, say, reply):
         say(f"{result}: " + line(s["name"], s, s))
 
 
+def binding(args):
+    """What the engine compares. It takes at most 512 bytes."""
+    text = json.dumps(args)
+    return text if len(text) <= 512 else hashlib.sha256(text.encode()).hexdigest()
+
+
 def remember(bridge, post, root, args, scope=None):
-    if post:
+    # A card that is posted twice keeps its first approval.
+    if post and not bridge.one("SELECT 1 FROM source_previews WHERE post=?", post):
         # The engine keeps deadline and single use of every card. With a scope, a newer
         # preview in the same thread withdraws this one (docs/development/git-handover.md).
         scope = scope or "mm:source:" + post
-        args = {"args": args, "scope": scope, "grant": bridge.approvals.grant(scope, json.dumps(args), replace=True)}
+        args = {"args": args, "scope": scope, "grant": bridge.approvals.grant(scope, binding(args), replace=True)}
         # A card is bound to its own preview. A used or expired card never comes back.
         bridge.db.execute("INSERT OR IGNORE INTO source_previews VALUES(?,?,?,?,0)",
                           (post, root, json.dumps(args), int(time.time() * 1000)))
@@ -417,7 +431,7 @@ def reactions(bridge):
         bridge.db.execute("UPDATE source_previews SET consumed=1 WHERE post=?", (post,))
         args = json.loads(args)
         try:
-            bridge.approvals.redeem(args["grant"], args["scope"], json.dumps(args["args"]))
+            bridge.approvals.redeem(args["grant"], args["scope"], binding(args["args"]))
         except (Blocked, TypeError):  # a list is a card from before the engine kept them
             bridge.send(root, "source-replaced-" + post,
                         t("Preview replaced or expired. Nothing changed."))
@@ -455,14 +469,33 @@ def checks(bridge, only=None):
         key, root, thread, box = item
         if thread.is_alive() or (only and key != only):
             continue
+        try:
+            suggestions(bridge, root, key, *box.get("r", (None, "")))
+        except (Blocked, OSError) as error:
+            if transient(error):
+                continue  # The next pass posts what is missing.
+            bridge.source_checks.remove(item)
+            raise
         bridge.source_checks.remove(item)
-        suggestions(bridge, root, key, *box.get("r", (None, "")))
         answered = True
     return answered
 
 
 def suggestions(bridge, root, key, data, error):
-    new = [s for s in data["suggestions"] if "source" not in s] if data else []
+    if data is None:
+        bridge.send(root, "source-offer-" + key,
+                    t("Link check failed: {error}\nThe question stays here. Use `!glad link` in this thread to try again.",
+                      error=error or t("Engine unreachable or command refused.")))
+        return
+    new = [s for s in data["suggestions"] if "source" not in s]
+    if known := [s["source"] for s in data["suggestions"] if "source" in s]:
+        refresh(bridge)
+        if known := [name for name in known if name in bridge.projects]:
+            bridge.send(root, "source-known-" + key,
+                        t("**{name}** is already a source. Use `!glad refresh` in this thread to preview the review.",
+                          name=", ".join(known)))
+            if not new:
+                return
     if not new:
         from projects import unavailable
         bridge.send(root, "source-offer-" + key, unavailable(bridge.projects, first=True))

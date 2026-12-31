@@ -76,6 +76,8 @@ def command(bridge, post, root, view, choice, op, question, say, signature):
             say(t("Select a profile and paragraph with `!glad quote B 1.1` first. Nothing sent."))
             return True
         question = question or (view["jobs"][-1]["point"]["question"] if pin.get("repeat_question") else pin["question"])
+        if re.fullmatch(r"(?:now|jetzt) [0-9a-f]{10}", question) and pin["question"]:
+            question = pin["question"] + " " + question
         if not question:
             say(t("Send the question to the fresh reviewer with `!glad fresh Question`."))
             return True
@@ -89,6 +91,12 @@ def command(bridge, post, root, view, choice, op, question, say, signature):
             say(help())
             return True
         profile = choice["pair"][addressing.SEATS.index(args[0].lower())]
+        if ":" not in profile:
+            # Only a running session ever answered for this seat.
+            other = [s.upper() for s, p in zip(addressing.SEATS, choice["pair"]) if ":" in p]
+            say(t("Seat {seat} has no model profile. Nothing sent.", seat=args[0].upper())
+                + (" " + t("Seats with a profile: {seats}.", seats=", ".join(other)) if other else ""))
+            return True
         task = ["moderation" if op == "forseti" else "step", "--", args[1] if len(args) > 1 else ""]
     else:
         return False

@@ -80,6 +80,8 @@ class Channel:
             raw = response.read(4*1024*1024 + 1)
             if len(raw) > 4*1024*1024:
                 raise Blocked("Response too large")
+            if isinstance(response.length, int) and response.length > 0:
+                raise Blocked("Mattermost response interrupted")
             return json.loads(raw)
         except http.client.HTTPException as error:
             conn.close()

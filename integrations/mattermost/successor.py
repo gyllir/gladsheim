@@ -102,6 +102,11 @@ def preview(bridge, root, msg, room, view, choice, question, say, stamp):
     if len(members) != len(profiles) or len(profiles) > choice.get("turns", 0):
         say(t("Nothing started. Check profiles and limits with `!glad defaults`."))
         return
+    if missing := [seat.upper() for seat, profile in zip(addressing.SEATS, profiles) if ":" not in profile]:
+        # Only a running session ever answered for this seat.
+        say(t("Seat {seat} has no model profile. Open the follow-up in the terminal. Nothing started.",
+              seat=", ".join(missing)))
+        return
     args = ["--send-id", "mm-"+msg, "--channel-origin", bridge.scope,
             *[a for profile in profiles for a in ("--profile", profile)],
             "continue", room, "--recorded",
@@ -210,7 +215,7 @@ def confirm(bridge, p, root, msg, room, view, choice, say, signature):
         bridge.db.execute("UPDATE desktop_posts SET root=?,stamp=? WHERE room=?", (target, stamp, new["id"]))
         bridge.bind(target, new["id"], stamp, False)
         choice = bridge.launched(new)
-        jobs = new["jobs"][-len(choice["pair"]):]
+        jobs = new["jobs"][:len(choice["pair"])]
         if new.get("notice") and opened.get("fresh"):
             bridge.send(target, "notice-"+target, t("Saved. Start uncertain. Check locally. No automatic restart."))
         else:

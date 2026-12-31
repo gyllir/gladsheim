@@ -217,7 +217,7 @@ def reason(message):
     if message.startswith("Owner decision required"):
         question=message.removeprefix("Owner decision required").lstrip(".: ").removesuffix(
             ". Owner can inspect retained work or cancel and replan.")
-        return t("Question: ")+safe(question[:500]) if question else t("A question is open.")
+        return t("Question: ")+safe(question) if question else t("A question is open.")
     if message.startswith(("Project permissions changed","Authority expired")):
         return t("Approval no longer valid.")
     if message.startswith("Approved time elapsed"):
@@ -636,7 +636,10 @@ def request(b, room, root, post, op, question, signature, say, order=None):
                 if red_green(item):
                     lines.append(red_green(item))
                 if item.get("tests_passed") is False:
-                    lines.append(t("Project test failed."))
+                    # Without a verdict the test did not fail.
+                    lines.append({"failed":t("Project test failed."),"timeout":t("Project test stopped or timed out."),
+                                  "stopped":t("Project test stopped or timed out.")}.get(
+                        item.get("test_status","failed"),t("Could not start the project test. Check in the terminal.")))
             else:
                 lines.append(judgment(order["plan"],item))
                 lines.append(safe(coverage_text(item)))
@@ -725,7 +728,7 @@ def reactions(b, signature):
             p=b.channel.get(card)
             if (p["user_id"]!=b.channel.bot or p["root_id"]!=root or p["message"]!=body
                     or p["channel_id"]!=b.channel.channel
-                    or p.get("edit_at") or p.get("delete_at") or at<created*1000
+                    or p.get("edit_at") or p.get("delete_at") or at<p["create_at"]
                     or b.one("SELECT room FROM active_threads WHERE root=?",root)!=room):
                 raise Blocked("Assignment changed")
         except (Blocked, OSError) as error:

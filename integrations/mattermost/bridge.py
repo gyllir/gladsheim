@@ -387,6 +387,15 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+# One thread per room. Once the opening thread shows another room, the newest follow-up stands in.
+ROOM_THREADS = """
+    SELECT root,room,stamp,topic FROM (
+        SELECT a.*,row_number() OVER (PARTITION BY a.room ORDER BY
+            a.root=a.topic OR a.root IN (SELECT root FROM review_threads) DESC,l.rowid DESC) AS place
+        FROM active_threads a LEFT JOIN links l ON l.root=a.root)
+    WHERE place=1"""
+
+
 class ChangedTopic(InvalidPost):
     """The new message is valid but the opening post has changed."""
 
@@ -734,12 +743,19 @@ class Bridge:
                 project=data["project"]
                 if project and self.projects.get(project["name"],{}).get("revision")!=project["revision"]:
                     continue
+                self.channel.check()
                 # One attempt per room even across a crash or a lost create receipt.
                 status="uncertain"
                 if not self.db.execute("INSERT OR IGNORE INTO desktop_posts(room) VALUES(?)",(room,)).rowcount:
                     continue
                 receipt="desktop-root-"+room
-                root=self.channel.start_thread(data["header"],receipt)
+                try:
+                    root=self.channel.post_thread(data["header"],receipt)
+                except Blocked as error:
+                    if unposted(error):
+                        self.db.execute("DELETE FROM desktop_posts WHERE room=?",(room,))
+                        status="changed"
+                    raise
                 post=self.channel.get(root)
                 if (post.get("user_id")!=self.channel.bot or post.get("channel_id")!=self.channel.channel
                         or post.get("message")!=data["header"] or post.get("root_id") or post.get("edit_at")
@@ -804,23 +820,33 @@ class Bridge:
         if info.get("testing"):
             return t("Checkpoint {checkpoint} · Project test running · {left}", checkpoint=info["checkpoint"], left=left)
         deadline = time.strftime(t("%Y-%m-%d %H:%M %Z"),time.localtime(info["deadline"]))
+        extended = re.fullmatch(r"extend \+(\d+) turns \+(\d+) hours", info["step"])
+        point = re.fullmatch(r"(P\d+) (confirmed|rejected|deferred|fixed)", info["step"])
+        # Other steps have internal names. The state of the room then says enough.
         step = {"no answer": t("No answer received."), "Test did not finish": t("Test did not finish"),
                 "project test finished": t("project test finished"),
                 "project setup failed": t("project setup failed"), "done": t("answer received"),
                 "reserved": t("answer in progress"), "created": t("created"), "reveal": t("revealed"),
-                "decide": t("decided"), "pause": t("paused"), "resume": t("resumed"),
-                "stop": t("stopped")}.get(info["step"], info["step"])
+                "partial reveal": t("revealed"), "manual_recovery": t("answer received"),
+                "claimed": t("answer in progress"), "started": t("answer in progress"),
+                "uncertain": t("outcome uncertain"), "pass": t("No answer received."),
+                "discuss": t("question sent"), "challenge": t("question sent"), "check": t("question sent"),
+                "criterion": t("question sent"), "interrupt": t("round interrupted"),
+                "decision": t("decided"), "pause": t("paused"), "resume": t("resumed"),
+                "stop": t("stopped"), "superseded": t("replaced"),
+                "continuation scheduled": t("Continuation scheduled."),
+                "continuation started": t("Continuation started.")}.get(info["step"])
+        if extended:
+            step = t("extended (+{turns} turns, +{hours} h)", turns=extended[1], hours=extended[2])
+        elif point:
+            step = point[1] + " " + point_status()[point[2]]
+        elif info["step"].startswith("continuation dropped: "):
+            step = t("Continuation cancelled.")
         phase = {"blind": t("answers hidden"), "open": t("open"), "decided": t("decided"),
                  "stopped": t("stopped"), "superseded": t("replaced")}.get(info["phase"], info["phase"])
-        if step.startswith("continuation dropped: "):
-            step = t("Continuation cancelled.")
-        elif step == "continuation scheduled":
-            step = t("Continuation scheduled.")
-        elif step == "continuation started":
-            step = t("Continuation started.")
         return (t(
             "Checkpoint {checkpoint} · {state}",
-            checkpoint=info['checkpoint'], state=" · ".join(dict.fromkeys((step, phase))),
+            checkpoint=info['checkpoint'], state=" · ".join(dict.fromkeys(filter(None, (step, phase)))),
         )
                 + (t(" · paused") if info["paused"] else "")
                 + t("\n{left} · until {deadline}", left=left, deadline=deadline)
@@ -941,6 +967,8 @@ class Bridge:
                 root=None
                 item={**item,"local":room[:8]}
         text=self.call_owner(assignment.notice(item))
+        if not root:
+            self.channel.check()
         # Claim this occasion before either post. A lost reply must never repeat it.
         self.call("chat-receipt",self.scope,key,"uncertain")
         try:
@@ -948,9 +976,10 @@ class Bridge:
                 self.db.execute("INSERT OR REPLACE INTO work_threads VALUES(?,?,?)",(room,root,ticket))
                 self.send(root,key,text)
             else:
-                post=self.channel.start_thread(text,key)
-        except Blocked as error:
-            if unposted(error):
+                post=self.channel.post_thread(text,key)
+        except (Blocked,OSError) as error:
+            # The outbox names every attempt that may have reached Mattermost.
+            if unposted(error) or root and not self.one("SELECT 1 FROM outbox WHERE id=?",key):
                 self.call("chat-receipt",self.scope,key,"queued")
             raise
         if not root:
@@ -1111,7 +1140,7 @@ class Bridge:
         label = f"{name} · " if name else ""
         if not detailed:
             return (t("Checked out · {label}{revision}", label=label, revision=revision) if revision else t("No repository checked out.")), bool(revision)
-        choice = self.launched(view) if room else self.defaults()
+        choice = self.seated(self.launched(view), view) if room else self.defaults()
         purpose = (material or {}).get("purpose", "chat")
         title = {"topic":t("Text review"), "chat":t("Conversation"), "brainstorm":t("Brainstorm"),
                  "review":t("Git review")}.get(purpose, t("Conversation"))
@@ -1138,7 +1167,10 @@ class Bridge:
             count=count,
         ))
         if revision and opening == "ordered":
-            lines.append(t("Open round. The second answer considers the first. No reveal needed."))
+            first = view["jobs"][0].get("discussion") or {}
+            lines.append(t("Open round. Everyone answered at the same time. No reveal needed.")
+                         if str(first.get("summary")).startswith("Together") else
+                         t("Open round. The second answer considers the first. No reveal needed."))
         elif revision and opening == "independent" and view.get("phase") == "open":
             lines.append(t("First opinions were independent and then revealed."))
         elif purpose in ("review","topic") and view.get("phase") == "blind":
@@ -1188,6 +1220,11 @@ class Bridge:
                             ("work accept",t("review and accept completed work")), *here]
             if not here:
                 here = [("status",t("check status"))]
+        if not room:
+            try:
+                title += " · " + self.describe(self.defaults())
+            except (Blocked, OSError, subprocess.SubprocessError):
+                pass  # `!glad defaults` names the reason.
         fresh_start = [(t("chat Question"),t("new conversation with up to four text files")),
                        (t("issue URL Question"),t("include a public GitHub issue or pull request"))]
         if self.projects:
@@ -1369,10 +1406,10 @@ class Bridge:
         try:
             draft = self.call("correction", "show", room)
             post = self.channel.get(draft["origin"].partition(":")[0]) if draft else {}
-        except (Blocked, OSError) as error:
-            if transient(error):
-                raise
-            return False  # Outdated or without its post, so no thread can send it any more.
+        except Blocked as error:
+            if isinstance(error, InvalidPost) or "earlier answer" in getattr(error, "detail", ""):
+                return False  # Outdated or without its post, so no thread can send it any more.
+            raise
         return bool(post) and (post.get("root_id") or post["id"]) != root
 
     @staticmethod
@@ -1588,7 +1625,7 @@ class Bridge:
         readers = not attached and words == ["!glad", "readers"]
         control = not plain and op in ("add", "pause", "resume", "stop", "interrupt", "reveal", "unrequest", "pass", "step", "order", "vm", "extend")
         short = (plain and msg != root and not deferred
-                 and (text.isnumeric() or text.lower() in ("ok", "ja", "yes", "nein", "no", "stop")))
+                 and (text.lstrip("+-").isnumeric() or text.lower() in ("ok", "ja", "yes", "nein", "no", "stop")))
         if not deferred:
             if self.one("SELECT 1 FROM inbox WHERE id=?", msg):
                 return
@@ -1615,8 +1652,10 @@ class Bridge:
                     try:
                         jobs = self.call("show", target)["jobs"]
                         retry_job = jobs[-1].get("job") if jobs else None
-                    except (Blocked, OSError, ValueError, subprocess.SubprocessError):
-                        pass
+                    except (Blocked, OSError, ValueError, subprocess.SubprocessError) as error:
+                        if "room was deleted" in getattr(error, "detail", ""):
+                            self.handled(msg)
+                            raise
                     self.db.execute("UPDATE received SET last_job=? WHERE id=?", (retry_job, msg))
             if (control or short) and target and not retry_job:
                 self.handled(msg)
@@ -1631,7 +1670,8 @@ class Bridge:
                     return True
                 if deferred or not target:
                     raise
-                if not plain and op == "stop" and not question and not attached:
+                if (not plain and op == "stop" and not question and not attached
+                        and not self.one("SELECT 1 FROM edits WHERE root=? AND since>=?", root, p["create_at"])):
                     return True
                 self.handled(msg)
                 self.send(root, "notice-"+msg, t("Opening post changed or deleted. Start a new topic with `!glad chat Question`."))
@@ -1773,9 +1813,10 @@ class Bridge:
                         op = "step"
             # Reserve only simple visibility questions. Explicit model commands
             # always win, even for the same wording.
-            if heard["visibility"] and not attached:
+            quoted = op == "ask"
+            if heard["visibility"] and not attached and not quoted:
                 op, question = "context", ""
-            if heard["links"] and not attached:
+            if heard["links"] and not attached and not quoted:
                 if re.fullmatch(r"https://github.com/[^/\s]+/[^/\s]+/(?:issues|pull)/[0-9]+", text):
                     say(t("Load as a source with `!glad issue URL Question`. Nothing loaded yet."))
                     return
@@ -1903,6 +1944,8 @@ class Bridge:
                 show = lambda c: (", ".join(f"{k.upper()} {v}" for k, v in sorted((c.get("profiles") or {}).items()))
                                   + " · " + (t("1 turn") if (c.get("limits") or {}).get("turns") == 1
                                              else t("{turns} turns", turns=(c.get("limits") or {}).get("turns")))
+                                  + " · " + (t("1 hour") if (c.get("limits") or {}).get("hours") == 1
+                                             else t("{hours} hours", hours=(c.get("limits") or {}).get("hours")))
                                   + t(
                                       "\n  Roles: {roles}",
                                       roles=json.dumps(c.get('roles') or {}, ensure_ascii=False)[:300],
@@ -2237,11 +2280,13 @@ class Bridge:
                     return ""
                 row = self.db.execute("SELECT * FROM pending WHERE id=?", (busy,)).fetchone()
                 selected = json.loads(row[3])
-                if row[4] in ("publish", "asked") and any(j.get("answer") and j["job"] in selected for j in view["jobs"]):
-                    try:
+                try:
+                    # An answer may have arrived since this command was read.
+                    if row[4] in ("publish", "asked") and any(
+                            j.get("answer") and j["job"] in selected for j in self.call("show", room)["jobs"]):
                         self.deliver(*row, ending=True)
-                    except (Blocked, OSError, ValueError, subprocess.SubprocessError):
-                        return t(" Some finished answers may be missing from the thread.")
+                except (Blocked, OSError, ValueError, subprocess.SubprocessError):
+                    return t(" Some finished answers may be missing from the thread.")
                 return ""
 
             if op=="interrupt" and not question:
@@ -2272,7 +2317,7 @@ class Bridge:
             if op == "pass":
                 seats = [j for j in view["jobs"] if j["state"] == "uncertain" and not j.get("voice")
                          and (not question or j["seat"] == question.lower())]
-                if len(seats) != 1 or can["edit"] != "ok":
+                if len(seats) != 1 or can["edit"] != "ok" and view["phase"] != "stopped":
                     say(t("Choose one uncertain turn with `!glad pass A`. Check `!glad status`."))
                     return
                 self.checked(root, msg, signature(p))
@@ -2281,7 +2326,8 @@ class Bridge:
                 except Blocked:
                     say(t("Check locally that the client has ended before recording a missing answer."))
                     return
-                say(t("No answer received.") + " " + t("The booked turn still counts.") + " `!glad resume`")
+                say(t("No answer received.") + " " + t("The booked turn still counts.")
+                    + (" `!glad resume`" if can["edit"] == "ok" else ""))
                 return
             if op == "unrequest":
                 fresh.withdraw(self, p, root, view, busy, say, signature)
@@ -2290,7 +2336,7 @@ class Bridge:
                 try:
                     if question == "cancel":
                         result = self.call("resume", room, "--cancel")
-                    elif any(j.get("status") == "rejected" for j in view.get("current_limits", [])):
+                    elif can["edit"] == "ok" and any(j.get("status") == "rejected" for j in view.get("current_limits", [])):
                         result = self.call("resume", room, "--at-reset")
                     else:
                         order = self.call("work", room, "status")
@@ -2298,6 +2344,9 @@ class Bridge:
                             result = self.call("work", room, "resume", "--at-reset")
                         else:
                             result = self.call("resume", room, "--at-reset")
+                    # The answer to the repeated question belongs under the message that asked it.
+                    self.db.execute("UPDATE questions SET id='repeat-'||substr(id,7),room=? WHERE id=?",
+                                    ("repeat-"+room, "limit-"+str((result.get("continuation") or {}).get("job"))))
                     say(continuation(result))
                 except Blocked as error:
                     say(continuation_problem(getattr(error, "detail", "")))
@@ -2324,7 +2373,7 @@ class Bridge:
                 if view.get("continuation") or view.get("continuation_reason"):
                     details += "\n" + continuation(view)
                 for job in view["jobs"]:
-                    if reason := turn_problem(job):
+                    if job.get("shared") is not False and (reason := turn_problem(job)):
                         details += f"\n{addressing.name(job)} · {reason}"
                 checkpoint = self.checkpoint(self.call("progress",room))
                 if (test := view.get("project_test")) and not test.get("running"):
@@ -2345,7 +2394,7 @@ class Bridge:
                     details += t("\n{seat} · Context {context}", seat=seat, context=value)
                     if compacted:
                         details += t(" · session compacted")
-                report = checkpoint+"\n"+self.describe(choice)+details+"\n"+build()
+                report = checkpoint+"\n"+self.describe(self.seated(choice, view))+details+"\n"+build()
                 for key, part in self.parts(f"status-{msg}", report):
                     self.checked(root, msg, signature(p))
                     self.send(root, key, part)
@@ -2411,8 +2460,8 @@ class Bridge:
                 if can["edit"] != "ok":
                     say(t("This room is closed."))
                     return
-                missing = publish_finished()
                 self.call("stop", room)
+                missing = publish_finished()
                 if busy:
                     target, stamp = self.db.execute("SELECT root,stamp FROM pending WHERE id=?", (busy,)).fetchone()
                     self.update(busy, target, stamp, t("Round stopped."), set())
@@ -2430,7 +2479,7 @@ class Bridge:
                     if held["queued"]:
                         say(t("⏳ Your follow-up will run after this round."))
                         return
-                    if held["reason"] in ("paused","blind"):
+                    if held["reason"] in refused():
                         say(refused()[held["reason"]])
                         return
                 say(refused()["paused" if can["queue"]=="paused" else "busy"])
@@ -2861,9 +2910,9 @@ class Bridge:
                 raise Blocked("Approval changed while checking the receipt")
         promote = selection if ticket.get("channel") else None
         self.bind(root,view["id"],stamp,bool(parent),promote=promote,spec=self.projects.get(pin["name"]))
-        if not ticket.get("attach"):
-            self.db.execute("INSERT OR REPLACE INTO questions VALUES(?,?,?,?,?)",
-                            (p["id"],view["id"],selection,ticket["origin"],ticket["stamp"]))
+        # A selection waits for its question. Otherwise the approval stands for the question before it.
+        question = (root,p["id"],approval_stamp) if ticket.get("attach") else (selection,ticket["origin"],ticket["stamp"])
+        self.db.execute("INSERT OR REPLACE INTO questions VALUES(?,?,?,?,?)", (p["id"],view["id"],*question))
         if "launch" not in view:
             view=self.call("show",view["id"])
         self.started(p,root,view,2,say)
@@ -2927,14 +2976,21 @@ class Bridge:
         if view.get("notice"):
             if view.get("project_test") and len(view["jobs"]) == count:
                 self.track(p, root, view["jobs"], "test")
-            if "Codex sandbox check failed" in view["notice"]:
-                say(t("Assignment saved. ") + assignment.codex_sandbox() + t(" Check status before trying again."))
-                return
-            if view["can"]["unrequest"] == "ok":
-                say(t("Start uncertain. Check locally and withdraw with `!glad unrequest`. No automatic restart."))
+                current = None
             else:
-                say(t("Assignment saved. Start uncertain. Check locally. No automatic restart."))
-            return
+                current = self.accepted(view, count)
+            if "Codex sandbox check failed" in view["notice"]:
+                warning = t("Assignment saved. ") + assignment.codex_sandbox() + t(" Check status before trying again.")
+            elif view["can"]["unrequest"] == "ok":
+                warning = t("Start uncertain. Check locally and withdraw with `!glad unrequest`. No automatic restart.")
+            else:
+                warning = t("Assignment saved. Start uncertain. Check locally. No automatic restart.")
+            if not current:
+                say(warning)
+                return
+            view = current
+            # The status post changes with the round. This one stays.
+            self.notice("start-"+p["id"], root, p["id"], signature(p), warning)
         jobs = view["jobs"][-count:]
         stage = "blind" if view["phase"] == "blind" else "publish"
         self.track(p, root, jobs, stage)
@@ -2946,11 +3002,54 @@ class Bridge:
             note += t("\nStay in this thread and reveal with !glad reveal.")
         say(note)
 
+    @staticmethod
+    def answering(view, jobs):
+        """Whether an answer can still arrive although another turn failed."""
+        sessions = {p["seat"] for p in view.get("participants", []) if p.get("session")}
+        return any(j["state"] in ("queued", "reserved")
+                   or j["state"] == "ready" and j["seat"] in sessions and not j.get("voice") for j in jobs)
+
+    def accepted(self, view, count):
+        """The room with a new round of which only some clients started, or None."""
+        if view["notice"].startswith("Already received"):
+            return None
+        ids = [j["job"] for j in view["jobs"][-count:]]
+        try:
+            current = self.call("show", view["id"])
+        except (Blocked, OSError, ValueError, subprocess.SubprocessError):
+            return None
+        jobs = current["jobs"][-count:]
+        if [j["job"] for j in jobs] == ids and (self.answering(current, jobs) or any(j.get("answer") for j in jobs)):
+            return current
+
     def track(self, p, root, jobs, stage):
         # Questions among participants that nobody started gave way to this round.
         self.db.execute("DELETE FROM pending WHERE root=? AND stage='asked'", (root,))
         self.db.execute("INSERT INTO pending VALUES(?,?,?,?,?)",
                         (p["id"], root, signature(p), json.dumps([j["job"] for j in jobs]), stage))
+
+    def repeats(self):
+        """Follow questions the engine asks once more after a usage limit."""
+        for key, room, root, msg, stamp in self.db.execute(
+                "SELECT * FROM questions WHERE id LIKE 'repeat-%'").fetchall():
+            try:
+                view = self.call("show", room.removeprefix("repeat-"))
+            except (Blocked, OSError, ValueError, subprocess.SubprocessError) as error:
+                if "room was deleted" in getattr(error, "detail", ""):
+                    self.db.execute("DELETE FROM questions WHERE id=?", (key,))
+                continue
+            old = next((j for j in view["jobs"] if "repeat-"+j["job"] == key), {})
+            if old.get("repeated"):
+                new = next(j for j in view["jobs"][view["jobs"].index(old)+1:]
+                           if (j["seat"], j["question"]) == (old["seat"], old["question"]))
+                if not self.db.execute("INSERT OR IGNORE INTO pending VALUES(?,?,?,?,?)",
+                                       (msg, root, stamp, json.dumps([new["job"]]),
+                                        "asked" if new.get("asked_by") else "publish")).rowcount:
+                    continue  # Another round of this thread goes first.
+                self.db.execute("DELETE FROM questions WHERE id=?", (key,))
+            elif not view.get("continuation"):
+                # Cancelled. The owner can still schedule it again.
+                self.db.execute("UPDATE questions SET id='limit-'||substr(id,8),room='' WHERE id=?", (key,))
 
     def busy(self, room, view):
         """The post whose round this bridge still delivers. While participants answer each other
@@ -3009,7 +3108,7 @@ class Bridge:
                 return
             self.update(msg, root, stamp, reason, set())
             self.last.pop(msg, None)
-        except (Blocked, OSError, ValueError):
+        except (Blocked, OSError, ValueError, subprocess.SubprocessError):
             self.unconfirmed(root, msg, stamp)
             print("Could not continue with the waiting question.", file=sys.stderr)
 
@@ -3135,8 +3234,11 @@ class Bridge:
         jobs = [j for j in view["jobs"] if j["job"] in selected]
         # Clients already at work still answer after another participant failed.
         running = (failed and view["phase"] == "open" and (view.get("deadline") or 0) > time.time()
-                   and any(j["state"] in ("queued", "reserved") for j in jobs))
+                   and self.answering(view, jobs))
         public = view["phase"] in ("open", "decided", "superseded")
+        if view["phase"] == "stopped":
+            # The engine keeps the answers of an unrevealed room to itself.
+            public = any(j.get("answer") for j in jobs)
         # The status of the round is complete before participants answer each other.
         status, origin = (msg, stamp) if asked else self.room_status(root, msg, stamp, ids)
         ready = [j for j in jobs if j["state"] == "done" and not j.get("omission")]
@@ -3261,6 +3363,8 @@ class Bridge:
             if limits:
                 note = addressing.limit_text(limits) + "\n" + note
             key = "failed-"+msg
+            if self.one("SELECT 1 FROM outbox WHERE id=?", key):
+                key += "-"+selected[-1]  # The question was asked again after a usage limit.
         elif stage == "blind" and public and view["phase"] != "open":
             # Revealed and decided at the terminal. The thread only shows answers revealed in chat.
             self.update(status, root, origin, refused()["closed"], set())
@@ -3290,6 +3394,10 @@ class Bridge:
             self.db.execute("BEGIN IMMEDIATE")
             if note:
                 self.notice(key, root, msg, stamp, note)
+            for job in jobs if stage != "blind" else ():
+                if job.get("failure") == "usage_limit":
+                    self.db.execute("INSERT OR REPLACE INTO questions VALUES(?,'',?,?,?)",
+                                    ("limit-"+job["job"], root, msg, stamp))
             if follow:
                 self.db.execute("UPDATE pending SET jobs=?,stage='asked' WHERE id=?", (json.dumps(follow), msg))
             else:
@@ -3346,9 +3454,7 @@ class Bridge:
             return row[:2]
 
     def board_text(self):
-        roots = {room:(root,stamp) for room,root,stamp in self.db.execute("""
-            SELECT room,root,stamp FROM active_threads
-            WHERE root=topic OR room IN (SELECT room FROM review_threads)""")}
+        roots = {room:(root,stamp) for room,root,stamp in self.db.execute(f"SELECT room,root,stamp FROM ({ROOM_THREADS})")}
         args = ["--scope",self.scope] if self.desktop else []
         data = self.call("board", *args, *roots)
         links = {}
@@ -3400,10 +3506,9 @@ class Bridge:
         # follow-ups are aliases and must not multiply a room's entries.
         bound = [row[0] for row in self.db.execute("SELECT DISTINCT room FROM active_threads")]
         due = [room for i in range(0,len(bound),100) for room in self.call("due-rooms", *bound[i:i+100])]
-        roots = self.db.execute("""
-            SELECT a.root,a.room,a.stamp FROM active_threads a
+        roots = self.db.execute(f"""
+            SELECT a.root,a.room,a.stamp FROM ({ROOM_THREADS}) a
             JOIN rooms i ON i.root=a.topic
-            WHERE a.root=a.topic OR a.room IN (SELECT room FROM review_threads)
             ORDER BY a.room IN (SELECT value FROM json_each(?)) DESC,i.rowid DESC,a.root LIMIT 9 OFFSET ?
         """,(json.dumps(due),(page-1)*8)).fetchall()
         lines = []
@@ -3576,7 +3681,7 @@ class Bridge:
             cmd = ["recheck", room, number, "--repo", project["path"], "--revision", value]
         else:
             flag = {"question": "--question", "criterion": "--criterion", "frage": "--question", "kriterium": "--criterion", "material": "--material"}[field]
-            cmd = ["recheck", room, number, flag, value]
+            cmd = ["recheck", room, number, f"{flag}={value}"]
         if target:
             seat = target[-1].lower()
             index = addressing.SEATS.index(seat)
@@ -3650,6 +3755,9 @@ class Bridge:
             sent = self.open_room(root, msg, args) if field == "commit" else self.call(*args)
         except (OSError, ValueError, subprocess.SubprocessError):
             say(t("Start unconfirmed. Check `!glad status` before trying again."))
+            return
+        except PreparationFailed as error:
+            say(error.describe())
             return
         except Blocked as error:
             say(addressing.safe(t("Not started: ") + (getattr(error, "detail", "") or t("check locally."))[:300]))
@@ -3771,7 +3879,7 @@ class Bridge:
             return None
         return plan["questions"][0], plan["guard"], f"{name}={plan['guide_sha256']}"
 
-    def point_card(self,root,room,msg,stamp,*,stale=False,prefix=""):
+    def point_card(self,root,room,msg,stamp,*,stale=False,reason="",prefix=""):
         waiting = self.call("waiting",room)
         items = waiting["items"]
         coverage = "\n".join(t("Answer {turn} · ", turn=item['turn']) + addressing.safe(addressing.coverage_text(item))
@@ -3780,7 +3888,8 @@ class Bridge:
             self.checked(root,msg,stamp)
             self.send(root, key, part)
         self.db.execute("DELETE FROM shown_points WHERE root=? AND room=?", (root,room))
-        note = t("Nothing recorded. Check current status.\n") if stale else prefix
+        note = (t("Nothing recorded: ") + addressing.safe(reason[:300]) + "\n" if reason else
+                t("Nothing recorded. Check current status.\n") if stale else prefix)
         if not items:
             self.checked(root,msg,stamp)
             self.send(root,"points-"+msg,note+t("No open points in this conversation."))
@@ -4043,7 +4152,9 @@ class Bridge:
                     say(date_hint())
                     return
                 if op != "decide":
-                    self.point_card(root,room,msg,stamp,stale=True)
+                    reason = getattr(error,"detail","")
+                    self.point_card(root,room,msg,stamp,stale=True,
+                                    reason="" if "Evidence changed" in reason else reason)
                     return
                 say(addressing.safe(t("Entry unconfirmed: ")
                     + (getattr(error, "detail", "") or t("Check !glad why."))[:300]
@@ -4138,7 +4249,7 @@ class Bridge:
                 self.incoming(p)
             except InvalidPost:
                 self.handled(msg)
-            except (Blocked, OSError, ValueError) as error:
+            except (Blocked, OSError, ValueError, subprocess.SubprocessError) as error:
                 if p and "room was deleted" in getattr(error, "detail", ""):
                     # A late reply neither revives the room nor moves to another one.
                     msg = identifier(p["id"])
@@ -4181,6 +4292,7 @@ class Bridge:
                 print("Addition status unavailable. Check the room.", file=sys.stderr)
             del self.addition_posts[msg]
             self.last.pop(msg, None)
+        self.repeats()
         for args in self.db.execute("SELECT * FROM pending").fetchall():
             try:
                 self.deliver(*args)
