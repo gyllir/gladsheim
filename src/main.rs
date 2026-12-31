@@ -942,7 +942,11 @@ fn request(home: &Path, mut cmd: Action) -> Result<(Value, bool, bool)> {
         _ => None,
     };
     let mut conn =
-        Stream::connect(name(home)?).context("run gladsheim engine in another terminal")?;
+        name(home).and_then(|n| Ok(Stream::connect(n)?)).with_context(|| match &cmd {
+            // Only a second opinion asks this first, and it needs models.
+            Action::LastProfiles => "No engine is running. Start one with gladsheim engine --enable-native in another terminal",
+            _ => "No engine is running. Start one with gladsheim up, or gladsheim engine --enable-native for agent turns",
+        })?;
     #[cfg(unix)]
     conn.set_recv_timeout(Some(Duration::from_secs(90)))?;
     writeln!(

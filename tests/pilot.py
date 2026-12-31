@@ -3714,6 +3714,19 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
             del self.env[key]
         self.assertEqual(self.ok("list"),[])
 
+    def test_missing_parts_are_named(self):
+        # The first thing a newcomer reads names what is missing.
+        self.kill()
+        self.assertIn("No engine is running",self.exec("list").stderr)
+        self.assertIn("engine --enable-native",self.exec("second","Any gaps?").stderr)
+        path=self.env["PATH"]
+        self.env["PATH"]=str(self.root)
+        self.launch("--enable-native")
+        self.assertIn("Git 2.45 or later is missing",self.exec("topic","Any gaps?","Why").stderr)
+        self.assertIn("Git is missing from PATH",self.exec("new","T","--repo",str(self.repo)).stderr)
+        self.assertIn("codex is not installed",self.exec("second","Any gaps?","--client","codex").stderr)
+        self.env["PATH"]=path
+
     def test_second_opinion_while_working(self):
         # One command: preview, then room, seat, other agent, own answer and its reply.
         ask=("second","lineup-receipt: may zero start a job?")

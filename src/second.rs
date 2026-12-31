@@ -76,7 +76,12 @@ fn client(home: &Path, req: &Request, repo: Option<&Path>, view: Option<&Value>)
             .find(|p| p.split(':').next() == Some(name))
             .cloned(),
     }
-    .context("No such profile in gladsheim defaults. Use --client provider:model:effort")
+    .with_context(|| match req.client.as_deref() {
+        Some(name @ ("claude" | "codex")) if !settings::installed(name) => {
+            format!("{name} is not installed or not on PATH. Check with gladsheim doctor")
+        }
+        _ => "No such profile in gladsheim defaults. Use --client provider:model:effort".into(),
+    })
 }
 
 fn approval(home: &Path, op: approvals::Op) -> Result<Value> {

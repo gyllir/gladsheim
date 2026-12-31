@@ -32,7 +32,7 @@ impl fmt::Display for Problem {
                 f,
                 "insufficient space or quota. Free space or change GLADSHEIM_WORK."
             ),
-            "git" => write!(f, "Update Git to 2.45 or later."),
+            "git" => write!(f, "Git 2.45 or later is missing from the engine's PATH."),
             "access" => write!(
                 f,
                 "check create, write, rename and delete permissions or change GLADSHEIM_WORK."
@@ -133,7 +133,7 @@ pub(crate) fn failure(root: &Path, count: usize, error: &anyhow::Error) -> Probl
             | io::ErrorKind::ReadOnlyFilesystem
             | io::ErrorKind::NotFound,
         ) => "access",
-        Some(io::ErrorKind::Unsupported) if error.to_string().contains("--no-lazy-fetch") => "git",
+        Some(io::ErrorKind::Unsupported) if error.to_string().contains("Git") => "git",
         _ => "checkout",
     };
     problem(root, count, kind)
