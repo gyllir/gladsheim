@@ -146,7 +146,9 @@ first if the earlier call may have arrived.
 Inspect the result under **8** or with `gladsheim work ROOM status`.
 Accept there in the terminal or use `gladsheim work ROOM accept REVISION STAMP`.
 Then preview [adoption](assignments.md#take-accepted-work-into-your-repository) with
-`gladsheim adopt branch ROOM`. Nothing is accepted, adopted, pushed or
+`gladsheim adopt branch ROOM`. The output names the full command. If a usage
+limit holds the assignment, it names the command that continues after the
+reset. Nothing is accepted, adopted, pushed or
 merged automatically.
 
 ## Seat a running agent session

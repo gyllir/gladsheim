@@ -52,6 +52,13 @@ Assignments
 - `work ROOM history` and a rehearsal hide likely secrets in the task and the criteria.
 - A `work-policy.json` for another commit is named as such.
 
+Handing work over
+
+- `delegate --with-edits` goes on to test and review when your edits already complete the task. It refuses unresolved conflict blocks in them and checks large deletions for secrets.
+- `delegate` names the assignment in its adoption command, the way to continue after a usage limit, and when an answer cannot continue the work.
+- The next adoption command always names the assignment you previewed. The suggested branch for a conflict avoids names Git would refuse.
+- The handover hides IPv4 addresses next to punctuation. Its title skips blank lines.
+
 ## v0.1.0-alpha.4
 
 Restart the engine and the bridge together (protocol 28). No database migration is needed. The bridge extends its own database when it starts.

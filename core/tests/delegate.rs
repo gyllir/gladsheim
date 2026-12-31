@@ -146,6 +146,16 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
     assert_eq!(shown["edits"], json!(["A  new", "M  old"]));
     assert_eq!(git(&repo, &["count-objects", "-v"]), objects);
     assert_eq!(apply(&mut db, Action::List)?, json!([]));
+    // The reviewer also gets a large deletion, so the preview checks it.
+    let big = format!("{token}\n{}", "filler line\n".repeat(14_000));
+    fs::write(repo.join("big"), big)?;
+    git(&repo, &["add", "big"]);
+    git(&repo, &["commit", "-qm", "large file", "--", "big"]);
+    fs::remove_file(repo.join("big"))?;
+    let deleted = run(&mut db, &req)?;
+    assert_eq!(deleted["secrets"]["count"], 1, "{}", deleted["secrets"]);
+    git(&repo, &["reset", "-q", "--soft", &head]);
+    git(&repo, &["rm", "-q", "--cached", "big"]);
     req.approve = Some(shown["code"].as_str().unwrap().into());
     assert!(work::delegate::run(&mut db, &req, Some(&"a".repeat(64)), policy).is_err());
     assert!(work::delegate::run(&mut db, &req, None, policy).is_err());
@@ -192,6 +202,19 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
         "UPDATE work_orders SET result=?,state='held' WHERE review=?",
         rusqlite::params![held.to_string(), id],
     )?;
+    let offered =
+        |db: &mut Connection| anyhow::Ok(run(db, &req)?["result"]["awaiting_answer"] == true);
+    assert!(offered(&mut db)?);
+    // With one call left no answer can lead to a finished review.
+    let limit = |db: &Connection, n: u64| {
+        db.execute(
+            "UPDATE work_orders SET plan=json_set(plan,'$.budget',?)",
+            [n],
+        )
+    };
+    limit(&db, 2)?;
+    assert!(!offered(&mut db)?);
+    limit(&db, 4)?;
     drop(db);
     let mut db = open(&root.join("state.db"))?;
     let answer = |stamp: &str, text: &str| work::Command::Answer {

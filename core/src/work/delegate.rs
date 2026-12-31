@@ -165,7 +165,8 @@ pub fn run(
         ..Default::default()
     };
     let (revision, edits) = if req.with_edits {
-        let (sha, paths) = workspace::preview_edits(&repo, &mut scan, None, 128 * 1024)?;
+        // The reviewer can get more of the diff than the writer, so check all of it.
+        let (sha, paths) = workspace::preview_edits(&repo, &mut scan, None, 64 * 1024 * 1024)?;
         (sha, Some(paths))
     } else {
         (head.clone(), None)
@@ -255,11 +256,12 @@ pub fn run(
 /// The assignment this code started. Files may have changed since, so only the task is compared.
 fn status(db: &Connection, room: &str, task: &str) -> Result<Value> {
     // A later assignment in the same room does not replace this receipt.
-    let (ticket, state, stamp, result): (String, String, String, String) = db.query_row(
-        "SELECT ticket,state,stamp,result FROM work_orders WHERE review=? ORDER BY rowid LIMIT 1",
-        [room],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    )?;
+    let (ticket, state, stamp, plan, result): (String, String, String, String, String) = db
+        .query_row(
+            "SELECT ticket,state,stamp,plan,result FROM work_orders WHERE review=? ORDER BY rowid LIMIT 1",
+            [room],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?;
     let question: String =
         db.query_row("SELECT question FROM reviews WHERE id=?", [room], |r| {
             r.get(0)
@@ -270,6 +272,11 @@ fn status(db: &Connection, room: &str, task: &str) -> Result<Value> {
     );
     let mut result = serde_json::from_str::<Value>(&result)?;
     super::normalize_questions(&mut result);
+    if result["awaiting_answer"] == true
+        && answerable(&serde_json::from_str(&plan)?, &result).is_err()
+    {
+        result["awaiting_answer"] = json!(false);
+    }
     Ok(json!({"sent":true,"room":room,"ticket":ticket,"state":state,"stamp":stamp,"result":result}))
 }
 

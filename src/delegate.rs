@@ -60,7 +60,10 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
         .as_str()
         .context("missing assignment state")?;
     let status = format!("Inspect under 8 or run gladsheim work {room} status.");
-    let adopt = format!("gladsheim adopt branch {room}");
+    let adopt = format!(
+        "gladsheim adopt branch {room} --ticket {}",
+        ticket.as_str().context("missing ticket")?
+    );
     let next = match state {
         "complete" => format!(
             "Inspect the diff under 8 in the terminal and accept there or run gladsheim work {room} accept {} {}\nAfter acceptance, preview adoption with {adopt}.",
@@ -77,9 +80,17 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
             "Use gladsheim work {room} answer TEXT or cancel with gladsheim work {room} cancel {}.",
             order["stamp"].as_str().unwrap_or_default()
         ),
+        "held" if result["awaiting_answer"] == false => format!(
+            "An answer cannot continue this assignment. End it with gladsheim work {room} cancel {} and start again.",
+            order["stamp"].as_str().unwrap_or_default()
+        ),
         "held" if review["verdict"] == "question" && review["answer"].is_null() => format!(
             "{} Then end this attempt with gladsheim work {room} cancel {} and start again.",
             review["next_step"].as_str().unwrap_or(&status),
+            order["stamp"].as_str().unwrap_or_default()
+        ),
+        "held" if result["limit_job"].is_string() => format!(
+            "{status} To continue with one more call after the reset, run gladsheim work {room} resume --at-reset. To end it, run gladsheim work {room} cancel {}.",
             order["stamp"].as_str().unwrap_or_default()
         ),
         "held" | "uncertain" => format!(

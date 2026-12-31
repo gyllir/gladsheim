@@ -265,7 +265,7 @@ pub fn run(
                     ("onto", onto),
                     ("author", author),
                     ("message", message),
-                    ("ticket", ticket),
+                    ("ticket", Some(plan.ticket.clone())),
                 ];
                 let given: String = options
                     .into_iter()
@@ -674,13 +674,12 @@ fn plan(
     let (files, files_total) = listed(&changed, 0);
     // A name for the resolution that is free as a branch and as a folder next to the checkout.
     let free = |c: &String| {
-        git(&[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{c}"),
-        ])
-        .is_err()
+        let full = format!("refs/heads/{c}");
+        git(&["rev-parse", "--verify", "--quiet", &full]).is_err()
+            && matches!(
+                sources::conflicting_ref(dir, "refs/heads/", &full),
+                Ok(None)
+            )
             && dir
                 .parent()
                 .is_some_and(|p| p.join(folder(c)).symlink_metadata().is_err())
@@ -1077,7 +1076,10 @@ fn private(word: &str, room: &str) -> bool {
     }) || bare.starts_with("\\\\");
     let address = bare
         .split(['/', ':', '=', '@'])
-        .any(|p| p == "localhost" || p.parse::<std::net::Ipv4Addr>().is_ok())
+        .any(|p| p == "localhost")
+        || bare
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+            .any(|p| p.trim_matches('.').parse::<std::net::Ipv4Addr>().is_ok())
         // `::` alone is a path separator in code, so a digit or a single colon has to be there too.
         || word
             .split(|c: char| !c.is_alphanumeric() && !":._".contains(c))
@@ -1210,7 +1212,11 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
         command(&read, argv(&["git", "log", "--stat", &range])),
     ];
     let task = scan.redact("pull request", &work.task);
-    let title = public_text(task.lines().next().unwrap_or_default(), &work.room, 72);
+    let title = task
+        .lines()
+        .map(|line| public_text(line, &work.room, 72))
+        .find(|line| !line.is_empty())
+        .unwrap_or_else(|| "Accepted work".into());
     let task: Vec<_> = task
         .lines()
         .take(60)
@@ -1984,7 +1990,8 @@ mod tests {
         // Now it changes the same line. Finding that out writes nothing into the project.
         let main = commit(&p, "f", "one\nmine\n");
         // The first name for the resolution is taken; the owner has work in progress.
-        sh(&p, &["branch", "-q", "topic-resolved"]);
+        sh(&p, &["branch", "-q", "topic-resolved/test"]);
+        fs::create_dir(w.root.join("topic-resolved-2"))?;
         fs::write(p.join("other"), "work in progress\n")?;
         let busy = w.checkout_state();
         let objects = sh(&p, &["count-objects", "-v"]);
@@ -2004,7 +2011,7 @@ mod tests {
         let steps = preview["steps"].to_string();
         for part in [
             "conflicts in 1 file(s): f.",
-            "git worktree add ../topic-resolved-2 -b topic-resolved-2 topic",
+            "git worktree add ../topic-resolved-3 -b topic-resolved-3 topic",
             "git merge main",
             "new revision without approval",
             "checked again",
@@ -2015,7 +2022,7 @@ mod tests {
             (sh(&p, &["count-objects", "-v"]), w.refs()),
             (objects, refs)
         );
-        assert_eq!(preview["resolve"], "topic-resolved-2");
+        assert_eq!(preview["resolve"], "topic-resolved-3");
 
         // The accepted commit itself can still be kept as a branch: unchanged, unmerged.
         let code = preview["approval"].as_str().unwrap();
@@ -2037,13 +2044,13 @@ mod tests {
                 "worktree",
                 "add",
                 "-q",
-                "../topic-resolved-2",
+                "../topic-resolved-3",
                 "-b",
-                "topic-resolved-2",
+                "topic-resolved-3",
                 "topic",
             ],
         );
-        let tree = w.root.join("topic-resolved-2");
+        let tree = w.root.join("topic-resolved-3");
         let merge = Command::new("git")
             .current_dir(&tree)
             .args(["merge", "-q", "main"])
@@ -2343,6 +2350,9 @@ mod tests {
             "http://[2001:db8::7]:8080/x",
             "2001:db8::7.",
             "fdab::dead:beef",
+            "10.1.2.3,10.1.2.4",
+            "10.1.2.3-10.1.2.9",
+            "[10.1.2.3];ok",
         ] {
             assert_eq!(public_text(path, "room", 72), "[private]", "{path}");
         }
@@ -2369,14 +2379,16 @@ mod tests {
             &w.project,
             &["remote", "add", "origin", "git@github.com:Acme/App.git"],
         );
-        w.db.execute("UPDATE work_orders SET result=json_set(json_remove(result,'$.checkout'),'$.quarantine','moved')",[])?;
-        w.run(Op::Handover {
+        w.db.execute("UPDATE work_orders SET result=json_set(json_remove(result,'$.checkout'),'$.quarantine','moved'),plan=json_set(plan,'$.task',char(10)||'## Fix the parser')",[])?;
+        let plan = w.run(Op::Handover {
             id: w.room.clone(),
             source: None,
             branch: None,
             remote: "origin".into(),
             ticket: None,
         })?;
+        // A pull request needs a title even if the task starts with a blank line.
+        assert!(plan.to_string().contains("--title 'Fix the parser'"));
         assert!(w.branch("another", None).is_err());
         Ok(())
     }
@@ -2836,7 +2848,8 @@ mod tests {
         let next = w.run(op)?["next"].as_str().unwrap().to_owned();
         assert!(next.contains(" --ticket=ticket-1 --approve "), "{next}");
         let op = request(&w, None);
-        assert!(!w.run(op)?["next"].to_string().contains("--ticket"));
+        let next = w.run(op)?["next"].as_str().unwrap().to_owned();
+        assert_eq!(next.matches("--ticket").count(), 1, "{next}");
         Ok(())
     }
 

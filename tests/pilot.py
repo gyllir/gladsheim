@@ -1885,7 +1885,7 @@ esac
         # The same commands on the command line; a stale code changes nothing.
         ticket=self.ok(*args,"status")["plan"]["ticket"]
         preview=self.ok("adopt","branch",self.work_id,"--branch","second","--ticket",ticket)
-        self.assertIn("--ticket "+ticket,preview["next"])
+        self.assertIn(" --ticket="+ticket+" ",preview["next"])
         # Without --json both print text for people.
         shown=plain("adopt","branch",self.work_id,"--branch","second","--ticket",ticket)
         self.assertTrue(shown.startswith(preview["preview"]["summary"].splitlines()[0]),shown)
@@ -8631,7 +8631,7 @@ os.execv({shutil.which("kill")!r},sys.argv)
         self.assertIn("passed",done["tests"])
         self.assertIn("Installer example checked.",done["finding"])
         self.assertIn(f"gladsheim work {room} accept {done['revision']} {done['stamp']}",done["next"])
-        self.assertIn(f"gladsheim adopt branch {room}",done["next"])
+        self.assertIn(f"gladsheim adopt branch {room} --ticket {done['ticket']}",done["next"])
         self.assertEqual(self.ok(*send),done)
         plain=sp.check_output([BIN,*send],cwd=self.repo,env=self.env,text=True)
         self.assertIn("Verdict pass by claude:fixture:low\nFinding "+done["finding"],plain)
@@ -8696,6 +8696,15 @@ os.execv({shutil.which("kill")!r},sys.argv)
         self.assertIn("answer TEXT",held["next"])
         self.assertIn("cancel",held["next"])
         self.assertNotIn(" accept ",held["next"])
+        # One call left cannot carry both the answer and the review.
+        tight=json.loads(ask("Finish it","--quiet","--fixes","0").stdout)["data"]
+        ended=json.loads(ask("Finish it","--quiet","--fixes","0","--approve",tight["code"]).stdout)["data"]
+        self.assertEqual(ended["state"],"held")
+        self.assertIn("An answer cannot continue",ended["next"])
+        self.assertNotIn("answer TEXT",ended["next"])
+        spent=json.loads(ask("codex-window-block","--quiet").stdout)["data"]
+        spent=json.loads(ask("codex-window-block","--quiet","--approve",spent["code"]).stdout)["data"]
+        self.assertIn(f"gladsheim work {spent['room']} resume --at-reset",spent["next"])
         self.assertEqual(self.ok("chat-queue","b"*64),[])
         item,=self.ok("chat-queue",b.scope)
         self.assertEqual(item,dict(notice=item["notice"],state="held",local=held["room"][:8]))
