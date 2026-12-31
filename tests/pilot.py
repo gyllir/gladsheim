@@ -5960,9 +5960,11 @@ exec "{git}" "$@"
         self.assertIn(b"A   claude:fixture:low",page)
         self.assertNotIn(b"no fresh client",page)
         self.assertIn("B   Running session · if it ends first: codex:fixture:low".encode(),page)
-        self.assertIn("Notebook   note.md   ·   only if a fresh client starts".encode(),page)
+        # Releasing the seat does not give the note back.
+        self.assertNotIn(b"note.md",page)
         # The session ends while the form is open: the named client starts.
         self.ok("seat",i,"b","--release")
+        self.assertEqual(self.ok("knowledge","rights",i)["grants"][0]["permission"],"disabled")
         os.write(master,b"\x1b")
         step(b"F6 context",b"\r")
         self.ok("wait",i,"--seconds","8")
@@ -6147,6 +6149,27 @@ exec "{git}" "$@"
         self.assertNotIn(secret.encode(),page)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_context_masks_source_names_and_the_proposal(self):
+        self.launch_fixture_pair()
+        token="gh"+"p_"+"Z7ka"*9
+        room=self.ok("topic","Is this ready?","Use "+token)
+        for job in room["jobs"]:
+            self.ok("reply",job["job"],"Fine")
+        self.ok("reveal",room["id"])
+        name="gh"+"p_"+"Q3mb"*9
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db,db:
+            db.execute("INSERT INTO room_settings VALUES(?,0,?)",(room["id"],json.dumps(
+                dict(sources=[dict(label=name,text="Plain text")],guide=[],step=0,history_start=0))))
+        ui,step,master=self.open_room()
+        step(b"Ask both",b"m")
+        step(b"F6 context",b"again\x1b[17~")
+        page=step((b"[1] [removed]",b"Proposal   Use [removed]"))
+        for text in (b"proposal:1 GitHub",b"source name:1 GitHub"):
+            self.assertIn(text,page)
+        for text in (token,name):
+            self.assertNotIn(text.encode(),page)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_review_preview(self):
         token="gh"+"p_"+"Z7ka"*9
         self.commit("change",example=token)
@@ -6160,6 +6183,16 @@ exec "{git}" "$@"
         for place in (b"example:1 GitHub",b"opening question:1 GitHub"):
             with self.subTest(place):
                 self.assertIn(place,page)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_resume_as_a_message_is_no_session(self):
+        self.launch_fixture_pair()
+        self.answered_chat()
+        ui,step,master=self.open_room()
+        step(b"Ask both",b"m")
+        step(b"F6 context",b"resume\x1b[17~")
+        page=step(b"History   2/2")
+        self.assertNotIn(b"previous provider session state",page)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_start_saved_profiles(self):

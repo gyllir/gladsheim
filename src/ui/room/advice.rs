@@ -59,6 +59,7 @@ pub(super) fn ask(
     question: &str,
     profile: &str,
     count: usize,
+    ordered: bool,
 ) -> Result<Option<(String, &'static str)>> {
     let Some(input) = edit_fields(
         "Forseti   ·   Which outcome are you aiming for?",
@@ -115,7 +116,11 @@ pub(super) fn ask(
                 let before = setup::summary(&editor.plan, count);
                 let advice = format!("Advice from {}\n{answer}", input[1]);
                 text = format!("Current   {before}\n\n{text}\n{advice}");
-                let label = "Roles, order and guiding question go to your draft. Edit there.";
+                let label = if ordered {
+                    "Roles, order and guiding question go to your draft. Edit there."
+                } else {
+                    "Roles and guiding question go to your draft. It has no speaking order."
+                };
                 if !setup::suggest(label.into(), text)? {
                     return Ok(None);
                 }

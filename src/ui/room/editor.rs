@@ -294,6 +294,12 @@ pub(super) fn edit_fields(
             screen.put(x + 2, y + 3, width, &context, ACCENT);
         }
         let mut visible = Vec::new();
+        let checker = check.map(|c| {
+            format!(
+                "Profile {}",
+                gladsheim_core::participants::SEATS[c.target].to_uppercase()
+            )
+        });
         for (i, (label, _)) in fields.iter().enumerate().skip(first) {
             let live_label = editor
                 .as_ref()
@@ -302,7 +308,10 @@ pub(super) fn edit_fields(
             let label = &live_label.unwrap_or(label);
             let label = match &addressed {
                 Some(to) if i == 0 => &to.as_str(),
-                _ => label,
+                _ => match &checker {
+                    Some(name) if label.starts_with("Profile ") => &name.as_str(),
+                    _ => label,
+                },
             };
             if composing && i > 0 {
                 let row = y + 6 + extra + i;
@@ -772,7 +781,8 @@ pub(super) fn edit_fields(
                 continue;
             }
             let profile = pair.first().map_or("", |i| values[*i].as_str());
-            match advice::ask(e, &values[0], profile, seats) {
+            let ordered = fields.iter().any(|f| f.0.starts_with("First speaker"));
+            match advice::ask(e, &values[0], profile, seats, ordered) {
                 Ok(Some((message, order))) => {
                     // The plan's first message and order land in the draft for editing.
                     values[0] = message;

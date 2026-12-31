@@ -148,7 +148,7 @@ fn opening_question(view: &Value) -> Option<&str> {
 }
 
 /// The text a topic was opened with. B finds it in the working copy.
-fn proposal(home: &Path, view: &Value) -> Result<Option<String>> {
+pub(crate) fn proposal(home: &Path, view: &Value) -> Result<Option<String>> {
     if view["purpose"] != "topic" {
         return Ok(None);
     }

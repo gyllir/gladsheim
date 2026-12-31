@@ -532,20 +532,21 @@ enum View {
 fn scroll(title: &str, source: &Source, mode: View) -> Result<bool> {
     let mut top = 0usize;
     let checked;
-    let text = if matches!(
+    let (label, text) = if matches!(
         mode,
         View::Attach | View::Remove | View::Passage | View::Snapshot
     ) {
         let mut scan = Scan::default();
-        let body = scan.redact(&source.label, &source.text);
-        checked = format!("{}\n\n{body}", scan.notice());
-        &checked
+        let label = scan.redact("source name", &source.label);
+        let body = scan.redact(&label, &source.text);
+        checked = (label, format!("{}\n\n{body}", scan.notice()));
+        (&checked.0, &checked.1)
     } else {
-        &source.text
+        (&source.label, &source.text)
     };
     loop {
         let (mut screen, x, w, h) = panel(title)?;
-        screen.put(x, 1, w, &source.label, GOLD);
+        screen.put(x, 1, w, label, GOLD);
         let size = h.saturating_sub(7).max(1);
         let rows = wrap(&text.replace('\r', "␍"), w);
         let end = rows.len().saturating_sub(size);
@@ -1182,6 +1183,13 @@ impl Editor<'_> {
                             && self.jobs[0]["discussion"].is_null()))
             })
             .collect();
+        let proposal = if self.revision.is_some() {
+            crate::second::proposal(self.home, self.view)
+                .unwrap_or_else(|_| Some("Not checked. Its working copy cannot be read.".into()))
+                .filter(|text| text != field(&self.view["question"]))
+        } else {
+            None
+        };
         let original = self.plan.clone();
         let original_test = self.test;
         let mut from = self.plan.history_start;
@@ -1220,7 +1228,9 @@ impl Editor<'_> {
                     rows.extend(wrap(&scan.redact("role", &role.brief), w));
                 }
                 // Changing the room setup invalidates the notebook grants.
+                // So does releasing a seat that a session holds.
                 if let Some((rights, access, saved)) = &notebook
+                    && !held
                     && saved == &self.plan
                     && saved.history_start == from
                 {
@@ -1231,24 +1241,13 @@ impl Editor<'_> {
                         .filter(|g| {
                             g["seat"] == *key
                                 && g["profile"] == profile
-                                // Disabled while a session holds the seat, active again after it.
-                                && (held || g["permission"] != "disabled")
+                                && g["permission"] != "disabled"
                         })
                     {
                         let note = field(&grant["note"]);
-                        let body = access
-                            .path(Path::new(note), false)
-                            .and_then(|path| access.original(&path));
-                        match body {
-                            Ok((body, _)) => scan.inspect(note, &body),
-                            Err(e) if !held => return Err(e),
-                            Err(_) => (),
-                        }
-                        let permission = if held {
-                            "only if a fresh client starts"
-                        } else {
-                            field(&grant["permission"])
-                        };
+                        let (body, _) = access.original(&access.path(Path::new(note), false)?)?;
+                        scan.inspect(note, &body);
+                        let permission = field(&grant["permission"]);
                         rows.extend(wrap(&format!("Notebook   {note}   ·   {permission}"), w));
                     }
                 }
@@ -1288,6 +1287,10 @@ impl Editor<'_> {
                 }
                 let opening = scan.redact("opening question", field(&self.view["question"]));
                 rows.extend(wrap(&format!("Opening question   {opening}"), w));
+                if let Some(text) = &proposal {
+                    let text = scan.redact("proposal", text);
+                    rows.extend(wrap(&format!("Proposal   {text}"), w));
+                }
             }
             if let Some(criteria) = &self.plan.criteria {
                 let criteria = scan.redact("criteria", criteria);
@@ -1325,17 +1328,18 @@ impl Editor<'_> {
                 ));
             }
             for (i, s) in self.plan.sources.iter().enumerate() {
+                let label = scan.redact("source name", &s.label);
                 rows.extend(wrap(
-                    &format!("[{}] {}   ·   {} bytes", i + 1, s.label, s.text.len()),
+                    &format!("[{}] {label}   ·   {} bytes", i + 1, s.text.len()),
                     w,
                 ));
                 if s.label.starts_with("Prior context · ") {
-                    rows.extend(wrap(&scan.redact(&s.label, &s.text), w));
+                    rows.extend(wrap(&scan.redact(&label, &s.text), w));
                 } else {
-                    scan.inspect(&s.label, &s.text);
+                    scan.inspect(&label, &s.text);
                 }
             }
-            if values.iter().any(|v| v == "resume") {
+            if self.session.is_some() && values.get(2).is_some_and(|v| v == "resume") {
                 rows.push("Resume includes previous provider session state.".into());
             }
             let mut bytes = 0;
