@@ -101,6 +101,10 @@ Terminal
 - Tabs in answers, code and original text appear as spaces.
 - A review of one claim shows the request its reviewers receive.
 - **m** and **Enter** return to the input field while a round runs or the room is paused, also with a kept draft. Pasted line breaks stay in the text.
+- **k** withdraws a one-off moderator or check that is already running.
+- **l** adds time or turns before an independent review starts. **m** asks one participant with the last turn of a review.
+- **s** starts several pending questions from participants.
+- After a passed turn every form proposes the client that last answered for the seat. A session that ran in a VM is never offered for resuming.
 - Alerts say that the open room needs you when its client failed, stay silent when a background question brought no reply and no longer count deleted rooms.
 - **Ctrl** or **Alt** with a letter does nothing in the leave dialog. After archiving, the selection stays in place.
 

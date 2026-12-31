@@ -1713,6 +1713,30 @@ esac
         self.assertEqual(len(self.ok("show",i)["jobs"]),2)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_more_time_before_the_first_answer(self):
+        i=self.ok("new","Selected")["id"]
+        before=self.ok("show",i)["deadline"]
+        ui,step,master=self.open_room()
+        step(b"[l] Limits",b"l")
+        step(b"Extend this thread",b"\r\x155\r")
+        step(b"[l] Limits")
+        self.assertGreaterEqual(self.ok("show",i)["deadline"],before+5*3600)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_last_turn_of_a_review_asks_one(self):
+        room=self.ok("new","Selected","--budget","3")
+        for j in room["jobs"]:
+            self.ok("start",j["job"])
+            self.ok("answer",j["job"],"Fine")
+        self.ok("reveal",room["id"])
+        ui,step,master=self.open_room()
+        step(b"[m] Ask one with @",b"m")
+        step(b"Ask one participant",b"@B Zero?\r")
+        step(b"Pass turn")
+        last=self.ok("show",room["id"])["jobs"][-1]
+        self.assertEqual((last["seat"],last["question"]),("b","Zero?"))
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_order_in_header(self):
         # Inside a thread the first row names the order and its key, without the
         # list or scrolling. While typing, O stays a letter and the hint says Esc first.
@@ -2183,8 +2207,11 @@ esac
         i=self.ok("new","Selected")["id"]
         ui,step,master=self.open_room()
         step(b"[p] Pause",b"q")
+        # Ctrl+P opens the actions elsewhere. Here it does nothing.
+        step(b"Leave active thread?",b"\x10")
         step(b"Leave active thread?",b"\r")
         step(b"[p] Pause",b"q")
+        self.assertFalse(self.ok("show",i)["paused"])
         step(b"Leave active thread?",b"p")
         self.assertEqual(wait_terminal(ui,master),0)
         self.assertTrue(self.ok("show",i)["paused"])
@@ -5942,6 +5969,39 @@ exec "{git}" "$@"
         step(b"Start pair",b"s")
         self.assertIn(b"codex:fixture:low",step(b"Profile B"))
         self.assertFalse(calls.exists())
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_start_after_a_pass_keeps_the_last_client(self):
+        rid=self.native_conversation()
+        job=self.ok("challenge",rid,"b","switch","--shared-context")["jobs"][-1]["job"]
+        self.ok("run",job,"claude","--model","fixture","--effort","low")
+        self.ok("wait",rid,"--seconds","8")
+        self.ok("pass",self.ok("challenge",rid,"b","skip","--shared-context")["jobs"][-1]["job"])
+        self.ok("challenge",rid,"b","more","--shared-context")
+        ui,step,master=self.open_room()
+        step(b"Start turn",b"s")
+        page=step(b"Profile B")
+        self.assertIn(b"claude:fixture:low",page)
+        self.assertNotIn(b"resume",page)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_start_two_questions_from_a_participant(self):
+        calls=self.launch_fixture_pair()
+        (self.home/"config.toml").write_text('[profiles]\nb="codex:fixture:low"\nc="claude:fixture:low"\n')
+        for text,seats in (("@B? which\n\n@C? what",["b","c"]),("@B? which\n\n@B? what",["b","b"])):
+            with self.subTest(text):
+                room=self.ok("chat","three","--member","X","--member","Y","--member","Z","--order","together")
+                for job in room["jobs"][::-1]:
+                    self.ok("reply",job["job"],text if job["seat"]=="a" else "fine")
+                ui,step,master=self.open_room()
+                step(b"[s] Start",b"s")
+                step(b"Profile B",b"\x1b[15~")
+                for _ in range(100):
+                    jobs=self.ok("show",room["id"])["jobs"][3:]
+                    if [j["seat"] for j in jobs if j["answer"]]==seats:break
+                    time.sleep(.05)
+                ui.kill()
+                self.assertEqual([j["seat"] for j in jobs if j["answer"]],seats)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_launch_shared_challenge(self):
