@@ -107,6 +107,10 @@ Terminal
 - **s** starts several pending questions from participants.
 - After a passed turn every form proposes the client that last answered for the seat. A session that ran in a VM is never offered for resuming.
 - Kept drafts belong to their question: another decision step or highlight opens empty or with its own text, and a changed group keeps its draft when the conversation goes on.
+- Switching the checkout loads its roles and settings and keeps only what you changed.
+- "Continue from decision" uses `GLADSHEIM_WORK`, withdraws its preview on **Esc** and keeps your question when a preview is refused.
+- The private passage preview names a running session that holds a seat. **F6** leaves out findings that earlier decision steps only listed.
+- Opening advice ends with the reason when the client could not be started, and shows a long question in full.
 - Alerts say that the open room needs you when its client failed, stay silent when a background question brought no reply and no longer count deleted rooms.
 - **Ctrl** or **Alt** with a letter does nothing in the leave dialog. After archiving, the selection stays in place.
 

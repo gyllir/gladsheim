@@ -81,7 +81,7 @@ pub(super) fn write(
         })
         .and_then(|j| j["voice"]["profile"].as_str())
         .map(str::to_owned)
-        .or_else(|| previous_native(jobs, seat).map(|j| profile_spec(&j["native"])));
+        .or_else(|| address::client(jobs, seat).map(|j| profile_spec(&j["native"])));
     let profile = match profile {
         Some(p) => p,
         None => crate::presets::Config::load(home)?

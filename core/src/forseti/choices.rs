@@ -94,7 +94,7 @@ pub fn is_step(question: &str) -> bool {
 /// An earlier step's request as the shared history shows it. Its known list
 /// repeats text of turns the owner may have left out since. A message that only
 /// starts like a step stays as it is.
-pub(crate) fn past(question: String) -> String {
+pub fn past(question: String) -> String {
     if !is_step(&question) {
         return question;
     }

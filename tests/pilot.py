@@ -5083,6 +5083,7 @@ exec "{git}" "$@"
         job=self.ok("check",rid,source,"b","Verify?","--paragraph","1","--material","argument")["jobs"][-1]
         self.ok("run",job["job"],"codex","--model","fixture","--effort","low")
         self.ok("wait",rid,"--seconds","8")
+        self.ok("pass",self.ok("challenge",rid,"b","skip","--shared-context")["jobs"][-1]["job"])
         (self.home/"config.toml").write_text('[profiles]\nb="claude:other:high"\n')
         ui,step,master=self.open_room()
         step(b"[j] Points",b"j")
@@ -5845,6 +5846,28 @@ exec "{git}" "$@"
         self.assertTrue(calls.exists())
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_private_passage_names_a_running_session(self):
+        self.launch_fixture_pair()
+        (self.home/"config.toml").write_text('[profiles]\na="claude:fixture:low"\nb="codex:fixture:low"\n')
+        room=self.ok("chat","hello","--order","together")
+        i=room["id"]
+        for job in room["jobs"]:
+            self.ok("reply",job["job"],"x")
+        self.ok("seat",i,"b")
+        record=dict(type="assistant",message=dict(role="assistant",content=[dict(type="text",text="idea")]))
+        source=self.root/"session.jsonl"
+        source.write_text(json.dumps(record)+"\n")
+        ui,step,master=self.open_room()
+        step(b"Ask both",b"m")
+        step(b"F6 context",b"Next\x1bOS")
+        step(b"Room setup",b"i")
+        step(b"Claude Code",b"\x1b[B\r")
+        step(b"Local JSONL file",os.fsencode(source)+b"\r\r\r\r\r")
+        page=step(b"Recipients after sending")
+        self.assertIn("B   Open   Running session · if it ends first: codex:fixture:low".encode(),page)
+        self.assertIn(b"A   Open   claude:fixture:low",page)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_pass_keeps_profile(self):
         rid=self.native_conversation()
         (self.home/"config.toml").write_text('[profiles]\nb="claude:fixture:low"\n')
@@ -5908,6 +5931,45 @@ exec "{git}" "$@"
         step(b"F6 context",b"\x15group\x1b[17~")
         step((b"note.md:1 GitHub",b"History   2/2"),b"\x1b[C")
         self.assertNotIn(b"note.md",step(b"History   1/2"))
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_context_leaves_out_what_an_earlier_step_listed(self):
+        rid=self.preview_room()
+        source=self.ok("show",rid)["jobs"][0]["job"]
+        job=self.ok("check",rid,source,"b","Zebra question?","--paragraph","1","--material","argument")["jobs"][-1]["job"]
+        self.ok("start",job)
+        self.ok("answer",job,"Checked")
+        ui,step,master=self.open_room()
+        step(b"[!] Forseti",b"!")
+        step(b"Decide step by step",b"\x1b[B\x1b[B\r")
+        step(b"choose the moderator",b"\r")
+        step(b"One step per turn",b"Next?\r")
+        for _ in range(100):
+            last=self.ok("show",rid)["jobs"][-1]
+            if last["state"]=="done":break
+            time.sleep(.05)
+        self.assertIn("Zebra question?",last["question"])
+        step(b"Ask both",b"m")
+        step(b"F6 context",b"Windowed\x1b[17~")
+        step(b"History   4/4",b"\x1b[C\x1b[C\x1b[C")
+        step(b"History   1/4",b"\x1b[6~")
+        page=step(b"Do you accept a restart test")
+        self.assertNotIn(b"Zebra",page)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_withdraw_a_running_request(self):
+        rid=self.native_conversation()
+        ui,step,master=self.open_room()
+        step(b"[!] Forseti",b"!")
+        step(b"Independent moderator",b"\x1b[A\r")
+        step(b"Focus",b"crash\t\x15claude:fixture:low\r\r")
+        step((b"Working",b"[k] Withdraw request"))
+        self.assertEqual(self.ok("show",rid)["jobs"][-1]["state"],"reserved")
+        os.write(master,b"k")
+        step(b"Withdrawn")
+        (self.root/"release-child").touch()
+        last=self.ok("show",rid)["jobs"][-1]
+        self.assertEqual((last["state"],last["omission"]),("done","missing"))
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_guided_preview(self):
@@ -6977,6 +7039,29 @@ esac
         self.ok("pause",i)
         self.reject(*cmd)
         self.assertEqual(len(calls.read_text().splitlines()),3)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_advice_ends_when_nothing_was_sent(self):
+        self.launch_fixture_pair()
+        ui,step,master=self.open_room()
+        step(b"[g] Chat",b"g")
+        step(b"F5 Forseti",b"expired-login-test\x1b[15~")
+        step(b"Goal for the discussion",b"\t\x15claude:fixture:low\r\r")
+        page=step(b"Draft unchanged")
+        self.assertIn(b"Not sent",page)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_long_clarifying_question_is_shown_in_full(self):
+        self.launch_fixture_pair()
+        stub=self.root/"claude"
+        long="Homelab or work? "+"This changes what we can spend. "*6+"Pick red or blue."
+        stub.write_text(stub.read_text().replace("Homelab or work?",long))
+        ui,step,master=self.open_room()
+        step(b"[g] Chat",b"g")
+        step(b"F5 Forseti",b"Compare two queues\x1b[15~")
+        step(b"Goal for the discussion",b"clarify-case\t\x15claude:fixture:low\r\r")
+        step(b"Pick red or blue.",b"\r")
+        step(b"Your answer")
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_forseti_advice(self):
@@ -10981,6 +11066,31 @@ b="Entwicklung"
         self.assertEqual(len(calls.read_text().splitlines()),2)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_switch_drops_the_roles_of_the_other_checkout(self):
+        import hashlib
+        repo=self.repo
+        key=hashlib.sha256(os.fsencode(repo.resolve())).hexdigest()
+        (self.home/f"project-{key}.toml").write_text('[defaults]\nreview="Architecture"\n')
+        (self.home/"mattermost.json").write_text(json.dumps(dict(projects=dict(sample=dict(path=str(repo),revision=self.sha)))))
+        self.repo=self.root
+        (self.root/"idea.md").write_text("Idea")
+        ui,step,master=self.open_room()
+        step(b"Git chat",b"G")
+        step(b"Pinned commit",b"\r")
+        step(b"A Architect",b"Keep edits\x1bOS")
+        step(b"Room setup",b"f")
+        step(b"File or vault note",b"idea.md\r\r")
+        step(b"Enter attach",b"\r")
+        step(b"[1] idea.md",b"\r")
+        step((b"A Architect",b"Shared 1"),b"\x1b[19~")
+        step(b"choose a checkout",b"\t\r")
+        step(b"Repository",b"\x1b")
+        step(b"[G] Git chat",b"G")
+        page=step((b"Keep edits",b"Shared 1"))
+        self.assertIn(b"A Open",page)
+        self.assertNotIn(b"A Architect",page)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_terminal_to_channel(self):
         from unittest.mock import patch
         sys.path.insert(0,str(ROOT/"integrations/mattermost"))
@@ -12147,6 +12257,65 @@ b="Entwicklung"
         os.write(master,b"q")
         step(b"Leave active thread?",b"k")
         self.assertEqual(wait_terminal(ui,master),0)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_follow_up_in_the_room_without_clients(self):
+        room=self.decided_note()
+        def approvals():
+            with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+                return [r[0] for r in db.execute("SELECT state FROM approvals ORDER BY rowid")]
+        ui,step,master=self.open_room()
+        step(b"Continue from decision",b"C")
+        step(b"What changed?",b"New facts\r")
+        step(b"what to take along",b"\r")
+        step(b"nothing is opened or started yet",b"\x1b")
+        step(b"Export Markdown")
+        self.assertNotIn("open",approvals())
+        os.write(master,b"C")
+        step(b"What changed?",b"New facts\r")
+        step(b"what to take along",b"\r")
+        page=step(b"nothing is opened or started yet",b"\r")
+        self.assertIn(b"hand its turns over manually",page)
+        self.assertNotIn(b"start its first round",page)
+        step(b"Follow-up room opened")
+        child=self.ok("show",self.ok("list")[0]["id"])
+        self.assertNotEqual(child["id"],room)
+        self.ok("stop",child["id"])
+        for job in child["jobs"]:
+            self.assertTrue(Path(self.ok("checkout",job["job"])["path"]).parent.samefile(self.work))
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_follow_up_after_a_pass_keeps_the_last_client(self):
+        rid=self.native_conversation()
+        (self.home/"config.toml").write_text('[profiles]\nb="claude:other:high"\n')
+        self.ok("pass",self.ok("challenge",rid,"b","skip","--shared-context")["jobs"][-1]["job"])
+        self.ok("decide",rid,"Keep it","proof")
+        ui,step,master=self.open_room()
+        step(b"Continue from decision",b"C")
+        step(b"What changed?",b"New facts\r")
+        step(b"what to take along",b"\r")
+        page=step(b"nothing is opened or started yet",b"\x1b[F")
+        page+=step(b"Recipients")
+        self.assertIn(b"codex:fixture:low",page)
+        self.assertNotIn(b"claude:other:high",page)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_refused_follow_up_keeps_question_and_selection(self):
+        room=self.ok("new","original")
+        for job in room["jobs"]:
+            self.ok("start",job["job"])
+            self.ok("answer",job["job"],"evidence")
+        self.ok("reveal",room["id"])
+        self.ok("decide",room["id"],"Decision "+"d"*40000,"proof "+"p"*30000)
+        ui,step,master=self.open_room()
+        step(b"Continue from decision",b"C")
+        step(b"What changed?",b"New facts\r")
+        step(b"what to take along",b"\r")
+        step((b"64 KiB",b"Your question and selection stay"),b"\r")
+        step(b"[x] Reason or evidence",b"\x1b[A"*2+b"\r")
+        step(b"[ ] Reason or evidence",b"\x1b[B"*2+b"\r")
+        page=step(b"nothing is opened or started yet")
+        self.assertIn(b"New facts",page)
 
     def test_continue_isolation(self):
         room=self.decided_note()

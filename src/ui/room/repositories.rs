@@ -152,7 +152,56 @@ pub(super) struct Target {
     applied: Option<String>,
     labels: Vec<String>,
     previous: Vec<String>,
-    plan: Option<Setup>,
+    /// The settings the checkout brought, without the owner's edits.
+    supplied: Option<Setup>,
+}
+
+/// The settings of another checkout, with what the owner changed since `before`.
+fn carry(now: &Setup, before: &Setup, mut next: Setup) -> Setup {
+    for ((slot, now), before) in next
+        .roles_mut()
+        .into_iter()
+        .zip(now.roles())
+        .zip(before.roles())
+    {
+        if now != before {
+            slot.clone_from(now);
+        }
+    }
+    if now.criteria != before.criteria {
+        next.criteria.clone_from(&now.criteria);
+    }
+    if now.sources != before.sources {
+        next.sources.clone_from(&now.sources);
+    }
+    let guide = |s: &Setup| (s.guide.clone(), s.routes.clone(), s.step, s.previous_step);
+    if guide(now) != guide(before) {
+        (next.guide, next.routes, next.step, next.previous_step) = guide(now);
+    }
+    next
+}
+#[test]
+fn another_checkout_brings_its_roles_but_keeps_an_attached_source() -> Result<()> {
+    let role = |name: &str| json!({"name":name,"brief":"Brief"});
+    let setup = |value: Value| serde_json::from_value::<Setup>(value);
+    let empty = json!({"sources":[],"guide":[],"step":0,"history_start":0});
+    let with = |fields: Value| {
+        let mut value = empty.clone();
+        for (key, field) in fields.as_object().unwrap() {
+            value[key] = field.clone();
+        }
+        setup(value)
+    };
+    let source = json!([{"label":"notes","text":"one"}]);
+    let before = with(json!({"a":role("X"),"b":role("X"),"criteria":"x"}))?;
+    let now = with(json!({"a":role("X"),"b":role("Mine"),"criteria":"x","sources":source}))?;
+    let next = with(json!({"a":role("Y"),"b":role("Y"),"criteria":"y","guide":["Why?"]}))?;
+    let want = with(
+        json!({"a":role("Y"),"b":role("Mine"),"criteria":"y","guide":["Why?"],
+        "sources":source}),
+    )?;
+    assert!(carry(&now, &before, next) == want);
+    Ok(())
 }
 impl Target {
     pub fn reopen(&mut self) {
@@ -171,7 +220,7 @@ impl Target {
     ) -> Result<()> {
         let i = values.len() - 4;
         let n = self.remembered.len();
-        if let Some(previous) = &self.plan {
+        if self.supplied.is_some() {
             for (j, &seat) in SEATS.iter().take(n).enumerate() {
                 if self.previous[j] != values[j + 1] {
                     self.edits
@@ -188,9 +237,6 @@ impl Target {
             if self.previous[n + 1] != values[i + 3] {
                 self.edits.hours = Some(values[i + 3].clone());
             }
-            if previous != plan {
-                self.edits.setup = Some(plan.clone());
-            }
         }
         let path = &values[i];
         if (!editing_path || path.is_empty()) && self.applied.as_ref() != Some(path) {
@@ -204,8 +250,15 @@ impl Target {
             if base == Setup::default() {
                 base = self.fallback.clone();
             }
-            *plan = self.edits.plan(base)?;
-            plan.restrict(self.count);
+            let mut base = self.edits.plan(base)?;
+            base.restrict(self.count);
+            let merged = match &self.supplied {
+                Some(before) => carry(plan, before, base.clone()),
+                None => base.clone(),
+            };
+            merged.validate()?;
+            *plan = merged;
+            self.supplied = Some(base);
             let choices = next.choices();
             self.applied = Some(path.clone());
             self.labels.clear();
@@ -232,9 +285,7 @@ impl Target {
             .chain(&values[i + 2..])
             .cloned()
             .collect();
-        if self.plan.as_ref() != Some(plan) {
-            self.plan = Some(plan.clone());
-        }
+        self.supplied.get_or_insert_with(|| plan.clone());
         Ok(())
     }
 }

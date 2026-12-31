@@ -11,7 +11,7 @@ fn request(view: &Value, question: &str, take: Value, profiles: &[String]) -> Re
         .collect();
     Ok(serde_json::from_value(json!({"Continue":{
         "id": view["id"], "question": question, "take": take, "members": members,
-        "budget": 20, "seconds": 86400, "profiles": profiles,
+        "budget": 20, "seconds": 86400, "profiles": profiles, "root": compose::work_root()?,
     }}))?)
 }
 
@@ -30,7 +30,7 @@ fn profiles(home: &Path, view: &Value, native_enabled: bool) -> Result<Vec<Strin
         .flatten()
         .map(|p| {
             let seat = field(&p["seat"]);
-            match previous_native(jobs, seat) {
+            match address::client(jobs, seat) {
                 Some(last) => profile_spec(&last["native"]),
                 None => config.profile(seat, profile_spec(&defaults[seat])),
             }
@@ -93,15 +93,14 @@ pub(super) fn open(
             false,
         ));
     }
-    let cancel = |home: &Path| {
-        let _ = call(
-            home,
-            serde_json::from_value(json!({"Continue":{"id":view["id"],"cancel":true}}))?,
-        );
+    let cancel = || {
+        let mut action = serde_json::to_value(request(view, question, json!({}), &profiles)?)?;
+        action["Continue"]["cancel"] = json!(true);
+        let _ = call(home, serde_json::from_value(action)?);
         Ok(None)
     };
     let mut cursor = items.len();
-    loop {
+    let (take, preview) = loop {
         let mut rows = vec![("[x] Decision".to_owned(), "always taken along".to_owned())];
         for (_, label, _, on) in &items {
             rows.push((
@@ -115,25 +114,33 @@ pub(super) fn open(
             rows,
             cursor + 1,
         )? {
-            None => return cancel(home),
-            Some(0) => (),
+            None => return cancel(),
+            Some(0) => continue,
             Some(i) if i <= items.len() => {
                 items[i - 1].3 = !items[i - 1].3;
                 cursor = i - 1;
+                continue;
             }
-            Some(_) => break,
+            Some(_) => cursor = items.len(),
         }
-    }
-    let mut take = json!({"points":[],"sources":[]});
-    for (key, _, value, on) in items.iter().filter(|item| item.3) {
-        match *key {
-            "points" | "sources" => take[*key].as_array_mut().unwrap().push(value.clone()),
-            _ => take[*key] = json!(on),
+        let mut take = json!({"points":[],"sources":[]});
+        for (key, _, value, on) in items.iter().filter(|item| item.3) {
+            match *key {
+                "points" | "sources" => take[*key].as_array_mut().unwrap().push(value.clone()),
+                _ => take[*key] = json!(on),
+            }
         }
-    }
-    let preview = call(home, request(view, question, take.clone(), &profiles)?)?;
-    if !setup::follow_up(field(&preview["text"]))? {
-        return cancel(home);
+        match call(home, request(view, question, take.clone(), &profiles)?) {
+            Ok(preview) => break (take, preview),
+            Err(e) => setup::read(
+                "Continue from decision",
+                "No preview. Your question and selection stay.",
+                &format!("{e:#}"),
+            )?,
+        }
+    };
+    if !setup::follow_up(field(&preview["text"]), !profiles.is_empty())? {
+        return cancel();
     }
     let mut approve = serde_json::to_value(request(view, question, take, &profiles)?)?;
     approve["Continue"]["approve"] = preview["code"].clone();

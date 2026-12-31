@@ -29,6 +29,9 @@ fn turn(home: &Path, message: Action, profile: &str) -> Result<Option<Value>> {
         if job["answer"].is_string() {
             return Ok(Some(view));
         }
+        if let Some(reason) = crate::clients::outcome(job) {
+            bail!("{reason} Ask again here or in the Forseti thread.");
+        }
         ensure!(
             view["paused"] != true
                 && !job["omission"].is_string()
@@ -88,6 +91,15 @@ pub(super) fn ask(
         let answer = field(&view["jobs"][0]["answer"]);
         match opening {
             Opening::Clarify { question } => {
+                // The answer form has one line for it.
+                let width = usize::from(terminal::size()?.0.saturating_sub(8)).clamp(1, 96);
+                if wrap(&question, width).len() > 1 {
+                    setup::read(
+                        "Forseti   ·   one question first",
+                        "Enter goes on to your answer",
+                        &question,
+                    )?;
+                }
                 let Some(reply) = edit_fields(
                     "Forseti   ·   one question first",
                     &question,

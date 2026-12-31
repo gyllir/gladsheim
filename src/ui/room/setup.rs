@@ -464,14 +464,18 @@ pub(super) fn work(text: String, live: bool) -> Result<bool> {
         if live { View::Work } else { View::Rehearsal },
     )
 }
-pub(super) fn follow_up(text: &str) -> Result<bool> {
+pub(super) fn follow_up(text: &str, starts: bool) -> Result<bool> {
     scroll(
         "Continue from decision",
         &Source {
             label: "Preview · nothing is opened or started yet".into(),
             text: text.to_owned(),
         },
-        View::FollowUp,
+        if starts {
+            View::FollowUp
+        } else {
+            View::Confirm("Enter open the room, hand its turns over manually   Esc cancel")
+        },
     )
 }
 pub(super) fn share_channel(target: &str, text: &str) -> Result<bool> {
@@ -828,7 +832,22 @@ impl Editor<'_> {
             }
         }
     }
+    /// Who gets the message at a seat, as the owner approves it.
+    fn receiver(&self, index: usize, values: &[String]) -> String {
+        if !self.native {
+            return "manual handoff".into();
+        }
+        let profile = values.get(index + 1).map_or("", String::as_str);
+        if self.held_profile(index + 1) {
+            session_or(profile)
+        } else if profile.is_empty() {
+            "profile not selected".into()
+        } else {
+            profile.into()
+        }
+    }
     fn select(&mut self, c: char, values: &[String]) -> Result<()> {
+        let receivers: Vec<_> = (0..self.count).map(|i| self.receiver(i, values)).collect();
         let s = &mut self.plan;
         match c {
             's' | 'b' if self.count == 1 => return Ok(()),
@@ -918,20 +937,11 @@ impl Editor<'_> {
             }
             'i' => {
                 let mut audience = String::from("Recipients after sending");
-                for (i, key) in SEATS.iter().take(self.count).enumerate() {
-                    let profile = if self.native {
-                        values
-                            .get(i + 1)
-                            .filter(|s| !s.is_empty())
-                            .map_or("profile not selected", String::as_str)
-                    } else {
-                        "manual handoff"
-                    };
+                for (i, receiver) in receivers.iter().enumerate() {
                     audience += &format!(
-                        "\n{}   {}   {}",
-                        key.to_uppercase(),
-                        name(s.roles()[i]),
-                        profile
+                        "\n{}   {}   {receiver}",
+                        SEATS[i].to_uppercase(),
+                        name(s.roles()[i])
                     );
                 }
                 audience.push('\n');
@@ -1334,7 +1344,8 @@ impl Editor<'_> {
                 if i < from {
                     continue;
                 }
-                let ask = field(&j["question"]);
+                // As the engine shares it: a step without the findings it listed.
+                let ask = &gladsheim_core::forseti::choices::past(field(&j["question"]).into());
                 let answer = field(&j["answer"]);
                 bytes += ask.len() + answer.len();
                 included += 1;

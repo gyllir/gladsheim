@@ -153,6 +153,22 @@ pub(super) fn open(home: &Path, view: &Value) -> Result<()> {
     }
 }
 
+/// Only participants read a note. A one-off voice never does.
+fn seats(view: &Value) -> Vec<&str> {
+    view["participants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| field(&p["seat"]))
+        .collect()
+}
+#[test]
+fn one_off_voices_get_no_note_access() {
+    let view = json!({"participants":[{"seat":"a"},{"seat":"b"}],
+        "jobs":[{"seat":"a"},{"seat":"b"},{"seat":"forseti1","voice":{}}]});
+    assert_eq!(seats(&view), ["a", "b"]);
+}
+
 fn edit(home: &Path, view: &Value, grant: Option<&Value>) -> Result<()> {
     let (seat, profile, note) = if let Some(g) = grant {
         (
@@ -162,39 +178,28 @@ fn edit(home: &Path, view: &Value, grant: Option<&Value>) -> Result<()> {
         )
     } else {
         let jobs = view["jobs"].as_array().context("missing jobs")?;
-        let mut seats = Vec::new();
-        for j in jobs {
-            let seat = field(&j["seat"]);
-            if !seats.contains(&seat) {
-                seats.push(seat);
-            }
-        }
+        let seats = seats(view);
+        let profile = |seat: &str| {
+            address::client(jobs, seat)
+                .map(|j| profile_spec(&j["native"]))
+                .unwrap_or_default()
+        };
         let Some(i) = setup::choose(
             "Choose a reviewer",
             seats
                 .iter()
-                .map(|s| {
-                    (
-                        s.to_uppercase(),
-                        previous_native(jobs, s)
-                            .map(|j| profile_spec(&j["native"]))
-                            .unwrap_or_default(),
-                    )
-                })
+                .map(|s| (s.to_uppercase(), profile(s)))
                 .collect(),
         )?
         else {
             return Ok(());
         };
-        let profile = previous_native(jobs, seats[i])
-            .map(|j| profile_spec(&j["native"]))
-            .unwrap_or_default();
         let Some(fields) = form(
             "Set note access",
             "Every eligible turn sends the full current note to the provider, even with read-only access.",
             &[
                 ("Note under configured root", String::new()),
-                ("Provider:model:effort", profile),
+                ("Provider:model:effort", profile(seats[i])),
             ],
         )?
         else {
