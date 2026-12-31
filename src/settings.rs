@@ -263,18 +263,30 @@ fn project_seed(mut bytes: Vec<u8>) -> Result<Vec<u8>> {
     let text = std::str::from_utf8(&bytes)?;
     let seed: Seed = toml::from_str(text)?;
     let entries: Entries = toml::from_str(text)?;
+    let line = |value: &Spanned<Value>| {
+        let span = value.span();
+        let start = text[..span.start].rfind('\n').map_or(0, |i| i + 1);
+        start..span.end
+    };
+    // In an inline table other entries share the line.
+    let criteria = |value: &Spanned<Value>| {
+        let span = value.span();
+        let rest = text[span.end..].trim_start();
+        let end = match rest.chars().next() {
+            Some(',') => text.len() - rest.len() + 1,
+            Some('}') => span.end,
+            _ => return line(value),
+        };
+        let start = text[..span.start].rfind("criteria").unwrap_or(span.start);
+        start - usize::from(text[..start].ends_with(['"', '\'']))..end
+    };
     let mut spans: Vec<_> = seed
         .templates
         .iter()
-        .filter_map(|t| t.get("criteria"))
-        .chain(&seed.sources)
-        .chain(&seed.vm)
-        .chain(entries.vm.values())
-        .map(|value| {
-            let span = value.span();
-            let start = text[..span.start].rfind('\n').map_or(0, |i| i + 1);
-            start..span.end
-        })
+        .filter_map(|t| t.get("criteria").map(criteria))
+        .chain(seed.sources.iter().map(line))
+        .chain(seed.vm.iter().map(line))
+        .chain(entries.vm.values().map(line))
         .collect();
     // An entry can be inside another span. The outer one is enough.
     spans.sort_by_key(|s| (s.start, std::cmp::Reverse(s.end)));
@@ -333,7 +345,7 @@ pub fn edit(home: &Path, project: bool) -> Result<()> {
         if edited == draft {
             return Ok(None);
         }
-        presets::Config::parse_for(std::str::from_utf8(&edited)?, project)?;
+        presets::Config::parse_for(std::str::from_utf8(&edited)?, project)?.check(home)?;
         Ok(Some(edited))
     };
     let checked = check()
@@ -413,11 +425,12 @@ pub fn doctor(home: &Path, paths: bool) -> Result<Value> {
     } else {
         None
     };
-    let config = if safe {
-        Some(presets::Config::load(home).is_ok())
-    } else {
-        None
-    };
+    let shared = safe.then(|| {
+        presets::Config::load_for(home, None)
+            .and_then(|c| c.check(home))
+            .is_ok()
+    });
+    let config = shared.map(|ok| ok && presets::Config::load(home).is_ok());
     let work = env::var_os("GLADSHEIM_WORK")
         .map(PathBuf::from)
         .unwrap_or_else(env::temp_dir);
@@ -430,7 +443,7 @@ pub fn doctor(home: &Path, paths: bool) -> Result<Value> {
     } else {
         "Sandbox check failed. Update Codex before starting a turn."
     });
-    if config == Some(false) && project_path(home).is_ok_and(|p| p.exists()) {
+    if config == Some(false) && shared == Some(true) {
         report["invalid_settings"] = json!("project");
     }
     if paths {
@@ -494,13 +507,24 @@ pub fn show_doctor(report: &Value) {
     if let Some(shell) = report["claude_shell"].as_str() {
         println!("Shell    {shell}");
     }
+    for (seat, profile) in report["seats"].as_object().into_iter().flatten() {
+        println!(
+            "Seat {}   {} · {} · from {} settings",
+            seat.to_uppercase(),
+            profile["provider"].as_str().unwrap_or_default(),
+            profile["status"].as_str().unwrap_or_default(),
+            report["profile_source"].as_str().unwrap_or_default()
+        );
+    }
     if !report["clients"].is_object() {
         println!("Sign-in not checked. Use doctor --clients to check both logins and model lists.");
     }
     if let Some(paths) = report["paths"].as_object() {
         println!("Private paths for this account · keep these out of shared diagnostics");
-        for name in ["home", "config", "database", "work"] {
-            println!("{name:8} {}", paths[name]);
+        for name in ["home", "config", "database", "work", "sources"] {
+            if paths[name].is_string() {
+                println!("{name:8} {}", paths[name]);
+            }
         }
         println!(
             "The work path is the default for new checkouts. Stop the engine before using backup."
@@ -513,6 +537,42 @@ pub fn show_doctor(report: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_project_draft_keeps_inline_templates() -> Result<()> {
+        for home in [
+            r#"templates = [{name="Build", a="Architect", b="Skeptic", criteria="Tests pass"}]"#,
+            r#"templates = [{name="Build", "criteria" = "Tests, all", a="Architect", b="Skeptic"}]"#,
+            "vm = {cpus=2, memory_gb=2}\ntemplates = [\n  {name='Build', a='Architect', criteria='x', b='Skeptic'}, # criteria,\n]",
+            "[[templates]]\nname='Build'\ncriteria='x' # why\na='Architect'\nb='Skeptic'",
+        ] {
+            presets::Config::parse(home)?;
+            let draft = String::from_utf8(project_seed(home.into())?)?;
+            let config = presets::Config::parse_for(&draft, true).context(draft)?;
+            let setup = config.review("Build", 2)?;
+            assert_eq!(setup.b.context("role")?.name, "Skeptic");
+        }
+        Ok(())
+    }
+    #[test]
+    fn invalid_downloads_and_vm_sizes_are_reported() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700))?;
+        }
+        for (text, valid) in [
+            ("sources='downloads'", false),
+            ("[vm]\ncpus=0", false),
+            ("[vm]\ncpus=2", true),
+        ] {
+            fs::write(home.path().join("config.toml"), text)?;
+            let report = doctor(home.path(), false)?;
+            assert_eq!(report["config_valid"], valid, "{text}");
+            assert!(report["invalid_settings"].is_null());
+        }
+        Ok(())
+    }
     #[test]
     fn a_failed_reset_never_replaces_a_newer_file() {
         let t = tempfile::tempdir().unwrap();

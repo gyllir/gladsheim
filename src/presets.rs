@@ -79,12 +79,22 @@ impl Template {
 }
 impl Config {
     pub fn vm_size(home: &Path) -> Result<VmSize> {
-        let size = Self::load_for(home, None)?.vm.unwrap_or_default();
+        Self::load_for(home, None)?.vm_limits()
+    }
+    fn vm_limits(&self) -> Result<VmSize> {
+        let size = self.vm.unwrap_or_default();
         ensure!(
             size.cpus > 0 && size.memory_gb > 0,
             "[vm] in config.toml needs at least 1 CPU and 1 GB of memory"
         );
         Ok(size)
+    }
+    /// What only shows once a source or a VM is used.
+    pub fn check(&self, home: &Path) -> Result<()> {
+        if self.sources.is_some() {
+            self.downloads(home)?;
+        }
+        self.vm_limits().map(drop)
     }
     pub fn load(home: &Path) -> Result<Self> {
         Self::load_for(home, settings::project_path(home).ok())
@@ -133,8 +143,11 @@ impl Config {
     /// else HOME-sources next to the home, one folder per home. Never inside the
     /// home, which holds state only.
     pub fn sources_dir(home: &Path) -> Result<PathBuf> {
-        let dir = match Self::load_for(home, None)?.sources {
-            Some(dir) => dir,
+        Self::load_for(home, None)?.downloads(home)
+    }
+    fn downloads(&self, home: &Path) -> Result<PathBuf> {
+        let dir = match &self.sources {
+            Some(dir) => dir.clone(),
             None => {
                 let mut name = home.file_name().context("home has no name")?.to_owned();
                 name.push("-sources");

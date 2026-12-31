@@ -44,7 +44,7 @@ fn expiry(token: &str) -> Option<i64> {
     serde_json::from_slice::<Value>(&bytes).ok()?["exp"].as_i64()
 }
 
-pub(super) fn login() -> Result<(Value, i64)> {
+pub(crate) fn login() -> Result<(Value, i64)> {
     let file = owner()?.join("auth.json");
     let mut auth: Value = fs::read(file)
         .ok()

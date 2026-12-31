@@ -214,8 +214,10 @@ fn material(
     if !setup.sources.is_empty() {
         let mut info = vec![];
         for (i, s) in setup.sources.iter().enumerate() {
-            scan.inspect(&s.label, &s.text);
             let mut summary = s.summary();
+            // Findings name the source, so mask the name first.
+            scan.field("source name", &mut summary["label"]);
+            scan.inspect(summary["label"].as_str().unwrap_or("source"), &s.text);
             summary["bytes"] = json!(s.text.len());
             if i >= count {
                 summary["snapshot"] = json!(s.text.lines().next());

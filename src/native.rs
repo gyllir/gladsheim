@@ -467,7 +467,7 @@ fn activity(v: &Value, base: &Path) -> Option<String> {
             "text" => "Writing".into(),
             "tool_use" => {
                 let input = &block["input"];
-                let about = ["file_path", "pattern", "path"]
+                let about = ["file_path", "pattern", "path", "command"]
                     .iter()
                     .find_map(|k| input[k].as_str())
                     .unwrap_or_default();
@@ -2179,5 +2179,9 @@ else:
             "type":"commandExecution","command":"/bin/zsh -lc 'ls /home/a/work'"}}});
         let step = activity(&run, Path::new("/home/a/work")).unwrap();
         assert_eq!(step, "ls .");
+        let run = json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","name":"Bash","input":{"command":"cd /home/a/work && cargo test"}}]}});
+        let step = activity(&run, Path::new("/home/a/work")).unwrap();
+        assert_eq!(step, "Bash cd . && cargo test");
     }
 }

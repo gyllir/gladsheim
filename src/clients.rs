@@ -42,6 +42,11 @@ pub fn probe(provider: &'static str) -> Client {
     if !settings::installed(provider) {
         return client;
     }
+    // The CLI can be signed in through a keyring. A turn cannot use that login.
+    if provider == "codex" && native::codex::login().is_err() {
+        client.next = native::codex::LOGIN;
+        return client;
+    }
     client.next = login(provider);
     let Ok(data) = native::models(provider) else {
         return client;

@@ -6700,6 +6700,8 @@ esac
             status=self.ok("doctor","--clients")
             self.assertEqual(status["profile_source"],"project")
             self.assertEqual(status["seats"]["a"]["status"],"listed")
+            info=sp.run([BIN,"doctor","--clients"],env=self.env,cwd=self.repo,text=True,capture_output=True,check=True).stdout
+            self.assertIn("Seat A   codex · listed · from project settings",info)
             ui,step,master=self.open_room()
             step(b"Codex fixture",b"o")
             page=step(b"Ask one",b"Project test\r")
@@ -10383,13 +10385,16 @@ os.execv({shutil.which("git")!r},sys.argv)
         self.assertEqual(offer("preview","Check","--template","Custom")["secrets"]["count"],1)
         self.assertEqual(offer("preview","Check","--template","Custom","--criteria","Tests pass")["secrets"]["count"],0)
         config.write_text(text)
-        def attach(content,*args):
+        def attach(content,*args,label="notes.txt"):
             p=sp.run([BIN,"--json","offer","preview","--scope","s","--source",json.dumps(spec),"--files",*args,"--","Read"],
-                     input=json.dumps([dict(label="notes.txt",text=content)]),cwd=self.repo,env=self.env,
+                     input=json.dumps([dict(label=label,text=content)]),cwd=self.repo,env=self.env,
                      text=True,capture_output=True,timeout=10)
             self.assertEqual(p.returncode,0,p.stderr)
             return json.loads(p.stdout)["data"]
         self.assertEqual(attach("two","--before",json.dumps(attach("one")))["changed"],["material"])
+        named=attach(token,label=token+".txt")
+        self.assertEqual(named["secrets"]["count"],2)
+        self.assertNotIn(token,json.dumps(named))
         pin=offer("preview","Check","--template",name)
         template=pin["choice"]["template"]
         self.assertEqual((template["name"],template["a"],template["b"]),(name,"Requirements","Project rules"))
@@ -11803,6 +11808,7 @@ b="Entwicklung"
         self.assertIn("First run",info)
         self.assertIn("GLADSHEIM_WORK",info)
         self.assertIn("Private paths",info)
+        self.assertIn(str(self.root/"missing-sources"),info)
         self.assertFalse(target.exists())
 
     def test_reopen_pilot(self):
@@ -12136,6 +12142,12 @@ b="Entwicklung"
         mode.unlink()
         self.assertEqual(self.ok("models","claude"),[dict(model="sonnet",efforts=[])])
         self.assertEqual(self.ok("models","codex"),[dict(model=f"test-{n}",efforts=["low"]) for n in (1,2)])
+        auth=Path(self.env["CODEX_HOME"])/"auth.json"
+        auth.rename(auth.with_name("away"))
+        listed=self.ok("doctor","--clients")["clients"]["codex"]
+        self.assertEqual(listed["listed_profiles"],0)
+        self.assertIn("cli_auth_credentials_store",listed["next"])
+        auth.with_name("away").rename(auth)
         (self.root/"no-efforts").touch()
         self.assertEqual(self.ok("doctor","--clients")["clients"]["codex"]["next"],"No supported models listed")
         self.assertIn("No supported models listed",self.exec("models","codex").stderr)

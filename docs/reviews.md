@@ -189,7 +189,8 @@ machine (VM) both may run them. This is optional and chosen per room. It uses
 3. Sign in for each provider you use. For Codex run
    `sbx secret set openai --oauth`. For Claude start `sbx run claude` in an
    empty folder and enter `/login`. The VMs only get placeholders. Keep the
-   normal logins of both clients too. Gladsheim checks them before a turn.
+   normal logins of both clients too. Gladsheim checks them when you send a
+   question. `gladsheim run` for a single turn needs only the login of the VM.
 
 **Switch it on for a room.** Turns reserved from then on run in a VM.
 If the setting changes during a client check, the turn stays ready for a

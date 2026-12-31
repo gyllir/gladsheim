@@ -98,6 +98,7 @@ Notes and sharing
 - An answer over 64 KiB no longer changes a note.
 - A change to a note whose name starts with a space no longer replaces the note without it.
 - The first note grant while a client starts returns the turn to ready, as other changes of access do.
+- Known credentials in the names of attached files are masked in the Mattermost approval.
 - `knowledge publish` returns the SHA-256 of the written file.
 - `import --omit` can leave out lines with control characters.
 - `room-setup` masks likely secrets in criteria, roles, guide questions and source names. The channel report of `catch-up` masks them in the history of points.
@@ -111,6 +112,9 @@ Clients and assignments
 - An answer with a failed tool call is no longer lost when the database is busy. The note about the failed call stays too.
 - Claude sign-in refused by the provider holds an assignment and names the command. Before, the receipt counted as uncertain.
 - Models without a usable effort level are no longer offered. If none is left, `doctor --clients` says so.
+- `setup` and `doctor --clients` offer no Codex models when the login is only in the keyring, and say how to change that.
+- `doctor --clients` shows the state of each configured profile, `doctor --paths` the folder for Git sources.
+- The current step of a Claude reviewer in a VM shows its command.
 - `recover --mode native-atuin` finds Codex sessions that Atuin lists as `codex-cli`.
 - `resume ROOM --cancel` works with a stricter `GLADSHEIM_MIN_ISOLATION`.
 - An engine started on a restored home leaves the VMs of the original home alone. VMs have new names for this. If the engine was killed during a turn in a VM before the update, look for `gladsheim-JOB` in `sbx ls` and remove it with `sbx rm --force`.
@@ -119,6 +123,7 @@ Settings, copies and retention
 
 - The first `configure --project` leaves out `[vm]` and saves nothing if you change nothing. A draft that is too large is kept for correction.
 - `doctor` and error messages name the project settings when those are invalid.
+- `configure` and `doctor` reject a `sources` folder or a VM size that cannot be used.
 - Quarantine keeps the working copy of an assignment that waits for a usage limit.
 - In a restored home, rescue and retention accept the working copies of later checks.
 - Evidence can expire when Git only reports different line endings in a working copy.
