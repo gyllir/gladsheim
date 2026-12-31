@@ -4939,6 +4939,30 @@ exec "{git}" "$@"
         self.assertEqual(self.ok("show",i)["jobs"][0]["answer"],"Claude fixture")
         self.assertFalse(pending.exists())
 
+    def test_busy_tool_issue(self):
+        calls=self.launch_fixture_pair()
+        room=self.ok("chat","issue-test step-by-step","--member","Reviewer")
+        i,job=room["id"],room["jobs"][0]["job"]
+        self.ok("run",job,"claude","--model","fixture","--effort","low")
+        for _ in range(150):
+            if calls.exists():
+                break
+            time.sleep(.02)
+        time.sleep(.5)
+        pending=self.home/f"answer-{i}-{job}.txt"
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            (self.root/"release-steps").touch()
+            for _ in range(600):
+                if pending.exists():
+                    break
+                time.sleep(.02)
+            self.assertTrue(pending.exists())
+        self.ok("wait",i,"--seconds","8")
+        view=self.ok("show",i)["jobs"][0]
+        self.assertEqual(view["answer"],"Claude fixture")
+        self.assertTrue(view["tool_issue"])
+
     def test_stored_native_answer(self):
         calls=self.launch_fixture_pair()
         room=self.ok("chat","Save my answer","--member","Reviewer")
@@ -6199,7 +6223,7 @@ exec "{git}" "$@"
         for job in room["jobs"]:
             self.ok("reply",job["job"],"PROPOSAL: Use "+token)
         claim = room["jobs"][0]["job"]
-        self.ok("check",room["id"],claim,"b","Is "+token+" right?","--paragraph","1")
+        check = self.ok("check",room["id"],claim,"b","Is "+token+" right?","--paragraph","1")["jobs"][-1]["job"]
         for command in ("catch-up","highlights","show","why"):
             with self.subTest(command=command):
                 self.assertIn(token,json.dumps(self.ok(command,room["id"])))
@@ -6208,7 +6232,7 @@ exec "{git}" "$@"
                 shown = json.dumps(shown["points"] if command == "show" else shown)
                 self.assertNotIn(token,shown)
                 self.assertIn("[removed]",shown)
-        self.add_open_point(room["id"])
+        self.ok("reply",check,"Checked")
         self.ok("defer",room["id"],"1","Later "+token)
         shown = json.dumps(self.ok("--channel-report","catch-up",room["id"]))
         self.assertIn("Later [removed]",shown)
@@ -6221,6 +6245,14 @@ exec "{git}" "$@"
         self.assertNotIn(token,json.dumps(shown))
         self.assertIn("criteria",shown["secret_notice"])
         self.assertEqual(shown["secrets"]["count"],1)
+        source = dict(label=token+".txt",text="Key "+token)
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db, db:
+            db.execute("UPDATE room_settings SET body=json_set(body,'$.sources',json(?)) WHERE review=?",
+                       (json.dumps([source]),room))
+        shown = self.ok("room-setup",room)
+        self.assertNotIn(token,json.dumps(shown))
+        self.assertEqual(shown["sources"][0]["label"],"[removed].txt")
+        self.assertIn("[removed].txt:1 GitLab",shown["secret_notice"])
 
     def test_selected_adr(self):
         room=self.ok("new","Retention policy","--budget","8")
@@ -7574,6 +7606,7 @@ esac
         def right():
             return self.ok("knowledge","rights",i)["grants"][0]["permission"]
         (self.repo/"note.md").write_text("text")
+        self.assertIn("unknown room",self.exec("knowledge","rights","0"*8).stderr)
         self.ok(*grant)
         self.assertEqual(right(),"read")
         self.ok("seat",i,"b")
@@ -11930,6 +11963,10 @@ b="Entwicklung"
         mode.unlink()
         self.assertEqual(self.ok("models","claude"),[dict(model="sonnet",efforts=[])])
         self.assertEqual(self.ok("models","codex"),[dict(model=f"test-{n}",efforts=["low"]) for n in (1,2)])
+        (self.root/"no-efforts").touch()
+        self.assertEqual(self.ok("doctor","--clients")["clients"]["codex"]["next"],"No supported models listed")
+        self.assertIn("No supported models listed",self.exec("models","codex").stderr)
+        (self.root/"no-efforts").unlink()
         self.assertFalse((self.root/"calls").exists())
         pair=["pair",r["id"],"--a","claude:fixture:low","--b","codex:fixture:low"]
         self.reject(*pair[:-1],"codex:fixture:invalid")

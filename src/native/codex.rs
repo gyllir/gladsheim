@@ -939,6 +939,7 @@ print('{"id":2,"result":{"account":{"type":"chatgpt"}}}',flush=True)
                 write: false,
                 scratch: None,
                 gjallarhorn: None,
+                tool_issue: false,
             };
             run.start(&job, "")?;
             run.finish(&job)?;

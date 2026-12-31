@@ -1,11 +1,13 @@
 //! Review-local ordering is independent of interleaving with other reviews.
 use super::*;
+use rusqlite::OptionalExtension;
 
 /// Whether the answers of this room were published, also if it was stopped later.
 pub fn public(db: &Connection, id: &str) -> Result<bool> {
-    Ok(db.prepare("SELECT 1 FROM reviews WHERE id=?1 AND (phase IN ('open','decided','superseded')
+    db.query_row("SELECT phase IN ('open','decided','superseded')
         OR (phase='stopped' AND (EXISTS(SELECT 1 FROM events WHERE review=?1 AND kind IN ('reveal','partial reveal'))
-        OR EXISTS(SELECT 1 FROM jobs JOIN round_turns USING(job) WHERE review=?1))))")?.exists([id])?)
+        OR EXISTS(SELECT 1 FROM jobs JOIN round_turns USING(job) WHERE review=?1))) FROM reviews WHERE id=?1", [id], |r| r.get(0))
+        .optional()?.context("unknown room")
 }
 
 pub(super) fn read(db: &Connection, id: &str) -> Result<Value> {

@@ -61,6 +61,7 @@ Handing work over
 - `delegate` names the assignment in its adoption command, the way to continue after a usage limit, and when an answer cannot continue the work.
 - The next adoption command always names the assignment you previewed. The suggested branch for a conflict avoids names Git would refuse.
 - The handover hides IPv4 addresses next to punctuation. Its title skips blank lines.
+
 Second opinions and follow-ups
 
 - The preview of a second opinion in a topic room also checks the proposal for likely secrets and names it.
@@ -75,7 +76,7 @@ Notes and sharing
 - Proposals and `knowledge digest` stay available after you stop a revealed room.
 - `knowledge publish` returns the SHA-256 of the written file.
 - `import --omit` can leave out lines with control characters.
-- `room-setup` masks likely secrets in criteria, roles and guide questions. The channel report of `catch-up` masks them in the history of points.
+- `room-setup` masks likely secrets in criteria, roles, guide questions and source names. The channel report of `catch-up` masks them in the history of points.
 - Broken settings stop the sharing of a conversation before anything is posted. They no longer matter when both clients are known.
 - A new project preview in Mattermost names changed attachments and issues. It no longer warns about template criteria you replaced.
 - The settings of a room show a time limit such as 90 minutes exactly.
@@ -83,12 +84,12 @@ Notes and sharing
 Clients and assignments
 
 - An answer of Codex that quotes a provider notice and goes on is kept.
-- An answer with a failed tool call is no longer lost when the database is busy.
+- An answer with a failed tool call is no longer lost when the database is busy. The note about the failed call stays too.
 - Claude sign-in refused by the provider holds an assignment and names the command. Before, the receipt counted as uncertain.
-- Models without a usable effort level are no longer offered.
+- Models without a usable effort level are no longer offered. If none is left, `doctor --clients` says so.
 - `recover --mode native-atuin` finds Codex sessions that Atuin lists as `codex-cli`.
 - `resume ROOM --cancel` works with a stricter `GLADSHEIM_MIN_ISOLATION`.
-- An engine started on a restored home leaves the VMs of the original home alone.
+- An engine started on a restored home leaves the VMs of the original home alone. VMs have new names for this. If the engine was killed during a turn in a VM before the update, look for `gladsheim-JOB` in `sbx ls` and remove it with `sbx rm --force`.
 
 Settings, copies and retention
 

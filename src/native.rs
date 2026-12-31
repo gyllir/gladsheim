@@ -502,7 +502,8 @@ fn keep_answer(job: &str, written: rusqlite::Result<usize>) -> Result<()> {
     }
 }
 
-fn record_tool_issue(db: &Connection, job: &str) -> Result<()> {
+/// False if the database was busy. The caller records it later.
+fn record_tool_issue(db: &Connection, job: &str) -> Result<bool> {
     let result = db.execute(
         if job.starts_with("impl-") {
             "UPDATE work_steps SET tool_issue=1 WHERE job=?"
@@ -511,7 +512,9 @@ fn record_tool_issue(db: &Connection, job: &str) -> Result<()> {
         },
         [job],
     );
-    keep_answer(job, result)
+    let recorded = result.is_ok();
+    keep_answer(job, result)?;
+    Ok(recorded)
 }
 
 fn provider_error(db: &Connection, job: &str, error: &Value, text: Option<&str>) -> anyhow::Error {
@@ -562,6 +565,8 @@ struct Native {
     scratch: Option<tempfile::TempDir>,
     /// Gjallarhorn configuration that checks this writer.
     gjallarhorn: Option<String>,
+    /// A failed tool call that a busy database has not recorded yet.
+    tool_issue: bool,
 }
 /// Read-only sign-in check before any turn is reserved. Sends no prompt.
 pub fn signed_in(provider: &str) -> Result<()> {
@@ -846,7 +851,7 @@ impl Native {
                                 .as_array()
                                 .is_some_and(|d| !d.is_empty())))
                 {
-                    record_tool_issue(&self.db, job)?;
+                    self.tool_issue |= !record_tool_issue(&self.db, job)?;
                 }
                 if v["type"] == "result" {
                     ensure!(
@@ -931,14 +936,14 @@ impl Native {
                     Some("blocked" | "failed" | "stopped")
                 )
             {
-                record_tool_issue(&self.db, job)?;
+                self.tool_issue |= !record_tool_issue(&self.db, job)?;
             }
             if v["method"] == "item/completed"
                 && data["item"]["type"] == "commandExecution"
                 && (matches!(data["item"]["status"].as_str(), Some("failed" | "declined"))
                     || data["item"]["exitCode"].as_i64().is_some_and(|n| n != 0))
             {
-                record_tool_issue(&self.db, job)?;
+                self.tool_issue |= !record_tool_issue(&self.db, job)?;
             }
             if v["method"] == "item/completed" && data["item"]["type"] == "agentMessage" {
                 answer = data["item"]["text"]
@@ -1355,6 +1360,7 @@ pub fn launch_one(
         write: false,
         scratch: None,
         gjallarhorn: None,
+        tool_issue: false,
     };
     let t = delivery::prepare(db, &job, &adapter)?;
     let mut worker = open(&path)?;
@@ -1461,7 +1467,15 @@ pub fn launch_one(
             let early = closing.then(|| saved.book(&mut worker, false));
             adapter.flush_session(&job);
             drop(adapter.proc.take());
+            // Before the answer shows, unless the deadline is close.
+            let mut issue = adapter.tool_issue;
+            if issue && early.is_none() {
+                issue = !record_tool_issue(&worker, &job).unwrap_or(false);
+            }
             let booked = early.unwrap_or_else(|| saved.book(&mut worker, true));
+            if issue && let Err(error) = record_tool_issue(&worker, &job) {
+                eprintln!("Could not record the failed tool call of {job}: {error}");
+            }
             drop(adapter.vm.take());
             if let Err(error) = finish_worker(&worker) {
                 eprintln!("Could not mark worker {job} finished: {error}");
@@ -1786,7 +1800,6 @@ pub fn models(provider: &str) -> Result<Vec<Value>> {
             params = json!({"cursor":cursor});
         }
     }
-    ensure!(!found.is_empty(), "no compatible model IDs reported");
     Ok(found)
 }
 
@@ -1836,6 +1849,7 @@ pub fn assignment(
         write,
         scratch: None,
         gjallarhorn: gjallarhorn.map(str::to_owned),
+        tool_issue: false,
     };
     let answer = runner.start(job, "").and_then(|()| runner.complete(job));
     answer.map_err(|e| match e.downcast_ref() {
@@ -1915,6 +1929,7 @@ mod tests {
                 write: false,
                 scratch: None,
                 gjallarhorn: None,
+                tool_issue: false,
             };
             assert_eq!(runner.follow("j", &mut false)?, "Done");
             let show = Action::Show { id: "r".into() };
@@ -1941,7 +1956,7 @@ mod tests {
         db.busy_timeout(Duration::ZERO)?;
         let other = Connection::open(dir.path().join("db"))?;
         other.execute_batch("BEGIN IMMEDIATE")?;
-        record_tool_issue(&db, "j")?;
+        assert!(!record_tool_issue(&db, "j")?);
         assert!(record_tool_issue(&db, "impl-j").is_err());
         Ok(())
     }
@@ -2017,6 +2032,7 @@ print(json.dumps(request),flush=True)
             write: true,
             scratch: None,
             gjallarhorn: None,
+            tool_issue: false,
         };
         assert!(runner.complete("impl-1").is_err());
         let request: Value = serde_json::from_str(&fs::read_to_string(seen)?)?;

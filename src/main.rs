@@ -1762,6 +1762,7 @@ fn run() -> Result<()> {
             "requires owner context"
         );
         let models = native::models(provider)?;
+        ensure!(!models.is_empty(), "No supported models listed");
         if args.json {
             println!("{}", json!({"v":1,"data":models}));
         } else {
@@ -2885,6 +2886,8 @@ fn run() -> Result<()> {
                 let mut data = data;
                 let mut scan = gladsheim_core::secrets::Scan::default();
                 for source in data["sources"].as_array_mut().into_iter().flatten() {
+                    // Findings name the source, so mask the name first.
+                    scan.field("source name", &mut source["label"]);
                     let name = source["label"].as_str().unwrap_or("source").to_owned();
                     scan.field(&name, &mut source["text"]);
                 }

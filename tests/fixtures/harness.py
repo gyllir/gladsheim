@@ -574,7 +574,9 @@ else:
                     assert msg["params"]["cursor"]=="next"
                 send(id=msg["id"],result=dict(nextCursor="next" if page==1 else None,
                     data=[dict(model=f"test-{page}",private="secret",supportedReasoningEfforts=[
-                        dict(reasoningEffort="low"),dict(reasoningEffort="unsupported")]),
+                        dict(reasoningEffort="unsupported"),
+                        *([] if (Path(os.environ.get("CALL_LOG","/nonexistent")).parent/"no-efforts").exists()
+                          else [dict(reasoningEffort="low")])]),
                           dict(model=f"other-{page}",supportedReasoningEfforts=[dict(reasoningEffort="unsupported")])]))
             sys.exit()
         if method=="thread/start" and msg["method"]=="thread/resume":
