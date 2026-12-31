@@ -86,8 +86,11 @@ impl Answer {
         {
             return Ok(None);
         }
-        fs::remove_file(&self.path)?;
-        Ok(reply)
+        // An interruption can have booked and removed it already.
+        match fs::remove_file(&self.path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(reply),
+        }
     }
 }
 
@@ -126,6 +129,20 @@ fn stored(home: &Path) -> Result<Vec<Answer>> {
         }
     }
     Ok(answers)
+}
+
+/// Book what has already arrived before the owner ends the open turns of this room.
+/// Its client may still be saving the session.
+pub(super) fn settle(db: &mut Connection, room: &str) {
+    let home = db.path().and_then(|p| Path::new(p).parent());
+    let Some(Ok(answers)) = home.map(stored) else {
+        return;
+    };
+    for answer in answers.iter().filter(|a| a.room == room) {
+        if let Err(error) = answer.book(db, false) {
+            answer.report(&error);
+        }
+    }
 }
 
 /// Run under the engine lock before delivery recovery marks interrupted jobs uncertain.

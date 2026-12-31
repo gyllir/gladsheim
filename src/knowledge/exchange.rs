@@ -567,18 +567,29 @@ pub fn submit(home: &Path, db: &Connection, job: &str, cwd: &Path, answer: &str)
             "{kept}\n\n[Unfinished or malformed note change dropped; nothing saved]"
         ));
     }
+    // Refuse an oversized answer before it changes a note. Each block takes more
+    // room than the line that replaces it, so the caller sees the excess too.
+    let lines: usize = blocks.iter().map(|(note, _)| note.len() + 80).sum();
+    if kept.len() + lines > gladsheim_core::answers::MAX_BYTES {
+        return Ok(answer.to_owned());
+    }
     // An unreadable configuration refuses the changes. The answer stays.
     let access = presets::Config::load_for(home, None).map(|c| c.knowledge);
     let x = access.map(|access| Exchange { db, access });
     let mut status = Vec::new();
     for (note, text) in &blocks {
-        let seen = session.bases.get(note.trim()).map(String::as_str);
-        // Status lines name only notes this job was shown (C5).
-        let shown = match session.bases.get_key_value(note.trim()) {
-            Some((name, _)) => name.clone(),
-            None => "a note not shown to this job".into(),
+        // A name can start with a space.
+        let note = match session.bases.contains_key(note) {
+            true => note,
+            false => note.trim(),
         };
-        let note = Path::new(note.trim());
+        let seen = session.bases.get(note).map(String::as_str);
+        // Status lines name only notes this job was shown (C5).
+        let shown = match seen {
+            Some(_) => note,
+            None => "a note not shown to this job",
+        };
+        let note = Path::new(note);
         let text = text.as_str();
         let result = match &x {
             Ok(x) => x.change(job, cwd, note, text, None, seen),
@@ -604,7 +615,7 @@ pub fn recheck(db: &Connection, job: &str) -> Result<()> {
         .query_row(
             "SELECT review,seat,provider||':'||model||':'||effort,rights
          FROM note_sessions JOIN jobs USING(job) JOIN native_runs USING(job)
-         WHERE job=? AND rights<>''",
+         WHERE job=?",
             [job],
             |r| {
                 Ok((
@@ -621,16 +632,27 @@ pub fn recheck(db: &Connection, job: &str) -> Result<()> {
             .path()
             .and_then(|p| Path::new(p).parent())
             .context("Missing notebook home")?;
-        let exchange = Exchange {
-            db,
-            access: presets::Config::load_for(home, None)?.knowledge,
-        };
         ensure!(
-            exchange.fingerprint(&id, &seat, &profile)? == rights,
+            current(home, db, &id, &seat, &profile)? == rights,
             "Note access changed. Start a fresh session."
         );
     }
     Ok(())
+}
+
+/// Without a grant in the room the settings do not matter.
+fn current(home: &Path, db: &Connection, id: &str, seat: &str, profile: &str) -> Result<String> {
+    if !db
+        .prepare("SELECT 1 FROM note_grants WHERE review=?")?
+        .exists([id])?
+    {
+        return Ok(String::new());
+    }
+    Exchange {
+        db,
+        access: presets::Config::load_for(home, None)?.knowledge,
+    }
+    .fingerprint(id, seat, profile)
 }
 
 pub fn bind(
@@ -642,18 +664,7 @@ pub fn bind(
     job: &str,
     previous: Option<&str>,
 ) -> Result<()> {
-    let grants: bool = db
-        .prepare("SELECT 1 FROM note_grants WHERE review=?")?
-        .exists([id])?;
-    let rights = if grants {
-        Exchange {
-            db,
-            access: presets::Config::load_for(home, None)?.knowledge,
-        }
-        .fingerprint(id, seat, profile)?
-    } else {
-        String::new()
-    };
+    let rights = current(home, db, id, seat, profile)?;
     if let Some(prior) = previous {
         let old: Option<String> = db
             .query_row(
@@ -692,6 +703,70 @@ fn a_broken_configuration_refuses_the_note_and_keeps_the_answer() -> Result<()> 
         submit(home, &db, &job, home, &answer)?,
         "Answer\n\n[Note change for shared.md refused]"
     );
+    Ok(())
+}
+
+#[test]
+fn an_oversized_answer_changes_no_note_and_names_are_exact() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let mut db = open(&home.join("db"))?;
+    let room = apply(
+        &mut db,
+        Action::Chat {
+            advice: false,
+            members: vec!["Reviewer".into()],
+            setup: None,
+            question: "Compare".into(),
+            brainstorm: false,
+            order: gladsheim_core::Order::Together,
+            root: Some(home.into()),
+            budget: 8,
+            seconds: 600,
+        },
+    )?;
+    let id = room["id"].as_str().unwrap();
+    db.execute("UPDATE reviews SET phase='open'", [])?;
+    for name in ["draft.md", " draft.md"] {
+        fs::write(home.join(name), "base")?;
+    }
+    fs::write(
+        home.join("config.toml"),
+        format!("[knowledge]\nroot={}\nread=true\nwrite=true\n", json!(home)),
+    )?;
+    let x = Exchange {
+        db: &db,
+        access: presets::Config::load_for(home, None)?.knowledge,
+    };
+    let profile = "claude:fixture:low";
+    let (job, path): (String, String) = db.query_row("SELECT job,path FROM jobs", [], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })?;
+    db.execute("UPDATE jobs SET state='reserved'", [])?;
+    db.execute(
+        "INSERT INTO native_runs(job,provider,model,effort) VALUES(?,'claude','fixture','low')",
+        [&job],
+    )?;
+    bind(home, &db, id, "a", profile, &job, None)?;
+    recheck(&db, &job)?;
+    for name in ["draft.md", " draft.md"] {
+        x.grant(id, "a", profile, Path::new(name), Permission::Write)?;
+    }
+    // The first grant during startup counts as a change too.
+    assert!(recheck(&db, &job).is_err());
+    bind(home, &db, id, "a", profile, &job, None)?;
+    let answer = |text: &str| -> Result<String> {
+        brief(home, &db, id, "a", profile, &job, None)?;
+        let nonce = load(home, &job)?.nonce;
+        let reply = format!("{text}\n{BEGIN}{nonce}  draft.md\nnew\n{END}{nonce}");
+        submit(home, &db, &job, Path::new(&path), &reply)
+    };
+    let max = gladsheim_core::answers::MAX_BYTES;
+    assert!(answer(&"x".repeat(max - 20))?.len() > max);
+    assert_eq!(fs::read_to_string(home.join(" draft.md"))?, "base");
+    assert_eq!(answer("Done")?, "Done\n\n[Note  draft.md changed]");
+    assert_eq!(fs::read_to_string(home.join(" draft.md"))?, "new");
+    assert_eq!(fs::read_to_string(home.join("draft.md"))?, "base");
     Ok(())
 }
 

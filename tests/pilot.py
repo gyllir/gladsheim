@@ -7719,7 +7719,7 @@ esac
 
     def test_notebook_seat_change(self):
         (self.home/"config.toml").write_text('[knowledge]\nroot='+json.dumps(str(self.repo))+'\nread=true\n')
-        i=self.ok("chat","Opening")["id"]
+        i=self.ok("chat","Opening","--order","together")["id"]
         grant=("knowledge","grant",i,"a","claude:fixture:low","note.md","read")
         def right():
             return self.ok("knowledge","rights",i)["grants"][0]["permission"]
@@ -7731,6 +7731,15 @@ esac
         self.ok("seat",i,"b","--release")
         self.assertEqual(right(),"disabled")
         self.ok(*grant)
+        self.assertEqual(right(),"read")
+        # The same session reads the history again. Nobody else joined.
+        self.env["CLAUDE_CODE_SESSION_ID"]="session-1"
+        first=self.ok("turn",i,"b","--seconds","0")
+        self.ok(*grant)
+        self.ok("reply",first["job"],"mine")
+        self.ok("reply",self.ok("prompt",i,"a")["job"],"yours")
+        self.ok("discuss",i,"Next","--order","together")
+        self.assertIn("mine",self.ok("turn",i,"b","--all","--seconds","0")["prompt"])
         self.assertEqual(right(),"read")
 
     def notebook_turn(self, permission, odd=None, owner_edit=False, pause=False):

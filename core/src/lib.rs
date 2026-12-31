@@ -1848,6 +1848,9 @@ fn apply_inner(
 ) -> Result<Value> {
     // Whatever fails on a deleted room says so, instead of "no rows".
     let room = erase::target(&cmd);
+    if let Action::Interrupt { id, .. } | Action::Stop { id } = &cmd {
+        answers::settle(db, id);
+    }
     let caller = if worker {
         Caller::Worker
     } else {
@@ -3047,7 +3050,7 @@ fn apply_room(
                     WHERE jobs.review=? AND seat=? AND state!='done' AND json_type(body,'$.profile') IS NOT NULL")?
                     .exists(params![id,seat])?, "Finish the recheck before taking this seat.");
             }
-            let people = participants::roster(&tx, &id)?;
+            let people = participants::audience(&tx, &id)?;
             // A session that died keeps its seat until `seat --release`; whether one
             // listens right now is participants::hear.
             // The number is the seat's last finished turn: what the session answers after
@@ -3068,7 +3071,7 @@ fn apply_room(
             );
             // A note grant is for the audience it was given to. It stays off when
             // the seat goes back to its earlier holder.
-            if participants::roster(&tx, &id)? != people {
+            if participants::audience(&tx, &id)? != people {
                 tx.execute("UPDATE note_grants SET scope='' WHERE review=?", [&id])?;
             }
             let kind = if release { "seat released" } else { "seat" };

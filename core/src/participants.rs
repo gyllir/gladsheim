@@ -74,6 +74,20 @@ pub(super) fn roster(db: &Connection, id: &str) -> Result<Vec<Value>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Who can read along. Where an identified session starts to list the history does
+/// not change that. Without an ID it may be another session.
+pub(super) fn audience(db: &Connection, id: &str) -> Result<Vec<Value>> {
+    let mut people = roster(db, id)?;
+    for person in &mut people {
+        if let Some((start, session)) = person["owner"].as_str().and_then(|s| s.rsplit_once(':'))
+            && start.starts_with("session:")
+        {
+            person["owner"] = json!(format!("session:0:{session}"));
+        }
+    }
+    Ok(people)
+}
+
 pub fn list(db: &Connection, id: &str) -> Result<Vec<Value>> {
     let mut people = roster(db, id)?;
     for person in &mut people {

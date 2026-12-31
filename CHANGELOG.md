@@ -42,6 +42,7 @@ Rooms and points
 - The reader copy no longer contains the supplement of a question that was asked again.
 - A saved correction stays valid when participants ask each other or report in the same round.
 - The history of a carried point names the commit that was checked, also when the quotation comes from another one.
+- An answer that a client finished while it still saves its session is kept when you interrupt or stop.
 - A one-off request the provider refused no longer counts as withdrawn by you.
 
 Follow-up rooms
@@ -85,6 +86,10 @@ Notes and sharing
 - A note change from a turn that finishes before reveal or during a pause becomes a proposal for you. Before, it was lost.
 - Giving a seat to a session or back turns the note grants of the room off until you grant them again.
 - Proposals and `knowledge digest` stay available after you stop a revealed room.
+- `turn --all` keeps the note grants of the room. In rooms where a session took its seat after its first answer, grant access once more after the update.
+- An answer over 64 KiB no longer changes a note.
+- A change to a note whose name starts with a space no longer replaces the note without it.
+- The first note grant while a client starts returns the turn to ready, as other changes of access do.
 - `knowledge publish` returns the SHA-256 of the written file.
 - `import --omit` can leave out lines with control characters.
 - `room-setup` masks likely secrets in criteria, roles, guide questions and source names. The channel report of `catch-up` masks them in the history of points.

@@ -2839,6 +2839,46 @@ fn an_interrupt_returns_only_turns_no_client_claimed() -> Result<()> {
 }
 
 #[test]
+fn an_answer_saved_before_an_interrupt_or_stop_is_kept() -> Result<()> {
+    use gladsheim_core::answers::Answer;
+    for stop in [false, true] {
+        let (dir, mut db, id, [a, b]) = fixture()?;
+        db.execute("UPDATE reviews SET phase='open'", [])?;
+        let mut fake = Fake {
+            calls: 0,
+            fail: false,
+        };
+        let ticket = prepare(&db, &a, &fake)?;
+        assert!(reserve_native(&mut db, &ticket, "fixture", "low")?);
+        dispatch(&mut db, &a, &mut fake)?;
+        // The client finished its turn and is still saving the session.
+        let saved = Answer::store(dir.path(), &id, &a, "finished")?;
+        let end = if stop {
+            Stop { id: id.clone() }
+        } else {
+            Interrupt {
+                id: id.clone(),
+                after: b,
+            }
+        };
+        apply(&mut db, end)?;
+        let (state, answer): (String, Option<String>) =
+            db.query_row("SELECT state,answer FROM jobs WHERE job=?", [&a], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        assert_eq!(
+            (state.as_str(), answer.as_deref()),
+            ("done", Some("finished"))
+        );
+        // The seat stays taken until the client has ended.
+        let trace = apply(&mut db, Trace { job: a.clone() })?;
+        assert_eq!(trace["local_worker"], "active");
+        assert!(saved.book(&mut db, true)?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn an_export_leaves_out_only_turns_whose_vm_could_not_be_created() -> Result<()> {
     let (_dir, mut db, id, jobs) = fixture()?;
     db.execute("UPDATE reviews SET phase='open',remaining=9", [])?;

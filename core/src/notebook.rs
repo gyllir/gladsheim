@@ -17,7 +17,7 @@ pub fn scope(
     // Preserve existing, purely local grants. An older fingerprint never
     // certifies access from a room that has been linked to a channel.
     // Include the session ID. Polling does not change the audience.
-    let people = participants::roster(db, id)?;
+    let people = participants::audience(db, id)?;
     let mut fields = vec![
         json!(canonical_root),
         json!(read),
@@ -81,7 +81,12 @@ mod tests {
             [],
         )?;
         let first = digest("other")?;
-        assert_eq!(participants::list(&db, "other")?[0]["owner"], "session:0");
+        db.execute(
+            "UPDATE participants SET owner='session:7:first' WHERE review='other'",
+            [],
+        )?;
+        assert_eq!(first, digest("other")?);
+        assert_eq!(participants::list(&db, "other")?[0]["owner"], "session:7");
         db.execute(
             "UPDATE participants SET owner='session:0:second' WHERE review='other'",
             [],
