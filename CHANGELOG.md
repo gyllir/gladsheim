@@ -1,8 +1,13 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-alpha.4
 
 Restart the engine and the bridge together (protocol 28). No database migration is needed. The bridge extends its own database when it starts.
+
+New
+
+- On Linux, Claude can run commands while it writes an assignment. Its shell has no network, cannot see your home and cannot change `.git`. It needs `bwrap`, `socat` and Claude Code 2.1.345. `doctor --clients` names what is missing.
+- `gladsheim source allow NAME --gjallarhorn CONFIG` checks every command and edit of the writer against your Gjallarhorn rules, for Claude and Codex. It is off by default.
 
 Changes to know about:
 
@@ -178,8 +183,6 @@ Clients, VMs and maintenance
 
 ## v0.1.0-alpha.3
 
-- On Linux, Claude can run commands while it writes an assignment. Its shell has no network, cannot see your home and cannot change `.git`. It needs `bwrap`, `socat` and Claude Code 2.1.345. `doctor --clients` names what is missing.
-- `gladsheim source allow NAME --gjallarhorn CONFIG` checks every command and edit of the writer against your Gjallarhorn rules, for Claude and Codex. It is off by default.
 - After a usage limit, the owner can schedule one more turn with `resume ROOM --at-reset`, `work ROOM resume --at-reset`, the TUI or `!glad resume at reset`. Check the time in status and cancel with `resume ROOM --cancel` or by pausing.
 - `gladsheim source allow NAME --setup "npm ci"` stores a command that prepares each fresh private checkout before the writer and before the project test. It has the rights and time limit of the test, so in the sandbox it has no network. Previews show it in the terminal and in Mattermost.
 - A failed setup holds the assignment with its own reason and output and never counts as a failed project test. A setup that changes files Git does not ignore, such as a lockfile, is refused with their names.
