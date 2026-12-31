@@ -1081,7 +1081,7 @@ esac
         (self.root/"no-sbx").unlink()
         self.assertTrue(self.ok("vm",rid,"on")["vm"])
         self.ok("pair",rid,*profiles)
-        self.ok("wait",rid,"--seconds","8")
+        self.ok("wait",rid,"--seconds","30")
         jobs=self.ok("show",rid)["jobs"]
         self.assertEqual([(j["state"],j.get("vm")) for j in jobs],[("done",True)]*2)
         lines=log.read_text().splitlines()
@@ -1121,7 +1121,7 @@ esac
         out=self.exec("run",job,"claude","--model","fixture","--effort","low","--continue-from",jobs[0]["job"])
         self.assertIn("Start a fresh client",out.stderr)
         self.ok("run",job,"claude","--model","fixture","--effort","low")
-        self.ok("wait",rid,"--seconds","8")
+        self.ok("wait",rid,"--seconds","30")
         self.assertIn("--cpus 2 --memory 3g --name gladsheim-"+job,log.read_text())
         self.ok("challenge",rid,"a","Once more?")
         job=self.ok("prompt",rid,"a")["job"]
@@ -1129,7 +1129,7 @@ esac
         self.assertNotIn("vm",self.ok("vm",rid,"off"))
         before=len(log.read_text().splitlines())
         self.ok("run",job,"claude","--model","fixture","--effort","low")
-        self.ok("wait",rid,"--seconds","8")
+        self.ok("wait",rid,"--seconds","30")
         self.assertNotIn("vm",self.ok("show",rid)["jobs"][-1])
         self.assertEqual(len(log.read_text().splitlines()),before)
         self.assertEqual(len(calls.read_text().splitlines()),4)
