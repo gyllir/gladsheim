@@ -328,16 +328,19 @@ pub(super) fn ask(
     let view = state(db, id)?;
     let jobs = view["jobs"].as_array().context("missing turns")?;
     ensure!(
-        view["phase"] == "open" && jobs.iter().all(|j| j["state"] == "done"),
+        view["phase"] == "open" && !rights::busy(jobs),
         "Finish the round and reveal first."
     );
     ensure!(view["remaining"].as_u64() > Some(0), "No turns left.");
-    let person = view["participants"]
+    let mut person = view["participants"]
         .as_array()
         .into_iter()
         .flatten()
         .find(|p| p["seat"] == *seat)
-        .context("Unknown participant")?;
+        .context("Unknown participant")?
+        .clone();
+    // Whether a session polls right now is no part of the approval.
+    person.as_object_mut().unwrap().remove("listening");
     let mut items = Vec::new();
     let mut body = String::new();
     for word in source.split(',') {
@@ -413,6 +416,7 @@ pub(super) fn ask(
             again: false,
         },
     )?;
+    mention::give_way(db, id)?;
     let job = fresh();
     ensure!(
         db.execute(
@@ -471,8 +475,11 @@ pub(super) fn annotate(db: &Connection, id: &str, jobs: &mut [Value]) -> Result<
                 .push(json!({"number":n,"version":row.get::<_,usize>(2)?,"paragraph":paragraph}));
         }
     }
-    let mut stmt=db.prepare("SELECT p.num,p.source,p.paragraph,p.excerpt,p.question,p.check_job,j.seat,i.input_sha,m.kind,m.sha
-        FROM points p JOIN jobs j ON p.source=j.job JOIN job_inputs i ON i.job=p.source LEFT JOIN check_material m ON p.check_job=m.job WHERE p.review=? ORDER BY p.num")?;
+    // An answer that only read an argument was written on the room's commit.
+    let mut stmt=db.prepare("SELECT p.num,p.source,p.paragraph,p.excerpt,p.question,p.check_job,j.seat,
+        CASE WHEN s.kind='argument' THEN r.revision ELSE i.input_sha END,m.kind,m.sha
+        FROM points p JOIN jobs j ON p.source=j.job JOIN reviews r ON r.id=j.review JOIN job_inputs i ON i.job=p.source
+        LEFT JOIN check_material s ON s.job=p.source LEFT JOIN check_material m ON p.check_job=m.job WHERE p.review=? ORDER BY p.num")?;
     let mut rows = stmt.query([id])?;
     while let Some(row) = rows.next()? {
         let job: String = row.get(5)?;
@@ -510,7 +517,7 @@ pub(super) fn records(db: &Connection, id: &str, jobs: &[Value]) -> Result<Vec<V
         if let Some(point) = job.get("point") {
             let mut item = point.clone();
             item["check_job"] = job["job"].clone();
-            if job["voice"].is_object() && job["omission"].is_string() {
+            if job["voice"].is_object() && voice::withdrawn(job) {
                 item["withdrawn"] = json!(true);
             }
             list.push(item);
@@ -1172,9 +1179,19 @@ pub(super) fn earlier(db: &Connection, id: &str) -> Result<String> {
 
 pub(super) fn carry(db: &Connection, old: &Value, id: &str, n: usize) -> Result<()> {
     let mut item = find(old, n)?.clone();
+    // Its last check is gone in the new room. Keep what was looked at.
+    let checked = recheck::checked(&item, old);
     let mut past = item.get_mut("past").map(Value::take).unwrap_or(json!([]));
     let (_, answer) = recheck::prior(&item, old["jobs"].as_array().context("missing turns")?);
-    past.as_array_mut().context("invalid history")?.push(json!({"review":old["id"],"requests":item["requests"],"revision":item["revision"],"decisions":item["decisions"],"answer":answer,"basis":recheck::basis(&item),"version":item["version"]}));
+    let revision = if item["check_job"].is_null()
+        && checked["unanswered"].is_null()
+        && checked["revision"].is_string()
+    {
+        &checked["revision"]
+    } else {
+        &item["revision"]
+    };
+    past.as_array_mut().context("invalid history")?.push(json!({"review":old["id"],"requests":item["requests"],"revision":revision,"decisions":item["decisions"],"answer":answer,"basis":recheck::basis(&item),"version":item["version"],"checked":checked}));
     // Reveal checks the place again at the new commit.
     let place = item["place_note"]
         .as_str()
@@ -1221,13 +1238,10 @@ pub(super) fn resolve(
     ensure!(
         view["phase"] == "open"
             && view["paused"] == false
-            && view["jobs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|j| j["state"] == "done"),
+            && !rights::busy(view["jobs"].as_array().unwrap()),
         "finish the round first"
     );
+    mention::give_way(db, id)?;
     let point = find(&view, n)?;
     ensure!(
         point["status"] == "open" || point["status"] == "deferred",
@@ -1287,6 +1301,10 @@ pub(super) fn report(
     include_supplements: bool,
 ) -> String {
     let mut out = String::new();
+    let quoted = |answer: &Value| match answer {
+        Value::String(_) => format!("{}\n", block(answer)),
+        _ => String::new(),
+    };
     for p in view["points"].as_array().into_iter().flatten() {
         out += &format!(
             "## P{} · {}\n\n",
@@ -1331,18 +1349,19 @@ pub(super) fn report(
             if let Some(citation) = record["check_citation"].as_str() {
                 out += &format!("Current assessment · {citation}\n\n");
             } else if let Some(citation) = record["citation"].as_str() {
-                out += &format!(
-                    "Earlier assessment · {citation}\n\n{}\n",
-                    block(&record["answer"])
-                );
+                out += &format!("Earlier assessment · {citation}\n\n");
+                out += &quoted(&record["answer"]);
             } else if let Some(previous) = record["revision"]
                 .as_str()
                 .filter(|_| record["review"].is_string())
             {
-                out += &format!(
-                    "Earlier assessment at {previous}\n\n{}\n",
-                    block(&record["answer"])
-                );
+                let kind = if record["checked"]["unanswered"].is_object() {
+                    "check without an answer"
+                } else {
+                    "assessment"
+                };
+                out += &format!("Earlier {kind} at {previous}\n\n");
+                out += &quoted(&record["answer"]);
             } else if record["material"] == "original"
                 && let Some(commit) = record["input_revision"].as_str()
                 && check_answered(view, record)

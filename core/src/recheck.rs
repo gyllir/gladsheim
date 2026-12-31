@@ -230,35 +230,77 @@ pub fn seen_at<'a>(view: &'a Value, point: &'a Value) -> &'a Value {
     }
 }
 
+/// Whether a reviewer of this version answered. A later check looks at one point only.
+fn reviewed(view: &Value) -> bool {
+    let openings = view["participants"].as_array().map_or(0, Vec::len);
+    let jobs = view["jobs"].as_array().map_or(&[][..], Vec::as_slice);
+    jobs.iter()
+        .enumerate()
+        .any(|(i, j)| (i < openings || j["repeat"] == true) && j["coverage"].is_object())
+}
+
+fn decided(assessment: &Value) -> bool {
+    assessment["decisions"]
+        .as_array()
+        .is_some_and(|d| !d.is_empty())
+}
+
+/// The commit and material of an earlier assessment, if somebody made it.
+fn looked_at(past: &Value, view: &Value) -> Option<Value> {
+    let commit = &past["basis"]["commit"];
+    if past["answer"].is_string() {
+        let original = past["basis"].is_null() || commit.is_string();
+        let revision = if commit.is_string() {
+            commit
+        } else {
+            &past["revision"]
+        };
+        return Some(json!({"revision":revision,
+            "material":if original { "original" } else { "argument" }}));
+    }
+    let carried = past["review"] == view["id"]
+        && past["version"] == 1
+        && view["jobs"]
+            .as_array()
+            .is_some_and(|jobs| jobs.iter().all(|j| j["job"] != past["check_job"]));
+    if carried && decided(past) && reviewed(view) {
+        return Some(json!({"revision":view["revision"],"material":"original"}));
+    }
+    let checked = &past["checked"];
+    checked["revision"]
+        .is_string()
+        .then(|| json!({"revision":checked["revision"],"material":checked["material"]}))
+}
+
 /// The commit and material a point was last checked on. A later check that was
 /// passed or lost is named apart: nobody looked at what it asked about.
 pub(super) fn checked(point: &Value, view: &Value) -> Value {
-    let jobs = view["jobs"].as_array().map_or(&[][..], Vec::as_slice);
-    // The reviewers of a new version assess each point carried into it, if one answered.
-    let carried = point["check_job"].is_null()
-        && jobs
-            .iter()
-            .any(|j| j["coverage"].is_object() && j["point"].is_null())
-        && point["past"].is_array()
-        && point["decisions"].as_array().is_some_and(|d| !d.is_empty());
-    let revision = &(if carried { view } else { point })["revision"];
+    let past = point["past"].as_array().map_or(&[][..], Vec::as_slice);
+    if point["check_job"].is_null() && !past.is_empty() {
+        // The reviewers of a new version assess each point carried into it.
+        if decided(point) && reviewed(view) {
+            return json!({"point":point["number"],"revision":view["revision"],"material":"original"});
+        }
+        if let Some(before) = past.last().filter(|a| a["checked"].is_object()) {
+            return before["checked"].clone();
+        }
+    }
+    // A quotation can come from another commit than the one its check looked at.
+    let revision = if point["material"] == "original" && point["input_revision"].is_string() {
+        &point["input_revision"]
+    } else {
+        &point["revision"]
+    };
     let mut last =
         json!({"point":point["number"],"revision":revision,"material":point["material"]});
-    if jobs
-        .iter()
-        .any(|j| j["job"] == point["check_job"] && j["omission"].is_string())
-    {
-        last["unanswered"] = json!({"revision":point["revision"],"material":point["material"]});
-        let done = point["past"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .rfind(|a| a["answer"].is_string());
-        last["revision"] = done.map_or(Value::Null, |a| a["revision"].clone());
-        last["material"] = done.map_or(Value::Null, |a| {
-            let original = a["basis"].is_null() || a["basis"]["commit"].is_string();
-            json!(if original { "original" } else { "argument" })
-        });
+    if view["jobs"].as_array().is_some_and(|jobs| {
+        jobs.iter()
+            .any(|j| j["job"] == point["check_job"] && j["omission"].is_string())
+    }) {
+        last["unanswered"] = json!({"revision":revision,"material":point["material"]});
+        let done = past.iter().rev().find_map(|a| looked_at(a, view));
+        last["revision"] = done.as_ref().map_or(Value::Null, |a| a["revision"].clone());
+        last["material"] = done.map_or(Value::Null, |a| a["material"].clone());
     }
     last
 }
@@ -329,7 +371,7 @@ pub(super) fn project(
         item.as_object_mut().unwrap().remove("withdrawn");
         if jobs.iter().any(|j| {
             j["job"] == job
-                && j["omission"].is_string()
+                && voice::withdrawn(j)
                 && (j["voice"].is_object() || next["profile"].is_string())
         }) {
             item["withdrawn"] = json!(true);
@@ -423,7 +465,7 @@ fn plan(db: &Connection, req: &Request, commit: Option<String>) -> Result<TurnPl
     let view = state(db, id)?;
     let jobs = view["jobs"].as_array().context("missing jobs")?;
     ensure!(
-        view["phase"] == "open" && jobs.iter().all(|j| j["state"] == "done"),
+        view["phase"] == "open" && !rights::busy(jobs),
         "Finish the open round first"
     );
     let p = points::find(&view, req.number)?;
@@ -470,7 +512,9 @@ fn plan(db: &Connection, req: &Request, commit: Option<String>) -> Result<TurnPl
         })?
         .filter_map(rusqlite::Result::ok)
         .find(|path| {
+            // A supplied repository needs only the folder next to the lost copies.
             path.is_dir() && needed.is_none_or(|sha| workspace::resolve_commit(path, sha).is_ok())
+                || req.repo.is_some() && path.parent().is_some_and(Path::is_dir)
         })
         .context("No working copy for this assessment. Supply the repository and revision.")?;
     let mut new = old.clone();
@@ -608,6 +652,7 @@ pub(super) fn prepare(
         unreachable!()
     };
     ensure!(first == current, "Assessment changed. Preview again.");
+    mention::give_way(db, id)?;
     let Assessment {
         seat,
         version,

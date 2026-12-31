@@ -3822,12 +3822,7 @@ fn carried_finding_uses_the_assessed_commit() -> Result<()> {
     let mut req = assessment(&id);
     req.repo = Some(dir.path().join("repo"));
     req.revision = Some(sha.clone());
-    let ask = |db: &mut rusqlite::Connection, mut req: gladsheim_core::recheck::Request| {
-        let preview = apply(db, Recheck(Box::new(req.clone())))?;
-        req.approve = preview["approve"].as_str().map(String::from);
-        apply(db, Recheck(Box::new(req)))
-    };
-    let view = ask(&mut db, req)?;
+    let view = recheck(&mut db, req)?;
     apply(
         &mut db,
         Respond {
@@ -3839,8 +3834,305 @@ fn carried_finding_uses_the_assessed_commit() -> Result<()> {
     let id = finish_revision(&mut db, &next)?;
     let mut req = assessment(&id);
     req.criterion = Some("Linux".into());
-    let view = ask(&mut db, req)?;
+    let view = recheck(&mut db, req)?;
     assert_eq!(view["points"][0]["revision"], sha);
+    Ok(())
+}
+
+fn recheck(
+    db: &mut rusqlite::Connection,
+    mut req: gladsheim_core::recheck::Request,
+) -> Result<serde_json::Value> {
+    let preview = apply(db, Recheck(Box::new(req.clone())))?;
+    req.approve = preview["approve"].as_str().map(String::from);
+    apply(db, Recheck(Box::new(req)))
+}
+
+/// Answer the latest turn, or pass it.
+fn settle(
+    db: &mut rusqlite::Connection,
+    view: &serde_json::Value,
+    text: Option<&str>,
+) -> Result<()> {
+    let job = view["jobs"].as_array().unwrap().last().unwrap()["job"].clone();
+    let job = job.as_str().unwrap().to_owned();
+    apply(
+        db,
+        match text {
+            Some(text) => Respond {
+                job,
+                text: text.into(),
+            },
+            None => Pass { job },
+        },
+    )?;
+    Ok(())
+}
+
+fn check_original(id: &str, source: &str, original: bool) -> gladsheim_core::Action {
+    use gladsheim_core::MaterialChoice::{Argument, Original};
+    Check {
+        approve: None,
+        again: false,
+        id: id.into(),
+        seat: "a".into(),
+        source: source.into(),
+        question: "Evidence?".into(),
+        against: None,
+        paragraph: Some(1),
+        material: Some(if original { Original } else { Argument }),
+        after: None,
+    }
+}
+
+fn ask_points(id: &str, code: Option<&str>) -> gladsheim_core::Action {
+    Check {
+        approve: code.map(String::from),
+        again: false,
+        id: id.into(),
+        seat: "a".into(),
+        source: "P1".into(),
+        question: String::new(),
+        against: None,
+        paragraph: None,
+        material: Some(gladsheim_core::MaterialChoice::Argument),
+        after: None,
+    }
+}
+
+fn verdict(
+    db: &mut rusqlite::Connection,
+    id: &str,
+    number: usize,
+    verdict: gladsheim_core::Verdict,
+) -> Result<()> {
+    apply(
+        db,
+        Resolve {
+            id: id.into(),
+            number,
+            verdict,
+            evidence: "As stated".into(),
+            guard: None,
+            objection: None,
+            revisit: None,
+        },
+    )?;
+    Ok(())
+}
+
+/// The decision's own words on what each named point was checked on.
+fn why(db: &mut rusqlite::Connection, id: &str, evidence: &str) -> Result<String> {
+    apply(
+        db,
+        Decide {
+            id: id.into(),
+            decision: "Ship".into(),
+            evidence: evidence.into(),
+            record: Default::default(),
+        },
+    )?;
+    let why = apply(db, Why { id: id.into() })?;
+    Ok(why.as_str().unwrap().to_owned())
+}
+
+fn later_commit(dir: &tempfile::TempDir) -> Result<String> {
+    let repo = dir.path().join("repo");
+    std::fs::write(repo.join("later"), "more")?;
+    Ok(gladsheim_core::workspace::snapshot(&repo, true)?.0)
+}
+
+fn pass_openings(db: &mut rusqlite::Connection, room: &serde_json::Value) -> Result<String> {
+    for job in room["jobs"].as_array().unwrap() {
+        let job = job["job"].as_str().unwrap().into();
+        apply(db, Pass { job })?;
+    }
+    let id = room["id"].as_str().unwrap().to_owned();
+    apply(db, Reveal { id: id.clone() })?;
+    Ok(id)
+}
+
+#[test]
+fn a_carried_point_keeps_its_last_answer_apart_from_a_skipped_check() -> Result<()> {
+    let (dir, mut db, id, sha) = finding_room()?;
+    let first = apply(&mut db, Show { id: id.clone() })?["revision"].clone();
+    let mut req = assessment(&id);
+    req.repo = Some(dir.path().join("repo"));
+    req.revision = Some(sha.clone());
+    let view = recheck(&mut db, req)?;
+    settle(&mut db, &view, None)?;
+    let last = later_commit(&dir)?;
+    let next = apply(&mut db, revision(&dir, &id, &last, None))?;
+    let id = pass_openings(&mut db, &next)?;
+    verdict(&mut db, &id, 1, gladsheim_core::Verdict::Deferred)?;
+    let why = why(&mut db, &id, "[P1]")?;
+    for text in [
+        format!("P1 checked at {} (original)", first.as_str().unwrap()),
+        format!("P1 · last check without an answer · {sha}"),
+    ] {
+        assert!(why.contains(&text), "{text}: {why}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_history_names_the_commit_each_version_was_assessed_on() -> Result<()> {
+    let (dir, mut db, id, sha) = finding_room()?;
+    let next = apply(&mut db, revision(&dir, &id, &sha, None))?;
+    let id = finish_revision(&mut db, &next)?;
+    verdict(&mut db, &id, 1, gladsheim_core::Verdict::Deferred)?;
+    let next = apply(&mut db, revision(&dir, &id, &later_commit(&dir)?, None))?;
+    let id = pass_openings(&mut db, &next)?;
+    let why = why(&mut db, &id, "[P1]")?;
+    assert!(
+        why.contains(&format!("P1 checked at {sha} (original)")),
+        "{why}"
+    );
+    let export = apply(&mut db, Export { id })?;
+    let export = export.as_str().unwrap();
+    let earlier = format!("Earlier assessment at {sha}\n\nAssessment v1");
+    assert!(export.contains(&earlier), "{export}");
+    Ok(())
+}
+
+#[test]
+fn a_recheck_of_one_point_does_not_cover_another() -> Result<()> {
+    let (dir, mut db, id, _) = fixture()?;
+    db.execute("UPDATE reviews SET remaining=12", [])?;
+    db.execute("UPDATE jobs SET state='done',answer=CASE seat WHEN 'a' THEN 'FINDING high a:1 one' ELSE 'FINDING high b:1 two' END",[])?;
+    let first = apply(&mut db, Reveal { id: id.clone() })?["revision"].clone();
+    let next = apply(&mut db, revision(&dir, &id, &later_commit(&dir)?, None))?;
+    let id = pass_openings(&mut db, &next)?;
+    let mut req = assessment(&id);
+    req.number = 2;
+    let view = recheck(&mut db, req)?;
+    settle(&mut db, &view, Some("Holds"))?;
+    verdict(&mut db, &id, 1, gladsheim_core::Verdict::Deferred)?;
+    let why = why(&mut db, &id, "[P1]")?;
+    let first = first.as_str().unwrap();
+    assert!(
+        why.contains(&format!("P1 checked at {first} (original)")),
+        "{why}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_check_names_its_own_commit_and_not_that_of_the_quotation() -> Result<()> {
+    let (dir, mut db, id, sha) = finding_room()?;
+    let mut req = assessment(&id);
+    req.repo = Some(dir.path().join("repo"));
+    req.revision = Some(sha);
+    let view = recheck(&mut db, req)?;
+    settle(&mut db, &view, Some("Still broken"))?;
+    let source = view["jobs"][2]["job"].as_str().unwrap();
+    let view = apply(&mut db, check_original(&id, source, true))?;
+    settle(&mut db, &view, Some("Read it"))?;
+    let room = view["revision"].as_str().unwrap();
+    let why = why(&mut db, &id, "[P2]")?;
+    assert!(
+        why.contains(&format!("P2 checked at {room} (original)")),
+        "{why}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_argument_reviewed_on_a_new_commit_counts_as_checked_there() -> Result<()> {
+    let (dir, mut db, id, sha) = finding_room()?;
+    let view = apply(&mut db, Show { id: id.clone() })?;
+    let source = view["jobs"][1]["job"].as_str().unwrap();
+    let view = apply(&mut db, check_original(&id, source, false))?;
+    settle(&mut db, &view, Some("The reply needs proof"))?;
+    // Its reply becomes a point as well. It was written on the room's commit.
+    let source = view["jobs"][2]["job"].as_str().unwrap();
+    let view = apply(&mut db, check_original(&id, source, false))?;
+    settle(&mut db, &view, Some("Agreed"))?;
+    assert_eq!(view["points"][2]["revision"], view["revision"]);
+    let next = apply(&mut db, revision(&dir, &id, &sha, None))?;
+    let id = finish_revision(&mut db, &next)?;
+    verdict(&mut db, &id, 2, gladsheim_core::Verdict::Confirmed)?;
+    verdict(&mut db, &id, 3, gladsheim_core::Verdict::Fixed)?;
+    let why = why(&mut db, &id, "[P2]")?;
+    assert!(
+        why.contains(&format!("P2 checked at {sha} (original)")),
+        "{why}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_supplied_repository_replaces_lost_working_copies() -> Result<()> {
+    let (dir, mut db, id, sha) = finding_room()?;
+    let paths = db
+        .prepare("SELECT path FROM jobs")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for path in paths {
+        std::fs::remove_dir_all(path)?;
+    }
+    let mut req = assessment(&id);
+    assert!(recheck(&mut db, req.clone()).is_err());
+    req.repo = Some(dir.path().join("repo"));
+    req.revision = Some(sha.clone());
+    let view = recheck(&mut db, req)?;
+    assert_eq!(view["points"][0]["input_revision"], sha);
+    Ok(())
+}
+
+#[test]
+fn an_unstarted_question_gives_way_to_work_on_a_point() -> Result<()> {
+    for what in ["check", "recheck", "resolve"] {
+        let (_dir, mut db, id, _) = finding_room()?;
+        db.execute(
+            "INSERT INTO jobs(job,review,seat,path,question) SELECT 'asked',review,seat,path,'next'
+             FROM jobs WHERE seat='b'",
+            [],
+        )?;
+        db.execute(
+            "INSERT INTO events(review,kind,job) VALUES(?,'asked by a','asked')",
+            [&id],
+        )?;
+        let state = |db: &rusqlite::Connection| {
+            db.query_row("SELECT state FROM jobs WHERE job='asked'", [], |r| {
+                r.get::<_, String>(0)
+            })
+        };
+        match what {
+            "check" => {
+                let code = apply(&mut db, ask_points(&id, None))?["approve"].clone();
+                assert_eq!(state(&db)?, "ready", "a preview closes nothing");
+                apply(&mut db, ask_points(&id, code.as_str()))?;
+            }
+            "recheck" => drop(recheck(&mut db, assessment(&id))?),
+            _ => verdict(&mut db, &id, 1, gladsheim_core::Verdict::Deferred)?,
+        }
+        assert_eq!(state(&db)?, "done", "{what}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_session_that_starts_listening_keeps_the_approval() -> Result<()> {
+    let (_dir, mut db, id, _) = finding_room()?;
+    apply(
+        &mut db,
+        Seat {
+            id: id.clone(),
+            seat: "a".into(),
+            release: false,
+            session: None,
+        },
+    )?;
+    let code = apply(&mut db, ask_points(&id, None))?["approve"].clone();
+    apply(
+        &mut db,
+        Hear {
+            id: id.clone(),
+            seat: "a".into(),
+        },
+    )?;
+    apply(&mut db, ask_points(&id, code.as_str()))?;
     Ok(())
 }
 

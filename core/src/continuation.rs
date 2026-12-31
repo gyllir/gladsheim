@@ -493,6 +493,25 @@ C2 met: b');
     }
 
     #[test]
+    fn a_repeated_recheck_keeps_its_supplement_out_of_the_reader_copy() -> Result<()> {
+        let mut db = limited()?;
+        db.execute_batch(
+            r#"UPDATE jobs SET question='P1 v2 Additional material: customer 4711';
+            INSERT INTO direct_replies VALUES('j'); INSERT INTO room_replies VALUES('j');
+            INSERT INTO kept_points VALUES('r',1,'{"number":1,"finding":true,"source":"s","excerpt":"x",
+                "question":"Right?","author":"a","revision":"v"}');
+            INSERT INTO reassessments VALUES('j','r',1,2,0,'{"question":"Still?","material":"customer 4711"}');"#,
+        )?;
+        arm(&mut db)?;
+        db.execute("UPDATE continuations SET due=unixepoch()-1", [])?;
+        check(&mut db, "r", |_, _| Ok(None))?.context("no repeat")?;
+        let copy = reader::render(&db, state(&db, "r")?)?;
+        assert!(copy.contains("P1 · assessment 2 · Still?"), "{copy}");
+        assert!(!copy.contains("customer 4711"), "{copy}");
+        Ok(())
+    }
+
+    #[test]
     fn unpublished_answers_also_cancel_the_request() -> Result<()> {
         let mut db = limited()?;
         db.execute("UPDATE reviews SET phase='blind'", [])?;

@@ -33,7 +33,7 @@ pub(super) fn withdraw(db: &Connection, room: &str) -> Result<()> {
 }
 
 /// The round's last turn. What participants ask each other belongs to it.
-fn last(view: &Value) -> &str {
+pub(super) fn last(view: &Value) -> &str {
     view["jobs"]
         .as_array()
         .and_then(|j| j.iter().rfind(|j| !j["asked_by"].is_string()))

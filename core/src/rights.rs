@@ -15,6 +15,11 @@ fn unanswered_voice(jobs: &[Value]) -> Option<&Value> {
     })
 }
 
+/// A question among participants that nobody started gives way to the owner.
+pub(super) fn busy(jobs: &[Value]) -> bool {
+    unfinished(jobs).any(|j| j["state"] != "ready" || !j["asked_by"].is_string())
+}
+
 pub(super) fn annotate(view: &mut Value) -> Result<()> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
@@ -28,8 +33,7 @@ fn read(view: &Value, now: i64) -> Value {
     let seats = view["participants"].as_array().map_or(0, Vec::len) as i64;
     let remaining = view["remaining"].as_i64().unwrap_or(0);
     let phase = view["phase"].as_str().unwrap_or_default();
-    // A question among participants that nobody started gives way to the owner.
-    let busy = unfinished(jobs).any(|j| j["state"] != "ready" || !j["asked_by"].is_string());
+    let busy = busy(jobs);
     let running = if !matches!(phase, "blind" | "open") {
         "closed"
     } else if view["paused"] == true {
@@ -123,7 +127,7 @@ pub(super) fn round(view: &Value, wanted: &[String], now: i64) -> Result<Value> 
         "start_unknown"
     } else if round
         .iter()
-        .any(|j| j["voice"].is_object() && j["omission"].is_string())
+        .any(|j| j["voice"].is_object() && voice::withdrawn(j))
     {
         "withdrawn"
     } else {
@@ -229,6 +233,9 @@ mod tests {
         v["jobs"][1]["state"] = json!("done");
         v["jobs"][1]["omission"] = json!("missing");
         assert_eq!(round(&v, &ids(&["j1"]), 50)?["reason"], "withdrawn");
+        v["jobs"][1]["failure"] = json!("usage_limit");
+        v["jobs"][1]["native"] = json!({"state":"done"});
+        assert_eq!(round(&v, &ids(&["j1"]), 50)?["reason"], "incomplete");
         assert_eq!(
             round(&room("stopped", &["done"]), &ids(&["j0"]), 50)?["state"],
             "failed"

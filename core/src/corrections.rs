@@ -98,15 +98,6 @@ pub enum Op {
     Discard { room: String },
 }
 
-fn last_job(view: &Value) -> String {
-    view["jobs"]
-        .as_array()
-        .and_then(|j| j.last())
-        .and_then(|j| j["job"].as_str())
-        .unwrap_or_default()
-        .to_owned()
-}
-
 pub fn apply(db: &Connection, op: Op, view: &dyn Fn(&str) -> Result<Value>) -> Result<Value> {
     match op {
         Op::Set { room, origin, text } => {
@@ -121,11 +112,11 @@ pub fn apply(db: &Connection, op: Op, view: &dyn Fn(&str) -> Result<Value>) -> R
             );
             db.execute(
                 "INSERT OR REPLACE INTO corrections(room,text,job,origin) VALUES(?,?,?,?)",
-                params![room, text, last_job(&v), origin],
+                params![room, text, crate::queue::last(&v), origin],
             )?;
             // The draft is the next question now, not the one that waited.
             crate::queue::withdraw(db, &room)?;
-            Ok(json!({"room":room,"job":last_job(&v),"sent":false}))
+            Ok(json!({"room":room,"job":crate::queue::last(&v),"sent":false}))
         }
         Op::Show { room } => {
             let row: Option<(String, String, String)> = db
@@ -138,7 +129,7 @@ pub fn apply(db: &Connection, op: Op, view: &dyn Fn(&str) -> Result<Value>) -> R
             let Some((text, job, origin)) = row else {
                 return Ok(Value::Null);
             };
-            if job != last_job(&view(&room)?) {
+            if job != crate::queue::last(&view(&room)?) {
                 bail!("The correction belongs to an earlier answer. Write it again");
             }
             Ok(json!({"text":text,"origin":origin}))
@@ -158,9 +149,14 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let db = crate::open(&dir.path().join("db"))?;
         let last = std::cell::RefCell::new(("open", "j1"));
+        let asked = std::cell::Cell::new(false);
         let view = |_: &str| -> Result<Value> {
             let (phase, job) = *last.borrow();
-            Ok(json!({"phase":phase,"jobs":[{"job":"j0"},{"job":job}]}))
+            let mut jobs = vec![json!({"job":"j0"}), json!({"job":job})];
+            if asked.get() {
+                jobs.push(json!({"job":"j9","asked_by":"a"}));
+            }
+            Ok(json!({"phase":phase,"jobs":jobs}))
         };
         let set = |text: &str| {
             apply(
@@ -178,6 +174,8 @@ mod tests {
             Value::Null
         );
         set("use the staging data")?;
+        // Questions among participants belong to the same round.
+        asked.set(true);
         let shown = apply(&db, Op::Show { room: "r".into() }, &view)?;
         assert_eq!(shown["text"], "use the staging data");
         assert_eq!(shown["origin"], "post:stamp");

@@ -21,6 +21,15 @@ Mattermost
 - An adoption with a long commit message can be approved with ✅.
 - Replies name the reason more often: a refused verdict, missing turns, a deleted room, a recheck without disk space, a failed link check, a wrong base next to attached files and a seat without a model profile.
 - `!glad help` shows the profiles, `!glad defaults reset` the time limit, `!glad context` running sessions and `!glad status` a readable last step.
+Rooms and points
+
+- A question among participants that nobody started no longer blocks a check, a resolution or a new round of questions.
+- The approval of a question to one participant stays valid while their session starts or stops waiting.
+- A point carried into a later room keeps the commit it was last checked on. A check without an answer is named as such and no longer replaces the last answer.
+- `recheck --repo` also works after the working copies of the room were removed, as long as their folder exists.
+- The reader copy no longer contains the supplement of a question that was asked again.
+- A saved correction stays valid when participants ask each other or report in the same round.
+- A one-off request the provider refused no longer counts as withdrawn by you.
 
 ## v0.1.0-alpha.4
 

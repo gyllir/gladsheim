@@ -481,6 +481,11 @@ pub(super) fn insert(
 /// `pass` on a voice, in any state: the owner takes the commission back.
 /// What was provably never sent costs no turn. A reply that arrives later
 /// is refused.
+/// The owner took this turn back. A client that ended without an answer did not.
+pub(super) fn withdrawn(job: &Value) -> bool {
+    job["omission"].is_string() && job["native"]["state"] != "done"
+}
+
 pub(super) fn withdraw(db: &Connection, job: &str) -> Result<Value> {
     let (id, old, open): (String, String, bool) = db.query_row(
         "SELECT review,state,phase IN ('blind','open') FROM jobs JOIN reviews ON review=id WHERE job=?",

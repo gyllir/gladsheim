@@ -1634,7 +1634,10 @@ fn markdown(view: &Value, reader: bool) -> String {
                 );
             }
         }
-        if reader && job["point"].is_object() {
+        if reader && job["repeated"] == true {
+            // Its question can hold a supplement. Only the later turn is linked to its record.
+            out += "Question asked again in a later turn\n\n";
+        } else if reader && job["point"].is_object() {
             out += &format!(
                 "Question about P{}\n\n{}",
                 job["point"]["number"],
