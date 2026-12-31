@@ -116,22 +116,18 @@ pub(super) fn edit_fields(
     let mut pos = values[selected].chars().count();
     let color = env::var_os("NO_COLOR").is_none();
     loop {
-        let mut invalid_target = false;
+        let mut refused = None;
         if let Some(e) = editor.as_mut()
             && let Some(target) = e.target.as_mut()
-            && target
-                .sync(
-                    e.home,
-                    e.config,
-                    &mut e.plan,
-                    &mut values,
-                    repo_field == Some(selected),
-                )
-                .is_err()
+            && let Err(error) = target.sync(
+                e.home,
+                e.config,
+                &mut e.plan,
+                &mut values,
+                repo_field == Some(selected),
+            )
         {
-            invalid_target = true;
-            warning =
-                Some("Check repository access and project settings. F8 chooses another checkout.");
+            refused = Some(format!("{error} · F8 chooses another checkout"));
         }
         if selected < values.len() {
             pos = pos.min(values[selected].chars().count());
@@ -269,7 +265,7 @@ pub(super) fn edit_fields(
             if rejected {
                 "Text incomplete. Ctrl-U clear or Backspace to correct."
             } else {
-                warning.unwrap_or(hint)
+                refused.as_deref().or(warning).unwrap_or(hint)
             },
             GOLD,
         );
@@ -554,7 +550,7 @@ pub(super) fn edit_fields(
             }
             _ => false,
         };
-        if invalid_target
+        if refused.is_some()
             && (submit || matches!(&event,Event::Key(k) if matches!(k.code,KeyCode::F(4..=7))))
         {
             selected = repo_field.unwrap();

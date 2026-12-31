@@ -79,7 +79,11 @@ impl Process {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .spawn()?;
+            .spawn()
+            .with_context(|| {
+                let name = c.get_program().to_string_lossy();
+                format!("Cannot start {name}. Check that it is installed and on PATH")
+            })?;
         let out = child.stdout.take().unwrap();
         // Keep the worker responsive to stop and deadlines even if a harness
         // stops draining stdin in the middle of a large request.

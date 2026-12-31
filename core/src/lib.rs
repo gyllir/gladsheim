@@ -2940,7 +2940,7 @@ fn apply_room(
                     ensure!(tx.prepare("SELECT 1 FROM reviews WHERE id=? AND phase IN ('open','blind')")?.exists([&id])?, "review closed");
                     ensure!(
                         old == "reserved" || old == "uncertain",
-                        "job must be reserved or uncertain"
+                        "This turn was not started. Run gladsheim start {job} first, or use gladsheim reply {job} TEXT"
                     );
                     if worker {
                         ensure!(

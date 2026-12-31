@@ -1447,6 +1447,12 @@ pub(super) fn perform(
             return Ok(Some((id, provider_limits::scheduled(&out))));
         }
         'd' => {
+            let confirmed = |n: &Value| {
+                let points = view["points"].as_array().into_iter().flatten();
+                points
+                    .filter(|p| p["number"] == *n)
+                    .any(|p| p["status"] == "confirmed")
+            };
             let left: Vec<String> = view["unresolved"]
                 .as_array()
                 .into_iter()
@@ -1460,6 +1466,7 @@ pub(super) fn perform(
                         .and_then(|p| p["missing_source"].as_str())
                     {
                         Some(source) => format!("P{n} not checkable · missing {source}"),
+                        None if confirmed(n) => format!("P{n} confirmed, not fixed"),
                         None => format!("P{n}"),
                     }
                 })

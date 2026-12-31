@@ -245,7 +245,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             let mut out = io::stdout().lock();
             write!(
                 out,
-                "\x1b[{h};1H\x1b[2K Engine unreachable. Trying again every second. Ctrl-C quits."
+                "\x1b[{h};1H\x1b[2K Engine unreachable. Trying again every second. gladsheim up starts it. Ctrl-C quits."
             )?;
             out.flush()?;
             previous = " ".into();
@@ -853,12 +853,13 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
         }
         let mut hits = Vec::new();
         let buttons = if owner {
+            let manual = (!native_enabled).then(|| by_hand(&view)).flatten();
             let message = if notice.is_empty() && !activity.is_empty() {
                 &activity
             } else if !compatible && notice.is_empty() {
                 "Engine mismatch. Finish work, run gladsheim shutdown, then reopen with this build."
-            } else if !native_enabled && notice.is_empty() && view["phase"] == "blind" {
-                "CLI handoffs only. Start a fresh engine with room --enable-native for models."
+            } else if let Some(manual) = manual.as_ref().filter(|_| notice.is_empty()) {
+                manual
             } else {
                 &notice
             };
@@ -1401,6 +1402,18 @@ fn header(title: &str, own: &str, engine: &str, columns: usize) -> (String, Stri
     (clip(title, left), stamp)
 }
 
+/// Without models the owner carries the text. The start of the line must fit 80 columns.
+fn by_hand(view: &Value) -> Option<String> {
+    let job = view["jobs"]
+        .as_array()?
+        .iter()
+        .find(|j| j["state"] == "ready")?;
+    Some(format!(
+        "CLI handoffs only. gladsheim prompt {} {}. With --id-only it names the JOB for gladsheim reply JOB -. For models reopen with room --enable-native.",
+        field(&view["id"]),
+        field(&job["seat"])
+    ))
+}
 fn last_answer(view: &Value) -> Option<&Value> {
     view["jobs"]
         .as_array()?

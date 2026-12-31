@@ -19,7 +19,7 @@ private workspace. Use a normal account and a private directory.
 
 - Ubuntu 24.04 ships Git 2.43. Install a newer one from the
   [Git maintainers' PPA](https://launchpad.net/~git-core/+archive/ubuntu/ppa).
-- macOS ships an older Python. Run `brew install git python@3.13`.
+- macOS ships an older Python. Run `brew install git python`.
 - On Windows install [Git for Windows](https://git-scm.com/download/win) and
   [Python](https://www.python.org/downloads/windows/) with both on PATH.
 
@@ -28,7 +28,7 @@ write `shasum -a 256` instead of `sha256sum`.
 
 ```sh
 file=gladsheim-linux-x86_64-musl.zip
-release=https://github.com/gyllir/gladsheim/releases/download/v0.1.0-beta.1
+release=https://github.com/gyllir/gladsheim/releases/download/v0.1.0-beta.2
 mkdir -m 700 gladsheim && cd gladsheim
 curl -fLO "$release/$file" -fLO "$release/gladsheim-checksums.txt"
 grep " $file\$" gladsheim-checksums.txt | sha256sum -c && unzip "$file"
@@ -38,7 +38,7 @@ On Windows 11 run in PowerShell
 
 ```powershell
 $file = "gladsheim-windows-x86_64.zip"
-$release = "https://github.com/gyllir/gladsheim/releases/download/v0.1.0-beta.1"
+$release = "https://github.com/gyllir/gladsheim/releases/download/v0.1.0-beta.2"
 mkdir gladsheim; cd gladsheim
 curl.exe -fLO "$release/$file" -fLO "$release/gladsheim-checksums.txt"
 (Get-FileHash $file).Hash; Select-String $file gladsheim-checksums.txt
@@ -83,7 +83,7 @@ python.exe scripts\demo.py --interactive
 ```
 
 **Put the program on your PATH.** The other pages write `gladsheim` without a
-path. On Linux or macOS add this line to `~/.profile` or your shell's settings,
+path. On Linux add this line to `~/.profile`, on macOS to `~/.zprofile`,
 with the directory you unpacked to:
 
 ```sh
@@ -104,14 +104,22 @@ the same place as PATH, before you start the engine.
 **Ask your first question.** Answers from models need Claude Code or Codex CLI,
 signed in with your own account. Run
 `./gladsheim room --enable-native` (Windows `.\gladsheim.exe room --enable-native`).
-Press **o**, type the question and press **F7**. This checks both clients
+In an open room press **Esc** first. Then press **o**, type the question and press **F7**. This checks both clients
 and lists available profiles. Inside the list, **F2** jumps to Claude and
 **F3** to Codex. If a client needs attention, its shortcut highlights
 the next step. Enter on that line leaves the list open. Use the other
 client's shortcut to continue. Confirm a profile with Enter or press Esc
 to keep the previous choice. In the message field press **Enter** on Unix or **F2** on Windows to send. If a client needs sign-in, keep the draft open,
 sign in from another terminal and press **F7** again. Your saved defaults
-stay intact. For a manual room use `./gladsheim room` or `.\gladsheim.exe room`.
+stay intact. For a manual room use `./gladsheim room` or `.\gladsheim.exe room`. No model starts there.
+You carry the question to an agent and its answer back, as the room says:
+
+```sh
+JOB=$(gladsheim prompt ROOM a --id-only)  # the turn
+gladsheim prompt ROOM a                   # the text for the agent
+gladsheim reply "$JOB" -                  # paste the answer, end with Ctrl-D
+```
+
 The client check reads local login status and model lists. An expired
 session can still fail at the provider. If that happens, sign in again on
 the named engine host. The turn stays ready and costs nothing. Start it again after signing in.
@@ -126,10 +134,16 @@ it also lets your session [call in a second opinion](second-opinion.md#call-in-a
 
 ## Update or remove
 
-Wait until no answer is running. Stop the engine, save its data and unpack the
-new ZIP over the old one.
+Wait until no answer is running. Download the new ZIP and check it. Stop the engine, save its data and unpack the
+new ZIP over the old one. Set `file` and `release` as in the first section, with the new
+version. On macOS write `shasum -a 256`.
 
 ```sh
+cd ~/gladsheim
+file=gladsheim-linux-x86_64-musl.zip
+release=https://github.com/gyllir/gladsheim/releases/download/v0.1.0-beta.2
+curl -fLO "$release/$file" -fLO "$release/gladsheim-checksums.txt"
+grep " $file\$" gladsheim-checksums.txt | sha256sum -c || echo "Stop here, the download is damaged."
 gladsheim shutdown
 gladsheim backup "$HOME" && unzip -o "$file"
 ```
@@ -137,6 +151,11 @@ gladsheim backup "$HOME" && unzip -o "$file"
 On Windows
 
 ```powershell
+cd ~\gladsheim
+$file = "gladsheim-windows-x86_64.zip"
+$release = "https://github.com/gyllir/gladsheim/releases/download/v0.1.0-beta.2"
+curl.exe -fLO "$release/$file" -fLO "$release/gladsheim-checksums.txt"
+(Get-FileHash $file).Hash; Select-String $file gladsheim-checksums.txt
 gladsheim shutdown
 gladsheim backup $HOME
 if ($LASTEXITCODE) { "Backup failed, nothing was replaced." } else { Expand-Archive -Force $file . }
@@ -152,7 +171,8 @@ bridge or running assignments [rehearse the upgrade](update.md) first.
 To remove Gladsheim, stop the engine and run `gladsheim doctor --paths`. It shows where
 your rooms, settings, downloaded sources and working copies are. Rooms from before
 v0.1.0-beta.2 can have copies named `gladsheim-*` in the temporary directory. Then delete the program
-directory, and the data only if you no longer need the history.
+directory and the line in your shell settings. The data and the folders `gladsheim-XXXXXX`
+that `backup` created can go if you no longer need the history.
 
 ## Use Nix
 

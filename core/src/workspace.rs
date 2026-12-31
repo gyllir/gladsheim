@@ -704,7 +704,9 @@ fn explain(e: anyhow::Error, meaning: impl FnOnce() -> String) -> anyhow::Error 
 }
 /// Use Git's relative path so checkout names with whitespace survive intact.
 pub fn repository_root(directory: &Path) -> Result<std::path::PathBuf> {
-    let directory = directory.canonicalize()?;
+    let directory = directory
+        .canonicalize()
+        .with_context(|| format!("No such repository: {}", directory.display()))?;
     let up = git(&directory, &["rev-parse", "--show-cdup"]).map_err(|e| {
         explain(e, || {
             format!("Not a Git repository: {}", directory.display())
@@ -745,7 +747,7 @@ pub fn resolve_commit(repo: &Path, revision: &str) -> Result<String> {
     .map_err(|e| {
         explain(e, || {
             format!(
-                "No commit {revision} in {}. Choose a Git repository with at least one commit",
+                "No commit {revision}. Choose a Git repository with at least one commit: {}",
                 repo.display()
             )
         })

@@ -94,9 +94,10 @@ pub fn setup(home: &Path) -> Result<()> {
             .context("choose up to eight seats")?;
         let spec = choices
             .get(
-                n.parse::<usize>()?
-                    .checked_sub(1)
-                    .context("number from list required")?,
+                n.parse::<usize>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .with_context(|| format!("Enter numbers from the list, not {n}"))?,
             )
             .context("unknown profile")?;
         text += &format!("{seat} = \"{spec}\"\n");

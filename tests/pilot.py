@@ -3733,7 +3733,7 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         empty.mkdir()
         self.assertIn("Not a Git repository",self.exec("new","T","--repo",str(empty)).stderr)
         sp.run(["git","init","-q",str(empty)],check=True)
-        self.assertIn("No commit HEAD in",self.exec("new","T","--repo",str(empty)).stderr)
+        self.assertIn("No commit HEAD. Choose",self.exec("new","T","--repo",str(empty)).stderr)
         room=self.ok("topic","Any gaps?","Why")["id"]
         os.rename(self.ok("prompt",room,"a")["path"],self.root/"gone")
         self.assertIn("is gone. Was the temporary directory emptied?",self.exec("prompt",room,"a").stderr)
@@ -6549,7 +6549,7 @@ exec "{git}" "$@"
         step(b"Git review",b"n")
         step(b"Review question",b"Check change\t\x15missing-dir\t\x15test-ref\r\r")
         # Invalid paths now keep the editor open for correction or F8.
-        step(b"Check repository access",b"\x1b")
+        step(b"No such repository",b"\x1b")
         step(b"Git review",b"n")
         page=step(b"Review question",b"\x1b")
         for text in (b"Check change",b"missing-dir",b"test-ref"):

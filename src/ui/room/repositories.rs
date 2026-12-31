@@ -282,6 +282,12 @@ impl Target {
                 self.edits.hours = Some(values[i + 3].clone());
             }
         }
+        if !editing_path
+            && let Some(rest) = values[i].strip_prefix("~/")
+            && let Some(user) = env::home_dir()
+        {
+            values[i] = user.join(rest).to_string_lossy().into_owned();
+        }
         let path = &values[i];
         if (!editing_path || path.is_empty()) && self.applied.as_ref() != Some(path) {
             let target = if path.is_empty() {

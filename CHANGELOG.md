@@ -3,6 +3,11 @@
 ## Unreleased
 
 - Working copies are in the folder `work` of the Gladsheim home when `GLADSHEIM_WORK` is not set. Before, they were in the temporary directory, which many systems empty at a restart, and then a room could not go on. Existing rooms keep their place. `gladsheim retire` and `gladsheim retention` need `GLADSHEIM_WORK` set to the temporary directory for them.
+- A room without models shows the command that prints the text for the agent.
+- In a Git review the repository can start with `~/`, and a wrong path is named.
+- Errors name a missing client, repository or Gladsheim home instead of `No such file or directory`.
+- Before a decision the room marks points that are confirmed but not fixed.
+- The installation guide covers a room without models, the download of an update, PATH on macOS and what stays behind after removal.
 
 ## v0.1.0-beta.1
 

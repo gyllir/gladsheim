@@ -79,7 +79,9 @@ pub fn backup(home: &Path, parent: &Path) -> Result<Value> {
     let _guard = exclusive(home)?;
     let path = home.join("state.sqlite3");
     ensure!(
-        path.symlink_metadata()?.is_file(),
+        path.symlink_metadata()
+            .with_context(|| format!("No Gladsheim data in {}", home.display()))?
+            .is_file(),
         "expected local database"
     );
     let db = Connection::open(&path)?;
