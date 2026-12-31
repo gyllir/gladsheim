@@ -111,14 +111,16 @@ the next step. Enter on that line leaves the list open. Use the other
 client's shortcut to continue. Confirm a profile with Enter or press Esc
 to keep the previous choice. In the message field press **Enter** on Unix or **F2** on Windows to send. If a client needs sign-in, keep the draft open,
 sign in from another terminal and press **F7** again. Your saved defaults
-stay intact. For a manual room use `./gladsheim room` or `.\gladsheim.exe room`. No model starts there.
-You carry the question to an agent and its answer back, as the room says:
+stay intact. For a manual room use `./gladsheim room` or `.\gladsheim.exe room`. A running engine keeps
+its models, so run `gladsheim shutdown` first. You carry the question to an agent and its answer back, as the room says:
 
 ```sh
 JOB=$(gladsheim prompt ROOM a --id-only)  # the turn
 gladsheim prompt ROOM a                   # the text for the agent
 gladsheim reply "$JOB" -                  # paste the answer, end with Ctrl-D
 ```
+
+In PowerShell write `$JOB = gladsheim prompt ROOM a --id-only` and end with Ctrl-Z and Enter.
 
 The client check reads local login status and model lists. An expired
 session can still fail at the provider. If that happens, sign in again on
@@ -135,7 +137,7 @@ it also lets your session [call in a second opinion](second-opinion.md#call-in-a
 ## Update or remove
 
 Wait until no answer is running. Download the new ZIP and check it. Stop the engine, save its data and unpack the
-new ZIP over the old one. Set `file` and `release` as in the first section, with the new
+new ZIP over the old one. If no engine was running, `shutdown` says so and the rest goes on. Set `file` and `release` as in the first section, with the new
 version. On macOS write `shasum -a 256`.
 
 ```sh
@@ -143,9 +145,10 @@ cd ~/gladsheim
 file=gladsheim-linux-x86_64-musl.zip
 release=https://github.com/gyllir/gladsheim/releases/download/v0.1.0-beta.2
 curl -fLO "$release/$file" -fLO "$release/gladsheim-checksums.txt"
-grep " $file\$" gladsheim-checksums.txt | sha256sum -c || echo "Stop here, the download is damaged."
-gladsheim shutdown
-gladsheim backup "$HOME" && unzip -o "$file"
+grep " $file\$" gladsheim-checksums.txt | sha256sum -c && {
+  gladsheim shutdown
+  gladsheim backup "$HOME" && unzip -o "$file"
+}
 ```
 
 On Windows
@@ -155,10 +158,13 @@ cd ~\gladsheim
 $file = "gladsheim-windows-x86_64.zip"
 $release = "https://github.com/gyllir/gladsheim/releases/download/v0.1.0-beta.2"
 curl.exe -fLO "$release/$file" -fLO "$release/gladsheim-checksums.txt"
-(Get-FileHash $file).Hash; Select-String $file gladsheim-checksums.txt
-gladsheim shutdown
-gladsheim backup $HOME
-if ($LASTEXITCODE) { "Backup failed, nothing was replaced." } else { Expand-Archive -Force $file . }
+if (-not (Select-String "$((Get-FileHash $file).Hash)  $file" gladsheim-checksums.txt)) {
+  "Download damaged, nothing was replaced."
+} else {
+  gladsheim shutdown
+  gladsheim backup $HOME
+  if ($LASTEXITCODE) { "Backup failed, nothing was replaced." } else { Expand-Archive -Force $file . }
+}
 ```
 
 Then start Gladsheim the way you did before, for example with `gladsheim room --enable-native`.

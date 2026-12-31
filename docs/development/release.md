@@ -1,6 +1,6 @@
 # Release
 
-Versions follow the form `0.1.0-beta.1`. A tag is the version with a
+Versions follow the form `0.1.0-beta.2`. A tag is the version with a
 leading `v`. Published releases are immutable, so check everything first.
 
 1. Set the version in `Cargo.toml` and `core/Cargo.toml`, run
@@ -14,15 +14,15 @@ leading `v`. Published releases are immutable, so check everything first.
    again, compares the tag with the version and attests the ZIPs.
 
    ```sh
-   git -c gpg.format=ssh -c user.signingkey=RELEASE_KEY.pub tag -s v0.1.0-beta.1 -m "Gladsheim v0.1.0-beta.1"
-   git push origin v0.1.0-beta.1
+   git -c gpg.format=ssh -c user.signingkey=RELEASE_KEY.pub tag -s v0.1.0-beta.2 -m "Gladsheim v0.1.0-beta.2"
+   git push origin v0.1.0-beta.2
    ```
 
 4. Download the artifact `release` of that run. Create a draft
    pre-release with its files, verify the ZIPs once more, then publish.
 
    ```sh
-   gh release create v0.1.0-beta.1 --draft --prerelease --verify-tag --notes-file NOTES.md release/*
+   gh release create v0.1.0-beta.2 --draft --prerelease --verify-tag --notes-file NOTES.md release/*
    ```
 
 ## Verify a tag
@@ -32,5 +32,5 @@ The [release signer](../release-signers) has the Ed25519 fingerprint
 trusted copy and confirm the fingerprint through another channel.
 
 ```sh
-git -c gpg.ssh.allowedSignersFile="$PWD/docs/release-signers" verify-tag v0.1.0-beta.1
+git -c gpg.ssh.allowedSignersFile="$PWD/docs/release-signers" verify-tag v0.1.0-beta.2
 ```

@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -2938,10 +2938,14 @@ fn apply_room(
                         return Ok(json!({"job":job,"state":old,"new":false}));
                     }
                     ensure!(tx.prepare("SELECT 1 FROM reviews WHERE id=? AND phase IN ('open','blind')")?.exists([&id])?, "review closed");
-                    ensure!(
-                        old == "reserved" || old == "uncertain",
-                        "This turn was not started. Run gladsheim start {job} first, or use gladsheim reply {job} TEXT"
-                    );
+                    match old.as_str() {
+                        "reserved" | "uncertain" => (),
+                        "ready" => bail!(
+                            "This turn was not started. Run gladsheim start {job} first, or use gladsheim reply {job} TEXT"
+                        ),
+                        "done" => bail!("This turn is already closed. Its answer stays as it is"),
+                        _ => bail!("job must be reserved or uncertain, it is {old}"),
+                    }
                     if worker {
                         ensure!(
                             answers::waiting(&tx, &id, job)?,

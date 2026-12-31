@@ -32,7 +32,10 @@ impl fmt::Display for Problem {
                 f,
                 "insufficient space or quota. Free space or change GLADSHEIM_WORK."
             ),
-            "git" => write!(f, "Git 2.45 or later is missing from the engine's PATH."),
+            "git" => write!(
+                f,
+                "Git 2.45 or later is missing from the engine's PATH. After installing it, run gladsheim shutdown and start again."
+            ),
             "access" => write!(
                 f,
                 "check create, write, rename and delete permissions or change GLADSHEIM_WORK."

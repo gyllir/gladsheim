@@ -286,6 +286,7 @@ impl Target {
             && let Some(rest) = values[i].strip_prefix("~/")
             && let Some(user) = env::home_dir()
         {
+            let rest = rest.trim_start_matches(std::path::is_separator);
             values[i] = user.join(rest).to_string_lossy().into_owned();
         }
         let path = &values[i];

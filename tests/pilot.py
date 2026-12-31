@@ -7101,7 +7101,7 @@ esac
         step(b"Git review with a group",b"\x1b[A\r")
         step(b"Git review group",b"\x1b[A"*8+b"\r")
         step(b"Review question",b"Check this\r")
-        step(b"CLI handoffs only")
+        self.assertRegex(step(b"By hand: "),rb"gladsheim prompt [0-9a-f-]{36} a ")
         self.assertEqual(len(self.ok("list")),1)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
@@ -7118,7 +7118,7 @@ esac
                 step(b"Git review group",b"\x1b[A"*(9-size)+b"\r")
                 step(b"Review question",b"Independent opinions\x0ft")
                 step(b"Choose a template",b"\t\r\r\r")
-                self.assertIn(b"[z] Groups",step(b"CLI handoffs only"))
+                self.assertIn(b"[z] Groups",step(b"By hand: "))
                 i=self.ok("list")[0]["id"]
                 v=self.ok("show",i)
                 seats="abcdefgh"[:size]

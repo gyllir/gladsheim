@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-beta.2
+
+Restart the engine, the clients and the bridge together. The protocol (28) and the databases stay as they are in beta.1.
 
 - Working copies are in the folder `work` of the Gladsheim home when `GLADSHEIM_WORK` is not set. Before, they were in the temporary directory, which many systems empty at a restart, and then a room could not go on. Existing rooms keep their place. `gladsheim retire` and `gladsheim retention` need `GLADSHEIM_WORK` set to the temporary directory for them.
 - A room without models shows the command that prints the text for the agent.

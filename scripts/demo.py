@@ -23,6 +23,10 @@ if not binary:
     raise SystemExit("Build first with cargo build --locked")
 
 
+if not shutil.which("git"):
+    raise SystemExit("Gladsheim needs Git 2.45 or later. Install it, then open a new terminal")
+
+
 def choose(prompt, choices):
     tty_input = sys.stdin.isatty()
     if tty_input and os.name == "nt":

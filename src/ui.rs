@@ -241,11 +241,13 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
         });
         // An engine that restarts keeps the room; this window keeps what was typed.
         if index.is_err() && connected {
-            let (_, h) = terminal::size()?;
+            let (w, h) = terminal::size()?;
             let mut out = io::stdout().lock();
+            let note = " Engine unreachable. Trying again. gladsheim up starts it. Ctrl-C quits.";
             write!(
                 out,
-                "\x1b[{h};1H\x1b[2K Engine unreachable. Trying again every second. gladsheim up starts it. Ctrl-C quits."
+                "\x1b[{h};1H\x1b[2K{}",
+                clip(note, usize::from(w).saturating_sub(1))
             )?;
             out.flush()?;
             previous = " ".into();
@@ -1402,17 +1404,25 @@ fn header(title: &str, own: &str, engine: &str, columns: usize) -> (String, Stri
     (clip(title, left), stamp)
 }
 
-/// Without models the owner carries the text. The start of the line must fit 80 columns.
+/// Without models the owner carries the text. The command must fit 74 columns.
 fn by_hand(view: &Value) -> Option<String> {
+    let open = matches!(field(&view["phase"]), "blind" | "open")
+        && view["paused"] != true
+        && view["remaining"].as_i64().is_some_and(|n| n > 0);
     let job = view["jobs"]
         .as_array()?
         .iter()
-        .find(|j| j["state"] == "ready")?;
-    Some(format!(
-        "CLI handoffs only. gladsheim prompt {} {}. With --id-only it names the JOB for gladsheim reply JOB -. For models reopen with room --enable-native.",
-        field(&view["id"]),
-        field(&job["seat"])
-    ))
+        .find(|j| open && j["state"] == "ready" && gladsheim_core::delivery::startable(view, j));
+    match job {
+        Some(job) => Some(format!(
+            "By hand: gladsheim prompt {} {} · With --id-only it names the JOB for gladsheim reply JOB - · Models: room --enable-native",
+            field(&view["id"]),
+            field(&job["seat"])
+        )),
+        None => (view["phase"] == "blind").then(|| {
+            "CLI handoffs only. Start a fresh engine with room --enable-native for models.".into()
+        }),
+    }
 }
 fn last_answer(view: &Value) -> Option<&Value> {
     view["jobs"]

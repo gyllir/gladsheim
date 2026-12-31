@@ -113,10 +113,12 @@ pub(super) fn edit_fields(
     let mut values: Vec<_> = fields.iter().map(|(_, value)| value.clone()).collect();
     let count = fields.len() + usize::from(start.is_some());
     let mut warning = None;
+    // The repository and what is wrong with it. It stays until the path changes.
+    let mut refused: Option<(String, String)> = None;
     let mut pos = values[selected].chars().count();
     let color = env::var_os("NO_COLOR").is_none();
     loop {
-        let mut refused = None;
+        let mut invalid_target = false;
         if let Some(e) = editor.as_mut()
             && let Some(target) = e.target.as_mut()
             && let Err(error) = target.sync(
@@ -127,7 +129,11 @@ pub(super) fn edit_fields(
                 repo_field == Some(selected),
             )
         {
-            refused = Some(format!("{error} · F8 chooses another checkout"));
+            invalid_target = true;
+            let path = repo_field.map(|i| values[i].clone()).unwrap_or_default();
+            refused = Some((path, format!("{error} · F8 chooses another checkout")));
+        } else if repo_field != Some(selected) {
+            refused = None;
         }
         if selected < values.len() {
             pos = pos.min(values[selected].chars().count());
@@ -265,7 +271,12 @@ pub(super) fn edit_fields(
             if rejected {
                 "Text incomplete. Ctrl-U clear or Backspace to correct."
             } else {
-                refused.as_deref().or(warning).unwrap_or(hint)
+                refused
+                    .as_ref()
+                    .filter(|(path, _)| repo_field.is_some_and(|i| values[i] == *path))
+                    .map(|(_, why)| why.as_str())
+                    .or(warning)
+                    .unwrap_or(hint)
             },
             GOLD,
         );
@@ -550,7 +561,7 @@ pub(super) fn edit_fields(
             }
             _ => false,
         };
-        if refused.is_some()
+        if invalid_target
             && (submit || matches!(&event,Event::Key(k) if matches!(k.code,KeyCode::F(4..=7))))
         {
             selected = repo_field.unwrap();
