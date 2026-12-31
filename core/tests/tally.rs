@@ -116,6 +116,43 @@ fn tally_follows_the_original_turn() -> Result<()> {
 }
 
 #[test]
+fn assignment_steps_keep_their_verdict_and_start() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = open(&dir.path().join("home"))?;
+    db.execute_batch(
+        r#"
+        INSERT INTO reviews(id,question,revision,phase,remaining,deadline) VALUES('r','q','1','open',0,0);
+        INSERT INTO work_orders(ticket,review,state,plan,stamp,result) VALUES
+          ('t','r','complete','{"minutes":10}','s','{"history":[{"role":"writer"},{"role":"reviewer","verdict":"pass"}]}');
+        INSERT INTO work_steps(job,ticket,seq,role,profile,path,base,deadline,outcome) VALUES
+          ('limited','t',1,'writer','claude:one:high','','',unixepoch()-172800,'held'),
+          ('w','t',2,'writer','claude:one:high','','',unixepoch()-172800,'queued'),
+          ('r','t',3,'reviewer','codex:two:low','','',unixepoch()+600,'complete');
+        INSERT INTO provider_limits(review,job,provider,window,status) VALUES('r','limited','claude','usage','rejected');
+    "#,
+    )?;
+    let rows = apply(&mut db, Action::Tally { days: None })?["rows"].take();
+    assert_eq!(
+        (&rows[0]["writer"], &rows[0]["unanswered"]),
+        (&json!(2), &json!(1))
+    );
+    assert_eq!(
+        (&rows[1]["pass"], &rows[1]["unanswered"]),
+        (&json!(1), &json!(0))
+    );
+    // The later deadline includes the wait for the owner's answer.
+    assert_eq!(
+        apply(&mut db, Action::Tally { days: Some(1) })?["rows"],
+        json!([])
+    );
+    assert_eq!(
+        apply(&mut db, Action::Tally { days: Some(3) })?["rows"],
+        rows
+    );
+    Ok(())
+}
+
+#[test]
 fn released_session_keeps_only_its_revealed_findings() -> Result<()> {
     use Action::*;
     let dir = tempfile::tempdir()?;
@@ -147,6 +184,16 @@ fn released_session_keeps_only_its_revealed_findings() -> Result<()> {
         release,
         session: None,
     };
+    // B was seated and left again before its answer. That one is the owner's.
+    for release in [false, true] {
+        let seat = Seat {
+            id: id.clone(),
+            seat: "b".into(),
+            release,
+            session: None,
+        };
+        apply(&mut db, seat)?;
+    }
     apply(&mut db, seat(false))?;
     for j in view["jobs"].as_array().unwrap() {
         apply(

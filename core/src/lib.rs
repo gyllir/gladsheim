@@ -3036,7 +3036,8 @@ fn apply_room(
             if participants::roster(&tx, &id)? != people {
                 tx.execute("UPDATE note_grants SET scope='' WHERE review=?", [&id])?;
             }
-            event(&tx, &id, &format!("seat {seat}"), None, "owner")?;
+            let kind = if release { "seat released" } else { "seat" };
+            event(&tx, &id, &format!("{kind} {seat}"), None, "owner")?;
             state(&tx, &id)?
         }
         SetOrder { id, order } => {

@@ -123,6 +123,7 @@ Terminal
 - Search finds published answers of stopped rooms and no longer matches internal field names.
 - `gladsheim source pin` accepts a tag of the remote. Files with a backslash or a leading space in their name no longer block updates and removal.
 - The check for a public GitHub repository no longer uses a login from `~/.netrc`.
+- `gladsheim tally` counts repeated assignment steps correctly and dates all steps of an assignment by its start. Answers given after a session left its seat count as yours.
 
 ## v0.1.0-alpha.4
 

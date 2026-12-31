@@ -158,8 +158,9 @@ pub(super) fn report(db: &Connection, days: Option<u32>) -> Result<Value> {
     ensure!(days != Some(0), "days must be positive");
     let since: Option<i64> = db.query_row("SELECT unixepoch()-?*86400", [days], |r| r.get(0))?;
     let mut totals = BTreeMap::<String, Counts>::new();
-    // Work history has one entry per recorded answer, in step order. A failure ends
-    // the assignment. Steps share its deadline and have no individual timestamp.
+    // Work history has one entry per recorded answer, in step order. A step refused by a
+    // usage limit has none and can be repeated. Any other failure ends the assignment.
+    // Its first deadline dates all steps: later ones include the wait for the owner.
     let mut turns = db.prepare(
         "SELECT provider||':'||model||':'||effort, 'room', usage, t.job IS NOT NULL,
                 state='done' AND answer IS NOT NULL, NULL,
@@ -172,11 +173,16 @@ pub(super) fn report(db: &Connection, days: Option<u32>) -> Result<Value> {
              ORDER BY kind='reserved' DESC, seq DESC LIMIT 1)>=?1
          UNION ALL
          SELECT profile,role,usage,tool_issue,0,
-                json_extract(result,'$.history['||(seq-1)||'].verdict'),
-                outcome IN ('uncertain','cancelled') OR (outcome='held'
-                    AND json_array_length(result,'$.history')<seq), NULL
-         FROM work_steps JOIN work_orders USING(ticket)
-         WHERE ?1 IS NULL OR coalesce(deadline-60*json_extract(plan,'$.minutes'),changed)>=?1",
+                json_extract(result,'$.history['||(seq-1-refused)||'].verdict'),
+                outcome IN ('uncertain','cancelled') OR limited OR (outcome='held'
+                    AND json_array_length(result,'$.history')<seq-refused), NULL
+         FROM (SELECT *,min(deadline) OVER (PARTITION BY ticket) AS first_deadline,
+                coalesce(sum(limited) OVER (PARTITION BY ticket ORDER BY seq
+                    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS refused
+              FROM (SELECT *,outcome='held' AND EXISTS(SELECT 1 FROM provider_limits l
+                    WHERE l.job=work_steps.job AND l.status='rejected') AS limited FROM work_steps))
+         JOIN work_orders USING(ticket)
+         WHERE ?1 IS NULL OR coalesce(first_deadline-60*json_extract(plan,'$.minutes'),changed)>=?1",
     )?;
     let mut rows = turns.query([since])?;
     while let Some(row) = rows.next()? {
@@ -234,8 +240,9 @@ pub(super) fn report(db: &Connection, days: Option<u32>) -> Result<Value> {
                 ORDER BY kind='reserved' DESC, seq DESC LIMIT 1)>=?1,missing IS NOT NULL
          FROM versions v JOIN jobs j ON j.job=v.source LEFT JOIN native_runs USING(job)
          WHERE version=1 AND (native_runs.job IS NOT NULL OR EXISTS (
-             SELECT 1 FROM events e WHERE e.review=j.review AND e.kind='seat '||j.seat
-             AND e.seq < (SELECT max(seq) FROM events WHERE job=j.job AND kind='done'))
+             SELECT 1 FROM events e WHERE e.kind='seat '||j.seat AND e.seq=(
+                 SELECT max(seq) FROM events WHERE review=j.review AND kind IN ('seat '||j.seat,'seat released '||j.seat)
+                 AND seq<(SELECT max(seq) FROM events WHERE job=j.job AND kind='done')))
              OR (NOT EXISTS (SELECT 1 FROM events WHERE job=j.job AND kind='done')
                  AND EXISTS (SELECT 1 FROM participants p WHERE p.review=j.review
                              AND p.seat=j.seat AND p.owner LIKE 'session:%')))
