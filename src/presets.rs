@@ -105,7 +105,11 @@ impl Config {
                 fs::read_to_string(path)?
             }
         };
-        Self::parse_for(&text, is_project).context("Check config.toml")
+        Self::parse_for(&text, is_project).context(if is_project {
+            "Check the project settings with gladsheim configure --project"
+        } else {
+            "Check config.toml"
+        })
     }
     pub fn parse_for(text: &str, is_project: bool) -> Result<Self> {
         let mut config: Config = toml::from_str(text)?;

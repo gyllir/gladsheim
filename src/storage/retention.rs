@@ -139,11 +139,8 @@ fn inspect(db: &Connection, home: &Path, id: &str, path: &Path) -> Result<String
     let owned = home.canonicalize()?;
     let root = if implementation {
         owned.join("implementations")
-    } else if path.parent() == Some(&owned)
-        && path.file_name().and_then(|s| s.to_str()).is_some_and(|s| {
-            s.starts_with("gladsheim-workspace-") || s.starts_with("gladsheim-topic-")
-        })
-    {
+    } else if path.parent() == Some(&owned) {
+        // Restored checkouts are in the home, and so are those of later checks.
         owned.clone()
     } else {
         PathBuf::from(
@@ -195,14 +192,32 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
             "UPDATE work_orders SET plan=json_set(plan,'$.instruction','[removed]') WHERE review=?",
         ]);
     }
-    if expired.contains(&"decision") {
-        let mut points = db.prepare("SELECT num,body FROM kept_points WHERE review=? AND json_array_length(body,'$.past')>0")?;
+    for category in ["decision", "evidence"] {
+        if !expired.contains(&category) {
+            continue;
+        }
+        let mut points = db.prepare("SELECT num,body FROM kept_points WHERE review=?")?;
         let mut rows = points.query([id])?;
         while let Some(row) = rows.next()? {
             let mut body: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
-            for record in body["past"].as_array_mut().context("invalid history")? {
+            for record in body["past"].as_array_mut().into_iter().flatten() {
                 for decision in record["decisions"].as_array_mut().into_iter().flatten() {
-                    *decision = json!({"verdict":"removed","evidence":decision["evidence"]});
+                    if category == "decision" {
+                        *decision = json!({"verdict":"removed","evidence":decision["evidence"]});
+                    } else {
+                        decision["evidence"] = json!("[removed]");
+                    }
+                }
+                if category == "evidence" {
+                    *record = json!({"review":record["review"],"revision":record["revision"],
+                        "version":record["version"],"decisions":record["decisions"]});
+                }
+            }
+            if category == "evidence" {
+                let past = body["past"].take();
+                body = json!({"number":row.get::<_, i64>(0)?});
+                if past.is_array() {
+                    body["past"] = past;
                 }
             }
             db.execute(
@@ -210,6 +225,8 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
                 params![body.to_string(), id, row.get::<_, i64>(0)?],
             )?;
         }
+    }
+    if expired.contains(&"decision") {
         statements.extend([
             "UPDATE events SET kind=substr(kind,1,instr(kind,' '))||'removed'
              WHERE review=? AND kind GLOB 'P[0-9]* *'
@@ -230,7 +247,12 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
             "DELETE FROM source_previews WHERE review=?",
             "DELETE FROM turn_sources WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "DELETE FROM citations WHERE room=?",
-            "UPDATE jobs SET question='[removed]' WHERE review=? AND job IN (SELECT job FROM point_questions UNION ALL SELECT job FROM reassessments)",
+            // A turn asked again after a usage limit keeps the same prompt.
+            "WITH checks AS (SELECT job,question FROM jobs WHERE review=?1 AND job IN (
+                SELECT job FROM point_questions UNION ALL SELECT job FROM reassessments
+                UNION ALL SELECT check_job FROM points UNION ALL SELECT job FROM check_material))
+             UPDATE jobs SET question='[removed]' WHERE review=?1 AND (job IN (SELECT job FROM checks)
+                OR job IN (SELECT job FROM repeated) AND question IN (SELECT question FROM checks))",
             "DELETE FROM point_questions WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "DELETE FROM counter_statements WHERE job IN (SELECT job FROM jobs WHERE review=?)",
             "UPDATE participants SET owner='local-owner' WHERE review=? AND owner LIKE 'session:%'",
@@ -238,7 +260,6 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
             "UPDATE points SET excerpt='[removed]',question='[removed]' WHERE review=?",
             "UPDATE point_decisions SET evidence='[removed]' WHERE review=?",
             "UPDATE reassessments SET body='{}' WHERE review=?",
-            "UPDATE kept_points SET body=json_object('number',num) WHERE review=?",
             "DELETE FROM point_requests WHERE review=?",
             "UPDATE room_settings SET body=json_set(body,'$.sources',json_array()) WHERE review=?",
             "DELETE FROM note_grants WHERE review=?",
@@ -537,20 +558,51 @@ impl Request {
 }
 
 #[test]
+fn earlier_decisions_outlive_their_evidence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = gladsheim_core::open(&dir.path().join("db"))?;
+    db.execute_batch(r#"INSERT INTO reviews(id,question,revision,remaining,deadline) VALUES('r','q','abc',0,0);
+        INSERT INTO kept_points(review,num,body) VALUES('r',1,'{"number":1,"excerpt":"quote",
+            "past":[{"review":"old","revision":"def","version":1,"excerpt":"quote","question":"private",
+            "decisions":[{"verdict":"deferred","objection":"legal","revisit":"2099-01-15","evidence":"private"}]}]}');"#)?;
+    let body = || -> Result<Value> {
+        let text: String = db.query_row("SELECT body FROM kept_points", [], |r| r.get(0))?;
+        Ok(serde_json::from_str(&text)?)
+    };
+    scrub(&db, "r", &["evidence"])?;
+    assert_eq!(
+        body()?,
+        json!({"number":1,"past":[{"review":"old","revision":"def","version":1,"decisions":[
+            {"verdict":"deferred","objection":"legal","revisit":"2099-01-15","evidence":"[removed]"}]}]})
+    );
+    scrub(&db, "r", &["decision"])?;
+    assert_eq!(
+        body()?["past"][0]["decisions"],
+        json!([{"verdict":"removed","evidence":"[removed]"}])
+    );
+    Ok(())
+}
+
+#[test]
 fn recheck_prompt_expires_with_evidence() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = gladsheim_core::open(&dir.path().join("db"))?;
     db.execute_batch("INSERT INTO reviews(id,question,revision,remaining,deadline) VALUES('r','q','abc',0,0);
-        INSERT INTO jobs(job,review,seat,question) VALUES('j','r','a','private'),('k','r','b','conversation');
+        INSERT INTO jobs(job,review,seat,question) VALUES('j','r','a','private'),('k','r','b','conversation'),
+            ('first','r','a','private'),('check','r','b','private'),('again','r','b','conversation');
+        INSERT INTO repeated VALUES('first'),('again');
+        INSERT INTO points VALUES('r',1,'k',NULL,'x','x','check');
         INSERT INTO reassessments VALUES('j','r',1,1,0,'{}');")?;
     scrub(&db, "r", &["evidence"])?;
     assert!(
         !db.prepare("SELECT 1 FROM jobs WHERE question='private'")?
             .exists([])?
     );
-    assert!(
-        db.prepare("SELECT 1 FROM jobs WHERE question='conversation'")?
-            .exists([])?
-    );
+    let kept: i64 = db.query_row(
+        "SELECT count(*) FROM jobs WHERE question='conversation'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(kept, 2);
     Ok(())
 }

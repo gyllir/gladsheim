@@ -242,6 +242,49 @@ pub fn adopt(home: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The home settings without what only the home may set. Comments and formatting
+/// stay, including multiline strings.
+fn project_seed(mut bytes: Vec<u8>) -> Result<Vec<u8>> {
+    use std::collections::BTreeMap;
+    use toml::{Spanned, Value};
+    #[derive(serde::Deserialize)]
+    struct Seed {
+        sources: Option<Spanned<Value>>,
+        vm: Option<Spanned<Value>>,
+        #[serde(default)]
+        templates: Vec<BTreeMap<String, Spanned<Value>>>,
+    }
+    // The span of a table is only its header.
+    #[derive(serde::Deserialize)]
+    struct Entries {
+        #[serde(default)]
+        vm: BTreeMap<String, Spanned<Value>>,
+    }
+    let text = std::str::from_utf8(&bytes)?;
+    let seed: Seed = toml::from_str(text)?;
+    let entries: Entries = toml::from_str(text)?;
+    let mut spans: Vec<_> = seed
+        .templates
+        .iter()
+        .filter_map(|t| t.get("criteria"))
+        .chain(&seed.sources)
+        .chain(&seed.vm)
+        .chain(entries.vm.values())
+        .map(|value| {
+            let span = value.span();
+            let start = text[..span.start].rfind('\n').map_or(0, |i| i + 1);
+            start..span.end
+        })
+        .collect();
+    // An entry can be inside another span. The outer one is enough.
+    spans.sort_by_key(|s| (s.start, std::cmp::Reverse(s.end)));
+    spans.dedup_by(|next, kept| next.start < kept.end);
+    for span in spans.into_iter().rev() {
+        bytes.drain(span);
+    }
+    Ok(bytes)
+}
+
 pub fn edit(home: &Path, project: bool) -> Result<()> {
     let path = if project {
         project_path(home).context("open a Git project first")?
@@ -251,31 +294,7 @@ pub fn edit(home: &Path, project: bool) -> Result<()> {
     let original = read_settings(&path)?;
     let seed = if project && original.is_none() {
         read_settings(&home.join("config.toml"))?
-            .map(|mut bytes| -> Result<_> {
-                // Keep comments and formatting, including multiline strings.
-                #[derive(serde::Deserialize)]
-                struct Seed {
-                    sources: Option<toml::Spanned<String>>,
-                    #[serde(default)]
-                    templates: Vec<std::collections::BTreeMap<String, toml::Spanned<toml::Value>>>,
-                }
-                let seed: Seed = toml::from_str(std::str::from_utf8(&bytes)?)?;
-                let mut spans: Vec<_> = seed
-                    .templates
-                    .iter()
-                    .filter_map(|t| t.get("criteria").map(|v| v.span()))
-                    .collect();
-                spans.extend(seed.sources.map(|v| v.span()));
-                spans.sort_by_key(|s| s.start);
-                for span in spans.into_iter().rev() {
-                    let start = bytes[..span.start]
-                        .iter()
-                        .rposition(|b| *b == b'\n')
-                        .map_or(0, |i| i + 1);
-                    bytes.drain(start..span.end);
-                }
-                Ok(bytes)
-            })
+            .map(project_seed)
             .transpose()?
     } else {
         None
@@ -288,12 +307,11 @@ pub fn edit(home: &Path, project: bool) -> Result<()> {
         .prefix("settings-")
         .suffix(".toml")
         .tempfile_in(home)?;
-    tmp.write_all(
-        original
-            .as_ref()
-            .or(seed.as_ref())
-            .map_or(template.as_bytes(), |b| b.as_slice()),
-    )?;
+    let draft = original
+        .as_ref()
+        .or(seed.as_ref())
+        .map_or(template.as_bytes(), |b| b.as_slice());
+    tmp.write_all(draft)?;
     tmp.flush()?;
     let editor = env::var_os("VISUAL")
         .or_else(|| env::var_os("EDITOR"))
@@ -309,26 +327,33 @@ pub fn edit(home: &Path, project: bool) -> Result<()> {
         .status()
         .context("set VISUAL to the editor executable")?;
     ensure!(status.success(), "editor cancelled");
-    let edited = read_settings(tmp.path())?.context("editor removed the draft")?;
-    if original.as_ref() == Some(&edited) || (original.is_none() && edited == template.as_bytes()) {
-        return Ok(());
-    }
-    let checked = std::str::from_utf8(&edited)
-        .map_err(anyhow::Error::from)
-        .and_then(|text| presets::Config::parse_for(text, project))
+    ensure!(tmp.path().try_exists()?, "editor removed the draft");
+    let check = || -> Result<Option<Vec<u8>>> {
+        let edited = read_settings(tmp.path())?.context("editor removed the draft")?;
+        if edited == draft {
+            return Ok(None);
+        }
+        presets::Config::parse_for(std::str::from_utf8(&edited)?, project)?;
+        Ok(Some(edited))
+    };
+    let checked = check()
         .context("invalid edits, original retained")
-        .and_then(|_| {
+        .and_then(|edited| {
             ensure!(
-                read_settings(&path)? == original,
+                edited.is_none() || read_settings(&path)? == original,
                 "configuration changed during edit"
             );
-            Ok(())
+            Ok(edited)
         });
-    if let Err(error) = checked {
-        // Fixing a typo must not mean writing everything again.
-        let (_, kept) = tmp.keep()?;
-        return Err(error.context(format!("Not saved. Your edits are in {}", kept.display())));
-    }
+    let edited = match checked {
+        Ok(Some(edited)) => edited,
+        Ok(None) => return Ok(()),
+        Err(error) => {
+            // Fixing a typo must not mean writing everything again.
+            let (_, kept) = tmp.keep()?;
+            return Err(error.context(format!("Not saved. Your edits are in {}", kept.display())));
+        }
+    };
     // Editors can replace the temporary inode. Publish a fresh private file.
     let mut saved = tempfile::NamedTempFile::new_in(home)?;
     saved.write_all(&edited)?;
@@ -405,6 +430,9 @@ pub fn doctor(home: &Path, paths: bool) -> Result<Value> {
     } else {
         "Sandbox check failed. Update Codex before starting a turn."
     });
+    if config == Some(false) && project_path(home).is_ok_and(|p| p.exists()) {
+        report["invalid_settings"] = json!("project");
+    }
     if paths {
         report["paths"] = json!({"home":home,"config":home.join("config.toml"),"database":home.join("state.sqlite3"),"work":work,
             "sources":presets::Config::sources_dir(home).ok()});
@@ -426,6 +454,8 @@ pub fn show_doctor(report: &Value) {
     }
     if status == "unsafe home" {
         println!("Check home ownership and access permissions before starting.");
+    } else if report["invalid_settings"] == "project" {
+        println!("Invalid project settings. Run gladsheim configure --project before starting.");
     } else if report["config_valid"] == false {
         println!("Invalid config.toml. Check the settings before starting.");
     } else if status == "not initialized" {

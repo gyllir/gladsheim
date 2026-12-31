@@ -87,6 +87,14 @@ Clients and assignments
 - `resume ROOM --cancel` works with a stricter `GLADSHEIM_MIN_ISOLATION`.
 - An engine started on a restored home leaves the VMs of the original home alone.
 
+Settings, copies and retention
+
+- The first `configure --project` leaves out `[vm]` and saves nothing if you change nothing. A draft that is too large is kept for correction.
+- `doctor` and error messages name the project settings when those are invalid.
+- Quarantine keeps the working copy of an assignment that waits for a usage limit.
+- In a restored home, rescue and retention accept the working copies of later checks.
+- Expiring evidence also clears the prompts of ordinary checks and of turns that were asked again. Decisions on points carried from an earlier room stay until decisions expire.
+
 ## v0.1.0-alpha.4
 
 Restart the engine and the bridge together (protocol 28). No database migration is needed. The bridge extends its own database when it starts.

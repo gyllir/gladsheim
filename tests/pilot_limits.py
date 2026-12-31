@@ -175,6 +175,24 @@ class Limits(pilot.Pilot):
         self.future_reset(self.work_id)
         self.assertEqual(self.ok(*args, "resume", "--at-reset")["continuation"]["step"], 2)
 
+    def test_quarantine_keeps_checkout_until_reset(self):
+        args = self.implementation("claude-window-block", budget=3)
+        self.ok(*args, "approve", self.stamp)
+        checkout = self.wait_work("held")["checkout"]
+        self.future_reset(self.work_id)
+        self.ok(*args, "resume", "--at-reset")
+        self.kill()
+        job = next(c["job"] for c in self.ok("rescue", "list")["checkouts"] if c["path"] == checkout)
+        move = self.quarantine_args(job)
+        self.assertIn("unfinished assignment", self.exec(*move).stderr)
+
+    def test_assignment_login_refused_by_provider(self):
+        args = self.implementation("expired-login-test")
+        self.ok(*args, "approve", self.stamp)
+        message = self.wait_work("held")["message"]
+        self.assertIn("No prompt was sent", message)
+        self.assertIn("claude auth login", message)
+
     def test_assignment_reset(self):
         args = self.implementation("claude-window-block", budget=3)
         self.ok(*args, "approve", self.stamp)

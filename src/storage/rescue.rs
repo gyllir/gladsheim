@@ -122,10 +122,8 @@ fn root() -> Result<PathBuf> {
 }
 fn eligible(path: &Path, home: &Path, original: &Path) -> Result<()> {
     let owned = home.canonicalize()?;
-    let restored = original.parent() == Some(&owned)
-        && original
-            .file_name()
-            .is_some_and(|s| s.to_string_lossy().starts_with("gladsheim-workspace-"));
+    // Restored checkouts are in the home, and so are those of later checks.
+    let restored = original.parent() == Some(&owned);
     ensure!(
         path.canonicalize()? == path
             && ((restored && path.parent() == Some(&owned))

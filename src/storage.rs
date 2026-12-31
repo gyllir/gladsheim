@@ -317,7 +317,8 @@ fn needed_by_assignment(db: &Connection, path: &str, batch: bool) -> Result<bool
             WHERE j.review=w.review AND input_sha=w.plan->>'base' AND j.path<>''
             ORDER BY CASE WHEN ?2 THEN 0 ELSE j.path=?1 END,j.rowid LIMIT 1)
          UNION ALL SELECT 1 FROM work_orders WHERE state='held'
-         AND result->>'awaiting_answer'=1 AND result->>'checkout'=?1",
+         AND (result->>'awaiting_answer'=1 OR result->>'limit_job' IS NOT NULL)
+         AND result->>'checkout'=?1",
         )?
         .exists(rusqlite::params![path, batch])?)
 }

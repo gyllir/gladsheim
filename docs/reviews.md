@@ -314,7 +314,8 @@ configuration intact. An empty home starts with a commented example.
 
 Run `gladsheim configure --project` inside a Git checkout for a separate
 project configuration. The first edit starts from your home defaults.
-The `sources` directory stays in the home configuration. The engine checks
+The `sources` directory and `[vm]` stay in the home configuration. If you close
+the editor without a change, the project keeps using it. The engine checks
 a guide against the project settings selected by the command line.
 The full override lives in your private home under a hash of the canonical
 Git root. Launch the room there or in a subdirectory. Moving the project

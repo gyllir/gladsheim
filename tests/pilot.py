@@ -6385,6 +6385,10 @@ esac
             self.assertEqual(job["answer"],"Codex fixture")
             config,=self.home.glob("project-*.toml")
             config.write_text('[profiles]\na="broken:secret"\n')
+            self.assertIn("configure --project",self.exec("defaults").stderr)
+            info=sp.run([BIN,"doctor"],env=self.env,cwd=self.repo,text=True,capture_output=True,check=True).stdout
+            self.assertIn("Invalid project settings",info)
+            self.assertNotIn("config.toml",info)
             report=self.ok("doctor","--clients")
             self.assertFalse(report["config_valid"])
             self.assertIn("configure --project",report["next"])
@@ -6426,6 +6430,16 @@ esac
         (kept,)=self.home.glob("settings-*.toml")
         self.assertEqual(kept.read_text(),"invalid")
         kept.unlink()
+        long=self.root/"long-edit"
+        long.write_text("#!/bin/sh\nhead -c 140000 /dev/zero | tr '\\0' '#' > \"$1\"\n")
+        long.chmod(0o700)
+        self.env["VISUAL"]=str(long)
+        self.assertIn(b"Your edits are in",edit().stderr)
+        self.assertEqual(config.read_text(),saved)
+        (kept,)=self.home.glob("settings-*.toml")
+        self.assertEqual(kept.read_text(),"#"*140000)
+        kept.unlink()
+        self.env["VISUAL"]=str(tool)
         self.env["EDIT"]='[defaults]\nchat="Idea workshop"'
         self.assertEqual(edit("--project").returncode,0)
         self.assertEqual(config.read_text(),saved)
@@ -6726,17 +6740,26 @@ esac
     @unittest.skipUnless(os.name=="posix", "requires an editor script")
     def test_project_sources(self):
         config=self.home/"config.toml"
-        config.write_text('sources = '+json.dumps(str(self.root/"downloads"))+' # home\n[profiles]\na="claude:fixture:low"\n')
+        config.write_text('sources = '+json.dumps(str(self.root/"downloads"))+' # home\n[vm]\ncpus = 2 # cores\n'
+                          '# memory\nmemory_gb = 3\n\n[profiles]\na="claude:fixture:low"\n')
         tool=self.root/"editor"
         tool.write_text("#!/usr/bin/env python3\nimport sys\nwith open(sys.argv[1],'a') as f: f.write('b=\"codex:fixture:low\"\\n')\n")
         tool.chmod(0o700)
         self.env["VISUAL"]=str(tool)
         def edit():
             return sp.run([BIN,"configure","--project"],env=self.env,cwd=self.repo,capture_output=True,timeout=10)
+        # Looking at the settings keeps the project on the home settings.
+        self.env["VISUAL"]="true"
+        self.assertEqual(edit().returncode,0)
+        self.assertEqual(list(self.home.glob("project-*.toml")),[])
+        self.env["VISUAL"]=str(tool)
         self.assertEqual(edit().returncode,0)
         project,=self.home.glob("project-*.toml")
         before=project.read_text()
         self.assertNotIn("sources",before)
+        self.assertNotIn("cpus",before)
+        self.assertNotIn("memory_gb",before)
+        self.assertIn("# memory",before)
         self.assertIn("claude:fixture:low",before)
         self.assertIn("codex:fixture:low",before)
         tool.write_text("#!/usr/bin/env python3\nimport sys\nopen(sys.argv[1],'w').write('sources=\"other\"')\n")
@@ -8068,11 +8091,20 @@ esac
         self.env["GLADSHEIM_HOME"]=home
         self.launch()
         self.ok("resume",i)
-        self.ok("check",i,room["jobs"][0]["job"],"b","Check","--material","argument")
+        job=self.ok("check",i,room["jobs"][0]["job"],"b","Check","--material","argument")["jobs"][-1]["job"]
+        self.ok("reply",job,"Checked")
+        self.ok("resolve",i,"1","confirmed","seen")
+        recheck=["recheck",i,"1","--repo",self.repo,"--revision",self.commit("next",example="changed")]
+        self.ok(*recheck,"--approve",self.ok(*recheck)["approve"])
         self.ok("stop",i)
         self.kill()
         preview=self.ok("retention",i,"--evidence-days","0")
-        self.assertEqual(len(preview["checkouts"]),3)
+        self.assertEqual(len(preview["checkouts"]),4)
+        listed=[c["job"] for c in self.ok("rescue","list")["checkouts"]]
+        self.assertEqual(len(listed),4)
+        for job in listed:
+            move=self.quarantine_args(job)
+            self.ok(*move,"--approve",self.ok(*move)["approve"])
 
     @unittest.skipUnless(os.name=="posix", "requires symbolic links")
     def test_retire_with_link(self):
