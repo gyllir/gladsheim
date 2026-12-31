@@ -150,11 +150,15 @@ pub(super) fn draft(view: &Value, numbers: &[usize]) -> Result<String> {
                 p["status"].as_str().unwrap(),
                 block(&p["question"])
             );
-            if let Some(d) = p["decisions"].as_array().and_then(|ds| ds.last())
-                && d["objection"].is_string()
-            {
-                out += &format!("Remaining objection\n\n{}\n", block(&d["objection"]));
+        }
+        if let Some(d) = p["decisions"].as_array().and_then(|ds| ds.last())
+            && d["objection"].is_string()
+        {
+            pending = true;
+            if !points::unsettled(p) {
+                out += &format!("P{} · {}\n\n", p["number"], p["status"].as_str().unwrap());
             }
+            out += &format!("Remaining objection\n\n{}\n", block(&d["objection"]));
         }
     }
     if !pending {
@@ -169,7 +173,11 @@ pub(super) fn draft(view: &Value, numbers: &[usize]) -> Result<String> {
         }
     }
     for p in &selected {
-        out += &points::report(&json!({"id":view["id"],"points":[p]}), block, true);
+        out += &points::report(
+            &json!({"id":view["id"],"points":[p],"jobs":view["jobs"]}),
+            block,
+            true,
+        );
         // M13: the commit this point was last checked at, apart from the room's.
         let last = recheck::checked(p, view);
         let skipped = recheck::unanswered(&last);
@@ -259,8 +267,7 @@ pub(super) fn reasons(view: &Value) -> Result<String> {
             p["status"].as_str().context("missing verdict")?,
             p["author"]
                 .as_str()
-                .context("missing author")?
-                .to_uppercase()
+                .map_or("Evidence expired".into(), str::to_uppercase)
         );
         if let Some(n) = p["paragraph"].as_u64() {
             out += &format!("Paragraph {n}\n");
@@ -343,6 +350,41 @@ mod basis_tests {
         let text = reasons(&view).unwrap();
         assert!(!text.contains("private detail"));
         assert!(text.contains("shared detail") && text.contains("Turn 2"));
+    }
+
+    #[test]
+    fn an_original_check_of_an_excerpt_answer_names_the_checked_commit() {
+        let mut view = json!({"id":"r","revision":"room","phase":"open","question":"q","jobs":[
+            {"job":"c","answer":"checked"}],"points":[{"number":1,"status":"rejected","author":"b",
+            "revision":"excerpt","excerpt":"claim","question":"ok?","version":1,"material":"original",
+            "input_revision":"room","check_job":"c",
+            "decisions":[{"verdict":"rejected","evidence":"e","objection":"untested"}]}]});
+        let text = draft(&view, &[1]).unwrap();
+        for part in [
+            "Source B at excerpt",
+            "Current assessment at room",
+            "Evidence revision room (room revision)",
+            "## Open questions\n\nP1 · rejected\n\nRemaining objection\n\n    untested\n",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert!(!text.contains("No unresolved points"), "{text}");
+        view["points"][0]["past"] =
+            json!([{"revision":"excerpt","answer":"a","basis":{"commit":"room"}}]);
+        view["jobs"][0] = json!({"job":"c","omission":"missing"});
+        let last = recheck::checked(&view["points"][0], &view);
+        assert_eq!(last["revision"], "room");
+        assert_eq!(last["unanswered"]["revision"], "room");
+    }
+
+    #[test]
+    fn reasons_survive_expired_evidence() {
+        let view = json!({"phase":"decided","decision":"go","points":[
+            {"number":1,"status":"confirmed","version":1,
+             "decisions":[{"verdict":"confirmed","evidence":"[removed]","objection":"slow"}]}]});
+        let text = reasons(&view).unwrap();
+        assert!(text.contains("P1 · confirmed · Evidence expired"), "{text}");
+        assert!(text.contains("slow") && text.contains("Decision"), "{text}");
     }
 
     #[test]

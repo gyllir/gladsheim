@@ -117,6 +117,10 @@ Terminal
 - Opening advice ends with the reason when the client could not be started, and shows a long question in full.
 - Alerts say that the open room needs you when its client failed, stay silent when a background question brought no reply and no longer count deleted rooms.
 - **Ctrl** or **Alt** with a letter does nothing in the leave dialog. After archiving, the selection stays in place.
+- Decision records name the checked original commit, list open objections of resolved points and stay readable after their evidence expired.
+- Shared histories say who asked a question, keep the question of a passed first turn and can be shared after a passed turn.
+- `quote` without an answer number uses the latest published answer. Names that end in a number work.
+- Search finds published answers of stopped rooms and no longer matches internal field names.
 
 ## v0.1.0-alpha.4
 

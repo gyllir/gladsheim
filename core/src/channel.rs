@@ -60,8 +60,9 @@ fn history(view: &Value, importing: bool, language: &str) -> Result<Vec<(usize, 
     );
     let german = !importing && language == "de";
     let mut turns = Vec::new();
-    // The opening question stands once, before the first answer to it.
+    // A shared question stands once, before the first answer to it.
     let mut asked = false;
+    let mut round = None;
     for (i, j) in view["jobs"]
         .as_array()
         .context("Missing history")?
@@ -85,17 +86,29 @@ fn history(view: &Value, importing: bool, language: &str) -> Result<Vec<(usize, 
         {
             continue;
         }
+        if j["discussion"]["first"] == true {
+            round = Some(field(&j["question"]));
+        }
         let Some(answer) = j["answer"].as_str() else {
             continue;
         };
         let mut text = String::new();
+        let you = if german { "Du" } else { "You" };
         if mention {
-            let to = if german { "Du an" } else { "You to" };
-            text += &format!("{to} {}\n{}\n\n", short_author(j), followup(view, j));
-        } else if (!asked && j["discussion"].is_null()) || j["discussion"]["first"] == true {
+            let from = j["asked_by"].as_str().map_or(you.into(), str::to_uppercase);
+            // Nobody asked for a report.
+            if !mention::is_report(j) {
+                let to = if german { "an" } else { "to" };
+                text += &format!("{from} {to} {}\n{}\n\n", short_author(j), followup(view, j));
+            }
+        } else if !asked && j["discussion"].is_null() {
             asked = true;
-            let you = if german { "Du" } else { "You" };
             text += &format!("{you}\n{}\n\n", field(&j["question"]));
+        } else if j["discussion"].is_object()
+            && let Some(question) = round.take()
+        {
+            asked = true;
+            text += &format!("{you}\n{question}\n\n");
         }
         for entry in j["additions"].as_array().into_iter().flatten() {
             if entry["state"] == "taken in" {
@@ -226,6 +239,15 @@ pub fn previous_native<'a>(jobs: &'a [Value], seat: &str) -> Option<&'a Value> {
         .filter(|j| j["native"]["state"] == "done" && j["omission"].is_null())
 }
 
+/// The seat's latest answer, if a client gave it. Unlike `previous_native` this looks
+/// past turns without an answer: it names a profile, never a session to resume.
+pub(super) fn answered_native<'a>(jobs: &'a [Value], seat: &str) -> Option<&'a Value> {
+    jobs.iter()
+        .rev()
+        .find(|j| j["seat"] == seat && j["state"] == "done" && j["omission"].is_null())
+        .filter(|j| j["native"]["state"] == "done")
+}
+
 pub fn profile_spec(native: &Value) -> String {
     if !native.is_object() {
         return String::new();
@@ -238,11 +260,69 @@ pub fn profile_spec(native: &Value) -> String {
     )
 }
 
+/// The code spans of a text. A span ends at a run of ticks of the same length.
+fn spans(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut found = vec![];
+    let mut at = 0;
+    while let Some(i) = text[at..].find(['`', '\\']) {
+        at += i;
+        let rest = &text[at..];
+        // An escaped tick opens no code. A backslash can be escaped as well.
+        if let Some(next) = rest.strip_prefix('\\') {
+            at += 1 + usize::from(next.starts_with(['`', '\\']));
+            continue;
+        }
+        let run = |s: &str| s.len() - s.trim_start_matches('`').len();
+        let start = at;
+        let ticks = run(rest);
+        at += ticks;
+        let mut end = at;
+        while let Some(i) = text[end..].find('`') {
+            let close = run(&text[end + i..]);
+            end += i + close;
+            if close == ticks {
+                found.push(start..end);
+                at = end;
+                break;
+            }
+        }
+    }
+    found
+}
+
+/// One paragraph without live mentions or images. A span can go on in the next line,
+/// but not in the next list item. Code is only what counts as code either way.
+fn defused(text: &str) -> String {
+    let whole = spans(text);
+    let mut out = String::new();
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let own = spans(line);
+        for (i, c) in line.char_indices() {
+            out.push(c);
+            let next = &line[i + c.len_utf8()..];
+            let add = match c {
+                '@' if !next.starts_with('\u{200b}') => '\u{200b}',
+                '!' if next.starts_with('[') => ' ',
+                _ => continue,
+            };
+            if !own.iter().any(|r| r.contains(&i))
+                || !whole.iter().any(|r| r.contains(&(start + i)))
+            {
+                out.push(add);
+            }
+        }
+        start += line.len();
+    }
+    out
+}
+
 /// Text for a channel: no live mentions or images, and code stays as it is.
-/// The bridge has the same rule in addressing.safe.
+/// The bridge has a similar rule in addressing.safe.
 fn quiet(text: &str) -> String {
     let mut out = String::new();
     let mut fence = String::new();
+    let mut paragraph = String::new();
     for line in text.split_inclusive('\n') {
         let body = line.trim_start_matches(' ');
         let mark = body.chars().next().filter(|c| matches!(c, '`' | '~'));
@@ -250,57 +330,25 @@ fn quiet(text: &str) -> String {
             body.chars().take_while(|x| *x == c).collect()
         });
         let info = body[token.len()..].trim();
+        let mut code = !fence.is_empty();
         if line.len() - body.len() <= 3 && token.len() >= 3 {
             if !fence.is_empty() {
                 if token.starts_with(&fence) && info.is_empty() {
                     fence.clear();
                 }
-                out += line;
-                continue;
-            }
-            if token.starts_with('~') || !info.contains('`') {
+            } else if token.starts_with('~') || !info.contains('`') {
                 fence = token;
-                out += line;
-                continue;
+                code = true;
             }
         }
-        if !fence.is_empty() {
+        if code || line.trim().is_empty() {
+            out += &defused(&std::mem::take(&mut paragraph));
             out += line;
-            continue;
-        }
-        let mut rest = line;
-        while let Some(c) = rest.chars().next() {
-            let ticks = rest.len() - rest.trim_start_matches('`').len();
-            if ticks > 0 {
-                // A code span ends at a run of the same length.
-                let mut end = ticks;
-                let mut at = ticks;
-                while let Some(i) = rest[at..].find('`') {
-                    let run = rest[at + i..].len() - rest[at + i..].trim_start_matches('`').len();
-                    at += i + run;
-                    if run == ticks {
-                        end = at;
-                        break;
-                    }
-                }
-                out += &rest[..end];
-                rest = &rest[end..];
-                continue;
-            }
-            let (from, to) = match c {
-                '@' if rest[1..].starts_with('\u{200b}') => ("@", "@"),
-                '@' => ("@", "@\u{200b}"),
-                '!' if rest.starts_with("![") => ("![", "! ["),
-                // An escaped tick opens no code. A backslash can be escaped as well.
-                '\\' if rest.starts_with("\\`") => ("\\`", "\\`"),
-                '\\' if rest.starts_with("\\\\") => ("\\\\", "\\\\"),
-                _ => (&rest[..c.len_utf8()], &rest[..c.len_utf8()]),
-            };
-            out += to;
-            rest = &rest[from.len()..];
+        } else {
+            paragraph += line;
         }
     }
-    out
+    out + &defused(&paragraph)
 }
 
 pub(crate) fn preview(
@@ -368,9 +416,9 @@ pub(crate) fn preview(
             && jobs
                 .iter()
                 .any(|j| j["seat"] == *seat && j["answer"].is_string());
-        match previous_native(jobs, seat) {
+        match answered_native(jobs, seat) {
+            _ if held => pair.push(String::new()),
             Some(job) => pair.push(profile_spec(&job["native"])),
-            None if held => pair.push(String::new()),
             None => {
                 let profile = delegated
                     .as_ref()
@@ -572,9 +620,69 @@ mod tests {
             ("```a``` @b\n@c", "```a``` @\u{200b}b\n@\u{200b}c"),
             ("Gladsheim · ~~~ @x", "Gladsheim · ~~~ @\u{200b}x"),
             ("~~~\n```\n@x\n~~~\n@y", "~~~\n```\n@x\n~~~\n@\u{200b}y"),
+            ("run `a\nb` @all `c`", "run `a\nb` @\u{200b}all `c`"),
+            ("- `a\n- @all `", "- `a\n- @\u{200b}all `"),
+            ("`a\n\n`@b`", "`a\n\n`@b`"),
         ] {
             assert_eq!(quiet(text), expected, "{text}");
         }
+    }
+
+    #[test]
+    fn a_question_names_who_asked_and_stands_before_its_first_answer() {
+        let round = |seat: &str, first: bool, answer: Value| {
+            json!({"seat":seat,"question":"Why?","answer":answer,
+                "discussion":{"first":first,"summary":"Round robin"}})
+        };
+        let direct = |seat: &str, by: Value, question: &str| json!({"seat":seat,"asked_by":by,"question":question,"answer":"yes","room_reply":true});
+        let view = json!({"phase":"open","participants":[{},{}],"jobs":[
+            round("a", true, Value::Null), round("b", false, json!("because")),
+            direct("b", json!("a"), "Really?"), direct("a", Value::Null, "Sure?"),
+            direct("a", json!("a"), "Reported without being asked")]});
+        assert_eq!(
+            transcript(&view).unwrap(),
+            "You\nWhy?\n\nB\nbecause\n\nA to B\nReally?\n\nB\nyes\n\n\
+             You to A\nSure?\n\nA\nyes\n\nA\nyes\n\n"
+        );
+        let german = &history(&view, false, "de").unwrap()[1].1;
+        assert!(german.starts_with("A an B\nReally?"), "{german}");
+    }
+
+    #[test]
+    fn a_profile_comes_from_the_last_answer() {
+        let jobs = [
+            json!({"job":"x","seat":"a","state":"done","native":{"state":"done"}}),
+            json!({"seat":"a","state":"done","native":{"state":"done"},"omission":"missing"}),
+            json!({"seat":"a","state":"done","omission":"passed"}),
+        ];
+        assert_eq!(answered_native(&jobs, "a").unwrap()["job"], "x");
+        assert!(previous_native(&jobs, "a").is_none());
+        let manual = [
+            jobs[0].clone(),
+            json!({"seat":"a","state":"done","answer":"typed"}),
+        ];
+        assert!(answered_native(&manual, "a").is_none());
+    }
+
+    #[test]
+    fn a_room_with_a_passed_turn_and_a_running_session_can_be_shared() -> Result<()> {
+        let db = open(std::path::Path::new(":memory:"))?;
+        db.execute_batch(
+            "INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','v',5,unixepoch()+99,'open');
+             INSERT INTO purposes VALUES('r','chat');
+             INSERT INTO participants VALUES('r','a','s','A','local-owner'),('r','b','t','B','session:2');
+             INSERT INTO jobs(job,review,seat,path,question,state,answer) VALUES
+                ('j','r','a','','q','done','x'),('k','r','b','','q','done','y'),('l','r','a','','q','done',NULL);
+             INSERT INTO deliveries VALUES('j','claude','v','done'),('k','codex','v','done');
+             INSERT INTO native_runs(job,provider,model,effort) VALUES
+                ('j','claude','fixture','low'),('k','codex','fixture','low');
+             INSERT INTO omissions VALUES('l','passed');",
+        )?;
+        let channel =
+            json!({"scope":"0".repeat(64),"destination":"d","channel":"c","interactive":true});
+        let shown = preview(&db, "r", &channel, None)?;
+        assert_eq!(shown["pair"], json!(["claude:fixture:low", ""]));
+        Ok(())
     }
 
     #[test]

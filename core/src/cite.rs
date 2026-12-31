@@ -88,7 +88,11 @@ fn set(
     if matches!(material, MaterialChoice::Original) && view["purpose"] != "review" {
         return Ok(refused("no_source"));
     }
-    let (name, answer, number) = place(target);
+    // A name can end in a number, like "Reader 2".
+    let (name, answer, number) = match mention::seat(view, target.trim()) {
+        Some(_) => (target.trim(), None, 1),
+        None => place(target),
+    };
     let adding = target.starts_with("+ ");
     let name = if adding {
         if name != "+" || answer.is_none() {
@@ -104,10 +108,10 @@ fn set(
         return Ok(out);
     };
     let jobs = jobs(view)?;
-    let index = answer.unwrap_or(jobs.len());
-    let source = jobs
-        .get(index.wrapping_sub(1))
-        .filter(|j| j["omission"].is_null() && j["shared"] == true);
+    let published =
+        |j: &Value| j["omission"].is_null() && j["shared"] == true && j["answer"].is_string();
+    let index = answer.unwrap_or_else(|| jobs.iter().rposition(published).map_or(0, |i| i + 1));
+    let source = jobs.get(index.wrapping_sub(1)).filter(|j| published(j));
     let Some(answer) = source.and_then(|j| j["answer"].as_str()) else {
         return Ok(refused("answer"));
     };
@@ -339,6 +343,26 @@ mod tests {
         assert_eq!(pair["against"]["excerpt"], "three");
         assert_eq!(show()?, pair);
         assert_eq!(quote("+ 1.1", Argument)?["refused"], "stale");
+        // The latest answer is the latest one published, and a name may end in a number.
+        room.borrow_mut()["participants"][1]["label"] = json!("Reader 2");
+        for missing in [
+            json!({"job":"j3","seat":"a","shared":true,"omission":"missing"}),
+            json!({"job":"j4","seat":"a","shared":false,"answer":"private"}),
+        ] {
+            let mut now = room.borrow_mut();
+            now["jobs"].as_array_mut().unwrap().push(missing);
+        }
+        let latest = quote("Reader 2", Argument)?;
+        assert_eq!(
+            (&latest["seat"], &latest["answer"]),
+            (&json!("b"), &json!(2))
+        );
+        assert_eq!(quote("Reader 2 1.2", Argument)?["excerpt"], "two");
+        room.borrow_mut()["jobs"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(2);
+        room.borrow_mut()["participants"][1]["label"] = json!("Ops team");
         quote("a 1.1", Argument)?;
         assert_eq!(quote("+ 1.1", Argument)?["refused"], "same");
         assert_eq!(quote("skeptic", Argument)?["answer"], 2, "latest answer");
