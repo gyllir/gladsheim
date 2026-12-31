@@ -184,10 +184,8 @@ fn context(
         scan.inspect("role", role);
     }
     for source in setup["sources"].as_array().into_iter().flatten() {
-        scan.inspect(
-            source["label"].as_str().unwrap_or("source"),
-            source["text"].as_str().unwrap_or_default(),
-        );
+        let label = scan.redact("source name", source["label"].as_str().unwrap_or("source"));
+        scan.inspect(&label, source["text"].as_str().unwrap_or_default());
     }
     for job in view["jobs"]
         .as_array()
@@ -503,7 +501,9 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
     let mut shown_sources = Vec::new();
     for s in &setup.sources {
         let mut shown = s.summary();
-        shown["text"] = json!(scan.redact(&s.label, &s.text));
+        let label = scan.redact("source name", &s.label);
+        shown["text"] = json!(scan.redact(&label, &s.text));
+        shown["label"] = json!(label);
         shown_sources.push(shown);
     }
     let binding = if let Some(stamp) = &stamp {

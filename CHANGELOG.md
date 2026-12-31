@@ -46,7 +46,6 @@ Rooms and points
 - `recheck --repo` also works after the working copies of the room were removed, as long as their folder exists.
 - The reader copy no longer contains the supplement of a question that was asked again.
 - A saved correction stays valid when participants ask each other or report in the same round.
-- The history of a carried point names the commit that was checked, also when the quotation comes from another one.
 - An answer that a client finished while it still saves its session is kept when you interrupt or stop.
 - `wait` no longer counts reports of a session as answers.
 - Private text for a recheck stays behind when a point moves into a revised review. The next recheck no longer offers it to another reviewer.
@@ -138,7 +137,7 @@ Notes and sharing
 - A new project preview in Mattermost names changed attachments and issues. It no longer warns about template criteria you replaced.
 - The settings of a room show a time limit such as 90 minutes exactly.
 
-Clients and assignments
+Clients and engine
 
 - An answer of Codex that quotes a provider notice and goes on is kept.
 - An answer with a failed tool call is no longer lost when the database is busy. The note about the failed call stays too.
