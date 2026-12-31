@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- On Windows a path can also start with `~\`.
+- A byte order mark that PowerShell puts before piped text is left out of the answer.
+
 ## v0.1.0-beta.2
 
 Restart the engine, the clients and the bridge together. The protocol (28) and the databases stay as they are in beta.1.

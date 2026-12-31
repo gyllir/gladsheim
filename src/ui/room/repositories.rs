@@ -283,7 +283,8 @@ impl Target {
             }
         }
         if !editing_path
-            && let Some(rest) = values[i].strip_prefix("~/")
+            && let Some(rest) = values[i].strip_prefix('~')
+            && rest.starts_with(std::path::is_separator)
             && let Some(user) = env::home_dir()
         {
             let rest = rest.trim_start_matches(std::path::is_separator);

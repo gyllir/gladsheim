@@ -2535,7 +2535,7 @@ esac
         job=plain.stdout.split()[1]
         self.assertIn(f"gladsheim reply {job} -",plain.stdout)
         # Piped text arrives with CRLF from Windows shells; the room stores LF.
-        answered=sp.run([BIN,"reply",job,"-"],env=self.env,input=b"from b\r\n",capture_output=True,timeout=10)
+        answered=sp.run([BIN,"reply",job,"-"],env=self.env,input=b"\xef\xbb\xbffrom b\r\n",capture_output=True,timeout=10)
         self.assertEqual(answered.returncode,0,answered.stderr)
         self.assertEqual([j["answer"] for j in self.ok("show",i)["jobs"]],["from a","from b\n"])
         # A watcher gets one line per new turn and ends with the room.

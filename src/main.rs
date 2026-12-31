@@ -1628,7 +1628,7 @@ fn main() -> Result<()> {
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-/// Text piped in on stdin. Windows shells and editors send CRLF; rooms store LF.
+/// Text piped in on stdin. Windows shells send CRLF and may start with a byte order mark; rooms store LF.
 fn piped(text: &mut String) -> Result<()> {
     text.clear();
     let mut input = io::stdin().lock();
@@ -1645,6 +1645,9 @@ fn piped(text: &mut String) -> Result<()> {
         }
         ensure!(line.len() <= left, "expected at most 65536 bytes of text");
         text.push_str(&line);
+    }
+    if text.starts_with('\u{feff}') {
+        text.remove(0);
     }
     Ok(())
 }

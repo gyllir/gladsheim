@@ -2,12 +2,14 @@ use super::*;
 use gladsheim_core::meeting::Source;
 
 fn local(path: &str) -> Result<PathBuf> {
-    if let Some(sub) = path.strip_prefix("~/") {
+    if let Some(sub) = path.strip_prefix('~')
+        && sub.starts_with(std::path::is_separator)
+    {
         return Ok(PathBuf::from(
             env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
                 .context("No home directory")?,
         )
-        .join(sub));
+        .join(sub.trim_start_matches(std::path::is_separator)));
     }
     Ok(path.into())
 }
@@ -177,6 +179,17 @@ pub(super) fn transcript(view: &Value) -> Result<Source> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn home_accepts_the_separators_of_the_system() {
+        let home = local("~/").unwrap();
+        assert!(home.is_absolute());
+        assert_eq!(local("~/a").unwrap(), home.join("a"));
+        if cfg!(windows) {
+            assert_eq!(local(r"~\a").unwrap(), home.join("a"));
+        }
+        assert_eq!(local("~a").unwrap(), PathBuf::from("~a"));
+    }
+
     #[test]
     fn published_only() -> Result<()> {
         let mut v = json!({"phase":"blind","question":"hello","jobs":[
