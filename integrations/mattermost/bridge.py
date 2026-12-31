@@ -954,8 +954,8 @@ class Bridge:
                     raise Blocked("Thread changed")
                 self.checked(root,root,stamp or current)
                 question=self.db.execute("SELECT root,post,stamp FROM questions WHERE room=? LIMIT 1",(room,)).fetchone()
-                if shown!=room and question:
-                    # The thread no longer shows the review, so its own question is checked too.
+                if question:
+                    # A review inside a conversation starts with its own question, not with the opening post.
                     self.checked(*question)
             except (Blocked,OSError) as error:
                 if not transient(error):
@@ -1016,7 +1016,7 @@ class Bridge:
             entry = next(j for j in view["jobs"] if j["job"] == job)
             status = "held"
             if (view.get("mattermost") == self.scope and entry.get("delivery_status") == "queued"
-                    and view["phase"] in ("open","decided","superseded")
+                    and view["phase"] in ("open","decided","superseded","stopped")
                     and entry.get("answer") and not entry.get("omission")):
                 try:
                     self.checked(root,root,stamp)
@@ -1521,7 +1521,7 @@ class Bridge:
             partial = None
             if state == "done" and not j.get("omission"):
                 label = t("✓ done")
-            elif j.get("omission") == "missing":
+            elif j.get("omission"):
                 label = t("No answer received.")
             elif end or state == "uncertain":
                 label = end or t("cancelled")
@@ -1607,7 +1607,8 @@ class Bridge:
             return
         words = addressing.command_words(text)
         plain = words[:1] != ["!glad"]
-        if plain and (not self.conversation or p["create_at"] <= self.since
+        # A waiting question was accepted before. It runs even if this bridge takes only commands now.
+        if plain and not deferred and (not self.conversation or p["create_at"] <= self.since
                       or text.lower().startswith(("!glad", "/"))):
             return
         msg = identifier(p["id"])
@@ -1875,13 +1876,16 @@ class Bridge:
         if plain and op == "next" and not attached and heard.get("closing") and not deferred:
             # A thumbs up on "passt" must not look like approval of waiting work.
             thread = self.one("SELECT root FROM work_threads WHERE room=?",target)
-            if thread and (thread == root or msg == root):
+            if thread:
                 order = self.call("work",target,"status")
                 if order["state"] in ("draft","complete","held","uncertain"):
                     say(t("Nothing approved or accepted. ")+assignment.next_step(order)
                         +(t("\nAssignment thread: ")+self.channel.permalink(thread) if thread != root else ""))
                     return
-            if not target or not self.call("show", target).get("awaiting_answer"):
+            # A selected project takes the next question, so an older one waits for no answer here.
+            selection = projects.channel_selection(self) if msg == root else root
+            if (not target or not self.call("show", target).get("awaiting_answer")
+                    or selection and projects.reply_action(self, selection, question) != "next"):
                 acknowledge = getattr(self.channel, "acknowledge", None)
                 if acknowledge:
                     try:
@@ -1982,14 +1986,16 @@ class Bridge:
                 say(t("Unknown project. See !glad help."))
                 return
             try:
-                choice = self.defaults(project)
+                choice = self.describe(self.defaults(project))
             except Blocked:
-                say(t("Defaults unavailable. Check both profiles, project and limits with gladsheim defaults."))
-                return
+                choice = t("Defaults unavailable. Check both profiles, project and limits with gladsheim defaults.")
+                if op == "defaults":
+                    say(choice)
+                    return
             if op == "defaults":
-                say(t("New assignments · ") + self.describe(choice))
+                say(t("New assignments · ") + choice)
                 return
-            lines = [f"**Gladsheim** · {self.describe(choice)}"]
+            lines = [f"**Gladsheim** · {choice}"]
             if self.conversation:
                 lines.append(t(
                     "Just keep writing. Channel messages use the latest topic. Thread replies stay in their "
@@ -3104,8 +3110,8 @@ class Bridge:
     def room_status(self, root, msg, stamp, ids):
         receipt = self.one("SELECT receipt FROM outbox WHERE id=?", "notice-"+msg)
         old = self.db.execute("SELECT msg,stamp,jobs,receipt,completed FROM room_status WHERE root=?", (root,)).fetchone()
-        # Reveal publishes the same turns without creating another status post.
-        if not receipt and old and old[2] == ids:
+        # Reveal publishes the available ones of these turns without creating another status post.
+        if not receipt and old and set(json.loads(ids)) & set(json.loads(old[2])):
             return old[0], old[1]
         if receipt and (not old or old[0] != msg):
             # Record the new post first. A lost delete response ends the attempt.
@@ -3143,7 +3149,8 @@ class Bridge:
         item = view["round"].get("waiting") or {}
         kind = item.get("kind")
         if stage == "blind":
-            lines.append(t("Reveal opinions · `!glad reveal`"))
+            lines.append(t("No answer received.") if all(j.get("omission") for j in jobs) else
+                         t("Reveal opinions · `!glad reveal`"))
         elif kind == "assignment":
             lines.append({"complete":t("Accept assignment · `!glad work accept`"),
                           "draft":t("Review assignment for approval · `!glad work`")}.get(item["status"],t("Check assignment · `!glad work`")))
@@ -3170,6 +3177,18 @@ class Bridge:
         room = self.one("SELECT room FROM active_threads WHERE root=?", root)
         selected = json.loads(ids)
         view = self.call("round", room, *selected)
+        # In an expired room without a planned repeat no turn starts, so nobody needs to wait for one.
+        expected = view.get("continuation") or (view.get("deadline") or 0) > time.time()
+        if (stage == "asked" and (view.get("material") or {}).get("purpose") in ("review", "topic")
+                and any(j["job"] in selected for j in self.opening(view))):
+            # A blind review with a refused opinion. Its repeat completes the review before the owner reveals it.
+            again = any(j.get("repeated") for j in view["jobs"] if j["job"] in selected)
+            if view["phase"] != "blind" or not (again or expected):
+                self.db.execute("DELETE FROM pending WHERE id=?", (msg,))
+            elif again:
+                opinions = [j["job"] for j in self.opening(view) if not j.get("repeated")]
+                self.db.execute("UPDATE pending SET jobs=?,stage='blind' WHERE id=?", (json.dumps(opinions), msg))
+            return
         failed = view["round"]["state"] == "failed"
         finished = view["round"]["state"] == "finished"
         # The test belongs to the first round, also when its first opinion was left out.
@@ -3310,8 +3329,6 @@ class Bridge:
         # A repeat that already exists comes first. It may have answered while the bridge was away.
         moved = [new for j in jobs if stage != "blind" and j.get("repeated")
                  and ((new := self.repeated(view, j)).get("answer") or view["phase"] == "open")]
-        # In an expired room without a planned repeat no turn starts, so nobody needs to wait for one.
-        expected = view.get("continuation") or (view.get("deadline") or 0) > time.time()
         limited = [j for j in jobs if j.get("failure") == "usage_limit"] if stage != "blind" and expected else []
         if (asked or limited or moved) and view["phase"] == "open":
             # A failed start or an uncertain turn can still receive an answer. So can a question that
@@ -3331,6 +3348,8 @@ class Bridge:
             live = any((j.get("progress") or {}).get("partial") for j in jobs)
             self.update(status, root, origin, *self.activity(choice, jobs, stage, view.get("paused"), live=True), live=live)
             return
+        if failed and view["phase"] == "blind" and expected:
+            follow = [j["job"] for j in jobs if j.get("failure") == "usage_limit"]
         note = None
         if failed and any(not asked or not j.get("asked_by") or j["state"] == "uncertain" for j in jobs):
             note = {"start_unknown": t("Delivery uncertain. Check locally. Withdraw with `!glad unrequest`. No automatic restart."),
@@ -3368,7 +3387,10 @@ class Bridge:
             visible = self.update(status, root, origin, self.summary(view, choice, jobs, stage), set())
             fallback = addressing.limit_text(limits) + "\n" if limits and not visible else ""
             key = "ready-"+msg
-            note = self.call_owner(fallback + t("Review complete. Reveal together with `!glad reveal`.")
+            note = self.call_owner(fallback + (
+                          t("Review ended without an answer. `!glad reveal` opens the conversation.")
+                          if all(j.get("omission") for j in jobs) else
+                          t("Review complete. Reveal together with `!glad reveal`."))
                       + (t(" Return to the conversation with !glad back.") if self.one("SELECT room FROM review_threads WHERE root=?",root) else ""))
         if finished and stage != "blind":
             if view.get("criterion_table") and any(j["job"] in selected for j in self.opening(view)):
@@ -3835,6 +3857,12 @@ class Bridge:
             say(t("Try `!glad guide NAME`. Break a tie with `!glad guide NAME 2=3`."))
             return None
         name, picks, code = m[1], m[2].split(), m[3]
+        if any(":" not in pr for pr in profiles):
+            # A running session starts no client. Any profile only fills its place, as in the engine.
+            stand_in = next((pr for pr in profiles if ":" in pr), None) or self.defaults(seats="a")["pair"][0]
+            held = {p["seat"] for p in view["participants"] if p.get("session")}
+            profiles = [stand_in if ":" not in pr and seat in held else pr
+                        for seat, pr in zip(addressing.SEATS, profiles)]
         try:
             plan = self.call("rounds", room, "--template", name,
                              *[a for c in picks for a in ("--choose", c)],
@@ -4036,7 +4064,8 @@ class Bridge:
         read = None
         try:
             if op == "export":
-                if not text and any(j.get("shared") is False for j in view["jobs"]):
+                # A refused turn handed its audience to the repeat.
+                if not text and any(j.get("shared") is False and not j.get("repeated") for j in view["jobs"]):
                     say(t("The record contains private contributions. Use `!glad export reader`."))
                     return
                 report = self.call("reading-copy" if text else "export", room)

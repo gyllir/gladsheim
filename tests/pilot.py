@@ -10468,8 +10468,9 @@ os.execv({shutil.which("git")!r},sys.argv)
                 self.assertIn("Verfügbare Plätze",say("adjust writer H"))
                 self.assertIn("Verfügbare Plätze",say("adjust writer "+profiles[7]))
                 self.assertEqual(status()["stamp"],stamp)
-            for seat in "CDefgH":
+            for seat in ("C","D","role-E","f","Role-g","H"):
                 say("adjust writer "+seat)
+                seat=seat[-1]
                 self.assertEqual(status()["plan"]["writer"],"codex:member-"+seat.lower()+":low")
             say("adjust reviewer C")
             self.assertEqual(status()["plan"]["reviewer"],profiles[2])

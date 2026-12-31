@@ -21,6 +21,17 @@ Mattermost
 - An adoption with a long commit message can be approved with ✅.
 - Replies name the reason more often: a refused verdict, missing turns, a deleted room, a recheck without disk space, a failed link check, a wrong base next to attached files and a seat without a model profile.
 - `!glad help` shows the profiles, `!glad defaults reset` the time limit, `!glad context` running sessions and `!glad status` a readable last step.
+- Known credentials are also masked in `!glad compare`, in `!glad guide` and in the question of a check of several points from the terminal.
+- `!glad recheck P1 commit SHA` checks the current source list. A source removed in the terminal is no longer read.
+- After `!glad a` or another new turn, a selected quote is reported as expired. The next plain reply no longer goes to everyone. An expired quote no longer blocks questions with files, and `!glad quote B` finds the latest answer of its own thread.
+- Answers from the terminal still arrive when the room was stopped meanwhile. An assignment notice also checks the question of a review inside a conversation.
+- `!glad continue yes` can be repeated after a failed check or a refused post. The follow-up room gets its thread.
+- A question that waits for the round still runs after a switch to commands only.
+- A blind review tells you when the repeat after a usage limit completes it. A review without any answer says so, and the status no longer asks for a reveal that already happened.
+- A closing phrase such as `Thanks` never uses up a selected repository. It names a waiting assignment from every thread of the room.
+- A repository that is missing for a while keeps the question, the order and the numbers of the list. An edited proposal with files can be refreshed.
+- `!glad guide` works with a running session, `!glad export` after a repeated question, `!glad help all` with a limit of one turn and `!glad adjust writer NAME` with a participant name.
+- An assignment names a missing answer, an expired sign-in and a paused room in German too. A withdrawn turn no longer shows as waiting, and a download that took too long keeps that reason.
 
 Rooms and points
 

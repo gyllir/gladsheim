@@ -40,7 +40,7 @@ For a dedicated private channel you can set `"conversation": true` in
 from the operator can then spend two turns and share its text with both
 configured providers.** Enabling this leaves older messages alone and keeps
 your existing discussions. Set it back to `false` and restart to return to
-commands only.
+commands only. A question that already waits for the current round still runs.
 
 - A closing phrase alone (`Danke`, `Danke dir!`, `Super, danke`, `passt`,
   `Thanks` or `👍`) starts no turn and stays out of the queue. The bridge

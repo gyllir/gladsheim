@@ -252,6 +252,16 @@ def reason(message):
         return t("Usage limit reached.")
     if message.startswith(("Start or receipt uncertain","Client receipt uncertain")):
         return t("Start or answer unconfirmed.")
+    known,_,said=message.removesuffix(". Owner can inspect retained work or cancel and replan.").partition(": ")
+    if known in ("The client finished without an answer","The sign-in expired during the work",
+                 "The provider ended the call without an answer"):
+        text={"The client finished without an answer":t("The client returned an empty answer."),
+              "The sign-in expired during the work":t("The client needs a new login.")}.get(known,t("Expected answer missing."))
+        return text+(" "+t("Provider: {message}",message=safe(said)) if said else "")
+    if message.startswith("No prompt was sent."):
+        if "auth.json" in message:
+            return codex_login()
+        return t("The client could not start.")+(" "+t("Sign in again.") if " login" in message else "")
     if message.startswith(("Missing structured response","Missing independent verdict")):
         return t("Expected answer missing.")
     return ""
@@ -593,7 +603,8 @@ def request(b, room, root, post, op, question, signature, say, order=None):
             if key.lower() in ("writer","reviewer"):
                 choices=seats(b,room,order)
                 value=value.strip()
-                value=choices.get(value.lower(),value)
+                named=[p["seat"] for p in b.call("show",room)["participants"] if p["label"].casefold()==value.casefold()]
+                value=choices.get(value.lower()) or choices.get("".join(named),value)
                 if value not in choices.values():
                     labels=", ".join(choices).upper()
                     say(t("Available seats in this thread: ")+labels+t(". Draft kept.")
@@ -757,9 +768,10 @@ def reactions(b, signature):
                 b.work_posts[room] = (msg, root, stamp, order["plan"]["ticket"], body)
             else:
                 b.send(root, "approved-"+card, body)
-        except (Blocked, subprocess.SubprocessError):
+        except (Blocked, subprocess.SubprocessError) as error:
             try:
                 b.checked(root,msg,stamp)
-                b.send(root,"held-"+card,t("Approval unconfirmed. Check !glad work."))
+                b.send(root,"held-"+card,t("Room paused. Draft kept. Send `!glad resume`, then `!glad work` for a new card.")
+                       if getattr(error,"detail","").startswith("Room paused") else t("Approval unconfirmed. Check !glad work."))
             except Blocked:
                 pass
