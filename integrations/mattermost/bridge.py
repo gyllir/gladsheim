@@ -3308,11 +3308,13 @@ class Bridge:
             return
         # What these answers asked other participants for follows under the same message.
         follow = self.led_to(view, jobs) if stage != "blind" else []
-        limited = [j for j in jobs if j.get("failure") == "usage_limit"] if stage != "blind" else []
+        # In an expired room without a planned repeat no turn starts, so nobody needs to wait for one.
+        expected = view.get("continuation") or (view.get("deadline") or 0) > time.time()
+        limited = [j for j in jobs if j.get("failure") == "usage_limit"] if stage != "blind" and expected else []
         if (asked or limited) and view["phase"] == "open":
             # A failed start or an uncertain turn can still receive an answer. So can a question that
             # the engine asks once more after a usage limit, whoever scheduled it.
-            follow = [j for j in jobs if j["state"] not in ("done", "cancelled")] + limited + follow
+            follow = [j for j in jobs if j["state"] not in ("done", "cancelled", *(() if expected else ("ready",)))] + limited + follow
             follow = [self.repeated(view, j) for j in follow]
             again = [self.repeated(view, j) for j in view["jobs"] if j.get("repeated")]
             for j in jobs:

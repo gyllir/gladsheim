@@ -1494,7 +1494,7 @@ class Test(unittest.TestCase):
         """A round in order whose first participant hit a usage limit. The second one waits."""
         jobs = [dict(job="one", seat="a", state="done", omission="missing", failure="usage_limit", question="Why?",
                      not_sent=dict(provider="claude", host="test")), dict(job="two", seat="b", state="ready", question="Why?")]
-        view = dict(id="room", jobs=jobs)
+        view = dict(id="room", jobs=jobs, deadline=time.time()+60)
         wire, b, root = self.linked(lambda *args: view if args[1] == "room" else dict(id=args[1], jobs=[]))
         question = wire.post("Why?", root)
         b.handled(question)
@@ -1551,6 +1551,16 @@ class Test(unittest.TestCase):
     def test_a_repeated_question_ends_with_its_room(self):
         wire, b, root, question, view = self.limited()
         view["phase"] = "decided"
+        b.tick()
+        self.assertFalse(b.one("SELECT 1 FROM pending"))
+
+    def test_an_expired_room_waits_only_for_a_planned_repeat(self):
+        wire, b, root, question, view = self.limited()
+        view.update(deadline=time.time()-1, continuation=dict(job="one"))
+        b.tick()
+        self.assertTrue(b.one("SELECT 1 FROM pending"))
+        del view["continuation"]
+        b.tick()
         b.tick()
         self.assertFalse(b.one("SELECT 1 FROM pending"))
 
