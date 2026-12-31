@@ -156,7 +156,7 @@ pub(super) fn start(
             req.again = true;
         }
         req.approve = Some(hash.into());
-        let reply = call(
+        match call(
             home,
             Action::Send(Box::new(Submission {
                 message: Action::Recheck(Box::new(req)),
@@ -166,8 +166,10 @@ pub(super) fn start(
                 mattermost: None,
                 label: Default::default(),
             })),
-        )?;
-        return Ok(Some((id, field(&reply["notice"]).to_owned())));
+        ) {
+            Ok(reply) => return Ok(Some((id, field(&reply["notice"]).to_owned()))),
+            Err(error) => refused = Some(format!("{error:#}")),
+        }
     }
 }
 

@@ -156,29 +156,57 @@ pub(super) struct Target {
     supplied: Option<Setup>,
 }
 
-/// The settings of another checkout, with what the owner changed since `before`.
-fn carry(now: &Setup, before: &Setup, mut next: Setup) -> Setup {
-    for ((slot, now), before) in next
+/// The settings of another checkout. What the owner changed since `before` comes `from`
+/// one of the two instead: from `before` it still counts as changed at the next checkout.
+fn carry(now: &Setup, before: &Setup, mut next: Setup, from: &Setup) -> Setup {
+    for (((slot, now), before), from) in next
         .roles_mut()
         .into_iter()
         .zip(now.roles())
         .zip(before.roles())
+        .zip(from.roles())
     {
         if now != before {
-            slot.clone_from(now);
+            slot.clone_from(from);
         }
     }
     if now.criteria != before.criteria {
-        next.criteria.clone_from(&now.criteria);
+        next.criteria.clone_from(&from.criteria);
     }
     if now.sources != before.sources {
-        next.sources.clone_from(&now.sources);
+        next.sources.clone_from(&from.sources);
     }
     let guide = |s: &Setup| (s.guide.clone(), s.routes.clone(), s.step, s.previous_step);
     if guide(now) != guide(before) {
-        (next.guide, next.routes, next.step, next.previous_step) = guide(now);
+        (next.guide, next.routes, next.step, next.previous_step) = guide(from);
     }
     next
+}
+#[test]
+fn edits_before_the_first_loaded_checkout_stay() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let config = home.path().join("config.toml");
+    fs::write(&config, "broken")?;
+    let mut target = Target {
+        count: 2,
+        remembered: vec!["claude:own:low".into(), String::new()],
+        ..Default::default()
+    };
+    let mut plan = Setup::default();
+    let mut values = ["Question", "", "", "", "HEAD", "8", "24"].map(String::from);
+    let mut sync = |values: &mut [String]| {
+        let mut config = Config::parse("")?;
+        target.sync(home.path(), &mut config, &mut plan, values, false)
+    };
+    assert!(sync(&mut values).is_err());
+    values[2] = "codex:mine:high".into();
+    values[5] = "17".into();
+    assert!(sync(&mut values).is_err());
+    fs::write(&config, "")?;
+    sync(&mut values)?;
+    assert_eq!(values[1..3], ["claude:own:low", "codex:mine:high"]);
+    assert_eq!(values[5], "17");
+    Ok(())
 }
 #[test]
 fn another_checkout_brings_its_roles_but_keeps_an_attached_source() -> Result<()> {
@@ -200,7 +228,16 @@ fn another_checkout_brings_its_roles_but_keeps_an_attached_source() -> Result<()
         json!({"a":role("Y"),"b":role("Mine"),"criteria":"y","guide":["Why?"],
         "sources":source}),
     )?;
-    assert!(carry(&now, &before, next) == want);
+    assert!(carry(&now, &before, next, &now) == want);
+    // The next checkout has the owner's role as its default, the one after it does not.
+    let same = with(json!({"a":role("Y"),"b":role("Mine")}))?;
+    let last = with(json!({"a":role("Z"),"b":role("Z")}))?;
+    let (now, before) = (
+        carry(&now, &before, same.clone(), &now),
+        carry(&now, &before, same, &before),
+    );
+    let got = carry(&now, &before, last, &now);
+    assert!(got == with(json!({"a":role("Z"),"b":role("Mine"),"sources":source}))?);
     Ok(())
 }
 impl Target {
@@ -220,7 +257,14 @@ impl Target {
     ) -> Result<()> {
         let i = values.len() - 4;
         let n = self.remembered.len();
-        if self.supplied.is_some() {
+        let shown = |values: &[String]| {
+            let budget = &values[i + 2..];
+            values[1..=n].iter().chain(budget).cloned().collect()
+        };
+        let before = self.supplied.get_or_insert_with(|| plan.clone());
+        if self.previous.is_empty() {
+            self.previous = shown(values);
+        } else {
             for (j, &seat) in SEATS.iter().take(n).enumerate() {
                 if self.previous[j] != values[j + 1] {
                     self.edits
@@ -252,13 +296,10 @@ impl Target {
             }
             let mut base = self.edits.plan(base)?;
             base.restrict(self.count);
-            let merged = match &self.supplied {
-                Some(before) => carry(plan, before, base.clone()),
-                None => base.clone(),
-            };
+            let merged = carry(plan, before, base.clone(), plan);
             merged.validate()?;
+            *before = carry(plan, before, base, before);
             *plan = merged;
-            self.supplied = Some(base);
             let choices = next.choices();
             self.applied = Some(path.clone());
             self.labels.clear();
@@ -280,12 +321,7 @@ impl Target {
             (values[i + 2], values[i + 3]) = choices.budget(&self.edits);
             *config = next;
         }
-        self.previous = values[1..=n]
-            .iter()
-            .chain(&values[i + 2..])
-            .cloned()
-            .collect();
-        self.supplied.get_or_insert_with(|| plan.clone());
+        self.previous = shown(values);
         Ok(())
     }
 }

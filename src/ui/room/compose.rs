@@ -126,7 +126,7 @@ impl Drafts {
             }
             return self.written;
         }
-        self.text.remove(&key);
+        let own = self.text.remove(&key);
         if !sent && !seat.is_empty() && text.trim_start().starts_with('@') {
             // The field takes one address only.
             self.give_back(self.written, id, seat, text);
@@ -136,9 +136,16 @@ impl Drafts {
             } else {
                 format!("@{} {text}", seat.to_uppercase())
             };
-            let draft = Draft {
-                note: true,
-                ..Draft::new(false, &text)
+            let draft = match own {
+                // Saved from the form: its settings and history limit stay with the text.
+                Some(mut own) if own.after.is_some() => {
+                    own.values[0] = text;
+                    own
+                }
+                _ => Draft {
+                    note: true,
+                    ..Draft::new(false, &text)
+                },
             };
             self.text.insert(key, draft);
         }
@@ -1068,14 +1075,8 @@ pub(super) fn write(
             .then(|| editor.plan.sources.pop())
             .flatten();
         editor.plan = draft.setup.clone();
-        if let Some(new) = transcript
-            && let Some(old) = editor
-                .plan
-                .sources
-                .iter_mut()
-                .find(|old| old.label == new.label && new.text.starts_with(&old.text))
-        {
-            *old = new;
+        if let Some(new) = transcript {
+            refresh(&mut editor.plan.sources, new);
         }
         // The room may have renamed someone since the draft was kept.
         let names = editor.check.take().map(|c| c.names);
@@ -1324,7 +1325,8 @@ pub(super) fn write(
                                 scan.inspect("criteria", criteria);
                             }
                             for source in &plan.sources {
-                                scan.inspect(&source.label, &source.text);
+                                let label = scan.redact("source name", &source.label);
+                                scan.inspect(&label, &source.text);
                             }
                         }
                         if !setup::confirm_review(
@@ -1509,6 +1511,14 @@ pub(super) fn write(
     Ok(Some((field(&result["id"]).to_owned(), notice)))
 }
 
+/// A kept draft gets the transcript just previewed. It comes first in the draft. Answers
+/// of one round can arrive in another order, so the old text need not be its beginning.
+fn refresh(sources: &mut [gladsheim_core::meeting::Source], new: gladsheim_core::meeting::Source) {
+    if let Some(old) = sources.first_mut().filter(|old| old.label == new.label) {
+        *old = new;
+    }
+}
+
 /// The message field of a room that posts to its Mattermost thread.
 fn channel_label(key: char, step: &Option<decide::Mode>) -> &'static str {
     match step {
@@ -1552,6 +1562,41 @@ mod tests {
         assert_eq!(reopen('m', None, Some(&highlight)), ';');
         assert_eq!(reopen('m', None, None), 'm');
         assert_eq!(reopen(RETURNED, None, Some(&point)), 'm');
+    }
+
+    #[test]
+    fn a_kept_draft_takes_the_transcript_that_was_previewed() {
+        let source = |label: &str, text: &str| gladsheim_core::meeting::Source {
+            label: label.into(),
+            text: text.into(),
+        };
+        let mut sources = [source("Thread · Q", "B\ntwo"), source("notes", "mine")];
+        refresh(&mut sources, source("Thread · Q", "A\none\n\nB\ntwo"));
+        assert_eq!(sources[0].text, "A\none\n\nB\ntwo");
+        assert_eq!(sources[1].text, "mine");
+        // The owner removed it from the draft.
+        refresh(&mut sources[1..], source("Thread · Q", "again"));
+        assert_eq!(sources[1].text, "mine");
+    }
+
+    #[test]
+    fn the_add_form_keeps_the_settings_of_a_draft() {
+        let mut drafts = Drafts::default();
+        let mut own = Draft::new(false, "typed");
+        own.after = Some("last".into());
+        own.setup.history_start = 2;
+        let key = ("r".to_owned(), 'm', String::new());
+        drafts.text.insert(key.clone(), own);
+        drafts.supplemented("r", "", "typed", "typed", false);
+        drafts.supplemented("r", "b", "typed", "typed", false);
+        assert_eq!(drafts.message("r"), "@B typed");
+        let kept = &drafts.text[&key];
+        assert_eq!((kept.setup.history_start, kept.note), (2, false));
+        // Another addition still stays apart, and a sent one takes the draft along.
+        drafts.supplemented("r", "", "other", "typed", false);
+        assert_eq!(left(&drafts), [("", "other")]);
+        drafts.supplemented("r", "b", "typed", "typed", true);
+        assert!(!drafts.text.contains_key(&key));
     }
 
     #[test]

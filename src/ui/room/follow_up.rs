@@ -65,7 +65,7 @@ pub(super) fn open(
         };
         typed = v[0].trim().to_owned();
         // The first preview only tells what this decision recorded.
-        match call(home, request(view, &typed, json!({}), &profiles)?) {
+        match request(view, &typed, json!({}), &profiles).and_then(|action| call(home, action)) {
             Ok(mut preview) => break preview["available"].take(),
             Err(e) => refused("No preview. Your question stays.", &e)?,
         }
@@ -139,7 +139,8 @@ pub(super) fn open(
                 _ => take[*key] = json!(on),
             }
         }
-        match call(home, request(view, question, take.clone(), &profiles)?) {
+        match request(view, question, take.clone(), &profiles).and_then(|action| call(home, action))
+        {
             Ok(preview) => break (take, preview),
             Err(e) => refused("No preview. Your question and selection stay.", &e)?,
         }

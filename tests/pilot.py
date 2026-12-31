@@ -5176,6 +5176,22 @@ exec "{git}" "$@"
         self.assertEqual(len(self.ok("show",i)["jobs"]),4)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_recheck_keeps_the_form_when_the_branch_moves(self):
+        i=self.platforms()
+        ui,step,master=self.open_room()
+        step(b"[j] Points",b"j")
+        step(b"select a claim",b"\x1b[B\r")
+        step(b"Point action",b"\x1b[B\r")
+        step(b"Update P2",b"\tWindows\r\rHEAD\r\x15"+os.fsencode(self.repo)+b"\r")
+        step(b"Enter approve one turn")
+        self.commit("moved",example="moved")
+        os.write(master,b"\r")
+        step((b"Update P2",b"Windows"),b"\r\r\r\r\r")
+        step(b"Enter approve one turn",b"\r")
+        step(b"Pass turn")
+        self.assertEqual(self.ok("show",i)["points"][1]["criterion"],"Windows")
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_new_revision_names_what_enter_does(self):
         i=self.platforms()
         source=self.ok("show",i)["jobs"][1]["job"]
@@ -12756,6 +12772,16 @@ b="Entwicklung"
         step(b"[ ] Reason or evidence",b"\x1b[B"*2+b"\r")
         page=step(b"nothing is opened or started yet")
         self.assertIn(b"New facts",page)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_follow_up_without_a_working_folder_keeps_the_question(self):
+        self.decided_note()
+        self.env["GLADSHEIM_WORK"]=str(self.root/"unavailable")
+        ui,step,master=self.open_room()
+        step(b"Continue from decision",b"C")
+        step(b"What changed?",b"New facts\r")
+        step(b"Your question stays",b"\r")
+        step((b"What changed?",b"New facts"))
 
     def test_continue_isolation(self):
         room=self.decided_note()
