@@ -208,10 +208,11 @@ fn target(
                     .any(|later| later["shared"] == true && later["answer"].is_string())
                     && !db
                         .prepare(
-                            "SELECT 1 FROM events WHERE review=?1 AND kind='share reply' AND seq>
-                             (SELECT max(seq) FROM events WHERE job=?2 AND kind='reserved')",
+                            "SELECT 1 FROM events e JOIN jobs s USING(job) WHERE e.review=?1 AND kind='share reply' AND seq>
+                             (SELECT max(seq) FROM events WHERE job=?2 AND kind='reserved')
+                             AND ?3<=(SELECT count(*) FROM jobs o WHERE o.review=?1 AND o.rowid<s.rowid)",
                         )?
-                        .exists([id, job])?,
+                        .exists(params![id, job, meeting::latest(db, id)?.history_start])?,
             "New replies arrived. Preview the request to the moderator again"
         );
         // An independent second opinion never sees the answer recorded after its start.
@@ -809,6 +810,12 @@ C2 met: b');
         event(&db, "r", "reserved", Some("j"), "owner")?;
         apply(&mut db, Action::ShareReply { job: "k".into() })?;
         assert!(arm(&mut db).unwrap_err().to_string().contains("Preview"));
+        // One from before the selected history never reaches the moderator.
+        db.execute(
+            r#"INSERT INTO room_settings VALUES('r',0,'{"history_start":1}')"#,
+            [],
+        )?;
+        assert_eq!(arm(&mut db)?["continuation"]["job"], "j");
         Ok(())
     }
 

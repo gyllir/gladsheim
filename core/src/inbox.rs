@@ -338,11 +338,10 @@ pub(super) fn board(db: &Connection, rooms: &[String], scope: Option<&str>) -> R
         "SELECT r.id,r.question,r.phase,r.paused,w.state,w.changed,w.result->>'next',
          (SELECT max(at) FROM events WHERE review=r.id AND kind IN ('done','manual_recovery','decision','reveal','partial reveal')
             AND (job IS NULL OR EXISTS(SELECT 1 FROM shared_turns WHERE job=events.job))),
-         (SELECT min(at) FROM events WHERE review=r.id AND kind='reserved' AND job IN
-            (SELECT coalesce(o.job,j.job) FROM jobs j LEFT JOIN round_turns t ON t.job=j.job
-             LEFT JOIN round_turns o ON o.first_job=t.first_job WHERE j.review=r.id AND j.state='reserved'
-             -- the first speaker's own turn, also when it was asked again
-             UNION SELECT first_job FROM round_turns JOIN jobs j USING(job) WHERE j.review=r.id AND j.state='reserved'))
+         -- since the round began, also for speakers who were asked again
+         (SELECT min(at) FROM events JOIN jobs k USING(job) WHERE k.review=r.id AND kind='reserved' AND k.rowid>=
+            (SELECT min(coalesce(f.rowid,j.rowid)) FROM jobs j LEFT JOIN round_turns t ON t.job=j.job
+             LEFT JOIN jobs f ON f.job=t.first_job WHERE j.review=r.id AND j.state='reserved'))
          FROM reviews r LEFT JOIN work_orders w ON w.rowid=(
             SELECT max(rowid) FROM work_orders WHERE review=r.id)
          WHERE r.id IN (SELECT value FROM json_each(?1))
@@ -497,6 +496,15 @@ mod tests {
              UPDATE round_turns SET job='again' WHERE job='a';",
         )?;
         assert_eq!(shown()?["running"][0]["since"], start);
+        // The same for a later speaker who began first.
+        db.execute_batch(
+            "INSERT INTO jobs(job,review,seat,path,question,state) VALUES('late','r','b','','q','reserved');
+             UPDATE jobs SET state='done' WHERE job='b'; UPDATE round_turns SET job='late' WHERE job='b';
+             DELETE FROM events WHERE kind='reserved';
+             INSERT INTO events(review,kind,job,at) VALUES('r','reserved','b',7),('r','reserved','again',8),
+                ('r','reserved','late',9);",
+        )?;
+        assert_eq!(shown()?["running"][0]["since"], 7);
         Ok(())
     }
 

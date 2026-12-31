@@ -246,8 +246,11 @@ fn carry(view: &Value, asked: &Value, trail: &[Entry]) -> Result<String> {
         Some(first) => first.clone(),
         None => entries(asked),
     };
+    // The owner can decide the same again after a cut. The answer just given always stays.
+    let settled = entries(asked).len();
     let mut trail = trail.to_vec();
-    trail.retain(|e| !before.contains(e));
+    let mut at = 0..;
+    trail.retain(|e| at.next() >= Some(settled) || !before.contains(e));
     request(view, ask, &trail)
 }
 
@@ -1473,6 +1476,16 @@ mod tests {
                 "{text}"
             );
         }
+        // The same decision once more: the owner's fresh answer stays.
+        let request = next(&twice, "FOURTH-ANSWER");
+        let same = DECISION.replace(
+            "Do you accept a restart test before choosing?",
+            "FIRST-QUESTION?",
+        );
+        let mut twice = answered(twice, request, Some(&same));
+        twice["remaining"] = json!(3);
+        let on = brief(next(&twice, "SECOND-ANSWER"));
+        assert!(on.contains("SECOND-ANSWER"), "{on}");
         // Steps that began in the selected history keep what they settled.
         view["setup"]["history_start"] = json!(at - 2);
         let on = brief(next(&view, "THIRD-ANSWER"));
