@@ -518,6 +518,9 @@ pub(super) fn records(db: &Connection, id: &str, jobs: &[Value]) -> Result<Vec<V
     }
     let mut q=db.prepare("SELECT verdict,evidence,objection,revisit FROM point_decisions WHERE review=? AND num=? ORDER BY rowid")?;
     for item in &mut list {
+        if let Some(note) = item.get_mut("place_note") {
+            crate::secrets::Scan::default().field("note", note);
+        }
         let n = item["number"].as_u64().context("missing point number")?;
         for (i, j) in jobs.iter().enumerate() {
             for link in j["point_questions"]
@@ -934,7 +937,7 @@ pub(super) fn collect(db: &Connection, id: &str) -> Result<()> {
             if let Some((path, line, _)) =
                 tally::location(p["excerpt"].as_str().unwrap_or_default())
             {
-                let why = inbox::short(reason(p)).replace(['\n', '\r'], " ");
+                let why = inbox::listed(reason(p)).replace(['\n', '\r'], " ");
                 let origin = match p["review"].as_str() {
                     Some(review) if review != previous => format!(" in {review}"),
                     _ => String::new(),

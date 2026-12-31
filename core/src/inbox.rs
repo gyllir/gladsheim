@@ -170,7 +170,7 @@ pub(super) fn due_rooms(db: &Connection) -> Result<Vec<String>> {
 
 /// A line of a list. Lists can reach a channel, so mask before shortening:
 /// half a credential could remain otherwise.
-fn listed(s: &Value) -> String {
+pub(super) fn listed(s: &Value) -> String {
     let text = crate::secrets::Scan::default().redact("list", s.as_str().unwrap_or_default());
     short(&json!(text))
 }

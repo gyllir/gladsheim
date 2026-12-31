@@ -2085,6 +2085,9 @@ pub fn apply_with_policy(
     } else {
         crate::secrets::Scan::default().assignment(&mut order["plan"]);
         crate::secrets::Scan::default().field("summary", &mut order["summary"]);
+        if let Some(reason) = order.pointer_mut("/result/acceptance_reason") {
+            crate::secrets::Scan::default().field("reason", reason);
+        }
     }
     Ok(order)
 }

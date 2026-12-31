@@ -1937,8 +1937,11 @@ mod tests {
         );
         assert_eq!(
             accepted(&w.db, &w.room, None)?.acceptance_reason,
-            Some(token)
+            Some(token.clone())
         );
+        let status = work::apply(&w.db, &w.room, work::Command::Status, None)?;
+        assert!(!status.to_string().contains(&token));
+        assert_eq!(status["result"]["acceptance_reason"], "[removed]");
         Ok(())
     }
 

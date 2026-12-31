@@ -2841,8 +2841,12 @@ fn run() -> Result<()> {
                 Action::ReadingCopy { .. } | Action::Export { .. } => Some("export"),
                 _ => None,
             };
-            let history =
-                args.channel_report && matches!(cmd, Action::CatchUp { through: None, .. });
+            let history = args.channel_report
+                && matches!(
+                    cmd,
+                    Action::CatchUp { through: None, .. } | Action::Show { .. }
+                );
+            let room = matches!(cmd, Action::Show { .. });
             let tally = matches!(cmd, Action::Tally { .. });
             let mut data = call(&home, cmd).inspect_err(|err| {
                 if args.json
@@ -2856,9 +2860,17 @@ fn run() -> Result<()> {
             }
             if history {
                 let mut scan = gladsheim_core::secrets::Scan::default();
-                scan.field("history", &mut data["question"]);
+                if !room {
+                    // A review without its own question sends the one of its room.
+                    scan.field("history", &mut data["question"]);
+                }
                 for list in ["new", "points"] {
-                    for item in data[list].as_array_mut().into_iter().flatten() {
+                    for item in data
+                        .get_mut(list)
+                        .and_then(Value::as_array_mut)
+                        .into_iter()
+                        .flatten()
+                    {
                         for key in ["question", "answer", "excerpt", "place_note"] {
                             if let Some(value) = item.get_mut(key) {
                                 scan.field("history", value);

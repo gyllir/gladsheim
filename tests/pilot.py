@@ -5921,10 +5921,14 @@ exec "{git}" "$@"
         room = self.ok("chat","Question "+token,"--order","together")
         for job in room["jobs"]:
             self.ok("reply",job["job"],"PROPOSAL: Use "+token)
-        for command in ("catch-up","highlights"):
+        claim = room["jobs"][0]["job"]
+        self.ok("check",room["id"],claim,"b","Is "+token+" right?","--paragraph","1")
+        for command in ("catch-up","highlights","show"):
             with self.subTest(command=command):
                 self.assertIn(token,json.dumps(self.ok(command,room["id"])))
-                shown = json.dumps(self.ok("--channel-report",command,room["id"]))
+                shown = self.ok("--channel-report",command,room["id"])
+                # The bridge publishes answers itself. Only the points are part of a report.
+                shown = json.dumps(shown["points"] if command == "show" else shown)
                 self.assertNotIn(token,shown)
                 self.assertIn("[removed]",shown)
 

@@ -3932,6 +3932,20 @@ FINDING high No place here' ELSE 'Nothing' END WHERE review=?", [&id])?;
         let points = &next["points"];
         assert_eq!(points[0]["place_note"], "earlier rejected as P1: reason 1");
         assert_eq!(points[0]["status"], "open");
+        let token = format!("ghp_{}", "Ab7k".repeat(9));
+        db.execute(
+            "UPDATE kept_points SET body=json_set(body,'$.place_note',?) WHERE review=? AND num=?",
+            rusqlite::params![
+                format!("earlier rejected as P1: {token}"),
+                id,
+                points[0]["number"].as_u64()
+            ],
+        )?;
+        let shown = apply(&mut db, Show { id: id.clone() })?;
+        assert_eq!(
+            shown["points"][0]["place_note"],
+            "earlier rejected as P1: [removed]"
+        );
         assert!(points[1]["place_note"].is_null());
         assert_eq!(points[2]["place_note"], "place not found in this commit");
         assert!(points[3]["place_note"].is_null());
