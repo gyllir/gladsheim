@@ -145,6 +145,13 @@ class Limits(pilot.Pilot):
         self.assertIn("budget", self.exec(*args, "resume", "--at-reset").stderr)
         self.assertNotIn("continuation", self.ok(*args, "status"))
 
+    def test_assignment_refused_by_the_provider_is_held(self):
+        args = self.implementation("codex-refusal", budget=3)
+        self.ok(*args, "approve", self.stamp)
+        message = self.wait_work("held")["message"]
+        self.assertIn("without an answer: This content was flagged", message)
+        self.assertNotIn("Ab7k", message)
+
     def test_assignment_permission_removed(self):
         args = self.implementation("claude-window-block", budget=3)
         self.ok(*args, "approve", self.stamp)

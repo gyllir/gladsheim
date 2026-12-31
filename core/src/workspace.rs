@@ -1089,9 +1089,11 @@ pub fn reviewed_diff(dir: &Path, base: &str, reviewed: &str) -> Result<serde_jso
             .any(|line| {
                 // In Rust .skip( belongs to iterators. Its attribute can state a reason.
                 if rust {
+                    // ponytail: by line. A string that spans lines can still look like one.
                     let line = line.replace([' ', '\t'], "");
-                    return line.starts_with('+')
-                        && (line.contains("#[ignore]") || line.contains("#[ignore="));
+                    let code = line.split("//").next().unwrap_or_default();
+                    return code.starts_with("+#[")
+                        && (code.contains("#[ignore]") || code.contains("#[ignore="));
                 }
                 line.starts_with('+')
                     && (["#[ignore]", "@skip", ".skip(", "t.Skip("]
@@ -1180,7 +1182,23 @@ pub fn red_green(
         );
         ensure!(!stop(), "Red-green stopped");
         permitted()?;
-        assignment_test(copy, plan, stop, permitted)
+        // The restored tests are staged. Compare Git's settings before its status.
+        let state = || -> Result<_> {
+            Ok((
+                git_state(copy)?,
+                raw_git(
+                    copy,
+                    &["status", "--porcelain", "-z", "--no-renames", "-uno"],
+                )?,
+            ))
+        };
+        let before = state()?;
+        let test = assignment_test(copy, plan, stop, permitted)?;
+        ensure!(
+            git_state(copy)? == before.0 && state()? == before,
+            "The project test changed tracked files on the base"
+        );
+        Ok(test)
     };
     let test = match run() {
         Ok(test) => test,
@@ -1380,11 +1398,12 @@ pub fn writer_result(
         if question.is_some() {
             return Ok(edited);
         }
+        // After a handover the session's edits can already be the whole change.
         ensure!(
-            edited || base != attempt_base,
+            edited || base != attempt_base || (plan["base"] == base && approved != base),
             "writer supplied no tracked difference"
         );
-        check_conflicts(dir, attempt_base)?;
+        check_conflicts(dir, approved)?;
         if plan["tests"] == "diff-check+json" {
             let names = raw_git(
                 dir,
@@ -2031,6 +2050,15 @@ fn run_command(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    let stopped = || -> Result<(&'static str, String, String)> {
+        let reason =
+            format!("Owner stopped the work or its time ran out during the project {kind}");
+        ensure!(check_start, "{reason}");
+        Ok(("stopped", reason, String::new()))
+    };
+    if stop() {
+        return stopped();
+    }
     let mut child = cmd
         .spawn()
         .with_context(|| format!("Project {kind} {program} cannot start on this host"))?;
@@ -2057,10 +2085,7 @@ fn run_command(
         }
         if stop() {
             group(&mut child);
-            let reason =
-                format!("Owner stopped the work or its time ran out during the project {kind}");
-            ensure!(check_start, "{reason}");
-            return Ok(("stopped", reason, String::new()));
+            return stopped();
         }
         if std::time::Instant::now() > deadline {
             group(&mut child);
@@ -2742,6 +2767,14 @@ mod tests {
             ("d.rs", "#[ ignore=\"slow\" ]", true),
             ("e.rs", "let ignored = [ignore];", false),
             ("f.js", "it.skip('later', () => {})", true),
+            ("g.rs", "// #[ignore] is gone", false),
+            ("h.rs", "let text = \"#[ignore]\";", false),
+            ("i.rs", "#[test] // was #[ignore]", false),
+            (
+                "j.rs",
+                "#[test] #[ignore = \"see https://example.org\"]",
+                true,
+            ),
         ];
         for (name, line, _) in cases {
             std::fs::write(p.join("tests").join(name), format!("{line}\n"))?;
@@ -2779,6 +2812,30 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_handover_counts_the_edits_the_session_made() -> Result<()> {
+        let (dir, base) = repo();
+        let p = dir.path();
+        std::fs::write(p.join("a.txt"), "two\n")?;
+        let (session, _) = snapshot(p, true)?;
+        git(p, &["reset", "-q", "--hard", &session])?;
+        let plan = json!({"base":session,"review_base":base});
+        // The writer finds nothing left to do.
+        let ready = commit(p, &session, &plan)?;
+        assert_eq!(ready["revision"], session);
+        assert!(ready["diff"].as_str().unwrap().contains("+two"));
+
+        let block = "<<<<<<< ours\none\n=======\ntwo\n>>>>>>> theirs\n";
+        std::fs::write(p.join("a.txt"), block)?;
+        let (session, _) = snapshot(p, true)?;
+        git(p, &["reset", "-q", "--hard", &session])?;
+        std::fs::write(p.join("b.txt"), "done\n")?;
+        let plan = json!({"base":session,"review_base":base});
+        let error = commit(p, &session, &plan).unwrap_err().to_string();
+        assert!(error.contains("conflict markers"), "{error}");
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn red_green_runs_only_changed_tests_on_the_base() -> Result<()> {
@@ -2811,6 +2868,12 @@ mod tests {
         plan["policy"]["test"] = json!(["absent-project-test"]);
         red_green(p, &plan, &mut writer, &|| false, &|| Ok(()))?;
         assert_eq!(writer["red_green"], "could not run");
+        // A test that rewrites tracked files proves nothing.
+        for file in ["a.txt", "test_a"] {
+            plan["policy"]["test"] = json!(["sh", "-c", format!("echo new > {file}; exit 1")]);
+            red_green(p, &plan, &mut writer, &|| false, &|| Ok(()))?;
+            assert_eq!(writer["red_green"], "could not run", "{file}");
+        }
         Ok(())
     }
 
@@ -3339,7 +3402,14 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), "two\n").unwrap();
         let mut plan = json!({"base":base,"policy":{"test":["sleep","5"],"test_minutes":1,"test_unsandboxed":true}});
         let state = git_state(dir.path()).unwrap();
-        let e = commit_worktree(dir.path(), &base, &plan, &state, &|| true).unwrap_err();
+        // Nothing starts after a stop.
+        let begun = json!({"test":["mkdir","build"],"test_unsandboxed":true});
+        let (status, ..) = run_command(dir.path(), &begun, "test", &|| true, true).unwrap();
+        assert_eq!(status, "stopped");
+        assert!(!dir.path().join("build").exists());
+        let asked = std::cell::Cell::new(false);
+        let stop = || asked.replace(true);
+        let e = commit_worktree(dir.path(), &base, &plan, &state, &stop).unwrap_err();
         assert!(e.to_string().contains("stopped"), "{e}");
         let head = git(dir.path(), &["rev-parse", "HEAD"]).unwrap();
         std::fs::write(dir.path().join("a.txt"), "three\n").unwrap();

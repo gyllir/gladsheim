@@ -185,7 +185,9 @@ fn named(view: &Value) -> Vec<(String, String, String)> {
                 .into_iter()
                 .flatten()
                 .rev()
-                .find(|j| j["seat"] == seat && j["native"]["state"] == "done")
+                .find(|j| {
+                    j["seat"] == seat && j["native"]["state"] == "done" && j["omission"].is_null()
+                })
                 .map(|j| {
                     let n = &j["native"];
                     format!(
@@ -1566,15 +1568,19 @@ pub fn next(plan: &Value, result: &Value) -> Result<Option<Value>> {
     }))
 }
 
-fn working_copy(db: &Connection, id: &str, commit: &str) -> Result<Option<String>> {
-    Ok(db
-        .query_row(
+/// Any clean copy of the commit will do. Without one, the first copy tells what is wrong.
+pub fn working_copy(db: &Connection, id: &str, commit: &str) -> Result<Option<String>> {
+    let mut paths = db
+        .prepare(
             "SELECT j.path FROM jobs j JOIN job_inputs USING(job)
-             WHERE j.review=? AND input_sha=? AND path<>'' ORDER BY j.rowid LIMIT 1",
-            params![id, commit],
-            |r| r.get(0),
-        )
-        .optional()?)
+             WHERE j.review=? AND input_sha=? AND path<>'' GROUP BY j.path ORDER BY min(j.rowid)",
+        )?
+        .query_map(params![id, commit], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    let clean = paths
+        .iter()
+        .position(|path| crate::verify_checkout(std::path::Path::new(path), commit).is_ok());
+    Ok((!paths.is_empty()).then(|| paths.swap_remove(clean.unwrap_or(0))))
 }
 
 pub fn apply(db: &Connection, id: &str, cmd: Command, policy: Option<Value>) -> Result<Value> {
@@ -1649,6 +1655,10 @@ pub fn apply_with_policy(
                 "preview changed. Check the latest assignment"
             );
             if stage == "draft" {
+                ensure!(
+                    !room_paused(db, id)?,
+                    "Room paused. Resume the room to continue."
+                );
                 let view = state(db, id)?;
                 let reference = text(&data["reference"]);
                 // Approved work keeps its wording. A draft needs the current one.
@@ -1657,7 +1667,6 @@ pub fn apply_with_policy(
                 ensure!(
                     current
                         && digest(&data)? == stamp
-                        && (view["phase"] == "decided" || view["paused"] == false)
                         && matches!(text(&view["phase"]), "open" | "decided")
                         && current_source(&view, &data)?,
                     "decision or revision changed. Cancel and prepare a new draft"
@@ -1772,7 +1781,8 @@ pub fn apply_with_policy(
             let mut rows = query.query([id])?;
             let mut out = vec![];
             while let Some(row) = rows.next()? {
-                let p: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+                let mut p: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+                crate::secrets::Scan::default().field("task", &mut p["task"]);
                 let mut r: Value = serde_json::from_str(
                     row.get::<_, Option<String>>(3)?
                         .as_deref()
@@ -1894,20 +1904,18 @@ pub fn apply_with_policy(
                 } else {
                     "rehearsal"
                 });
-                let had_rules = !file_rules(&data).is_empty();
                 data["policy"] = json!(allowed);
-                if file_rules(&data).is_empty() {
-                    if data["custom_budget"] != true {
-                        if had_rules {
-                            data["budget"] = json!(4);
-                        }
-                    } else if !data["base"].is_null() {
-                        data["budget"] = json!(data["budget"].as_u64().unwrap_or(4).min(8));
-                    }
+                if file_rules(&data).is_empty()
+                    && data["custom_budget"] == true
+                    && !data["base"].is_null()
+                {
+                    data["budget"] = json!(data["budget"].as_u64().unwrap_or(4).min(8));
                 }
             }
-            if !file_rules(&data).is_empty() && data["custom_budget"] != true {
-                data["budget"] = json!(calls(&data));
+            if data["custom_budget"] != true {
+                // Without file rules four calls are the least.
+                let least = if file_rules(&data).is_empty() { 4 } else { 0 };
+                data["budget"] = json!(calls(&data).max(least));
             }
             // Without a base the project and its test are still open.
             if !data["base"].is_null() {
@@ -2083,6 +2091,9 @@ pub fn apply_with_policy(
         }
         crate::secrets::Scan::default().assignment_preview(&mut order);
     } else {
+        if let Some(criterion) = order["result"].pointer_mut("/example/criterion") {
+            crate::secrets::Scan::default().field("criteria", criterion);
+        }
         crate::secrets::Scan::default().assignment(&mut order["plan"]);
         crate::secrets::Scan::default().field("summary", &mut order["summary"]);
         if let Some(reason) = order.pointer_mut("/result/acceptance_reason") {
@@ -2401,8 +2412,51 @@ mod tests {
         // Approval refuses a changed or missing copy, so it is no choice either.
         std::fs::write(copy.join("a"), "two")?;
         assert_eq!(offered()?, false);
+        // Another seat can still hold a clean one.
+        let other = dir.path().join("other");
+        let (from, to) = (copy.to_str().unwrap(), other.to_str().unwrap());
+        git(&["clone", "-q", "--template=", from, to])?;
+        db.execute(
+            "INSERT INTO jobs(job,review,seat,path,question,state) VALUES('k','r','b',?,'q','done')",
+            [to],
+        )?;
+        assert_eq!(offered()?, true);
+        std::fs::remove_dir_all(&other)?;
+        assert_eq!(offered()?, false);
         std::fs::remove_dir_all(&copy)?;
         assert_eq!(offered()?, false);
+        Ok(())
+    }
+
+    #[test]
+    fn approval_in_a_paused_room_names_the_pause() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = crate::open(&dir.path().join("db"))?;
+        db.execute_batch("INSERT INTO reviews(id,question,revision,remaining,deadline,phase,paused) VALUES('r','q','room',0,0,'open',1);
+            INSERT INTO jobs(job,review,seat,path,question,state) VALUES('j','r','a','','q','done');")?;
+        let mut plan = draft("fix it", &json!("room"));
+        plan["ticket"] = json!("t");
+        plan["reference"] = json!("direct");
+        plan["task"] = json!("Fix it");
+        plan["criteria"] = json!("password=hunter2secret is gone");
+        plan["writer"] = json!("codex:a:low");
+        plan["reviewer"] = json!("claude:b:low");
+        plan["transport"] = json!("rehearsal");
+        let stamp = digest(&plan)?;
+        db.execute(
+            "INSERT INTO work_orders(ticket,review,state,plan,stamp) VALUES('t','r','draft',?,?)",
+            params![plan.to_string(), stamp],
+        )?;
+        let approve = || {
+            let stamp = stamp.clone();
+            apply(&db, "r", Command::Approve { stamp }, None)
+        };
+        let error = approve().unwrap_err().to_string();
+        assert!(error.contains("Room paused"), "{error}");
+        db.execute("UPDATE reviews SET paused=0", [])?;
+        let order = approve()?;
+        assert_eq!(order["state"], "rehearsed");
+        assert!(!order.to_string().contains("hunter2secret"), "{order}");
         Ok(())
     }
 
@@ -2442,6 +2496,8 @@ mod tests {
                 "{state}: {order}"
             );
         }
+        let record = apply(&db, "r", Command::History, None)?;
+        assert_eq!(record[0]["task"], "Use password=[removed] here");
         let told = notice(&plan, &json!({"history":[]}));
         assert_eq!(told["task"], "Use password=[removed] here");
         Ok(())
@@ -2689,6 +2745,14 @@ mod tests {
         ] {
             assert!(intent(phrase), "{phrase}");
         }
+    }
+
+    #[test]
+    fn a_refused_profile_is_no_choice() {
+        let view = json!({"participants":[{"seat":"a","label":"A"}],"jobs":[
+            {"seat":"a","native":{"state":"done","provider":"codex","model":"works","effort":"low"}},
+            {"seat":"a","omission":"missing","native":{"state":"done","provider":"claude","model":"refused","effort":"low"}}]});
+        assert_eq!(seat_profiles(&view)["a"], "codex:works:low");
     }
 
     #[test]
@@ -3012,6 +3076,14 @@ mod tests {
         let waiting = set("reference", "p1", &ruled)?;
         assert!(waiting["base"].is_null() && waiting["policy"].is_null());
         assert_eq!(set("base", "room", &ruled)?["budget"], 6);
+        // The same without file reviews, but never below four calls.
+        let plain = json!({"test":["check"]});
+        set("reference", "p1", &plain)?;
+        for (fixes, budget) in [("3", 8), ("0", 4), ("1", 4)] {
+            set("fixes", fixes, &plain)?;
+            assert_eq!(set("base", "room", &plain)?["budget"], budget);
+            set("reference", "p1", &plain)?;
+        }
         // The owner's budget survives while the base is open, even if set there.
         assert_eq!(set("budget", "3", &ruled)?["budget"], 3);
         assert_eq!(set("reference", "p1", &ruled)?["budget"], 3);

@@ -272,8 +272,10 @@ command that keeps the lockfile, such as `npm ci` or `uv sync --locked`.
 A failed setup is no failed project test and uses no correction. The
 assignment holds and shows the reason and the end of the output under
 **8**. Before a writer starts it costs no call. In a review with `--test`
-the reviewers learn that the setup failed and the review goes on. Pausing
-or stopping ends a running setup. Resume runs it again.
+the reviewers learn that the setup failed and the review goes on. Stopping
+ends a running setup. Pausing ends it too until the writer's call starts, and
+resume runs it again. On the writer's commit, setup and test run to their end
+and the pause holds the next step.
 
 ## Run the project test
 
@@ -295,6 +297,7 @@ For `delegate --with-edits` the review base is the original HEAD.
 - **not proven** means it passes there too. This and **no test files changed**
   each use one correction. With none left, the assignment holds.
 - **could not run** goes to the reviewers and owner. Review can continue.
+  A test that changes tracked files there counts as this too.
 
 The record keeps the result and output tail for each attempt.
 
@@ -376,7 +379,8 @@ writer. The writer uses the same checkout. A new review receives a fresh
 copy of the revised commit, the full diff from the approved base, the
 previous finding and the new test result. Gladsheim checks the policy,
 roles, time and budget before each start. The default allows one correction
-and four total calls. With file rules the preview budgets one writer and
+and four total calls. More corrections raise the calls to match, up to eight.
+With file rules the preview budgets one writer and
 every possible distinct reviewer for each attempt, up to 40 calls with
 three corrections. Set **fixes** to zero for one attempt. A custom **budget**
 is a hard limit. A correction requires at least two calls left. If the

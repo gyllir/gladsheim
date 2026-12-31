@@ -38,6 +38,20 @@ Follow-up rooms
 - `continue --cancel` says when there was nothing to cancel and names a follow-up room that is already open. In the terminal, **Esc** now withdraws the preview.
 - A newer preview also replaces one whose room failed to open.
 
+Assignments
+
+- Without file rules the calls follow the corrections you choose, up to eight. A budget you set stays as it is.
+- Approval in a paused room names the pause and keeps the draft.
+- A profile the provider refused is no longer offered for its seat.
+- A missing or changed working copy no longer stops an assignment if the room has another clean one.
+- A client that ends without an answer holds the assignment and names the reason. Before, the receipt counted as uncertain.
+- No setup or project test starts after you stop the work or its time ran out.
+- `--red-green` reports **could not run** when the test changes tracked files on the base.
+- A reviewer's verdict inside a malformed answer no longer counts.
+- An added comment or text with `#[ignore]` is no longer reported as a skipped Rust test.
+- `work ROOM history` and a rehearsal hide likely secrets in the task and the criteria.
+- A `work-policy.json` for another commit is named as such.
+
 ## v0.1.0-alpha.4
 
 Restart the engine and the bridge together (protocol 28). No database migration is needed. The bridge extends its own database when it starts.

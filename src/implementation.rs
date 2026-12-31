@@ -43,7 +43,7 @@ pub fn policy(home: &Path, db: &Connection, native: bool, base: &str) -> Result<
                 | "test_minutes"
                 | "test_unsandboxed"
                 | "test_read"
-        )) && (p["base"].is_null() || p["base"] == base)
+        ))
             // A wrongly typed field is an error, never "absent" (H12); so is an explicit null (N20).
             && obj.values().all(|v| !v.is_null())
             && ["setup", "test", "test_read", "files"].iter().all(|k| p[*k].is_null() || p[*k].is_array())
@@ -71,6 +71,10 @@ pub fn policy(home: &Path, db: &Connection, native: bool, base: &str) -> Result<
                     .all(|f| f.as_str().is_some_and(work::relative_file)))
             && (p["required_reviewer"].is_null() || p["required_reviewer"].is_string()),
         "check work policy fields and relative paths"
+    );
+    ensure!(
+        p["base"].is_null() || p["base"] == base,
+        "The work policy names another base"
     );
     let profiles = p["profiles"]
         .as_array()
@@ -334,8 +338,10 @@ fn prepare(home: &Path, db: &Connection, p: &Value, stamp: &str, r: &Value) -> R
     let role = strval(&step["role"])?;
     let writer = role == "writer";
     let (source, base) = if writer && r["started"] == 0 {
-        let path:String=db.query_row("SELECT j.path FROM jobs j JOIN job_inputs USING(job) WHERE j.review=? AND input_sha=? AND path<>'' ORDER BY j.rowid LIMIT 1",params![strval(&p["room"])?,strval(&p["base"])?],|row|row.get(0)).context("Original checkout missing. Restore the review first")?;
-        (PathBuf::from(path), strval(&p["base"])?)
+        let base = strval(&p["base"])?;
+        let path = work::working_copy(db, strval(&p["room"])?, base)?
+            .context("Original checkout missing. Restore the review first")?;
+        (PathBuf::from(path), base)
     } else {
         (
             PathBuf::from(strval(&r["checkout"])?),
@@ -727,10 +733,15 @@ fn tick(home: &Path, db: &mut Connection, stopping: &Mutex<bool>) -> Result<()> 
             "held"
         }
         Err(e) => {
+            let known = match e.downcast_ref() {
+                Some(Failure::NoAnswer(reason, text)) => Some(no_answer(reason, text.as_deref())),
+                _ => None,
+            };
+            let why = known.clone().unwrap_or_else(|| e.to_string());
             r["message"] = json!(format!(
-                "{e}. Owner can inspect retained work or cancel and replan."
+                "{why}. Owner can inspect retained work or cancel and replan."
             ));
-            if e.to_string().contains("uncertain") {
+            if known.is_none() && why.contains("uncertain") {
                 "uncertain"
             } else {
                 "held"
@@ -755,6 +766,19 @@ fn tick(home: &Path, db: &mut Connection, stopping: &Mutex<bool>) -> Result<()> 
     tx.commit()?;
     Ok(())
 }
+/// The client finished, so nothing about the receipt is uncertain.
+fn no_answer(reason: &str, text: Option<&str>) -> String {
+    let why = match reason {
+        "empty" => "The client finished without an answer",
+        "login_required" => "The sign-in expired during the work",
+        _ => "The provider ended the call without an answer",
+    };
+    match text.map(|s| s.trim().trim_end_matches('.')) {
+        Some(text) if !text.is_empty() => format!("{why}: {text}"),
+        _ => why.into(),
+    }
+}
+
 // Reject repeated keys before a JSON map can overwrite an earlier decision.
 struct Reply;
 impl<'de> serde::de::Visitor<'de> for Reply {
@@ -789,6 +813,13 @@ fn structured(answer: &str, role: &str) -> Result<Value> {
             inside.starts_with('{')
         };
         if !json {
+            // A verdict in loose notation is broken. No example inside it counts instead.
+            let (key, _) = inside.split_once(':').unwrap_or_default();
+            let key = key.trim_matches(|c: char| !c.is_alphanumeric());
+            ensure!(
+                role != "reviewer" || !["verdict", "finding"].contains(&key),
+                "Expected one valid response object"
+            );
             rest = &rest[at + 1..];
             continue;
         }
@@ -966,6 +997,10 @@ fn file_review_policy_checks_legacy_fields() -> Result<()> {
     }
     let rules = json!(["core=claude:fixture:high"]);
     assert_eq!(read(rules.clone())?.unwrap()["review_files"], rules);
+    let p = json!({"profiles":["claude:fixture:high"],"base":"other"});
+    fs::write(dir.path().join("work-policy.json"), p.to_string())?;
+    let error = policy(dir.path(), &db, true, "base").unwrap_err();
+    assert!(error.to_string().contains("names another base"));
     Ok(())
 }
 
@@ -1157,6 +1192,8 @@ fn malformed_review_cannot_pass() {
     for reply in [
         r#"{"verdict":"fix","finding":"fails","example":{"verdict":"pass","finding":"ok"}"#,
         r#"[{"verdict":"pass","finding":"ok"}]"#,
+        r#"{verdict:"fix",finding:"fails",example:{"verdict":"pass","finding":"ok"}}"#,
+        r#"{ 'verdict': 'fix', 'example': {"verdict":"pass","finding":"ok"}}"#,
     ] {
         assert!(structured(reply, "reviewer").is_err());
     }
