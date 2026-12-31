@@ -1513,8 +1513,13 @@ pub(super) fn write(
 
 /// A kept draft gets the transcript just previewed. It comes first in the draft. Answers
 /// of one round can arrive in another order, so the old text need not be its beginning.
+/// Another thread with the same name has lines that this one lacks.
 fn refresh(sources: &mut [gladsheim_core::meeting::Source], new: gladsheim_core::meeting::Source) {
-    if let Some(old) = sources.first_mut().filter(|old| old.label == new.label) {
+    let lines: std::collections::HashSet<_> = new.text.lines().collect();
+    if let Some(old) = sources
+        .first_mut()
+        .filter(|old| old.label == new.label && old.text.lines().all(|l| lines.contains(l)))
+    {
         *old = new;
     }
 }
@@ -1574,6 +1579,10 @@ mod tests {
         refresh(&mut sources, source("Thread · Q", "A\none\n\nB\ntwo"));
         assert_eq!(sources[0].text, "A\none\n\nB\ntwo");
         assert_eq!(sources[1].text, "mine");
+        // The owner replaced it with another thread of that name.
+        let mut other = [source("Thread · Q", "A\nelsewhere")];
+        refresh(&mut other, source("Thread · Q", "A\none"));
+        assert_eq!(other[0].text, "A\nelsewhere");
         // The owner removed it from the draft.
         refresh(&mut sources[1..], source("Thread · Q", "again"));
         assert_eq!(sources[1].text, "mine");
