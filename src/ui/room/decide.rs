@@ -103,7 +103,7 @@ pub(super) fn draft(seat: &str, mode: &Option<Mode>) -> String {
     match mode {
         None => seat.into(),
         Some(Mode::Begin) => format!("{seat}:begin"),
-        Some(Mode::Answer(_)) => format!("{seat}:answer"),
+        Some(Mode::Answer(hint)) => format!("{seat}:answer:{hint}"),
     }
 }
 

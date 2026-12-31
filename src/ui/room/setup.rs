@@ -101,6 +101,8 @@ pub(super) struct Editor<'a> {
     pub together: bool,
     pub keep_draft: bool,
     pub revision: Option<&'a str>,
+    /// The profile of the session a resume continues.
+    pub session: Option<String>,
 }
 
 fn print(screen: Screen) -> Result<()> {

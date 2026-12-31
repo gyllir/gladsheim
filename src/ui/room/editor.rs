@@ -556,9 +556,10 @@ pub(super) fn edit_fields(
                 .and_then(|e| address::recipient(e.view, &values[0], None).ok()?.seat)
                 .map(|(seat, _)| seat + 1);
             let unused = |i| held(i) || only.is_some_and(|n| n != i);
+            let session = editor.as_ref().and_then(|e| e.session.as_deref());
             if (start.is_some() || sending)
                 && let Some((i, reason)) =
-                    invalid_launch_field(fields, &values, seats, &skipped, unused)
+                    invalid_launch_field(fields, &values, seats, &skipped, session, unused)
             {
                 selected = i;
                 pos = values[i].chars().count();
@@ -1068,6 +1069,7 @@ fn invalid_launch_field(
     values: &[String],
     seats: usize,
     skipped: &std::ops::RangeInclusive<usize>,
+    session: Option<&str>,
     held: impl Fn(usize) -> bool,
 ) -> Option<(usize, &'static str)> {
     for (i, (label, _)) in fields.iter().enumerate() {
@@ -1122,7 +1124,8 @@ fn invalid_launch_field(
             return Some((i, "Enter yes or no. Leave blank for no."));
         } else if label.starts_with("Session ") {
             match values[i].as_str() {
-                "resume" if values[i - 1] != fields[i - 1].1 => {
+                // A reopened draft brings its own profile, the session keeps its first one.
+                "resume" if values[i - 1] != session.unwrap_or(&fields[i - 1].1) => {
                     return Some((
                         i,
                         "Changed profile. Choose fresh or restore the original profile.",
@@ -1134,4 +1137,32 @@ fn invalid_launch_field(
         }
     }
     None
+}
+
+#[test]
+fn resume_needs_the_profile_of_the_session() {
+    let fields = |profile: &str| {
+        [
+            ("Follow-up question", String::new()),
+            ("Profile A", profile.to_owned()),
+            ("Session   fresh / resume", "fresh".to_owned()),
+        ]
+    };
+    let check = |shown: &str, chosen: &str, session: Option<&str>| {
+        let values = ["Why?", chosen, "resume"].map(String::from);
+        invalid_launch_field(
+            &fields(shown),
+            &values,
+            2,
+            &std::ops::RangeInclusive::new(3, 2),
+            session,
+            |_| false,
+        )
+        .is_none()
+    };
+    let (first, other) = ("claude:fixture:low", "codex:fixture:low");
+    assert!(check(first, first, None) && !check(first, other, None));
+    // The form of a kept draft opens with the profile the owner typed.
+    assert!(!check(other, other, Some(first)));
+    assert!(check(other, first, Some(first)));
 }

@@ -100,11 +100,13 @@ Terminal
 - A participant's question without a turn names the turn budget as a possible reason.
 - Tabs in answers, code and original text appear as spaces.
 - A review of one claim shows the request its reviewers receive.
+- When a room closes elsewhere, additions that waited as drafts appear for copying together with your message.
 - **m** and **Enter** return to the input field while a round runs or the room is paused, also with a kept draft. Pasted line breaks stay in the text.
 - **k** withdraws a one-off moderator or check that is already running.
 - **l** adds time or turns before an independent review starts. **m** asks one participant with the last turn of a review.
 - **s** starts several pending questions from participants.
 - After a passed turn every form proposes the client that last answered for the seat. A session that ran in a VM is never offered for resuming.
+- Kept drafts belong to their question: another decision step or highlight opens empty or with its own text, and a changed group keeps its draft when the conversation goes on.
 - Alerts say that the open room needs you when its client failed, stay silent when a background question brought no reply and no longer count deleted rooms.
 - **Ctrl** or **Alt** with a letter does nothing in the leave dialog. After archiving, the selection stays in place.
 

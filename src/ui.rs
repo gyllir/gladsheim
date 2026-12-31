@@ -499,7 +499,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
             && reading
             && demo.is_none()
             && matches!(field(&view["phase"]), "decided" | "stopped" | "superseded")
-            && let Some(text) = drafts.stranded(&room_id)
+            && let Some(text) = drafts.stranded(&view)
         {
             room::unsent(&text)?;
             previous.clear();

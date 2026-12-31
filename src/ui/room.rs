@@ -900,6 +900,7 @@ pub(super) fn perform(
                     return Ok(None);
                 }
                 group["roles"]["sources"] = json!([source]);
+                group["transcript"] = json!(context == 2);
             }
             return compose::write(home, view, key, native_enabled, drafts, None, Some(&group));
         }

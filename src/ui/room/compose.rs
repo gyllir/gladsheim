@@ -169,11 +169,27 @@ impl Drafts {
             .map_or("", |draft| &draft.values[0])
     }
 
-    /// The unsent message of a room that takes no more messages.
-    pub(in crate::ui) fn stranded(&mut self, id: &str) -> Option<String> {
-        let draft = self.text.remove(&(id.to_owned(), 'm', String::new()))?;
-        let text = draft.values.into_iter().next()?;
-        (!text.trim().is_empty()).then_some(text)
+    /// The unsent texts of a room that takes no more messages.
+    pub(in crate::ui) fn stranded(&mut self, view: &Value) -> Option<String> {
+        let id = field(&view["id"]);
+        let own = self
+            .text
+            .remove(&(id.to_owned(), 'm', String::new()))
+            .and_then(|draft| draft.values.into_iter().next())
+            .filter(|text| !text.trim().is_empty());
+        let mut texts: Vec<_> = self
+            .waiting(id)
+            .map(|(_, seat, text)| {
+                format!("Addition for {}\n{text}", returned_to(view, seat, text))
+            })
+            .collect();
+        if texts.is_empty() {
+            return own;
+        }
+        self.text
+            .retain(|(room, kind, _), _| room != id || *kind != RETURNED);
+        texts.extend(own.map(|text| format!("Your message\n{text}")));
+        Some(texts.join("\n\n"))
     }
 
     pub(in crate::ui) fn input(&mut self, id: &str) -> &mut String {
@@ -185,6 +201,13 @@ impl Drafts {
             .entry((id.to_owned(), 'm', String::new()))
             .or_insert_with(|| Draft::new(true, ""))
     }
+}
+
+/// Whom an addition that came back is for. The owner may have addressed one
+/// participant in the form since.
+fn returned_to(view: &Value, seat: &str, text: &str) -> String {
+    let seat = (!seat.is_empty()).then_some(seat);
+    address::shown(view, text, seat).unwrap_or("everyone".into())
 }
 
 const CHANGED: &str = "Names changed in this room. Check who gets it, then send again.";
@@ -317,10 +340,9 @@ pub(super) fn review(
     let mut rows = Vec::new();
     let mut picks = Vec::new();
     for (key, seat, text) in drafts.waiting(id) {
-        let seat = (!seat.is_empty()).then_some(seat);
-        // The owner may have addressed one participant in the form since.
-        let to = address::shown(view, text, seat).unwrap_or("everyone".into());
+        let to = returned_to(view, seat, text);
         rows.push((format!("Addition for {to}"), text.to_owned()));
+        let seat = (!seat.is_empty()).then_some(seat);
         picks.push(Some(json!({"key":key,"seat":seat})));
     }
     let own = drafts.message(id);
@@ -653,7 +675,12 @@ pub(super) fn write(
     let group = saved.unwrap_or(&last);
     let draft_key = (
         if saved.is_some() {
-            format!("{key}:group:{group}")
+            // A transcript grows with the room it comes from.
+            let mut stable = group.clone();
+            if stable["transcript"] == true {
+                stable["roles"] = Value::Null;
+            }
+            format!("{key}:group:{stable}")
         } else {
             id.clone()
         },
@@ -667,7 +694,7 @@ pub(super) fn write(
             })
             .or_else(|| quote.map(|(j, p)| format!("{}:{p:?}:{opposing:?}", field(&j["job"]))))
             .or_else(|| recipient.map(|seat| decide::draft(seat, &step)))
-            .or_else(|| point.map(|p| format!("P{}", p["number"])))
+            .or_else(|| point.map(|p| format!("P{}{}", p["number"], field(&p["draft"]))))
             .unwrap_or_default(),
     );
     let git_opening = opening && matches!(key, 'G' | 'n');
@@ -833,7 +860,7 @@ pub(super) fn write(
                 profiles: seats
                     .iter()
                     .map(|s| {
-                        previous_native(jobs, s)
+                        address::client(jobs, s)
                             .map(|job| profile_spec(&job["native"]))
                             .unwrap_or_else(|| config.profile(s, String::new()))
                     })
@@ -866,6 +893,7 @@ pub(super) fn write(
             None
         },
         config: &mut config,
+        session: None,
         plan,
     };
     let profile_labels: Vec<_> = gladsheim_core::participants::SEATS
@@ -923,6 +951,7 @@ pub(super) fn write(
                     editor.config.profile(seat, profile_spec(&defaults[seat]))
                 }
             } else if let Some(job) = address::client(jobs, seat) {
+                let profile = profile_spec(&job["native"]);
                 // A pass keeps the profile, but only the latest turn can be resumed.
                 if key != '!'
                     && recipient.is_some()
@@ -931,9 +960,10 @@ pub(super) fn write(
                     && resumable(view, job)
                     && previous_native(jobs, seat).is_some()
                 {
-                    prior = Some(field(&job["job"]).to_owned())
+                    prior = Some(field(&job["job"]).to_owned());
+                    editor.session = Some(profile.clone());
                 }
-                profile_spec(&job["native"])
+                profile
             } else {
                 editor.config.profile(seat, String::new())
             };
@@ -1012,7 +1042,19 @@ pub(super) fn write(
         if let Some(t) = editor.target.as_mut() {
             t.reopen();
         }
+        let transcript = (group["transcript"] == true)
+            .then(|| editor.plan.sources.pop())
+            .flatten();
         editor.plan = draft.setup.clone();
+        if let Some(new) = transcript
+            && let Some(old) = editor
+                .plan
+                .sources
+                .iter_mut()
+                .find(|source| source.label == new.label)
+        {
+            *old = new;
+        }
         // The room may have renamed someone since the draft was kept.
         let names = editor.check.take().map(|c| c.names);
         editor.check = draft.check.clone();
@@ -1560,6 +1602,29 @@ mod tests {
         assert_eq!(drafts.message("r"), "@a new draft");
         assert!(!drafts.pending(&view));
         assert!(!drafts.returned("other"));
+    }
+
+    #[test]
+    fn a_closed_room_hands_back_every_unsent_text() {
+        let view = json!({"id":"r","participants":[{"seat":"a"},{"seat":"b"}]});
+        let mut drafts = Drafts::default();
+        drafts.input("r").push_str("My message");
+        drafts.give_back(1, "r", "b", "Correction");
+        drafts.give_back(2, "other", "", "Elsewhere");
+        let text = drafts.stranded(&view).unwrap();
+        for part in ["Addition for B", "Correction", "My message"] {
+            assert!(text.contains(part), "{text}");
+        }
+        assert!(!text.contains("Elsewhere"));
+        assert_eq!(drafts.stranded(&view), None);
+        drafts.input("r").push_str("My message");
+        assert_eq!(drafts.stranded(&view).unwrap(), "My message");
+    }
+
+    #[test]
+    fn an_answer_belongs_to_the_step_it_was_written_for() {
+        let key = |hint: &str| decide::draft("a", &Some(decide::Mode::Answer(hint.into())));
+        assert_ne!(key("Who runs the test?"), key("When does it run?"));
     }
 
     #[test]

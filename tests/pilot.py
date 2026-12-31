@@ -6643,6 +6643,28 @@ esac
         self.assertEqual(wait_terminal(ui,master),0)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_changed_group_draft_outlives_a_new_answer(self):
+        rid=self.answered_chat()
+        ui,step,master=self.open_room()
+        def branch(seen):
+            step(seen,b"2")
+            step(b"Change group",b"\r")
+            step(b"Start empty",b"\x1b[B\x1b[B\r")
+            step(b"Enter attach",b"\r")
+        branch(b"Ask both")
+        step(b"Your question",b"Kept words\x1b")
+        step(b"Ask both")
+        for j in self.ok("discuss",rid,"And now?","--order","together")["jobs"][-2:]:
+            self.ok("reply",j["job"],"Later answer")
+        branch((b"Later answer",b"Ask both"))
+        step(b"Kept words",b"\r")
+        step(b"Pass turn")
+        new=self.ok("show",self.ok("list")[0]["id"])
+        self.assertEqual(new["question"],"Kept words")
+        prompt=self.ok("prompt",new["id"],"a")["prompt"]
+        self.assertEqual(prompt.count("Later answer"),2)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_change_group(self):
         self.launch_fixture_pair()
         (self.home/"config.toml").write_text('[profiles]\na="claude:fixture:low"\nb="claude:fixture:low"\n')
@@ -6853,6 +6875,26 @@ esac
         os.write(master,b"q")
         step(b"Leave active thread?",b"k")
         self.assertEqual(wait_terminal(ui,master),0)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_cross_check_recipient_keeps_its_client_after_a_pass(self):
+        self.launch_fixture_pair()
+        (self.home/"config.toml").write_text('[profiles]\nc="claude:other:high"\n')
+        room=self.ok("chat","three","--member","X","--member","Y","--member","Z","--order","together")
+        rid=room["id"]
+        for job in room["jobs"]:
+            if job["seat"]=="c":
+                self.ok("run",job["job"],"codex","--model","fixture","--effort","low")
+                self.ok("wait",rid,"--seconds","8")
+            else:
+                self.ok("reply",job["job"],"A claim")
+        self.ok("pass",self.ok("challenge",rid,"c","skip","--shared-context")["jobs"][-1]["job"])
+        ui,step,master=self.open_room()
+        step(b"Cross-check",b"c")
+        step(b"Whole answer",b"\r")
+        step(b"Your question",b"\x1b[19~")
+        step(b"Choose recipient",b"\x1b[B\x1b[B\r")
+        step(b"codex:fixture:low")
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_reply_author(self):
@@ -7123,6 +7165,24 @@ esac
         step(b"Leave active thread?",b"k")
         self.assertEqual(wait_terminal(ui,master),0)
         self.assertEqual(self.ok("show",i)["jobs"][-1]["question"],"What is missing?")
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_highlighted_questions_keep_their_own_drafts(self):
+        view=self.ok("new","test discussion","--budget","6")
+        start="QUESTION: Which version of the deployment configuration should we use on "
+        for job in view["jobs"]:
+            self.ok("start",job["job"])
+            self.ok("answer",job["job"],start+"Linux?\n"+start+"Windows?" if job["seat"]=="a" else "None")
+        self.ok("reveal",view["id"])
+        ui,step,master=self.open_room()
+        step(b"Ask A",b";")
+        step(b"Highlights",b"\r")
+        step(b"on Linux?",b" Edited\x1b")
+        step(b"Ask A",b";")
+        step(b"Highlights",b"\x1b[B\r")
+        page=step(b"Message to both")
+        self.assertIn(b"on Windows?",page)
+        self.assertNotIn(b"Edited",page)
 
     def test_interrupt_round(self):
         v=self.ok("chat","old")

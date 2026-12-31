@@ -428,6 +428,7 @@ and use **Enter** in the message field (**F2** on Windows). This keeps
 a local draft even if a reply arrives while you type. With a seat, the draft
 stays addressed to that participant. If the input field holds another
 message, that message stays and the correction waits as its own draft.
+If the room closes first, the terminal shows all its unsent texts once for copying.
 Leaving the terminal discards the drafts. **p** pauses new starts and lets
 the active reply finish.
 
