@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-alpha.5
+
+Restart the engine and the bridge together. The protocol (28) and the databases stay as they are in alpha.4.
+
+Changes to know about:
+
+- Known credentials appear as `[removed]` in the texts and diffs of an assignment.
+- A reviewer's verdict counts only when it stands alone. Text such as `My verdict: {…}, because …` holds the assignment.
+- A private question with a Mattermost destination is refused.
+- Grant note access once more in rooms where a session took its seat after its first answer.
 
 Mattermost
 
