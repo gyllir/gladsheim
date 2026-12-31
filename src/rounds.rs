@@ -176,6 +176,10 @@ impl Plan {
         let short = remaining < max as u64;
         ensure!(!short || single && remaining >= count as u64, BUDGET);
         let mut preview = json!({"id":self.id,"room":view["question"],"revision":view["revision"],"context":view["setup"],"participants":view["participants"],"profiles":self.participant,"template":self.template,"deferred":branch,"order":self.order,"questions":self.ask,"max_turns":max,"vm":view["vm"]});
+        // Whether a session polls right now changes every few seconds.
+        for person in preview["participants"].as_array_mut().into_iter().flatten() {
+            person.as_object_mut().map(|p| p.remove("listening"));
+        }
         preview["path"] = json!(path);
         preview["guide_sha256"] = json!(digest(&json!(template))?);
         preview["guard"] = json!(guide::guard(&view)?);

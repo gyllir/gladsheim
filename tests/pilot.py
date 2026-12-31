@@ -7319,6 +7319,12 @@ esac
         preview=self.ok(*later)
         self.ok("catch-up",i,"--through",self.ok("show",i)["jobs"][-2]["job"])
         self.assertEqual(self.ok(*later,"--approve",preview["approve"])["completed"],1)
+        # So does a session that polls its seat.
+        self.ok("seat",i,"a")
+        preview=self.ok(*later[:3],"And then?",*later[4:])
+        self.assertIn("No turn",self.exec("turn",i,"a","--seconds","0").stderr)
+        self.assertTrue(self.ok("show",i)["participants"][0]["listening"])
+        self.assertEqual(self.ok(*later[:3],"And then?",*later[4:])["approve"],preview["approve"])
         self.ok("pause",i)
         self.reject(*cmd)
         self.assertEqual(len(calls.read_text().splitlines()),4)
