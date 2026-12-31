@@ -1216,6 +1216,16 @@ fn file_reviews_bind_the_budget_and_each_pass_to_the_candidate() -> Result<()> {
         .pop();
     save(&missing)?;
     assert!(run(accept()).is_err());
+    let mut asked = result.clone();
+    let token = format!("ghp_{}", "Ab7k".repeat(9));
+    asked["message"] = json!(format!("Owner decision required. Is {token} still valid?"));
+    save(&asked)?;
+    let shown = run(Assignment::Status)?;
+    assert_eq!(
+        shown["result"]["message"],
+        "Owner decision required. Is [removed] still valid?"
+    );
+    assert!(!shown.to_string().contains(&token));
     save(&result)?;
     let status = run(Assignment::Status)?;
     assert_eq!(status["diff"]["changed_tests"], record["changed_tests"]);
