@@ -75,8 +75,8 @@ with tempfile.TemporaryDirectory() as tmp:
             raise SystemExit("OS temp isolation probe requires POSIX. Use the default owned workspace.")
         checkout_root = work / "os-temp"
         checkout_root.mkdir()
-        env.pop("GLADSHEIM_WORK")
         env.update(
+            GLADSHEIM_WORK=str(checkout_root),
             TMPDIR=str(checkout_root), TMP=str(checkout_root), TEMP=str(checkout_root)
         )
     if args.gjallarhorn:

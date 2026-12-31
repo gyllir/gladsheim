@@ -7059,12 +7059,12 @@ esac
 
     @unittest.skipUnless(os.name=="posix" and os.getuid(), "requires a directory without write access")
     def test_channel_group_change_names_the_directory(self):
-        # The new room starts from the engine's temporary directory.
+        # The new room starts from the engine's own work directory.
         shared=self.root/"tmp"
         shared.mkdir()
-        self.env["TMPDIR"]=str(shared)
+        self.env["GLADSHEIM_WORK"]=str(shared)
         self.launch_fixture_pair()
-        del self.env["TMPDIR"]
+        self.env["GLADSHEIM_WORK"]=str(self.work)
         room=self.ok("--send-id","once","--profile","claude:fixture:low","chat","Topic","--member","Reviewer")["id"]
         self.ok("wait",room,"--seconds","8")
         self.ok("save-lineup",room,"Solo")
@@ -10137,13 +10137,14 @@ os.execv({shutil.which("git")!r},sys.argv)
         self.assertEqual((report["paths"]["work"],report["work_directory"],report["work_temporary"]),(str(fresh/"work"),True,False))
         self.assertFalse(fresh.exists())
         self.assertTrue(doctor(dict(self.env,GLADSHEIM_WORK=str(temp)))["work_temporary"])
+        self.assertTrue(doctor(dict(self.env,GLADSHEIM_HOME=str(temp/"home")))["work_temporary"])
         self.launch()
         home=(self.home/"work").resolve()
         for args in (("new","Why?"),("chat","Topic","--member","Reviewer")):
             room=self.ok(*args)
             self.ok("stop",room["id"])
             for job in room["jobs"]:
-                self.assertEqual(Path(self.ok("checkout",job["job"])["path"]).parent,home)
+                self.assertTrue(Path(self.ok("checkout",job["job"])["path"]).parent.samefile(home))
         self.assertEqual([p for p in temp.iterdir() if p.name.startswith("gladsheim-") and "check" not in p.name],[])
         # The engine's own setting counts for a client that has none.
         self.ok("shutdown")
@@ -10153,7 +10154,15 @@ os.execv({shutil.which("git")!r},sys.argv)
         del self.env["GLADSHEIM_WORK"]
         room=self.ok("new","Where?")
         self.ok("stop",room["id"])
-        self.assertEqual(Path(self.ok("checkout",room["jobs"][0]["job"])["path"]).parent,work.resolve())
+        self.assertTrue(Path(self.ok("checkout",room["jobs"][0]["job"])["path"]).parent.samefile(work))
+
+    def test_up_refuses_a_relative_work_directory(self):
+        self.ok("shutdown")
+        self.engine.wait(timeout=5)
+        self.env["GLADSHEIM_WORK"]=os.path.relpath(self.work,self.repo)
+        p=sp.run([BIN,"up"],cwd=self.repo,env=self.env,capture_output=True,text=True,timeout=20)
+        self.assertNotEqual(p.returncode,0)
+        self.assertIn("GLADSHEIM_WORK must be an absolute path",p.stderr)
 
     def test_a_room_from_the_temporary_directory_can_still_be_saved(self):
         self.ok("shutdown")

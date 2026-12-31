@@ -1351,6 +1351,11 @@ fn up(home: &Path, enable_native: bool) -> Result<Value> {
         env::var_os("GLADSHEIM_JOB").is_none(),
         "requires owner context"
     );
+    // The engine starts in the home and would resolve it against that.
+    ensure!(
+        env::var_os("GLADSHEIM_WORK").is_none_or(|p| Path::new(&p).is_absolute()),
+        "GLADSHEIM_WORK must be an absolute path"
+    );
     if let Ok(n) = name(home)
         && probe(n)
     {

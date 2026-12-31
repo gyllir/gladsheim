@@ -448,7 +448,7 @@ pub fn doctor(home: &Path, paths: bool) -> Result<Value> {
             ),
         }
     });
-    report["work_temporary"] = json!(work == env::temp_dir());
+    report["work_temporary"] = json!(work.starts_with(env::temp_dir()));
     if config == Some(false) && shared == Some(true) {
         report["invalid_settings"] = json!("project");
     }
@@ -499,7 +499,7 @@ pub fn show_doctor(report: &Value) {
         );
         if report["work_temporary"] == true {
             println!(
-                "         This is the temporary directory. Many systems empty it at a restart, and open rooms\n         cannot go on without their files. Unset GLADSHEIM_WORK or name a permanent directory."
+                "         This is in the temporary directory. Many systems empty it at a restart, and open rooms\n         cannot go on without their files. Choose a permanent GLADSHEIM_WORK or home."
             );
         }
     } else {
