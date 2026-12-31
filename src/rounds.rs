@@ -38,17 +38,21 @@ fn deferred(view: &Value) -> bool {
 }
 const INCOMPLETE: &str = "incomplete delivery. Inspect this room first";
 const BUDGET: &str = "insufficient budget";
+const RUNNING: &str = "finish the current round";
 fn omitted(view: &Value) -> Result<bool> {
     Ok(jobs(view)?.iter().any(|j| j["omission"].is_string()))
 }
-fn ready(view: &Value) -> Result<bool> {
+fn ready(view: &Value, single: bool) -> Result<bool> {
     ensure!(
         view["phase"] == "open" && view["paused"] == false,
         "room closed or paused"
     );
     let jobs = jobs(view)?;
     ensure!(!jobs.iter().any(|j| j["state"] == "uncertain"), INCOMPLETE);
-    Ok(jobs.iter().all(|j| j["state"] == "done"))
+    // A question among participants that nobody started gives way to one owner question.
+    Ok(jobs.iter().all(|j| {
+        j["state"] == "done" || single && j["state"] == "ready" && j["asked_by"].is_string()
+    }))
 }
 pub fn digest(value: &Value) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
@@ -68,9 +72,9 @@ impl Plan {
             )
         };
         let mut view = show()?;
-        ensure!(ready(&view)?, "finish the current round");
         // A guide preview also serves whoever sends one question at a time.
         let single = self.template.is_some() && self.approve.is_none();
+        ensure!(ready(&view, single)?, RUNNING);
         let incomplete = omitted(&view)?;
         ensure!(single || !incomplete, INCOMPLETE);
         let branch = deferred(&view);
@@ -173,9 +177,12 @@ impl Plan {
         let hash = digest(&preview)?;
         let Some(token) = self.approve else {
             preview["approve"] = json!(hash);
-            if incomplete || short {
-                let reason = if incomplete { INCOMPLETE } else { BUDGET };
-                preview["blocked"] = json!(reason);
+            if incomplete {
+                preview["blocked"] = json!(INCOMPLETE);
+            } else if short {
+                preview["blocked"] = json!(BUDGET);
+            } else if !ready(&view, false)? {
+                preview["blocked"] = json!(RUNNING);
             }
             return Ok(preview);
         };
@@ -233,7 +240,7 @@ impl Plan {
                     "another message arrived"
                 );
                 ensure!(!omitted(&view)?, INCOMPLETE);
-                if ready(&view)? {
+                if ready(&view, false)? {
                     break;
                 }
                 ensure!(

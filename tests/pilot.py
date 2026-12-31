@@ -7343,6 +7343,22 @@ esac
         self.assertTrue(plan["questions"])
         self.reject(*cmd,"--approve",plan["approve"])
 
+    def test_guide_preview_replaces_an_unstarted_question(self):
+        self.guide_conflict()
+        room=self.ok("chat","Release readiness","--budget","12")
+        i=room["id"]
+        cmd=["rounds",i,"--template","Verify a claim"]+["--participant","claude:fixture:low"]*2
+        a,b=[j["job"] for j in room["jobs"]]
+        self.ok("reply",a,"@B? One more?")
+        self.reject(*cmd)
+        self.ok("reply",b,"No.")
+        waiting=self.ok("show",i)["jobs"][-1]
+        self.assertEqual((waiting["state"],waiting["asked_by"]),("ready","a"))
+        plan=self.ok(*cmd)
+        # One owner question replaces it. A whole series still needs a finished round.
+        self.assertEqual(plan["blocked"],"finish the current round")
+        self.assertEqual(len(self.ok("discuss",i,plan["questions"][0])["jobs"]),5)
+
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_choose_route(self):
         i,_=self.guide_conflict()
