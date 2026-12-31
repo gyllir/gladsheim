@@ -131,7 +131,8 @@ pub(super) fn seconds_left(view: &Value) -> u64 {
 }
 
 pub(super) fn time_left(view: &Value) -> String {
-    if view["project_test"]["running"] == true {
+    // The progress of a room calls it `testing`.
+    if view["project_test"]["running"] == true || view["testing"] == true {
         return "Project test running".into();
     }
     match seconds_left(view) {
@@ -156,6 +157,14 @@ pub(super) fn guidance(view: &Value, native: bool) -> (&'static str, &'static st
         );
     }
     match room::commands(view, native)[0].0 {
+        'U' if view["continuation"].is_object() => (
+            "Continuation planned",
+            "One more turn starts by itself at reset. Press Shift+U to cancel it.",
+        ),
+        'U' => (
+            "Usage limit reached",
+            "Press Shift+U for one more turn at reset, or continue with another client.",
+        ),
         'l' => (
             "Time expired",
             "Press l to add time and keep this conversation. Extending the limit sends no messages.",
@@ -326,6 +335,25 @@ mod tests {
         assert_eq!(title, "No turns left");
         for key in ["Press l", "! ", "d "] {
             assert!(text.contains(key), "{text}");
+        }
+    }
+    #[test]
+    fn a_usage_limit_and_a_planned_continuation_are_explained() {
+        let mut view = json!({"phase":"open","purpose":"chat","remaining":4,"paused":false,
+            "deadline":u64::MAX,"jobs":[{"state":"done"}],"current_limits":[{"status":"rejected"}]});
+        assert_eq!(guidance(&view, true).0, "Usage limit reached");
+        view["continuation"] = json!({});
+        let (title, text) = guidance(&view, true);
+        assert_eq!(title, "Continuation planned");
+        assert!(text.contains("Shift+U to cancel"));
+    }
+    #[test]
+    fn a_running_project_test_has_no_time_limit() {
+        for view in [
+            json!({"testing":true,"deadline":null}),
+            json!({"project_test":{"running":true}}),
+        ] {
+            assert_eq!(time_left(&view), "Project test running");
         }
     }
     #[test]

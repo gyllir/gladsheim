@@ -256,7 +256,7 @@ participant: it stays in the history, asks for no answer and takes no turn. `@Na
 an answer and gives them a turn, shown as “Hugin to Munin”. Such turns are
 limited per message from you, 2 by default, for the whole room. Set 0 to 8
 with `gladsheim exchanges ROOM 0` or under `[l] Limits`. A question past
-the limit stays in the answer and the room says that it got no turn. Your
+the limit or the turn budget stays in the answer and the room says that it got no turn. Your
 next message opens new turns and never waits for a question nobody has
 started. Checking a statement or recording a decision also closes unstarted
 participant questions. A participant's question waits for the seat's earlier turns, even

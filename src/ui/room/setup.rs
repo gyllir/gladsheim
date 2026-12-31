@@ -541,7 +541,7 @@ fn scroll(title: &str, source: &Source, mode: View) -> Result<bool> {
         let (mut screen, x, w, h) = panel(title)?;
         screen.put(x, 1, w, &source.label, GOLD);
         let size = h.saturating_sub(7).max(1);
-        let rows = wrap(&text.replace('\r', "␍").replace('\t', "    "), w);
+        let rows = wrap(&text.replace('\r', "␍"), w);
         let end = rows.len().saturating_sub(size);
         top = top.min(end);
         for (i, row) in rows.iter().skip(top).take(size).enumerate() {
@@ -1489,7 +1489,8 @@ pub(super) fn choose_points(view: &Value, check: bool) -> Result<Option<Vec<usiz
                 2 + i - start,
                 w,
                 &format!(
-                    "[{}] P{} · {} · {}",
+                    "{} [{}] P{} · {} · {}",
+                    if i == cursor { '>' } else { ' ' },
                     if selected[i] { 'x' } else { ' ' },
                     p["number"],
                     field(&p["status"]),

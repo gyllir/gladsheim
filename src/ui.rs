@@ -362,7 +362,10 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                     .count();
                 let missing = jobs
                     .iter()
-                    .filter(|j| j["state"] != "done" || j["omission"].is_string())
+                    .filter(|j| match j["omission"].as_str() {
+                        Some(omission) => omission != "passed",
+                        None => j["state"] != "done",
+                    })
                     .count();
                 let resume = format!(
                     "{n} new replies   ·   {open} unresolved points   ·   {missing} missing or pending"
@@ -723,31 +726,21 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
         } else {
             title
         };
-        screen.workspace(&title, items, index, &view, demo);
-        // Which build is this window, and is the engine another one?
         let engine = super::ENGINE_BUILD
             .lock()
             .map(|b| b.clone())
             .unwrap_or_default();
-        let stamp = |own: &str, engine: &str| match engine {
-            e if e == own => own.to_owned(),
-            "" => format!("{own}   engine older"),
-            e => format!("{own}   engine {e}"),
-        };
-        // A narrow header drops the version and keeps the commit.
-        let commit = |build: &str| build.rsplit(' ').next().unwrap_or(build).to_owned();
-        let (columns, _) = terminal::size()?;
-        let columns = usize::from(columns);
-        if let Some(stamp) = [
-            stamp(super::BUILD, &engine),
-            stamp(&commit(super::BUILD), &commit(&engine)),
-        ]
-        .into_iter()
-        .find(|s| title.chars().count() + s.chars().count() + 6 < columns)
-        {
-            let x = columns - stamp.chars().count() - 2;
-            screen.put(x, 0, stamp.chars().count(), &stamp, layout::MUTED);
-        }
+        let columns = usize::from(w);
+        let (title, stamp) = header(&title, super::BUILD, &engine, columns);
+        screen.workspace(&title, items, index, &view, demo);
+        let size = stamp.chars().count();
+        screen.put(
+            columns.saturating_sub(size + 2),
+            0,
+            size,
+            &stamp,
+            layout::MUTED,
+        );
         for (i, line) in lines.iter().enumerate().skip(offset).take(page) {
             let focused = (if matches!(demo, Some(Step::Challenge)) {
                 Some(action)
@@ -885,10 +878,11 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
         if event::poll(Duration::from_millis(800))? {
             let read = event::read()?;
             let mut quick = false;
+            let can_write = commands.iter().any(|(c, _)| *c == 'm');
             // F2 opens the full form with the typed text, from either mode.
             let mut form = entry
                 && matches!(&read, Event::Key(k) if k.kind == event::KeyEventKind::Press && k.code == KeyCode::F(2))
-                && commands.iter().any(|(c, _)| *c == 'm');
+                && can_write;
             if !form && entry && typing {
                 match &read {
                     // Asked first, so that a look at the room leaves no empty draft.
@@ -907,7 +901,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                             if drafts.message(&room_id).trim().is_empty() {
                                 continue;
                             }
-                            if !commands.iter().any(|(c, _)| *c == 'm') {
+                            if !can_write {
                                 let unclear = view["jobs"].as_array().is_some_and(|jobs| {
                                     jobs.iter().any(|j| j["state"] == "uncertain")
                                 });
@@ -919,6 +913,10 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                                     _ => "Answers are still pending. Your text stays here.",
                                 }
                                 .into();
+                                // A pasted line break arrives as Enter and belongs to the text.
+                                if room::unframed() {
+                                    drafts.input(&room_id).push('\n');
+                                }
                                 continue;
                             }
                             // Consoles that deliver a paste as keystrokes would send after
@@ -1098,10 +1096,8 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                         continue;
                     }
                     (KeyCode::Enter, Some(c)) => KeyCode::Char(c),
-                    (KeyCode::Enter, None)
-                        if reading && commands.iter().any(|(c, _)| *c == 'm') =>
-                    {
-                        if entry && drafts.returned(&room_id) {
+                    (KeyCode::Enter, None) if entry || reading && can_write => {
+                        if entry && can_write && drafts.returned(&room_id) {
                             if !drafts.pending(&view) {
                                 typing = true;
                                 continue;
@@ -1156,14 +1152,20 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 && !form
                 && code == KeyCode::Char('m')
                 && drafts.returned(&room_id)
-                && commands.iter().any(|(c, _)| *c == 'm')
+                && can_write
             {
                 KeyCode::Char(room::RETURNED)
             } else {
                 code
             };
-            // A pending draft is reviewed in the form, as its label says.
-            if entry && !quick && !form && code == KeyCode::Char('m') && !drafts.pending(&view) {
+            // A pending draft is reviewed in the form, as its label says. Until the form
+            // can send, the text goes on in the field.
+            if entry
+                && !quick
+                && !form
+                && code == KeyCode::Char('m')
+                && (!drafts.pending(&view) || !can_write)
+            {
                 typing = true;
                 written = Some(room_id.clone());
                 active = None;
@@ -1270,7 +1272,9 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                         active = None;
                         follow = false;
                         focus = Some(i);
-                        offset = turns[i].min(last);
+                        // The index has other rows above the answers.
+                        anchor = Some((i, 0));
+                        bottom = usize::MAX;
                         notice = "Last read   ·   ] next answer   , catch up".into();
                     } else {
                         notice = "No reading position saved in this thread.".into();
@@ -1284,7 +1288,8 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                         focus.map_or(0, |i| (i + turns.len() - 1) % turns.len())
                     };
                     focus = Some(n);
-                    offset = turns[n].min(last);
+                    anchor = Some((n, 0));
+                    bottom = usize::MAX;
                 }
                 KeyCode::Esc if demo.is_some() => return Ok('q'),
                 KeyCode::Esc if reading => {
@@ -1365,6 +1370,30 @@ fn narrow_help(typing: bool, unframed: bool, reading: bool) -> &'static str {
     }
 }
 
+/// The title and the build stamp for one row. Which build is this window, and is
+/// the engine another one? A narrow header names only the commits and cuts the title.
+/// Its first part stays whole unless the engine differs.
+fn header(title: &str, own: &str, engine: &str, columns: usize) -> (String, String) {
+    let stamp = |own: &str, engine: &str| match engine {
+        e if e == own => own.to_owned(),
+        "" => format!("{own}   engine older"),
+        e => format!("{own}   engine {e}"),
+    };
+    let commit = |build: &str| build.rsplit(' ').next().unwrap_or(build).to_owned();
+    let full = stamp(own, engine);
+    let stamp = if title.chars().count() + full.chars().count() + 6 < columns {
+        full
+    } else {
+        stamp(&commit(own), &commit(engine))
+    };
+    let left = columns.saturating_sub(stamp.chars().count() + 5);
+    let first = title.split("   ·   ").next().unwrap_or_default();
+    if own == engine && first.chars().count() > left {
+        return (title.into(), String::new());
+    }
+    (clip(title, left), stamp)
+}
+
 fn last_answer(view: &Value) -> Option<&Value> {
     view["jobs"]
         .as_array()?
@@ -1383,7 +1412,11 @@ fn wrap(s: &str, width: usize) -> Vec<String> {
     for line in s.split('\n') {
         let mut row = String::new();
         let mut used = 0;
-        for c in line.chars().filter(|c| !c.is_control()) {
+        for c in line
+            .replace('\t', "    ")
+            .chars()
+            .filter(|c| !c.is_control())
+        {
             let n = c.width().unwrap_or(0);
             if used + n > width && !row.is_empty() {
                 let split = row.rfind(' ').map_or(0, |i| i + 1);
@@ -1460,6 +1493,14 @@ fn details(
     if reading && !matches!(field(&v["purpose"]), "chat" | "brainstorm") {
         headers.push(rows.len());
         rows.extend(wrap(field(&v["question"]), width));
+        // A review of one claim sends its own request.
+        let opening = &v["jobs"][0];
+        if opening["discussion"].is_null()
+            && let Some(asked) = opening["question"].as_str()
+            && asked != field(&v["question"])
+        {
+            rows.extend(wrap(&format!("\nSent to the reviewers\n{asked}\n"), width));
+        }
         rows.extend(wrap(
             &format!(
                 "{}   ·   {} turns left{}",
@@ -1800,7 +1841,7 @@ fn details(
             text.push('\n');
             for seat in job["unasked"].as_array().into_iter().flatten() {
                 text.push_str(&format!(
-                    "\nNo turn for the question to {}: the limit per message is reached. Your next message opens new turns.\n",
+                    "\nNo turn for the question to {}: the limit per message or the turn budget is reached. Your next message opens new turns. l adds to the budget.\n",
                     name(v, field(seat))
                 ));
             }
@@ -1888,6 +1929,54 @@ mod tests {
     }
 
     #[test]
+    fn a_long_title_leaves_room_for_the_build() {
+        let title = "GLADSHEIM   ROOM   ·   ".repeat(6);
+        for columns in [60, 80, 120] {
+            let (short, stamp) = header(&title, "0.1.0 abc1234", "0.1.0 def5678", columns);
+            assert_eq!(stamp, "abc1234   engine def5678");
+            assert!(short.chars().count() + stamp.chars().count() + 5 <= columns);
+            assert!(short.starts_with("GLADSHEIM"));
+        }
+        // The order and its key stay whole next to the usual build.
+        let order = "GLADSHEIM · [Shift+O] Order: Round robin, B first   ·   1 thread";
+        let same = header(order, "0.1.0 abc1234", "0.1.0 abc1234", 58);
+        assert_eq!(same, (order.into(), String::new()));
+        assert_eq!(
+            header(order, "0.1.0 abc1234", "0.1.0 def5678", 58).1,
+            "abc1234   engine def5678"
+        );
+        let (short, stamp) = header("GLADSHEIM", "0.1.0 abc1234", "0.1.0 abc1234", 80);
+        assert_eq!(
+            (short.as_str(), stamp.as_str()),
+            ("GLADSHEIM", "0.1.0 abc1234")
+        );
+    }
+
+    #[test]
+    fn a_review_of_one_claim_shows_what_the_reviewers_get() {
+        let shown = |asked: &str| {
+            let view = json!({"phase":"blind","purpose":"review","question":"Is it safe?",
+                "participants":[{"seat":"a"},{"seat":"b"}],
+                "jobs":[{"seat":"a","state":"ready","question":asked},
+                    {"seat":"b","state":"ready","question":asked}]});
+            let screen = Screen::new(100, 30, false, false);
+            let (mut rows, mut turns, mut headers) = (vec![], vec![], vec![]);
+            details(
+                &view,
+                &screen,
+                &mut rows,
+                &mut turns,
+                &mut headers,
+                true,
+                false,
+            );
+            rows.join("\n")
+        };
+        assert!(shown("Verify this quoted claim").contains("Verify this quoted claim"));
+        assert!(!shown("Is it safe?").contains("Sent to the reviewers"));
+    }
+
+    #[test]
     fn narrow_footer_matches_the_keys_that_work() {
         assert!(narrow_help(false, false, true).contains("q leave"));
         for unframed in [false, true] {
@@ -1904,5 +1993,6 @@ mod tests {
         assert_eq!(wrap("abc界d\n\x1b[2J", 4), ["abc", "界d", "[2J"]);
         assert_eq!(clip("a界b", 3), "a界");
         assert_eq!(wrap("last turn.", 9), ["last ", "turn."]);
+        assert_eq!(wrap("if x:\n\ta\tb", 20), ["if x:", "    a    b"]);
     }
 }

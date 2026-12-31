@@ -96,7 +96,13 @@ Settings, copies and retention
 - Expiring evidence also clears the prompts of ordinary checks and of turns that were asked again. Decisions on points carried from an earlier room stay until decisions expire.
 Terminal
 
+- The header names a differing engine build at every window width.
+- A participant's question without a turn names the turn budget as a possible reason.
+- Tabs in answers, code and original text appear as spaces.
+- A review of one claim shows the request its reviewers receive.
+- **m** and **Enter** return to the input field while a round runs or the room is paused, also with a kept draft. Pasted line breaks stay in the text.
 - Alerts say that the open room needs you when its client failed, stay silent when a background question brought no reply and no longer count deleted rooms.
+- **Ctrl** or **Alt** with a letter does nothing in the leave dialog. After archiving, the selection stays in place.
 
 ## v0.1.0-alpha.4
 

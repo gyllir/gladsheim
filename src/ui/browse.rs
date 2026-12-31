@@ -165,7 +165,11 @@ pub(super) fn open(
             .collect();
         let last = hits.len().saturating_sub(1);
         if let Some(id) = restore.take() {
-            selected = hits.iter().position(|e| e.row["id"] == id).unwrap_or(0);
+            // An archived thread leaves the list. Its neighbour takes the place.
+            selected = hits
+                .iter()
+                .position(|e| e.row["id"] == id)
+                .unwrap_or(selected);
         }
         selected = selected.min(last);
         let (w, h) = terminal::size()?;

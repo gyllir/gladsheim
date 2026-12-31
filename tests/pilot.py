@@ -2069,6 +2069,57 @@ esac
         self.assertFalse((copy/"example").exists())
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_last_read_answer_opens_at_its_start(self):
+        import fcntl, signal, struct, termios
+        for n in range(6):
+            self.ok("chat",f"Other {n}")
+        r=self.ok("new","Overnight review","--budget","8")
+        i=r["id"]
+        for j in r["jobs"]:
+            self.ok("start",j["job"])
+            self.ok("answer",j["job"],"Opening line of "+j["seat"]+"\n"+"Detail\n"*60)
+        self.ok("reveal",i)
+        self.ok("catch-up",i,"--through",r["jobs"][1]["job"])
+        for keys,seat in ((b"\x1b[20~",b"b"),(b"[",b"a")):
+            with self.subTest(keys):
+                ui,step,master=self.open_room()
+                step(b"Overnight review")
+                fcntl.ioctl(master,termios.TIOCSWINSZ,struct.pack("HHHH",30,80,0,0))
+                os.kill(ui.pid,signal.SIGWINCH)
+                step(b"GLADSHEIM",keys)
+                step(b"Opening line of "+seat)
+                ui.kill()
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_passed_turn_is_not_pending(self):
+        i=self.answered_chat()
+        job=self.ok("challenge",i,"b","Later","--shared-context")["jobs"][-1]["job"]
+        self.ok("catch-up",i,"--through",self.ok("show",i)["jobs"][0]["job"])
+        for count in (b"1",b"0"):
+            ui,step,master=self.open_room()
+            step(count+b" missing or pending")
+            ui.kill()
+            self.exec("pass",job)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_one_claim_review_shows_its_request(self):
+        room=self.ok("new","policy behavior","--budget","9")
+        for j in room["jobs"]:
+            self.ok("start",j["job"])
+            self.ok("answer",j["job"],"Outage is safe.")
+        i=room["id"]
+        self.ok("reveal",i)
+        check=self.ok("check",i,room["jobs"][1]["job"],"a","Check outage","--paragraph","1")["jobs"][-1]
+        self.ok("start",check["job"])
+        self.ok("answer",check["job"],"Unclear")
+        self.ok("revise",i,"--point","1","--again")
+        ui,step,master=self.open_room()
+        page=step(b"policy behavior",b"\r")
+        page=step(b"independent")
+        self.assertIn(b"Check outage",page)
+        self.assertIn(b"Outage is safe.",page)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_long_room_answers(self):
         view=self.ok("new","test long discussion")
         for job in view["jobs"]:
@@ -2471,6 +2522,18 @@ esac
         self.assertNotEqual(watch.wait(5),0)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_kept_draft_goes_on_in_the_field(self):
+        rid=self.answered_chat()
+        self.ok("discuss",rid,"Next?")
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        ui,step,master=self.open_room()
+        step(b"Esc commands",b"\x1b+")
+        step(b"Enter keep draft",b"Zero\r")
+        step(b"Draft kept here",b"m!")
+        step(b"Zero!",b"\x1b\r?")
+        step(b"Zero!?")
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_deleted_chat_leaves_input(self):
         other=self.answered_chat()
         rid=self.answered_chat()
@@ -2626,6 +2689,18 @@ esac
         step(b"Esc back")
         self.assertEqual(self.ok("browse")["items"],before)
         self.assertEqual(len(self.ok("show",i)["jobs"]),2)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_archive_keeps_the_place_in_the_list(self):
+        for n in range(4):
+            self.ok("chat",f"Topic {n}")
+        ui,step,master=self.open_room()
+        step(b"Topic 3",b"/")
+        step(b"1 of 4",b"\x1b[B")
+        step(b"2 of 4",b"\x1bOS")
+        step(b"2 of 3",b"\x1bOS")
+        step(b"2 of 2")
+        self.assertEqual({r["question"] for r in self.ok("browse")["items"] if r["archived"]},{"Topic 2","Topic 1"})
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_plain_picker(self):
@@ -4290,6 +4365,22 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         step(b"three",b"\x1bOQ")
         step(b"Pass turn")
         self.assertEqual(self.ok("show",rid)["jobs"][-1]["question"],"one\ntwo\nthree")
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_pasted_lines_stay_apart_while_answers_are_pending(self):
+        rid=self.answered_chat()
+        jobs=self.ok("discuss",rid,"Next?","--order","together")["jobs"][-2:]
+        del self.env["GLADSHEIM_ROOM_INPUT"]
+        self.env["GLADSHEIM_UNFRAMED_INPUT"]="1"
+        ui,step,master=self.open_room()
+        step(b"Esc commands",b"one\rtwo")
+        step((b"two",b"Your text stays here"))
+        for j in jobs:
+            self.ok("reply",self.ok("turn",rid,j["seat"],"--seconds","5")["job"],"x")
+        step(b"[m] Ask both",b"\x1bOQ")
+        step(b"F2 ",b"\x1bOQ")
+        step(b"Pass turn")
+        self.assertEqual(self.ok("show",rid)["jobs"][-1]["question"],"one\ntwo")
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_inline_tab(self):
@@ -6018,7 +6109,8 @@ exec "{git}" "$@"
             ui,step,master=self.open_room()
             step(b"Draft ADR",b"y")
             step(b"2/2 selected",b"\x1b[B ")
-            step(b"1/2 selected",b"\r")
+            page=step(b"1/2 selected",b"\r")
+            self.assertIn(b"> [ ] P2",page)
             step(b"Save ADR draft",b"\x15local.md\r")
             step(b"Saved local.md",b"y\r")
             step(b"Save ADR draft",b"\x15local.md\r")
