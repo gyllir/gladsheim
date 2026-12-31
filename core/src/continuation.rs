@@ -81,6 +81,48 @@ pub(super) fn replacement(jobs: &[Value], old: usize) -> Option<usize> {
         .map(|n| old + 1 + n)
 }
 
+/// The one turn since `start` that a usage limit refused.
+fn refused(jobs: &[Value], start: usize) -> Result<&Value> {
+    // A later turn on the same seat supersedes its earlier refusal.
+    let mut seen = std::collections::BTreeSet::new();
+    // A question from a participant that nobody started supersedes nothing.
+    let unstarted = |j: &Value| j["state"] == "ready" && j["asked_by"].is_string();
+    let mut rejected = jobs[start..]
+        .iter()
+        .rev()
+        .filter(|j| !unstarted(j))
+        .filter(|j| seen.insert(j["seat"].as_str()) && j["failure"] == "usage_limit");
+    let job = rejected
+        .next()
+        .context("No current turn rejected by a usage limit")?;
+    ensure!(
+        rejected.next().is_none(),
+        "More than one seat reached a usage limit"
+    );
+    ensure!(
+        job["asked_by"].is_null() || !jobs.iter().any(|o| o["seat"] == job["seat"] && unstarted(o)),
+        "Another question waits for this seat. Start or pass it first"
+    );
+    Ok(job)
+}
+
+/// Whether the owner can schedule a turn, judged from the room's view. `change`
+/// checks again.
+pub fn possible(view: &Value) -> bool {
+    let jobs = view["jobs"].as_array().map_or(&[][..], Vec::as_slice);
+    let seats = view["participants"].as_array().map_or(0, Vec::len);
+    matches!(view["phase"].as_str(), Some("open" | "blind"))
+        && view["paused"] != true
+        && view["remaining"].as_i64().is_some_and(|n| n > 0)
+        && refused(jobs, limits::round_start(jobs, seats)).is_ok_and(|job| {
+            job["limits"].as_array().is_some_and(|limits| {
+                limits
+                    .iter()
+                    .any(|l| l["status"] == "rejected" && l["resets_at"].is_number())
+            })
+        })
+}
+
 fn target(
     db: &Connection,
     id: &str,
@@ -138,26 +180,7 @@ fn target(
     } else {
         let jobs = view["jobs"].as_array().context("Missing turns")?;
         let start = limits::round_start(jobs, participants::count(db, id)?);
-        // A later turn on the same seat supersedes its earlier refusal.
-        let mut seen = std::collections::BTreeSet::new();
-        // A question from a participant that nobody started supersedes nothing.
-        let unstarted = |j: &Value| j["state"] == "ready" && j["asked_by"].is_string();
-        let mut rejected = jobs[start..]
-            .iter()
-            .rev()
-            .filter(|j| !unstarted(j))
-            .filter(|j| seen.insert(j["seat"].as_str()) && j["failure"] == "usage_limit");
-        let j = rejected
-            .next()
-            .context("No current turn rejected by a usage limit")?;
-        ensure!(
-            rejected.next().is_none(),
-            "More than one seat reached a usage limit"
-        );
-        ensure!(
-            j["asked_by"].is_null() || !jobs.iter().any(|o| o["seat"] == j["seat"] && unstarted(o)),
-            "Another question waits for this seat. Start or pass it first"
-        );
+        let j = refused(jobs, start)?;
         let job = j["job"].as_str().context("Missing job")?;
         // An independent second opinion never sees the answer recorded after its start.
         ensure!(

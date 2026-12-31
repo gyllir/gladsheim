@@ -89,14 +89,6 @@ pub(super) fn addressee(view: &Value, text: &str) -> Option<String> {
     })
 }
 
-fn free_seat(view: &Value, job: &Value) -> bool {
-    !view["participants"].as_array().is_some_and(|people| {
-        people
-            .iter()
-            .any(|p| p["seat"] == job["seat"] && p["session"] == true)
-    })
-}
-
 // Key, action and either a command or the reason it stays local.
 // The label distinguishes actions that share a key.
 pub(crate) const ROOM_KEYS: &[(&str, &str, &str)] = &[
@@ -319,13 +311,32 @@ fn an_idle_independent_review_can_get_more_time() {
     assert!(commands(&view, true).contains(&('l', "Limits")));
     view["jobs"][0]["state"] = json!("reserved");
     assert!(!commands(&view, true).iter().any(|(key, _)| *key == 'l'));
+    // A refused last turn can be repeated before the reveal, once there is a turn for it.
+    view["jobs"][0] = json!({"state":"done","omission":"missing"});
+    view["remaining"] = json!(0);
+    let keys = commands(&view, true);
+    assert!(keys.contains(&('l', "Limits")) && keys.contains(&('r', "Reveal available")));
+}
+
+#[test]
+fn a_turn_waits_only_for_its_own_seat() {
+    let asked = |state: &str, seat: &str| json!({"job":format!("{seat}{state}"),"seat":seat,"state":state,"asked_by":"a"});
+    let view = json!({"phase":"open","purpose":"chat","remaining":9,"deadline":u64::MAX,
+        "participants":[{"seat":"a"},{"seat":"b"},{"seat":"c"},{"seat":"d","session":true}],
+        "jobs":[{"job":"b0","seat":"b","state":"reserved"},asked("ready", "b"),asked("ready", "c"),
+            {"job":"c1","seat":"c","state":"ready","asked_by":"a"},asked("ready", "d")]});
+    let jobs = view["jobs"].as_array().unwrap();
+    let ready: Vec<_> = jobs.iter().filter(|j| startable(&view, j)).collect();
+    assert_eq!(ready, [&jobs[0], &jobs[2]]);
+    assert!(commands(&view, true).contains(&('s', "Start turn")));
 }
 
 #[test]
 fn a_session_that_ran_in_a_vm_is_never_resumed() {
     let view = json!({"vm":false});
     assert!(resumable(&view, &json!({})));
-    assert!(!resumable(&view, &json!({"vm":true})));
+    assert!(!resumable(&view, &json!({"vm":true,"state":"done"})));
+    assert!(resumable(&view, &json!({"vm":true,"state":"ready"})));
 }
 
 pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'static str)> {
@@ -334,13 +345,7 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
     let phase = field(&view["phase"]);
     if view["continuation"].is_object() {
         keys.push(('U', "Cancel continuation"));
-    } else if native_enabled
-        && matches!(phase, "open" | "blind")
-        && view["paused"] == false
-        && view["current_limits"]
-            .as_array()
-            .is_some_and(|items| items.iter().any(|n| n["status"] == "rejected"))
-    {
+    } else if native_enabled && gladsheim_core::continuation::possible(view) {
         keys.push(('U', "Resume at reset"));
     }
     if phase == "decided" {
@@ -415,7 +420,7 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
             } else {
                 let ready = jobs
                     .iter()
-                    .filter(|j| j["state"] == "ready" && free_seat(view, j))
+                    .filter(|j| j["state"] == "ready" && startable(view, j))
                     .count();
                 if ready > 0
                     && native_enabled
@@ -506,7 +511,7 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
                         keys.push(('d', "Decide"));
                     }
                 }
-                if owners_turn || phase == "blind" && !finished && idle {
+                if owners_turn || phase == "blind" && idle {
                     keys.push(('l', "Limits"));
                 }
                 keys.push(('p', "Pause"));
@@ -1563,11 +1568,15 @@ pub(super) fn perform(
     )))
 }
 
-use gladsheim_core::channel::{previous_native, profile_spec};
+use gladsheim_core::{
+    channel::{previous_native, profile_spec},
+    delivery::startable,
+};
 fn resumable(view: &Value, job: &Value) -> bool {
-    // A session inside a VM ends with it, also when the room has left VMs since.
+    // A session inside a VM ends with it, also when the room has left VMs since. A
+    // start that failed there left no session.
     view["vm"] != true
-        && job["vm"] != true
+        && !(job["vm"] == true && job["state"] == "done")
         && job["point"]["material"].is_null()
         && job["point_questions"].is_null()
 }
@@ -1575,11 +1584,9 @@ fn resumable(view: &Value, job: &Value) -> bool {
 fn launch(home: &Path, view: &Value) -> Result<Option<(String, String)>> {
     let id = field(&view["id"]).to_owned();
     let jobs = view["jobs"].as_array().context("missing jobs")?;
-    // A seat with two questions starts the earlier one. The other has to wait for it.
-    let mut seats = std::collections::HashSet::new();
     let mut ready: Vec<_> = jobs
         .iter()
-        .filter(|j| j["state"] == "ready" && free_seat(view, j) && seats.insert(field(&j["seat"])))
+        .filter(|j| j["state"] == "ready" && startable(view, j))
         .collect();
     let shared = ready
         .first()
@@ -1594,7 +1601,7 @@ fn launch(home: &Path, view: &Value) -> Result<Option<(String, String)>> {
             .as_array()
             .is_some_and(|p| p.len() == 2)
         && let Some(next) = gladsheim_core::mention::latest(jobs)
-            .filter(|j| j["state"] == "waiting" && free_seat(view, j))
+            .filter(|j| j["state"] == "waiting" && startable(view, j))
     {
         // The waiting seat may already have a client approved for automatic handoff.
         let approved: bool = crate::second::read_db(home)?.query_row(

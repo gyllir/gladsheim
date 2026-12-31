@@ -249,9 +249,17 @@ pub(super) fn edit_fields(
         } else {
             hint
         };
+        let copy;
         let hint = match pair.as_slice() {
-            [a, _] if selected == *a => "F8 copy A to B   F2 Claude   F3 Codex   Ctrl-U clear",
-            [_, b] if selected == *b => "F8 reuse A for B   F2 Claude   F3 Codex   Ctrl-U clear",
+            [a, b] if [*a, *b].contains(&selected) => {
+                let [from, to] = [*a, *b].map(|i| &fields[i].0["Profile ".len()..][..1]);
+                copy = if selected == *a {
+                    format!("F8 copy {from} to {to}   F2 Claude   F3 Codex   Ctrl-U clear")
+                } else {
+                    format!("F8 reuse {from} for {to}   F2 Claude   F3 Codex   Ctrl-U clear")
+                };
+                &copy
+            }
             _ => hint,
         };
         screen.put(
@@ -675,12 +683,12 @@ pub(super) fn edit_fields(
         {
             if parse_profile(&values[*a]).is_err() {
                 selected = *a;
-                warning = Some("Choose a valid profile for A first. Use F2 or F3.");
+                warning = Some("Choose a valid profile here first. Use F2 or F3.");
             } else {
                 values[*b] = values[*a].clone();
                 selected = if sending { 0 } else { *b };
                 warning = Some(
-                    "Same model for A and B. Two separate sessions. Check the recipients before sending.",
+                    "Same model for both. Two separate sessions. Check the recipients before sending.",
                 );
             }
             pos = values[selected].chars().count();

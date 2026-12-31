@@ -245,8 +245,8 @@ leaves the answer readable. Even at full usage the current answer can
 finish. If the provider refuses a turn, check the affected seat and reset
 time (UTC) in the room, `gladsheim show "$REVIEW"` or `!glad status` in
 its private thread. For a work order, open its status to see the affected
-step. If no reset is reported, check the provider. Inspect uncertain
-delivery with `gladsheim recover JOB` before deciding how to continue.
+step. If no reset is reported, check the provider: nothing can be scheduled then.
+Inspect uncertain delivery with `gladsheim recover JOB` before deciding how to continue.
 By default a reset never resends a request. Spent turns stay spent.
 
 With native execution enabled, the owner can schedule **one attempt** per

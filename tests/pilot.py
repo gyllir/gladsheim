@@ -949,8 +949,8 @@ class Pilot(unittest.TestCase):
         step(b"Git review",b"n")
         step(b"A Architect",b"Check this file\t")
         step(b"F8 copy A to B",b"claude:fixture:low\x1b[19~")
-        page=step(b"Same model for A and B",b"\r")
-        self.assertEqual(page.rsplit(b"Same model for A and B",1)[1].count(b"claude:fixture:low"),2)
+        page=step(b"Same model for both",b"\r")
+        self.assertEqual(page.rsplit(b"Same model for both",1)[1].count(b"claude:fixture:low"),2)
         hidden=step(b"[r] Reveal both")
         self.assertNotIn(b"Claude fixture",hidden)
         self.assertIn(b"same model in separate sessions",hidden)
@@ -6096,13 +6096,32 @@ exec "{git}" "$@"
                     self.ok("reply",job["job"],text if job["seat"]=="a" else "fine")
                 ui,step,master=self.open_room()
                 step(b"[s] Start",b"s")
-                step(b"Profile B",b"\x1b[15~")
+                step(b"F8 copy B to C" if "c" in seats else b"Profile B",b"\x1b[15~")
                 for _ in range(100):
                     jobs=self.ok("show",room["id"])["jobs"][3:]
                     if [j["seat"] for j in jobs if j["answer"]]==seats:break
                     time.sleep(.05)
                 ui.kill()
                 self.assertEqual([j["seat"] for j in jobs if j["answer"]],seats)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_start_leaves_out_a_seat_that_still_answers(self):
+        self.launch_fixture_pair()
+        (self.home/"config.toml").write_text('[profiles]\nb="codex:fixture:low"\nc="claude:fixture:low"\n')
+        room=self.ok("chat","three","--member","X","--member","Y","--member","Z","--order","together")
+        a,b,c=[job["job"] for job in room["jobs"]]
+        self.ok("start",b)
+        self.ok("reply",c,"fine")
+        self.ok("reply",a,"@B? which\n\n@C? what")
+        ui,step,master=self.open_room()
+        step(b"[s] Start turn",b"s")
+        page=step(b"Profile C",b"\x1b[15~")
+        self.assertNotIn(b"Profile B",page)
+        for _ in range(100):
+            jobs=self.ok("show",room["id"])["jobs"]
+            if jobs[4]["answer"]:break
+            time.sleep(.05)
+        self.assertEqual([j["state"] for j in jobs[1:]],["reserved","done","ready","done"])
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_launch_shared_challenge(self):

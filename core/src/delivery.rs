@@ -151,6 +151,32 @@ pub(super) fn available(db: &Connection, job: &str) -> Result<()> {
     Ok(())
 }
 
+/// The same rule for a turn in a room's view. A session on the seat answers it instead.
+pub fn startable(view: &Value, job: &Value) -> bool {
+    let jobs = view["jobs"].as_array().map_or(&[][..], Vec::as_slice);
+    let held = view["participants"].as_array().is_some_and(|people| {
+        people
+            .iter()
+            .any(|p| p["seat"] == job["seat"] && p["session"] == true)
+    });
+    let mut earlier = true;
+    !held
+        && !jobs.iter().any(|o| {
+            if o["job"] == job["job"] {
+                earlier = false;
+                return false;
+            }
+            o["seat"] == job["seat"]
+                && match o["state"].as_str() {
+                    Some("queued" | "reserved" | "uncertain") => true,
+                    Some("ready" | "waiting") => {
+                        earlier && (job["asked_by"].is_string() || !o["asked_by"].is_string())
+                    }
+                    _ => false,
+                }
+        })
+}
+
 fn reserve_inner(db: &mut Connection, t: &Ticket, profile: Option<(&str, &str)>) -> Result<bool> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (id, phase, path): (String, String, String) = tx.query_row(

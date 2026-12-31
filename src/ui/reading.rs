@@ -165,7 +165,7 @@ pub(super) fn guidance(view: &Value, native: bool) -> (&'static str, &'static st
             "Usage limit reached",
             "Press Shift+U for one more turn at reset, or continue with another client.",
         ),
-        'l' => (
+        'l' if view["can"]["ask"] == "expired" => (
             "Time expired",
             "Press l to add time and keep this conversation. Extending the limit sends no messages.",
         ),
@@ -285,11 +285,11 @@ pub(super) fn guidance(view: &Value, native: bool) -> (&'static str, &'static st
             "Decision recorded",
             "Export the decision and supporting answers to Markdown with e.",
         ),
-        'p' if !native => (
+        'p' | 'l' if !native => (
             "Manual review",
             "Use the CLI to return outstanding answers. This room refreshes automatically.",
         ),
-        'p' => (
+        'p' | 'l' => (
             "Waiting for answers",
             "The thread updates automatically. You can leave with q and keep the review running.",
         ),
@@ -340,12 +340,36 @@ mod tests {
     #[test]
     fn a_usage_limit_and_a_planned_continuation_are_explained() {
         let mut view = json!({"phase":"open","purpose":"chat","remaining":4,"paused":false,
-            "deadline":u64::MAX,"jobs":[{"state":"done"}],"current_limits":[{"status":"rejected"}]});
+            "deadline":u64::MAX,"jobs":[{"state":"done","failure":"usage_limit",
+                "limits":[{"status":"rejected","resets_at":1}]}]});
         assert_eq!(guidance(&view, true).0, "Usage limit reached");
+        // The engine schedules nothing without a turn or a reported reset.
+        for (at, value) in [
+            ("/remaining", json!(0)),
+            ("/jobs/0/limits/0/resets_at", json!(null)),
+        ] {
+            let mut view = view.clone();
+            *view.pointer_mut(at).unwrap() = value;
+            assert!(
+                !room::commands(&view, true)
+                    .iter()
+                    .any(|(key, _)| *key == 'U')
+            );
+            assert_ne!(guidance(&view, true).0, "Usage limit reached");
+        }
         view["continuation"] = json!({});
         let (title, text) = guidance(&view, true);
         assert_eq!(title, "Continuation planned");
         assert!(text.contains("Shift+U to cancel"));
+    }
+    #[test]
+    fn only_an_expired_room_says_so() {
+        let mut view = json!({"phase":"blind","purpose":"topic","remaining":2,"paused":false,
+            "deadline":u64::MAX,"jobs":[{"state":"ready"}],"can":{"ask":"blind"}});
+        assert_eq!(guidance(&view, false).0, "Manual review");
+        view["deadline"] = json!(0);
+        view["can"]["ask"] = json!("expired");
+        assert_eq!(guidance(&view, false).0, "Time expired");
     }
     #[test]
     fn a_running_project_test_has_no_time_limit() {

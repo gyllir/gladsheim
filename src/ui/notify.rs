@@ -13,15 +13,18 @@ pub(super) struct Monitor {
 }
 
 /// A lost or stopped client pauses the room and its turn stays open. A client
-/// that failed ends its turn without an answer. Read from the same view as the
-/// running clients: the index can be older.
+/// that failed ends its turn without an answer, until its seat gets another one in
+/// the round. Read from the same view as the running clients: the index can be older.
 pub(super) fn stuck(view: &Value) -> bool {
     let jobs = view["jobs"].as_array().map_or(&[][..], Vec::as_slice);
-    let round = jobs.last().map(|j| &j["question"]);
-    jobs.iter().any(|j| {
-        view["paused"] == true && j["state"] != "done"
-            || j["omission"] == "missing" && Some(&j["question"]) == round
-    })
+    let seats = view["participants"].as_array().map_or(0, Vec::len);
+    let mut seen = std::collections::HashSet::new();
+    view["paused"] == true && jobs.iter().any(|j| j["state"] != "done")
+        || jobs[gladsheim_core::limits::round_start(jobs, seats)..]
+            .iter()
+            .rev()
+            .filter(|j| !gladsheim_core::mention::is_report(j) && seen.insert(j["seat"].as_str()))
+            .any(|j| j["omission"] == "missing")
 }
 
 impl Monitor {
@@ -174,13 +177,23 @@ fn a_lost_reply_is_not_complete() {
         m.changes(&rows, 1, Some("a"), false, stuck(&view))
     };
     // A client that ended without an answer finishes its turn. It counts for its round only.
-    let mut view = json!({"paused":true,"jobs":[
-        {"state":"done","question":"now","omission":"missing"},{"state":"done","question":"now"}]});
+    let mut view = json!({"paused":true,"participants":[{"seat":"a"},{"seat":"b"}],"jobs":[
+        {"seat":"a","state":"done","question":"now","omission":"missing"},
+        {"seat":"b","state":"done","question":"now"}]});
     assert!(stuck(&view));
     view["paused"] = json!(false);
     assert!(stuck(&view));
-    view["jobs"][0]["question"] = json!("earlier");
-    assert!(!stuck(&view));
+    // A session's report does not hide it.
+    let jobs = view["jobs"].as_array_mut().unwrap();
+    jobs.push(json!({"seat":"a","asked_by":"a","state":"done","question":"report"}));
+    assert!(stuck(&view));
+    // The same question again brought an answer, after a usage limit or from the owner.
+    for repeat in [true, false] {
+        let mut view = view.clone();
+        let jobs = view["jobs"].as_array_mut().unwrap();
+        jobs.push(json!({"seat":"a","state":"done","question":"now","repeat":repeat}));
+        assert!(!stuck(&view));
+    }
     assert_eq!(
         ends(true, "uncertain"),
         ["The open room needs you · 0 rooms wait"]
