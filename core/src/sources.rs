@@ -515,7 +515,10 @@ pub fn run(
             let old = find(&name)?;
             let mut entry = old.clone();
             workspace::check_root(&entry.path)?;
-            let sha = workspace::resolve_commit(&entry.path, &revision)?;
+            let sha = match workspace::resolve_commit(&entry.path, &revision) {
+                Err(_) if entry.managed => tagged(&entry, &revision)?,
+                sha => sha?,
+            };
             if entry.managed {
                 ensure!(
                     workspace::git(
@@ -1205,12 +1208,14 @@ fn head(url: &str) -> Option<String> {
         &["ls-remote", "--exit-code", "--", url, "HEAD"],
     )
     .ok()?;
-    let sha = listing.strip_suffix("\tHEAD")?;
+    // The pattern also matches refs such as refs/remotes/origin/HEAD.
+    let sha = listing.lines().find_map(|l| l.strip_suffix("\tHEAD"))?;
     (sha.len() == 40 && sha.bytes().all(|c| c.is_ascii_hexdigit())).then(|| sha.to_owned())
 }
 
 /// Git for public repositories, without the host's credentials, config or SSH key.
-fn anonymous(dir: &Path, args: &[&str]) -> Result<String> {
+/// The empty folder is also its home: Git reads a login from ~/.netrc.
+fn anonymous(empty: &Path, args: &[&str]) -> Result<String> {
     let mut cmd = Command::new("git");
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
@@ -1222,7 +1227,9 @@ fn anonymous(dir: &Path, args: &[&str]) -> Result<String> {
     } else {
         "never"
     };
-    cmd.current_dir(dir)
+    cmd.current_dir(empty)
+        .env("HOME", empty)
+        .env("USERPROFILE", empty)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -1522,7 +1529,8 @@ fn owned(sources: &Path, entry: &Entry) -> Result<()> {
     );
     // Every file on disk is a tracked file. Walked here, so local Git settings
     // (core.ignoreCase, excludes, caches) cannot hide own files from the check (R06).
-    let tracked: std::collections::HashSet<String> = git(&["ls-files", "-z"])?
+    let listing = String::from_utf8(workspace::git_bytes(dir, &["ls-files", "-z"])?)?;
+    let tracked: std::collections::HashSet<String> = listing
         .split('\0')
         .filter(|p| !p.is_empty())
         .map(str::to_owned)
@@ -1539,7 +1547,10 @@ fn owned(sources: &Path, entry: &Entry) -> Result<()> {
                 stack.push(path);
                 continue;
             }
-            let rel = path.strip_prefix(dir)?.to_string_lossy().replace('\\', "/");
+            let mut rel = path.strip_prefix(dir)?.to_string_lossy().into_owned();
+            if cfg!(windows) {
+                rel = rel.replace('\\', "/");
+            }
             ensure!(
                 tracked.contains(&rel),
                 "{shown} has an own file {rel} that Git does not track. Left untouched"
@@ -1609,6 +1620,28 @@ fn sweep(parent: &Path) {
             let _ = fs::remove_dir_all(item.path());
         }
     }
+}
+
+/// The commit of a tag at the remote. A copy holds no tags of its own.
+fn tagged(entry: &Entry, tag: &str) -> Result<String> {
+    let url = entry.remote.as_deref().context("Missing remote")?;
+    let name = format!("refs/tags/{tag}");
+    let peeled = format!("{name}^{{}}");
+    let empty = tempfile::tempdir()?;
+    let listing = remote(empty.path(), &["ls-remote", "--", url, &name, &peeled])
+        .with_context(|| format!("No access to {url} from this host"))?;
+    let at = |wanted: &str| {
+        let mut lines = listing.lines().filter_map(|l| l.split_once('\t'));
+        lines.find(|(_, name)| *name == wanted).map(|(sha, _)| sha)
+    };
+    let sha = at(&peeled).or_else(|| at(&name)).with_context(|| {
+        format!(
+            "{} has no commit, branch or tag {tag}. Update the source first if it is new",
+            entry.name
+        )
+    })?;
+    workspace::resolve_commit(&entry.path, sha)
+        .with_context(|| format!("Tag {tag} is not in the copy. Update the source first"))
 }
 
 /// Fetch one branch of the approved remote into the copy and return its commit.
@@ -3103,6 +3136,65 @@ mod tests {
         ] {
             assert!(valid_url(url).is_ok(), "{url}");
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn unusual_file_names_leave_a_copy_usable() -> Result<()> {
+        let w = world();
+        for name in [" README.md", "system-systemd\\x2dcryptsetup.slice"] {
+            fs::write(w.work.join(name), "x")?;
+        }
+        sh(&w.work, &["add", "."]);
+        w.push("names");
+        w.add()?;
+        assert_eq!(
+            w.run(Op::Update { name: "g".into() })?["result"],
+            "unchanged"
+        );
+        fs::write(w.one().path.join("README.md"), "own")?;
+        assert!(w.run(Op::Update { name: "g".into() }).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_pin_can_name_a_tag_of_the_remote() -> Result<()> {
+        let w = world();
+        let first = sh(&w.work, &["rev-parse", "HEAD"]);
+        sh(&w.work, &["tag", "light"]);
+        sh(&w.work, &["tag", "-a", "v1.0", "-m", "one"]);
+        sh(&w.work, &["push", "-q", "--tags", &w.url]);
+        w.push("two");
+        w.add()?;
+        let pin = |revision: &str| {
+            w.run(Op::Pin {
+                name: "g".into(),
+                revision: revision.into(),
+            })
+        };
+        for tag in ["light", "v1.0"] {
+            pin(tag)?;
+            assert_eq!(w.one().revision(), first);
+            w.run(Op::Unpin { name: "g".into() })?;
+        }
+        let missing = pin("v9").unwrap_err().to_string();
+        assert!(missing.contains("branch or tag v9"), "{missing}");
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_public_repository_is_asked_without_the_owners_home() -> Result<()> {
+        let w = world();
+        let head_ref = sh(&w.work, &["rev-parse", "HEAD"]);
+        let bare = Path::new(w.url.trim_start_matches("file://"));
+        sh(bare, &["update-ref", "refs/remotes/origin/HEAD", &head_ref]);
+        assert_eq!(head(&w.url), Some(head_ref));
+        let empty = tempfile::tempdir()?;
+        let show = ["-c", "alias.home=!printf %s \"$HOME\"", "home"];
+        assert_eq!(Path::new(&anonymous(empty.path(), &show)?), empty.path());
+        Ok(())
     }
 
     #[test]

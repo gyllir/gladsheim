@@ -121,6 +121,8 @@ Terminal
 - Shared histories say who asked a question, keep the question of a passed first turn and can be shared after a passed turn.
 - `quote` without an answer number uses the latest published answer. Names that end in a number work.
 - Search finds published answers of stopped rooms and no longer matches internal field names.
+- `gladsheim source pin` accepts a tag of the remote. Files with a backslash or a leading space in their name no longer block updates and removal.
+- The check for a public GitHub repository no longer uses a login from `~/.netrc`.
 
 ## v0.1.0-alpha.4
 
