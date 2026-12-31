@@ -1635,19 +1635,19 @@ fn piped(text: &mut String) -> Result<()> {
     let mut line = String::new();
     loop {
         line.clear();
-        // Only a final CRLF can shrink this line. Read one more byte to detect overflow.
+        // Only a final CRLF and a leading mark can shrink this line. Read one more byte to detect overflow.
         let left = 65536 - text.len();
-        if (&mut input).take(left as u64 + 2).read_line(&mut line)? == 0 {
+        if (&mut input).take(left as u64 + 5).read_line(&mut line)? == 0 {
             break;
+        }
+        if text.is_empty() && line.starts_with('\u{feff}') {
+            line.remove(0);
         }
         if line.ends_with("\r\n") {
             line.remove(line.len() - 2);
         }
         ensure!(line.len() <= left, "expected at most 65536 bytes of text");
         text.push_str(&line);
-    }
-    if text.starts_with('\u{feff}') {
-        text.remove(0);
     }
     Ok(())
 }

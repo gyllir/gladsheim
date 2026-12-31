@@ -2538,6 +2538,10 @@ esac
         answered=sp.run([BIN,"reply",job,"-"],env=self.env,input=b"\xef\xbb\xbffrom b\r\n",capture_output=True,timeout=10)
         self.assertEqual(answered.returncode,0,answered.stderr)
         self.assertEqual([j["answer"] for j in self.ok("show",i)["jobs"]],["from a","from b\n"])
+        # Neither the mark nor the CR counts towards the limit.
+        for size,fits in ((65535,True),(65536,False)):
+            run=sp.run([BIN,"reply",job,"-"],env=self.env,input=b"\xef\xbb\xbf"+b"x"*size+b"\r\n",capture_output=True,timeout=10)
+            self.assertEqual(b"at most 65536" not in run.stderr,fits,run.stderr)
         # A watcher gets one line per new turn and ends with the room.
         watch=sp.Popen([BIN,"turn",i,"a","--follow"],env=self.env,text=True,stdout=sp.PIPE,stderr=sp.PIPE)
         self.addCleanup(watch.stderr.close)
