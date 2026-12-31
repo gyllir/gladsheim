@@ -3965,8 +3965,10 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         self.ok("seat",i,"b")
         (self.root/"codex-auth-mode").write_text("api-key")
         flags=["--channel-origin","a"*64,"--profile","codex:fixture:low"]
-        self.reject("--send-id","free",*flags,"challenge",i,"a","why?")
-        for command in [("challenge",i,"b","why?"),("check",i,room["jobs"][0]["job"],"b","evidence?")]:
+        private=self.exec("--send-id","private",*flags,"challenge",i,"b","why?")
+        self.assertIn("stays out of the channel",private.stdout+private.stderr)
+        self.reject("--send-id","free",*flags,"challenge",i,"a","why?","--shared-context")
+        for command in [("challenge",i,"b","why?","--shared-context"),("check",i,room["jobs"][0]["job"],"b","evidence?")]:
             view=self.ok("--send-id",command[0],*flags,*command)
             self.assertNotIn("notice",view)
             self.ok("reply",view["jobs"][-1]["job"],"answer")

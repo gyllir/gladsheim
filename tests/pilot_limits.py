@@ -491,10 +491,10 @@ class Limits(pilot.Pilot):
                 key = wire.post(text, root)
                 for _ in range(160):
                     bridge.tick()
-                    if not bridge.one("SELECT count(*) FROM pending"):
+                    if not bridge.one("SELECT count(*) FROM pending WHERE stage!='asked'"):
                         break
                     time.sleep(.05)
-                self.assertFalse(bridge.one("SELECT count(*) FROM pending"))
+                self.assertFalse(bridge.one("SELECT count(*) FROM pending WHERE stage!='asked'"))
                 return key, "\n".join(b for _, b in wire.out[start:])
 
             root, body = post("!glad chat clean-review-case claude-window-warn")
