@@ -123,8 +123,13 @@ pub(super) fn round(view: &Value, wanted: &[String], now: i64) -> Result<Value> 
         || (!finished
             && view["project_test"]["running"] != true
             && view["deadline"].as_i64().unwrap_or(0) <= now);
-    let reason = if unanswered_voice(jobs).is_some() {
-        "start_unknown"
+    let reason = if let Some(voice) = unanswered_voice(jobs) {
+        // The client never got the request, so its delivery is known.
+        if voice["not_sent"].is_object() {
+            "not_sent"
+        } else {
+            "start_unknown"
+        }
     } else if round
         .iter()
         .any(|j| j["voice"].is_object() && voice::withdrawn(j))
@@ -230,6 +235,10 @@ mod tests {
             round(&v, &ids(&["j1"]), 50)?,
             json!({"state":"failed","reason":"start_unknown"})
         );
+        v["jobs"][1]["state"] = json!("ready");
+        v["jobs"][1]["not_sent"] = json!({"provider":"claude"});
+        assert_eq!(round(&v, &ids(&["j1"]), 50)?["reason"], "not_sent");
+        v["jobs"][1]["not_sent"] = Value::Null;
         v["jobs"][1]["state"] = json!("done");
         v["jobs"][1]["omission"] = json!("missing");
         assert_eq!(round(&v, &ids(&["j1"]), 50)?["reason"], "withdrawn");

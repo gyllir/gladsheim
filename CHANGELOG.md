@@ -32,6 +32,9 @@ Mattermost
 - A repository that is missing for a while keeps the question, the order and the numbers of the list. An edited proposal with files can be refreshed.
 - `!glad guide` works with a running session, `!glad export` after a repeated question, `!glad help all` with a limit of one turn and `!glad adjust writer NAME` with a participant name.
 - An assignment names a missing answer, an expired sign-in and a paused room in German too. A withdrawn turn no longer shows as waiting, and a download that took too long keeps that reason.
+- "Thanks" after Forseti handed the dialogue back ends the exchange without another round.
+- A one-off request that was never sent is reported as such, no longer as an uncertain delivery.
+- `!glad link` keeps angle brackets in your question, such as `<EOF>`.
 
 Rooms and points
 

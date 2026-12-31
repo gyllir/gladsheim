@@ -7235,8 +7235,8 @@ esac
         self.assertEqual(len(calls.read_text().splitlines()),1)
         token="gl"+"pat-"+"L7cp"*5
         secret=["rounds",i,"--ask","Is "+token+" valid?","--participant",p]
-        shown=self.ok("--channel-report",*secret)
-        self.assertEqual(shown["shown_question"],"Is [removed] valid?")
+        shown=self.ok(*secret)
+        self.assertEqual(shown["shown"]["questions"],["Is [removed] valid?"])
         self.assertEqual(shown["secrets"]["count"],1)
         # The approval stays bound to what is sent.
         self.assertEqual(shown["questions"],["Is "+token+" valid?"])
@@ -7565,6 +7565,21 @@ esac
         self.assertEqual(len(self.ok("show",i)["jobs"]),3)
         latest=self.ok(*cmd)
         self.assertIn("test report",latest["questions"][1])
+        # A channel shows the masked copy. The approval covers the text that is sent.
+        plain=cfg.read_text()
+        cfg.write_text(plain.replace("?\"","? See https://ana:Secret42@example.org/x\"",1))
+        masked=self.ok(*cmd)
+        self.assertIn("Secret42",json.dumps(masked["questions"]))
+        self.assertNotIn("Secret42",json.dumps(masked["shown"]))
+        self.assertIn("Warning",masked["secret_notice"])
+        cfg.write_text(plain)
+        self.assertEqual(self.ok(*cmd)["approve"],latest["approve"])
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+            until,=db.execute("SELECT deadline FROM reviews WHERE id=?",(i,)).fetchone()
+            for deadline,blocked in ((1,"room time expired. Extend the room first"),(until,None)):
+                db.execute("UPDATE reviews SET deadline=? WHERE id=?",(deadline,i))
+                db.commit()
+                self.assertEqual(self.ok(*cmd).get("blocked"),blocked)
         self.assertEqual(self.ok(*cmd,"--approve",latest["approve"])["completed"],2)
         self.assertEqual(self.ok(*cmd)["max_turns"],0)
         self.reject(*cmd,"--approve",latest["approve"])

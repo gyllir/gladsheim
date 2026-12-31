@@ -231,13 +231,19 @@ fn without_links(text: &str) -> String {
                 Some(at) => {
                     let tail = &word[at..];
                     let end = tail.find(['<', '>']).unwrap_or(tail.len());
-                    format!("{}{}{}", &word[..at], &tail[end..], &part[word.len()..])
+                    let (before, after) = (&word[..at], &tail[end..]);
+                    // "<URL>" is one link.
+                    let (before, after) = before
+                        .strip_suffix('<')
+                        .zip(after.strip_prefix('>'))
+                        .unwrap_or((before, after));
+                    format!("{before}{after}{}", &part[word.len()..])
                 }
                 None => part.to_owned(),
             }
         })
         .collect::<String>()
-        .trim_matches([' ', '\n', '\t', '<', '>'])
+        .trim()
         .to_owned()
 }
 
@@ -352,6 +358,8 @@ mod tests {
         assert_eq!(r["rest"], "Läuft der Installer?");
         assert_eq!(r["provide"], false);
         assert_eq!(read("Stelle den beiden zur Verfügung")["provide"], false);
+        let r = read("https://github.com/org/demo Does the parser preserve <EOF>");
+        assert_eq!(r["rest"], "Does the parser preserve <EOF>");
         let r = read("a https://github.com/org/one\nb https://github.com/org/two");
         assert_eq!(r["rest"], "a \nb");
         assert_eq!(r["links"], json!(["org/one", "org/two"]));

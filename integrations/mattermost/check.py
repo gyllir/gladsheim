@@ -258,7 +258,7 @@ def mocked(call, pair):
                 finished and view["phase"] in ("decided", "superseded"))
             failed = closed or any(j["state"] == "uncertain" or j.get("not_sent") for j in jobs)
             state = "failed" if failed else "finished" if finished else "running"
-            return dict(view, round=dict(state=state, reason="incomplete",waiting=view.get("waiting")))
+            return dict(view, round=dict(state=state, reason=view.get("reason", "incomplete"),waiting=view.get("waiting")))
         options.pop("on_slow", None)
         reply = dress(call(*args, **options), args[0] == "show")
         return reply
@@ -1769,6 +1769,22 @@ class Test(unittest.TestCase):
         self.assertEqual(str(wire.out).count("Answer of a"), 1)
         self.assertEqual(sum("Start unklar" in text for _, text in wire.out), 1)
 
+    def test_an_unsent_one_off_request_is_no_uncertain_delivery(self):
+        first = dict(job="first", seat="a", state="done", answer="First")
+        voice = dict(job="v", seat="a", state="ready", voice=dict(kind="moderate", profile="claude:fixture:low"), login_required=True,
+                     not_sent=dict(provider="claude", host="fixture"))
+        view = dict(id="room", jobs=[first, voice], deadline=time.time()+60)
+        view["reason"] = "not_sent"
+        wire, b, root = self.linked(lambda *args: view)
+        post = wire.post("Please moderate", root)
+        b.handled(post)
+        b.track(wire.get(post), root, [voice], "next")
+        b.tick()
+        text = str(wire.out)
+        self.assertIn("Nicht gesendet", text)
+        self.assertIn("!glad unrequest", text)
+        self.assertNotIn("unklar", text)
+
     def test_context_names_the_session_and_the_order(self):
         jobs = [dict(job=s, seat=s, state="done", answer="x", discussion=dict(summary="Together")) for s in "ab"]
         view = dict(id="room", jobs=jobs, material=dict(purpose="chat", opening="ordered", project_revision="a"*40),
@@ -1984,7 +2000,7 @@ class Test(unittest.TestCase):
         self.assertEqual(plans[0].count("claude:fixture:low"), 2, wire.out)
 
     def test_a_guide_shows_the_masked_question(self):
-        plan = dict(approve="0123456789ab", path=[], max_turns=1, questions=["Use password=x"], shown_question="Use [removed]",
+        plan = dict(approve="0123456789ab", path=[], max_turns=1, questions=["Use password=x"], shown=dict(path=[], questions=["Use [removed]"]),
                     secrets=dict(count=1, places=[], committed=False))
         wire, b, root = self.linked(lambda *args: plan if args[0] == "rounds" else dict(id="room", jobs=[]))
         wire.post("!glad guide Checklist", root)

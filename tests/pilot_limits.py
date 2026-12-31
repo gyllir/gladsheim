@@ -282,6 +282,15 @@ class Limits(pilot.Pilot):
                 self.assertEqual(job["not_sent"], dict(provider="claude", host=os.uname().nodename))
         self.assertEqual(len(self.calls.read_text().splitlines()), 4)
 
+    def test_a_series_ends_when_the_client_cannot_start(self):
+        self.single("hello")
+        cmd = ["rounds", self.room, "--ask", "expired-login-test",
+               "--participant", "claude:fixture:low"]
+        result = self.exec(*cmd, "--approve", self.ok(*cmd)["approve"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Not sent · claude", result.stderr)
+        self.assertEqual(len(self.ok("show", self.room)["jobs"]), 2)
+
     def test_login_expires_during_the_work(self):
         # The model already read files: the prompt was sent and the turn stays booked.
         job = self.single("login-expires-midway")["jobs"][0]

@@ -1,6 +1,6 @@
 //! An owner approves a bounded plan once. Provider text cannot extend it.
 use super::*;
-use gladsheim_core::{Order, guide, send::Submission};
+use gladsheim_core::{Order, guide, secrets::Scan, send::Submission};
 use sha2::{Digest, Sha256};
 
 #[derive(clap::Args)]
@@ -38,6 +38,7 @@ fn deferred(view: &Value) -> bool {
 }
 const BUDGET: &str = "insufficient budget";
 const RUNNING: &str = "finish the current round";
+const EXPIRED: &str = "room time expired. Extend the room first";
 /// `from` is where the running plan started. What was missing before is the owner's to judge.
 fn ready(view: &Value, from: usize, single: bool) -> Result<bool> {
     ensure!(
@@ -121,9 +122,11 @@ impl Plan {
                         self.approve.is_none(),
                         "guide changed. Resolve the tie and preview again"
                     );
-                    return Ok(
-                        json!({"question":question,"step":n,"choices":options,"reason":"Equal priority. Use --choose QUESTION=DESTINATION to preview. No turns spent.","max_turns":0}),
-                    );
+                    let mut tie = json!({"question":question,"step":n,"choices":options,"reason":"Equal priority. Use --choose QUESTION=DESTINATION to preview. No turns spent.","max_turns":0});
+                    let mut scan = Scan::default();
+                    scan.fields("question", &mut tie);
+                    scan.preview(&mut tie);
+                    return Ok(tie);
                 };
                 let answered = guide::repeated(&view, question);
                 path.push(json!({"step":n,"choice":selected,"already_discussed":answered}));
@@ -181,7 +184,15 @@ impl Plan {
         let hash = digest(&preview)?;
         let Some(token) = self.approve else {
             preview["approve"] = json!(hash);
-            if short {
+            // For a channel. `questions` stays as it will be sent.
+            let mut shown = json!({"questions":self.ask,"path":path});
+            let mut scan = Scan::default();
+            scan.fields("question", &mut shown);
+            scan.preview(&mut preview);
+            preview["shown"] = shown;
+            if view["can"]["ask"] == "expired" {
+                preview["blocked"] = json!(EXPIRED);
+            } else if short {
                 preview["blocked"] = json!(BUDGET);
             } else if !ready(&view, from, false)? {
                 preview["blocked"] = json!(RUNNING);
@@ -248,6 +259,12 @@ impl Plan {
                 );
                 if ready(&view, from, false)? {
                     break;
+                }
+                if let Some(job) = jobs(&view)?[from..]
+                    .iter()
+                    .find(|j| j["not_sent"].is_object())
+                {
+                    bail!("{}", clients::outcome(job).unwrap_or_default());
                 }
                 if jobs(&view)?
                     .iter()

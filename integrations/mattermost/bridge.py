@@ -222,7 +222,7 @@ def german_record(report):
         "Rationale": t("Rationale"), "Consequences and follow-up": t("Consequences and follow-up"), "Dissent": t("Dissent"),
         "Options to evaluate": t("Options to evaluate"), "Open questions": t("Open questions"),
         "Evidence and objections": t("Evidence and objections"), "Reviewer response": t("Reviewer response"),
-        "Pending human decision": t("Pending human decision"), "Unassigned": t("Unassigned"), "Pending": t("Pending"),
+        "Pending human decision": t("Pending human decision"), "Decision expired": t("Decision expired"), "Unassigned": t("Unassigned"), "Pending": t("Pending"),
         "To evaluate": t("To evaluate"), "No unresolved points in this selection.": t("No unresolved points in this selection."),
         "See individual points. Overall dissent has not been recorded.": t("See individual points. Overall dissent has not been recorded."),
         "Shared question": t("Shared question"), "Speaking order": t("Speaking order"), "Answer": t("Answer"),
@@ -442,7 +442,7 @@ def build():
 def engine(*args, timeout=40, files=None, on_slow=None):
     env = dict(os.environ)
     env.pop("CREDENTIALS_DIRECTORY", None)
-    if args[0] in ("adr", "compare", "export", "reading-copy", "catch-up", "highlights", "rounds", "show", "why"):
+    if args[0] in ("adr", "compare", "export", "reading-copy", "catch-up", "highlights", "show", "why"):
         args = ("--channel-report", *args)
     command = [os.environ.get("GLADSHEIM_BIN", "gladsheim"), "--json", *args]
     if on_slow:
@@ -3353,6 +3353,7 @@ class Bridge:
         note = None
         if failed and any(not asked or not j.get("asked_by") or j["state"] == "uncertain" for j in jobs):
             note = {"start_unknown": t("Delivery uncertain. Check locally. Withdraw with `!glad unrequest`. No automatic restart."),
+                    "not_sent": t("Withdraw with `!glad unrequest`. No automatic restart."),
                     "withdrawn": t("One-off request withdrawn. No automatic restart.")}.get(
                 view["round"]["reason"], t("Round incomplete. Check locally. No automatic restart."))
             problems = []
@@ -3888,14 +3889,14 @@ class Bridge:
         if code != plan["approve"][:10]:
             lines = [t("**Guide {name}** · up to {limit}", name=name,
                        limit=t("1 turn") if plan["max_turns"] == 1 else t("{turns} turns", turns=plan["max_turns"]))]
-            for step in plan["path"]:
+            for step in plan["shown"]["path"]:
                 c = step["choice"]
                 lines.append(t(
                     "- Q{step} · Reason: {reason} · Consequence: {consequence}",
                     step=step['step'], reason=c['reason'], consequence=c['consequence'],
                 )
                              + (t(" · already discussed, skipping") if step["already_discussed"] else ""))
-            lines.append(t("Next question: {questions}", questions=plan['shown_question']))
+            lines.append(t("Next question: {questions}", questions=plan['shown']['questions'][0]))
             if code:
                 lines.append(t("Path or conversation changed since preview."))
             lines.append(t(

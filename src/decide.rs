@@ -105,19 +105,27 @@ pub fn request(home: &std::path::Path, view: Value, cmd: &Action, mode: Mode) ->
         jobs.last().is_some_and(|j| j["job"] == *after),
         "Conversation changed. Check the latest replies before sending."
     );
+    let owner = |seat: &str| {
+        format!(
+            "This step belongs to seat {}. Answer it with that seat.",
+            seat.to_uppercase()
+        )
+    };
     let action = match mode {
         Mode::Begin => choices::begin(&view, seat, Some(question))?,
         Mode::Answer => match choices::reply(&view, question)? {
             Move::Step(action) => *action,
-            Move::Stop(summary) => return Ok(Move::Stop(stopped(home, &view, &summary)?)),
+            Move::Stop(summary) => {
+                let step = choices::read(&view, None)?;
+                let to = step["seat"].as_str().context("missing seat")?;
+                ensure!(step["voice"].is_object() || to == seat, "{}", owner(to));
+                return Ok(Move::Stop(stopped(home, &view, &summary)?));
+            }
         },
     };
     match &action {
         Action::Challenge { seat: to, .. } if to == seat => (),
-        Action::Challenge { seat: to, .. } => bail!(
-            "This step belongs to seat {}. Answer it with that seat.",
-            to.to_uppercase()
-        ),
+        Action::Challenge { seat: to, .. } => bail!("{}", owner(to)),
         Action::Voice(req) => bail!(
             "This step belongs to the independent profile {profile}. Answer it with gladsheim voice {} --client {profile} answer TEXT",
             req.id,
@@ -126,6 +134,30 @@ pub fn request(home: &std::path::Path, view: Value, cmd: &Action, mode: Mode) ->
         _ => bail!("unexpected step"),
     }
     Ok(Move::Step(Box::new(action)))
+}
+
+#[test]
+fn only_the_seat_of_a_step_can_stop_it() {
+    let mut view = json!({"id":"r","phase":"open","paused":false,"remaining":3,
+        "participants":[{"seat":"a"},{"seat":"b"}],"jobs":[
+        {"job":"answer","seat":"a","state":"done","shared":true,"question":"q","answer":"x"}]});
+    let Action::Challenge { question, .. } = choices::begin(&view, "b", None).unwrap() else {
+        panic!()
+    };
+    let step = json!({"job":"step","seat":"b","state":"done","shared":true,"forseti":"step",
+        "question":question,"answer":"FACT: Which one?\nBLOCKS: The choice."});
+    view["jobs"].as_array_mut().unwrap().push(step);
+    let cmd = Action::Challenge {
+        id: "r".into(),
+        seat: "a".into(),
+        question: "stop".into(),
+        criterion: false,
+        shared_context: true,
+        after: Some("step".into()),
+    };
+    let home = std::path::Path::new("");
+    let error = request(home, view, &cmd, Mode::Answer).unwrap_err();
+    assert!(error.to_string().contains("belongs to seat B"), "{error}");
 }
 
 #[test]
