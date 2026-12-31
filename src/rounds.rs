@@ -182,7 +182,7 @@ impl Plan {
         }
         preview["path"] = json!(path);
         preview["guide_sha256"] = json!(digest(&json!(template))?);
-        preview["guard"] = json!(format!("guide:{}", guide::series(&view)?));
+        preview["guard"] = json!(guide::step(&view)?);
         let points = view["points"].clone();
         let recipients = guide::recipients(&view);
         let unchanged = |view: &Value| {

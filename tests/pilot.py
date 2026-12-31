@@ -6170,6 +6170,22 @@ exec "{git}" "$@"
         self.assertNotIn(b"note.md",step(b"History   2/2"))
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_guide_form_notices_a_session_on_a_seat(self):
+        self.launch_fixture_pair()
+        room=self.ok("--send-id","first","--profile","claude:fixture:low","--profile","codex:fixture:low",
+                     "new","Design","--template","Architecture")
+        rid=room["id"]
+        self.ok("wait",rid,"--seconds","8")
+        self.ok("reveal",rid)
+        ui,step,master=self.open_room()
+        step(b"[h] Next question",b"h")
+        step(b"Suggested question")
+        self.ok("seat",rid,"b")
+        os.write(master,b"\r")
+        step(b"evidence changed")
+        self.assertEqual(len(self.ok("show",rid)["jobs"]),2)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_project_test_role_notice(self):
         self.tested_second()
         secret="gh"+"p_"+"Z7ka"*9

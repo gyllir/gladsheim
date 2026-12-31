@@ -32,7 +32,7 @@ Mattermost
 - A blind review tells you when the repeat after a usage limit completes it. A review without any answer says so, and the status no longer asks for a reveal that already happened.
 - A closing phrase such as `Thanks` never uses up a selected repository. It names a waiting assignment from every thread of the room.
 - A repository that is missing for a while keeps the question, the order and the numbers of the list. An edited proposal with files can be refreshed.
-- A question approved with `!glad guide` is not sent once a session took a seat or the VM setting changed. `!glad status` says when a one-off request was never sent.
+- A question approved with `!glad guide`, or with **h** in the terminal, is not sent once a session took a seat or the VM setting changed. After such a change no further speaker of its round starts by itself. `!glad status` says when a one-off request was never sent.
 - `!glad guide` works with a running session, `!glad export` after a repeated question, `!glad help all` with a limit of one turn and `!glad adjust writer NAME` with a participant name.
 - An assignment names a missing answer, an expired sign-in and a paused room in German too. A withdrawn turn no longer shows as waiting, and a download that took too long keeps that reason.
 - "Thanks" after Forseti handed the dialogue back ends the exchange without another round.

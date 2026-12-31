@@ -2647,6 +2647,9 @@ fn only_a_second_opinion_that_challenges_reads_the_first_answer() -> Result<()> 
 fn a_refused_interrupt_leaves_a_finished_answer_to_its_worker() -> Result<()> {
     let (dir, mut db, id, [a, b]) = fixture()?;
     db.execute("UPDATE jobs SET state='done',answer='x'", [])?;
+    db.execute_batch(
+        "UPDATE reviews SET remaining=5; INSERT OR REPLACE INTO purposes SELECT id,'chat' FROM reviews;",
+    )?;
     apply(&mut db, Reveal { id: id.clone() })?;
     let view = apply(
         &mut db,
@@ -2662,14 +2665,27 @@ fn a_refused_interrupt_leaves_a_finished_answer_to_its_worker() -> Result<()> {
     let job = view["jobs"][2]["job"].as_str().unwrap().to_owned();
     apply(&mut db, Start { job: job.clone() })?;
     db.execute(
-        "INSERT INTO native_runs(job,provider) VALUES(?,'claude')",
+        "INSERT INTO native_runs(job,provider,model,effort) VALUES(?,'claude','fixture','low')",
         [&job],
     )?;
     db.execute(
         "INSERT INTO deliveries VALUES(?,'claude','sha','started')",
         [&job],
     )?;
-    gladsheim_core::answers::Answer::store(dir.path(), &id, &job, "finished")?;
+    gladsheim_core::answers::Answer::store(dir.path(), &id, &job, "finished\n\n@b? Next?")?;
+    // B asked A, so this is no round of the owner's.
+    db.execute(
+        "INSERT INTO events(review,kind,job) VALUES(?,'asked by b',?)",
+        [&id, &job],
+    )?;
+    let count = 2;
+    apply(
+        &mut db,
+        Exchanges {
+            id: id.clone(),
+            count,
+        },
+    )?;
     let state = |db: &rusqlite::Connection| -> Result<String> {
         Ok(db.query_row("SELECT state FROM jobs WHERE job=?", [&job], |r| r.get(0))?)
     };
@@ -2679,12 +2695,16 @@ fn a_refused_interrupt_leaves_a_finished_answer_to_its_worker() -> Result<()> {
     };
     assert!(apply(&mut db, interrupt(&a)).is_err());
     assert_eq!(state(&db)?, "reserved");
-    // A valid one still books it first.
-    let _ = apply(&mut db, interrupt(&job));
-    assert_eq!(state(&db)?, "done");
+    // A valid one still books it first and ends the question it asks.
+    apply(&mut db, interrupt(&job))?;
+    let (all, open): (i64, i64) =
+        db.query_row("SELECT count(*),sum(state!='done') FROM jobs", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    assert_eq!((all, open), (4, 0));
     let answer: String =
         db.query_row("SELECT answer FROM jobs WHERE job=?", [&job], |r| r.get(0))?;
-    assert_eq!(answer, "finished");
+    assert!(answer.starts_with("finished"));
     Ok(())
 }
 
@@ -2694,56 +2714,59 @@ fn an_approved_series_starts_nobody_under_another_vm_setting() -> Result<()> {
         Order, Switch,
         send::{Submission, ready_round},
     };
-    let (_dir, mut db, id, _) = fixture()?;
-    db.execute("UPDATE jobs SET state='done',answer='public'", [])?;
-    apply(&mut db, Reveal { id: id.clone() })?;
-    let vm = |db: &mut _, state| {
-        let id = id.clone();
-        apply(db, Vm { id, state })
-    };
-    let before = vm(&mut db, Switch::On)?;
-    let (view, _) = Submission {
-        token: "series".into(),
-        mattermost: None,
-        resume: None,
-        label: Default::default(),
-        message: Discuss {
+    for kind in ["guide", "series"] {
+        let (_dir, mut db, id, _) = fixture()?;
+        db.execute("UPDATE jobs SET state='done',answer='public'", [])?;
+        apply(&mut db, Reveal { id: id.clone() })?;
+        let vm = |db: &mut _, state| {
+            let id = id.clone();
+            apply(db, Vm { id, state })
+        };
+        let before = vm(&mut db, Switch::On)?;
+        let (view, _) = Submission {
+            token: "series".into(),
+            mattermost: None,
+            resume: None,
+            label: Default::default(),
+            message: Discuss {
+                id: id.clone(),
+                question: "Next?".into(),
+                order: Some(Order::RoundRobin),
+                after: None,
+                guide: None,
+                setup: None,
+                guard: Some(format!(
+                    "{kind}:{}",
+                    gladsheim_core::guide::series(&before)?
+                )),
+            },
+            profiles: vec!["codex:fixture:low".into(), "claude:fixture:low".into()],
+        }
+        .accept(&mut db)?;
+        vm(&mut db, Switch::Off)?;
+        apply(
+            &mut db,
+            Respond {
+                job: view["jobs"][2]["job"].as_str().unwrap().into(),
+                text: "answer".into(),
+            },
+        )?;
+        assert!(ready_round(&db, None)?.is_empty());
+        vm(&mut db, Switch::On)?;
+        assert_eq!(ready_round(&db, None)?.len(), 1);
+        let seat = |seat: &str, release| Seat {
             id: id.clone(),
-            question: "Next?".into(),
-            order: Some(Order::RoundRobin),
-            after: None,
-            guide: None,
-            setup: None,
-            guard: Some(format!(
-                "series:{}",
-                gladsheim_core::guide::series(&before)?
-            )),
-        },
-        profiles: vec!["codex:fixture:low".into(), "claude:fixture:low".into()],
+            seat: seat.into(),
+            release,
+            session: (!release).then(|| "other".into()),
+        };
+        // Releasing a free seat changes nothing.
+        apply(&mut db, seat("a", true))?;
+        assert_eq!(ready_round(&db, None)?.len(), 1);
+        // A session took a seat of the series.
+        apply(&mut db, seat("a", false))?;
+        assert!(ready_round(&db, None)?.is_empty());
     }
-    .accept(&mut db)?;
-    vm(&mut db, Switch::Off)?;
-    apply(
-        &mut db,
-        Respond {
-            job: view["jobs"][2]["job"].as_str().unwrap().into(),
-            text: "answer".into(),
-        },
-    )?;
-    assert!(ready_round(&db, None)?.is_empty());
-    vm(&mut db, Switch::On)?;
-    assert_eq!(ready_round(&db, None)?.len(), 1);
-    // A session took a seat of the series.
-    apply(
-        &mut db,
-        Seat {
-            id,
-            seat: "a".into(),
-            release: false,
-            session: Some("other".into()),
-        },
-    )?;
-    assert!(ready_round(&db, None)?.is_empty());
     Ok(())
 }
 

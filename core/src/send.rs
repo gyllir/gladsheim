@@ -141,7 +141,7 @@ pub fn approve_round(db: &Connection, id: &str, profiles: &[String]) -> Result<(
 
 /// Continue an approved round after an answer or a definite client failure.
 /// A usage limit leaves the next seat ready for a manual start, and so does another
-/// VM setting or a changed seat after an approved series was shown.
+/// VM setting or a changed seat after an approved series or guide question was shown.
 pub fn ready_round(db: &Connection, after: Option<&str>) -> Result<Vec<(String, String)>> {
     Ok(db.prepare(
         "SELECT j.job,profile FROM round_profiles JOIN jobs j USING(job)
@@ -153,7 +153,7 @@ pub fn ready_round(db: &Connection, after: Option<&str>) -> Result<Vec<(String, 
          AND j.state='ready'
          AND p.owner NOT LIKE 'session:%' AND r.phase='open' AND r.paused=0
          AND r.remaining>0 AND r.deadline>unixepoch()
-         AND NOT EXISTS(SELECT 1 FROM events s WHERE s.job=n.first_job AND s.kind='approved series'
+         AND NOT EXISTS(SELECT 1 FROM events s WHERE s.job=n.first_job AND s.kind IN ('approved series','approved guide')
              AND (EXISTS(SELECT 1 FROM events WHERE review=r.id AND kind LIKE 'seat %' AND seq>s.seq)
              OR coalesce((SELECT kind FROM events WHERE review=r.id AND kind IN ('vm on','vm off')
                  ORDER BY seq DESC LIMIT 1),'vm off')

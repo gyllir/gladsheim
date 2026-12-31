@@ -1848,7 +1848,7 @@ pub fn lost_native(db: &mut Connection, job: String) -> Result<Value> {
 
 fn apply_inner(
     db: &mut Connection,
-    cmd: Action,
+    mut cmd: Action,
     worker: bool,
     receipt: Option<send::Receipt>,
     session: Option<&str>,
@@ -1856,10 +1856,14 @@ fn apply_inner(
     // Whatever fails on a deleted room says so, instead of "no rows".
     let room = erase::target(&cmd);
     // A refused interrupt books nothing: the worker does, and starts who comes next.
-    match &cmd {
+    match &mut cmd {
         Action::Stop { id } => answers::settle(db, id),
-        Action::Interrupt { id, after } if interruptible(db, id, after).is_ok() => {
-            answers::settle(db, id)
+        Action::Interrupt { id, after } => {
+            if let Ok(round) = interruptible(db, id, after) {
+                answers::settle(db, id);
+                // A booked answer can ask another participant. That ends with the same round.
+                *after = round;
+            }
         }
         _ => {}
     }
@@ -1876,9 +1880,11 @@ fn apply_inner(
     })
 }
 
-fn interruptible(db: &Connection, id: &str, after: &str) -> Result<()> {
+/// Whether `after` names what the owner saw last. Returns the owner's round it belongs to.
+fn interruptible(db: &Connection, id: &str, after: &str) -> Result<String> {
     if delivery::testing(db, id)? {
-        return discussion::check_latest(db, id, Some(after));
+        discussion::check_latest(db, id, Some(after))?;
+        return Ok(after.to_owned());
     }
     // What participants say among themselves does not end the owner's round.
     let round: String = db.query_row(
@@ -1894,7 +1900,7 @@ fn interruptible(db: &Connection, id: &str, after: &str) -> Result<()> {
     }
     let unknown:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE review=? AND state NOT IN ('ready','waiting','done','reserved','queued'))",[id],|r|r.get(0))?;
     ensure!(!unknown, "inspect uncertain delivery first");
-    Ok(())
+    Ok(round)
 }
 
 enum Caller {
@@ -3120,11 +3126,14 @@ fn apply_room(
             );
             // A note grant is for the audience it was given to. It stays off when
             // the seat goes back to its earlier holder.
-            if participants::audience(&tx, &id)? != people {
+            let changed = participants::audience(&tx, &id)? != people;
+            if changed {
                 tx.execute("UPDATE note_grants SET scope='' WHERE review=?", [&id])?;
             }
-            let kind = if release { "seat released" } else { "seat" };
-            event(&tx, &id, &format!("{kind} {seat}"), None, "owner")?;
+            if changed || !release {
+                let kind = if release { "seat released" } else { "seat" };
+                event(&tx, &id, &format!("{kind} {seat}"), None, "owner")?;
+            }
             state(&tx, &id)?
         }
         SetOrder { id, order } => {
@@ -3348,14 +3357,19 @@ fn apply_room(
                         None => discussion::standing(&tx, id)?.unwrap_or(Order::RoundRobin),
                     };
                     discussion::queue(&tx, id, question, order, None)?;
-                    if series.is_some() {
+                    if bound.is_some() {
                         let first: String = tx.query_row(
                             "SELECT first_job FROM round_turns JOIN jobs USING(job)
                              WHERE review=? ORDER BY jobs.rowid DESC LIMIT 1",
                             [id],
                             |r| r.get(0),
                         )?;
-                        event(&tx, id, "approved series", Some(&first), "owner")?;
+                        let kind = if series.is_some() {
+                            "approved series"
+                        } else {
+                            "approved guide"
+                        };
+                        event(&tx, id, kind, Some(&first), "owner")?;
                     }
                     "discuss"
                 }

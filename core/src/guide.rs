@@ -210,6 +210,11 @@ pub fn recipients(view: &Value) -> Value {
 pub fn series(view: &Value) -> Result<String> {
     work::digest(&json!([guard(view)?, recipients(view)]))
 }
+
+/// The guard of one guide question, for the same people and VM setting.
+pub fn step(view: &Value) -> Result<String> {
+    Ok(format!("guide:{}", series(view)?))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

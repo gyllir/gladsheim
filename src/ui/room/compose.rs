@@ -1449,7 +1449,7 @@ pub(super) fn write(
             }
         } else {
             Action::Discuss {
-                guard: transition.map(|_| guide::guard(view)).transpose()?,
+                guard: transition.map(|_| guide::step(view)).transpose()?,
                 setup,
                 guide: None,
                 id,
