@@ -22,8 +22,13 @@ pub(crate) fn ready() -> Result<()> {
     Ok(())
 }
 
-fn name(job: &str) -> String {
-    format!("gladsheim-{job}")
+/// The name includes the location of the home. A restored copy has the same
+/// jobs and can run on the same host.
+fn name(db: &Connection, job: &str) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let home = Path::new(db.path().context("missing database path")?).canonicalize()?;
+    let home = format!("{:x}", Sha256::digest(home.as_os_str().as_encoded_bytes()));
+    Ok(format!("gladsheim-{job}-{}", &home[..8]))
 }
 
 /// Remove VMs a killed engine left behind. Only turns of this home that ran in one
@@ -31,8 +36,9 @@ fn name(job: &str) -> String {
 pub(crate) fn cleanup(db: &Connection) -> Result<()> {
     let old = db
         .prepare("SELECT DISTINCT job FROM events WHERE kind='vm'")?
-        .query_map([], |r| Ok(name(&r.get::<_, String>(0)?)))?
-        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+        .query_map([], |r| r.get::<_, String>(0))?
+        .map(|job| name(db, &job?))
+        .collect::<Result<std::collections::HashSet<_>>>()?;
     if !old.is_empty() {
         // sbx can take seconds to answer. New turns have other names and need not wait.
         thread::spawn(move || {
@@ -86,6 +92,7 @@ pub(super) struct Vm {
 impl Vm {
     /// Start a VM and prove that its clone holds exactly the assigned commit.
     pub(super) fn create(
+        db: &Connection,
         job: &str,
         provider: &str,
         size: presets::VmSize,
@@ -94,7 +101,7 @@ impl Vm {
     ) -> Result<Self> {
         // Built first: a failed or slow creation is removed as well.
         let vm = Self {
-            name: name(job),
+            name: name(db, job)?,
             provider: provider.to_owned(),
             path: path.to_owned(),
         };

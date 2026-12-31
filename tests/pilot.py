@@ -1086,7 +1086,7 @@ esac
         self.assertEqual([(j["state"],j.get("vm")) for j in jobs],[("done",True)]*2)
         lines=log.read_text().splitlines()
         for j,client in zip(jobs,("claude -p","codex --disable")):
-            name="gladsheim-"+j["job"]
+            name,=re.findall(f"--name (gladsheim-{j['job']}\\S*)",log.read_text())
             self.assertTrue(any(l.startswith("create --clone") and name in l for l in lines))
             self.assertTrue(any(f"GLADSHEIM_JOB={j['job']}" in l and client in l for l in lines))
             for _ in range(50):
@@ -1096,8 +1096,10 @@ esac
             else:
                 self.fail("a VM was left behind")
         # The next engine removes what a killed one left behind, and nothing else.
-        left="gladsheim-"+jobs[0]["job"]
-        (self.root/"vms").write_text(f"mine\ngladsheim-other\n{left}\n")
+        left,=re.findall(f"--name (gladsheim-{jobs[0]['job']}\\S*)",log.read_text())
+        # The VM of a copied home for the same job.
+        copied="gladsheim-"+jobs[0]["job"]+"-00000000"
+        (self.root/"vms").write_text(f"mine\ngladsheim-other\n{copied}\ngladsheim-{jobs[0]['job']}\n{left}\n")
         (self.home/"config.toml").write_text("[vm]\ncpus=2\nmemory_gb=3\n")
         self.kill()
         self.launch("--enable-native")
@@ -1107,6 +1109,9 @@ esac
             time.sleep(.05)
         else:
             self.fail("the old VM is still there")
+        self.assertEqual(log.read_text().splitlines().count(f"rm --force {left}"),2)
+        self.assertNotIn(copied,log.read_text())
+        self.assertNotIn(f"rm --force gladsheim-{jobs[0]['job']}\n",log.read_text())
         self.assertNotIn("rm --force mine",log.read_text())
         self.assertNotIn("rm --force gladsheim-other",log.read_text())
         # A finished VM has no session to continue.
@@ -11765,6 +11770,23 @@ b="Entwicklung"
         wait(v["id"],["uncertain","cancelled"])
         calls=(self.root/"calls").read_text().splitlines()
         self.assertEqual(len(calls),len(set(calls)))
+
+    @unittest.skipUnless(os.name=="posix", "uses executable stand-ins")
+    def test_atuin_codex_capture(self):
+        self.launch_fixture_pair()
+        room=self.ok("chat","base","--member","Reviewer")
+        job=self.ok("prompt",room["id"],"a")
+        self.ok("run",job["job"],"codex","--model","fixture","--effort","low")
+        self.ok("wait",room["id"],"--seconds","8")
+        session=self.ok("trace",job["job"])["session"]
+        atuin=self.root/"atuin"
+        for harness,result in (("codex","matching request"),("codex-cli","matching request"),("claude-code","unavailable or unrelated")):
+            thread=dict(session=dict(session_id=session,harness=harness),
+                        messages=[dict(role="user",content=[dict(type="text",text=job["prompt"])])])
+            atuin.write_text(f"#!{sys.executable}\nprint({json.dumps(thread)!r})\n")
+            atuin.chmod(0o700)
+            with self.subTest(harness=harness):
+                self.assertEqual(self.ok("recover",job["job"],"--mode","native-atuin")["atuin"],result)
 
     @unittest.skipUnless(os.name=="posix" and __import__("shutil").which("atuin"),"requires local Atuin")
     def test_local_atuin(self):

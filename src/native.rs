@@ -494,13 +494,24 @@ fn activity(v: &Value, base: &Path) -> Option<String> {
     })
 }
 
-fn record_tool_issue(db: &Connection, job: &str) -> Result<()> {
-    if job.starts_with("impl-") {
-        db.execute("UPDATE work_steps SET tool_issue=1 WHERE job=?", [job])?;
-    } else {
-        db.execute("INSERT OR IGNORE INTO tool_issues(job) VALUES(?)", [job])?;
+/// A busy usage counter or diagnostic must not discard the client's answer.
+fn keep_answer(job: &str, written: rusqlite::Result<usize>) -> Result<()> {
+    match written {
+        Err(error) if job.starts_with("impl-") || !answers::locked(&error) => Err(error.into()),
+        _ => Ok(()),
     }
-    Ok(())
+}
+
+fn record_tool_issue(db: &Connection, job: &str) -> Result<()> {
+    let result = db.execute(
+        if job.starts_with("impl-") {
+            "UPDATE work_steps SET tool_issue=1 WHERE job=?"
+        } else {
+            "INSERT OR IGNORE INTO tool_issues(job) VALUES(?)"
+        },
+        [job],
+    );
+    keep_answer(job, result)
 }
 
 fn provider_error(db: &Connection, job: &str, error: &Value, text: Option<&str>) -> anyhow::Error {
@@ -741,13 +752,7 @@ impl Native {
                 },
                 params![counts.to_string(), job],
             );
-            // A busy usage counter must not discard the client's answer.
-            if let Err(error) = result
-                && (job.starts_with("impl-") || !answers::locked(&error))
-            {
-                return Err(error.into());
-            }
-            Ok(())
+            keep_answer(job, result)
         };
         loop {
             let v = p.next(&self.db, job, Some((&self.session, &self.turn)))?;
@@ -888,9 +893,11 @@ impl Native {
                 }
                 ensure!(turn["status"] == "completed", "turn incomplete");
                 // Codex can complete normally with the provider notice as the final message.
+                // The notice is one paragraph. A longer text is an answer that quotes it.
                 if answer
                     .trim_start()
                     .starts_with("This content was flagged for possible cybersecurity risk")
+                    && !answer.trim().contains('\n')
                 {
                     return Err(provider_error(&self.db, job, &Value::Null, Some(&answer)));
                 }
@@ -995,7 +1002,7 @@ impl Native {
     fn begin(&mut self, job: &str, revision: &str, sent: &mut bool) -> Result<()> {
         if let Some(size) = self.in_vm {
             delivery::in_vm(&self.db, job)?;
-            let vm = sandbox::Vm::create(job, &self.provider, size, &self.path, revision);
+            let vm = sandbox::Vm::create(&self.db, job, &self.provider, size, &self.path, revision);
             self.vm = Some(vm.inspect_err(|_| {
                 let _ = delivery::sandbox_failed(&self.db, job);
             })?);
@@ -1608,7 +1615,11 @@ pub fn excerpt(
 
 fn atuin_match(session: &str, harness: &str, job: &str, revision: &str) -> Result<bool> {
     let v = atuin_read(session)?;
-    ensure!(v["session"]["harness"] == harness, "foreign thread");
+    let found = v["session"]["harness"].as_str().unwrap_or_default();
+    ensure!(
+        found == harness || (harness, found) == ("codex", "codex-cli"),
+        "foreign thread"
+    );
     let prefix = gladsheim_core::request_marker(job, revision);
     let legacy = format!("Read-only review. Job {job}, commit {revision}.");
     Ok(v["messages"]
@@ -1753,13 +1764,18 @@ pub fn models(provider: &str) -> Result<Vec<Value>> {
                     .as_str()
                     .filter(|n| validate_profile(provider, n, "low").is_ok())
                 {
-                    let efforts = entry["supportedReasoningEfforts"]
+                    let mut efforts = entry["supportedReasoningEfforts"]
                         .as_array()
                         .into_iter()
                         .flatten()
                         .filter_map(|v| v["reasoningEffort"].as_str())
-                        .filter(|e| validate_profile(provider, name, e).is_ok())
                         .collect::<Vec<_>>();
+                    let unknown = efforts.is_empty();
+                    efforts.retain(|e| validate_profile(provider, name, e).is_ok());
+                    // The client named only efforts that Gladsheim cannot use.
+                    if efforts.is_empty() && !unknown {
+                        continue;
+                    }
                     found.push(json!({"model":name,"efforts":efforts}));
                 }
             }
@@ -1821,8 +1837,14 @@ pub fn assignment(
         scratch: None,
         gjallarhorn: gjallarhorn.map(str::to_owned),
     };
-    runner.start(job, "")?;
-    runner.complete(job)
+    let answer = runner.start(job, "").and_then(|()| runner.complete(job));
+    answer.map_err(|e| match e.downcast_ref() {
+        // The provider refused the sign-in before the client did anything.
+        Some(Failure::NotSent) => {
+            anyhow::Error::msg(BeforePrompt(crate::clients::login(provider).into()))
+        }
+        _ => e,
+    })
 }
 
 #[cfg(test)]
@@ -1909,6 +1931,18 @@ mod tests {
             );
             assert_eq!(report["native_turns"][0]["compacted"], true);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_busy_database_keeps_the_answer_of_a_turn_with_a_tool_issue() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = open(&dir.path().join("db"))?;
+        db.busy_timeout(Duration::ZERO)?;
+        let other = Connection::open(dir.path().join("db"))?;
+        other.execute_batch("BEGIN IMMEDIATE")?;
+        record_tool_issue(&db, "j")?;
+        assert!(record_tool_issue(&db, "impl-j").is_err());
         Ok(())
     }
 

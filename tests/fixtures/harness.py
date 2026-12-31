@@ -574,7 +574,8 @@ else:
                     assert msg["params"]["cursor"]=="next"
                 send(id=msg["id"],result=dict(nextCursor="next" if page==1 else None,
                     data=[dict(model=f"test-{page}",private="secret",supportedReasoningEfforts=[
-                        dict(reasoningEffort="low"),dict(reasoningEffort="unsupported")])]))
+                        dict(reasoningEffort="low"),dict(reasoningEffort="unsupported")]),
+                          dict(model=f"other-{page}",supportedReasoningEfforts=[dict(reasoningEffort="unsupported")])]))
             sys.exit()
         if method=="thread/start" and msg["method"]=="thread/resume":
             sid=msg["params"]["threadId"]
@@ -703,7 +704,9 @@ else:
             send(method="item/completed", params=dict(**base, item=dict(type="error", error=error)))
         elif "error-event" in prompt:
             send(method="error", params=dict(**base, willRetry=False, error=error))
-        elif "normal-end" in prompt:
+        elif "normal-end" in prompt or "explained" in prompt:
+            if "explained" in prompt:
+                notice = notice.split(" token")[0] + "\n\nThis notice comes from the provider."
             send(method="item/completed", params=dict(**base, item=dict(type="agentMessage",text=notice)))
             send(method="turn/completed", params=dict(threadId=sid,turn=dict(id="turn",status="completed")))
         else:

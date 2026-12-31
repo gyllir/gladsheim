@@ -505,6 +505,12 @@ fn check_isolation(cmd: &Action, client: &Value) -> Result<()> {
                     at_reset: false
                 }),
             ..
+        } | Action::ResumeWith {
+            reset: gladsheim_core::continuation::Options {
+                cancel: true,
+                at_reset: false
+            },
+            ..
         }
     ) {
         return Ok(());
@@ -3066,6 +3072,15 @@ fn isolation_allows_assignment_controls() {
             at_reset: true
         }
     )));
+    let room = |cancel| {
+        let reset = gladsheim_core::continuation::Options {
+            cancel,
+            at_reset: !cancel,
+        };
+        let id = "r".into();
+        check_isolation(&Action::ResumeWith { id, reset }, &json!("isolated")).is_ok()
+    };
+    assert!(room(true) && !room(false));
     assert!(!allowed(Resume));
     assert!(!allowed(Approve { stamp: "x".into() }));
 }

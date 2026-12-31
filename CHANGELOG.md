@@ -77,6 +77,16 @@ Notes and sharing
 - A new project preview in Mattermost names changed attachments and issues. It no longer warns about template criteria you replaced.
 - The settings of a room show a time limit such as 90 minutes exactly.
 
+Clients and assignments
+
+- An answer of Codex that quotes a provider notice and goes on is kept.
+- An answer with a failed tool call is no longer lost when the database is busy.
+- Claude sign-in refused by the provider holds an assignment and names the command. Before, the receipt counted as uncertain.
+- Models without a usable effort level are no longer offered.
+- `recover --mode native-atuin` finds Codex sessions that Atuin lists as `codex-cli`.
+- `resume ROOM --cancel` works with a stricter `GLADSHEIM_MIN_ISOLATION`.
+- An engine started on a restored home leaves the VMs of the original home alone.
+
 ## v0.1.0-alpha.4
 
 Restart the engine and the bridge together (protocol 28). No database migration is needed. The bridge extends its own database when it starts.

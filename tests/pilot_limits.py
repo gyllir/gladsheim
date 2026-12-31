@@ -351,6 +351,11 @@ class Limits(pilot.Pilot):
         self.assertEqual(restored["provider_message"], job["provider_message"])
         self.assertIsNone(restored.get("answer"))
 
+    def test_answer_that_quotes_a_provider_notice(self):
+        job = self.single("codex-refusal explained", "codex")["jobs"][0]
+        self.assertIn("This notice comes from the provider.", job["answer"])
+        self.assertNotIn("provider_message", job)
+
     def test_client_failed_before_send(self):
         room = self.ok("chat", "clean-review-case", "--member", "Reviewer", "--budget", "2")
         job = room["jobs"][0]["job"]
