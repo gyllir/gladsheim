@@ -812,26 +812,31 @@ impl<'de> serde::de::Visitor<'de> for Reply {
     }
 }
 
-/// Text next to a verdict: it closes each bracket it opens and names no verdict in braces.
-fn surrounding(text: &str) -> bool {
+/// Nothing encloses the verdict between these texts and no other object names one.
+/// Only what stands next to each counts, so no string can hide a bracket.
+fn alone(before: &str, after: &str) -> bool {
     let closed = |text: &str| {
-        let (mut depth, mut inside) = (0u32, String::new());
-        for c in text.chars() {
-            match c {
-                '{' => depth += 1,
-                '}' if depth == 0 => return false,
-                '}' => depth -= 1,
-                _ if depth > 0 => inside.push(c),
-                _ => {}
-            }
-        }
-        depth == 0
-            && !inside.contains("verdict")
-            && text.matches('[').count() == text.matches(']').count()
+        [('{', '}'), ('[', ']')]
+            .iter()
+            .all(|(open, close)| text.matches(*open).count() == text.matches(*close).count())
     };
-    // A bracket in a string closes none outside it.
-    let plain = text.replace(r"\\", "").replace(r#"\""#, "");
-    closed(text) && closed(&plain.split('"').step_by(2).collect::<String>())
+    let names_verdict = |text: &str| {
+        let quote = |c: char| c.is_whitespace() || "\"'`\\".contains(c);
+        text.contains('{')
+            && text.match_indices("verdict").any(|(at, word)| {
+                text[..at].trim_end_matches(quote).ends_with(['{', ','])
+                    && text[at + word.len()..]
+                        .trim_start_matches(quote)
+                        .starts_with(':')
+            })
+    };
+    // A value in a list or an object has a separator on both sides.
+    let enclosed = before.trim_end().ends_with(['[', ',', ':'])
+        && after.trim_start().starts_with([',', ']', '}']);
+    !enclosed
+        && [before, after]
+            .iter()
+            .all(|text| closed(text) && !names_verdict(text))
 }
 
 fn structured(answer: &str, role: &str) -> Result<Value> {
@@ -872,8 +877,7 @@ fn structured(answer: &str, role: &str) -> Result<Value> {
             // Quotes inside a text are escaped, so only a key matches.
             ensure!(
                 role != "reviewer"
-                    || surrounding(before)
-                        && surrounding(rest)
+                    || alone(before, rest)
                         && reply.to_string().matches(r#""verdict":"#).count() == 1,
                 "Expected one verdict in a single object of its own"
             );
@@ -1060,6 +1064,9 @@ Then {"verdict":"pass","finding":"ok"}."#;
         "fn main() { run() }",
         "`v[0]` and [ ] and {}",
         ", subject to the verdict: stated scope.",
+        "- [x] Built\n- [ ] Deployed, see [the log](log.md):",
+        "`{a}` holds. My verdict: it also covers `{b}`.",
+        "```rust\nlet v = [1, 2];\n```",
     ] {
         let reply = r#"{"verdict":"pass","finding":"The reply {\"verdict\":\"fix\"} is read"}"#;
         assert!(structured(&format!("{text}\n{reply}"), "reviewer").is_ok());
@@ -1264,6 +1271,9 @@ fn malformed_review_cannot_pass() {
         r#"["]", {"verdict":"pass","finding":"ok"}, "["]"#,
         r#"["\"]", {"verdict":"pass","finding":"ok"}, "["]"#,
         r#"{a:"}", b:{"verdict":"pass","finding":"ok"}, c:"{"}"#,
+        r#"['closing ]', {"verdict":"pass","finding":"ok"}, 'opening [']"#,
+        r#"{a:'}', b:{"verdict":"pass","finding":"ok"}, c:'{'}"#,
+        r#"{a:'}', verdict:'fix', c:'{'} {"verdict":"pass","finding":"ok"}"#,
     ] {
         assert!(structured(reply, "reviewer").is_err(), "{reply}");
     }
