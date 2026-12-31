@@ -277,8 +277,11 @@ fn status(db: &Connection, room: &str, task: &str) -> Result<Value> {
         result["awaiting_answer"] = json!(false);
     }
     let table = super::criterion_table(&plan, &result);
+    let mut texts = json!({"criterion_table":table,"result":result});
+    // As in the status of the assignment: every text that leaves the engine is masked.
+    crate::secrets::Scan::default().fields("assignment", &mut texts);
     Ok(
-        json!({"criterion_table":table,"sent":true,"room":room,"ticket":ticket,"state":state,"stamp":stamp,"result":result}),
+        json!({"criterion_table":texts["criterion_table"],"sent":true,"room":room,"ticket":ticket,"state":state,"stamp":stamp,"result":texts["result"]}),
     )
 }
 

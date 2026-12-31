@@ -197,7 +197,7 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
     let held = json!({"started":1,"deadline":now-5,"revision":snapshot,
         "awaiting_answer":true,"answer_stamp":"question-1","next":"owner",
         "history":[{"role":"writer","profile":plan["writer"],"revision":snapshot,
-            "verdict":"question","finding":"Which line?","asked_at":now-60}]});
+            "verdict":"question","finding":format!("Which line? {token}"),"asked_at":now-60}]});
     db.execute(
         "UPDATE work_orders SET result=?,state='held' WHERE review=?",
         rusqlite::params![held.to_string(), id],
@@ -205,6 +205,8 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
     let offered =
         |db: &mut Connection| anyhow::Ok(run(db, &req)?["result"]["awaiting_answer"] == true);
     assert!(offered(&mut db)?);
+    // The repeated receipt masks what a client wrote, like the status.
+    assert!(!run(&mut db, &req)?.to_string().contains(&token));
     // With one call left no answer can lead to a finished review.
     let limit = |db: &Connection, n: u64| {
         db.execute(

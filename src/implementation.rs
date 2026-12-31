@@ -814,19 +814,24 @@ impl<'de> serde::de::Visitor<'de> for Reply {
 
 /// Text next to a verdict: it closes each bracket it opens and names no verdict in braces.
 fn surrounding(text: &str) -> bool {
-    let (mut depth, mut inside) = (0u32, String::new());
-    for c in text.chars() {
-        match c {
-            '{' => depth += 1,
-            '}' if depth == 0 => return false,
-            '}' => depth -= 1,
-            _ if depth > 0 => inside.push(c),
-            _ => {}
+    let closed = |text: &str| {
+        let (mut depth, mut inside) = (0u32, String::new());
+        for c in text.chars() {
+            match c {
+                '{' => depth += 1,
+                '}' if depth == 0 => return false,
+                '}' => depth -= 1,
+                _ if depth > 0 => inside.push(c),
+                _ => {}
+            }
         }
-    }
-    depth == 0
-        && !inside.contains("verdict")
-        && text.matches('[').count() == text.matches(']').count()
+        depth == 0
+            && !inside.contains("verdict")
+            && text.matches('[').count() == text.matches(']').count()
+    };
+    // A bracket in a string closes none outside it.
+    let plain = text.replace(r"\\", "").replace(r#"\""#, "");
+    closed(text) && closed(&plain.split('"').step_by(2).collect::<String>())
 }
 
 fn structured(answer: &str, role: &str) -> Result<Value> {
@@ -1256,6 +1261,9 @@ fn malformed_review_cannot_pass() {
         r#"{"verdict":"pass","finding":"ok","review":{"verdict":"fix","finding":"fails"}}"#,
         r#"{"verdict":"pass","finding":"ok","reviews":[{"verdict":"fix"}]}"#,
         r#"[1, {"verdict":"pass","finding":"ok"}, 2]"#,
+        r#"["]", {"verdict":"pass","finding":"ok"}, "["]"#,
+        r#"["\"]", {"verdict":"pass","finding":"ok"}, "["]"#,
+        r#"{a:"}", b:{"verdict":"pass","finding":"ok"}, c:"{"}"#,
     ] {
         assert!(structured(reply, "reviewer").is_err(), "{reply}");
     }

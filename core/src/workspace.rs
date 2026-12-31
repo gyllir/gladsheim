@@ -1417,8 +1417,20 @@ pub fn writer_result(
         if question.is_some() {
             return Ok(edited);
         }
+        let differs = |from: &str| -> Result<bool> {
+            let names = [
+                "diff",
+                "--cached",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                from,
+            ];
+            Ok(!raw_git(dir, &names)?.is_empty())
+        };
+        // Edits before a question can be undone after it.
         ensure!(
-            edited || base != attempt_base,
+            edited && attempt_base == approved || differs(attempt_base)?,
             "writer supplied no tracked difference"
         );
         check_conflicts(dir, approved)?;
@@ -1442,18 +1454,7 @@ pub fn writer_result(
             }
         }
         ensure!(
-            !raw_git(
-                dir,
-                &[
-                    "diff",
-                    "--cached",
-                    "--no-renames",
-                    "--name-only",
-                    "-z",
-                    approved
-                ],
-            )?
-            .is_empty(),
+            differs(approved)?,
             "The writer undid the whole change. Nothing differs from the approved base"
         );
         Ok(edited)
@@ -3423,6 +3424,40 @@ mod tests {
         let writer = finish()?;
         assert_eq!(writer["test_status"], "failed");
         assert!(writer["diff"].as_str().unwrap().contains("+{}"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_correction_undone_after_a_question_is_no_correction() -> Result<()> {
+        let (dir, base) = repo();
+        let path = dir.path();
+        let plan = json!({"base":base,"writer":"w","policy":{"files":["a.txt"],"test":[]}});
+        std::fs::write(path.join("a.txt"), "rejected\n")?;
+        let rejected = commit(path, &base, &plan)?["revision"].clone();
+        let rejected = rejected.as_str().unwrap();
+        let attempt = |from: &str, question| {
+            let state = git_state(path)?;
+            let go = || Ok(());
+            writer_result(
+                path,
+                from,
+                &plan,
+                &state,
+                &|| false,
+                &go,
+                question,
+                rejected,
+            )
+        };
+        std::fs::write(path.join("a.txt"), "interim\n")?;
+        let asked = attempt(rejected, Some("Which value?"))?["revision"].clone();
+        let asked = asked.as_str().unwrap();
+        std::fs::write(path.join("a.txt"), "rejected\n")?;
+        let error = attempt(asked, None).unwrap_err().to_string();
+        assert!(error.contains("no tracked difference"), "{error}");
+        std::fs::write(path.join("a.txt"), "interim\n")?;
+        // The edits from before the question can already be the correction.
+        assert_eq!(attempt(asked, None)?["revision"], asked);
         Ok(())
     }
 
