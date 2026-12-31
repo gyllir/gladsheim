@@ -94,6 +94,9 @@ Settings, copies and retention
 - Quarantine keeps the working copy of an assignment that waits for a usage limit.
 - In a restored home, rescue and retention accept the working copies of later checks.
 - Expiring evidence also clears the prompts of ordinary checks and of turns that were asked again. Decisions on points carried from an earlier room stay until decisions expire.
+Terminal
+
+- Alerts say that the open room needs you when its client failed, stay silent when a background question brought no reply and no longer count deleted rooms.
 
 ## v0.1.0-alpha.4
 

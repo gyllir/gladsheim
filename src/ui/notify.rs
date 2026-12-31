@@ -1,25 +1,27 @@
 //! No user, project or model text leaves the room.
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct Monitor {
     rooms: HashMap<String, Value>,
-    waiting: HashSet<String>,
+    /// Room and its place in the index.
+    waiting: HashMap<String, Option<u64>>,
     active: Option<String>,
     running: bool,
     newest: Option<u64>,
 }
 
-/// A lost or stopped client pauses the room. Its turn stays open or ends without
-/// an answer. Read from the same view as the running clients: the index can be older.
+/// A lost or stopped client pauses the room and its turn stays open. A client
+/// that failed ends its turn without an answer. Read from the same view as the
+/// running clients: the index can be older.
 pub(super) fn stuck(view: &Value) -> bool {
     let jobs = view["jobs"].as_array().map_or(&[][..], Vec::as_slice);
     let round = jobs.last().map(|j| &j["question"]);
-    view["paused"] == true
-        && jobs.iter().any(|j| {
-            j["state"] != "done" || j["omission"] == "missing" && Some(&j["question"]) == round
-        })
+    jobs.iter().any(|j| {
+        view["paused"] == true && j["state"] != "done"
+            || j["omission"] == "missing" && Some(&j["question"]) == round
+    })
 }
 
 impl Monitor {
@@ -32,12 +34,27 @@ impl Monitor {
         stuck: bool,
     ) -> Vec<String> {
         let mut occasions = Vec::new();
+        // One page of the index. A waiting room missing from its range was deleted.
+        let cursor = |row: Option<&Value>| row.and_then(|row| row["cursor"].as_u64());
+        let first = cursor(items.first()).unwrap_or_default();
+        let last = cursor(items.last()).filter(|_| items.len() >= 50);
+        self.waiting.retain(|id, at| {
+            at.is_none_or(|n| n < last.unwrap_or_default() || n > first && first != newest)
+                || items.iter().any(|row| row["id"] == **id)
+        });
         for row in items {
             let Some(id) = row["id"].as_str() else {
                 continue;
             };
             let now = &row["notice"];
-            let previous = self.rooms.insert(id.into(), now.clone());
+            let mut kept = now.clone();
+            // An open turn hides the last completed one. It is not new when the turn fails.
+            if kept["complete"].is_null()
+                && let Some(before) = self.rooms.get(id)
+            {
+                kept["complete"] = before["complete"].clone();
+            }
+            let previous = self.rooms.insert(id.into(), kept);
             let visible = Some(id) == shown;
             if visible
                 || !matches!(row["phase"].as_str(), Some("open" | "blind"))
@@ -57,7 +74,7 @@ impl Monitor {
             let mut add = |what| {
                 occasions.push(what);
                 if !visible {
-                    self.waiting.insert(id.to_owned());
+                    self.waiting.insert(id.to_owned(), row["cursor"].as_u64());
                 }
             };
             let changed = |key: &str| !now[key].is_null() && now[key] != old[key];
@@ -158,6 +175,8 @@ fn a_lost_reply_is_not_complete() {
     let mut view = json!({"paused":true,"jobs":[
         {"state":"done","question":"now","omission":"missing"},{"state":"done","question":"now"}]});
     assert!(stuck(&view));
+    view["paused"] = json!(false);
+    assert!(stuck(&view));
     view["jobs"][0]["question"] = json!("earlier");
     assert!(!stuck(&view));
     assert_eq!(
@@ -218,8 +237,28 @@ fn notify_once_on_transition() {
         .is_empty()
     );
     let new = json!({"id":"new","cursor":3,"phase":"open","notice":{"reports":0,"complete":8}});
+    let [a, b] = rooms;
+    let mut rooms = vec![new, a, b];
     assert_eq!(
-        m.changes(&[new], 3, None, false, false),
+        m.changes(&rooms, 3, None, false, false),
         ["Replies are complete · 3 rooms wait"]
+    );
+    // A question that brings no reply leaves the last completed turn as it was.
+    for complete in [json!(null), json!(8)] {
+        rooms[0]["notice"]["complete"] = complete;
+        assert!(m.changes(&rooms, 3, None, false, false).is_empty());
+    }
+    // A deleted room no longer waits. One outside the shown page still does.
+    rooms.remove(1);
+    rooms[0]["notice"]["complete"] = json!(9);
+    assert_eq!(
+        m.changes(&rooms, 3, None, false, false),
+        ["Replies are complete · 2 rooms wait"]
+    );
+    rooms.remove(0);
+    rooms[0]["notice"]["complete"] = json!(10);
+    assert_eq!(
+        m.changes(&rooms, 3, None, false, false),
+        ["An answer is needed · 2 rooms wait"]
     );
 }
