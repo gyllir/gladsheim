@@ -104,7 +104,9 @@ fn turn<'a>(view: &'a Value, seat: &str, after: Option<&str>) -> Result<&'a Valu
         .and_then(|i| (i..jobs.len()).find(|&i| jobs[i]["seat"] == seat))
         .context("missing turn")?;
     while jobs[at]["repeated_by"].is_string()
-        && let Some(next) = jobs.iter().position(|j| j["job"] == jobs[at]["repeated_by"])
+        && let Some(next) = jobs
+            .iter()
+            .position(|j| j["job"] == jobs[at]["repeated_by"])
     {
         at = next;
     }
