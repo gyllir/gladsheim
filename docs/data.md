@@ -118,8 +118,8 @@ stay out; read the list in the preview for anything else that is private. Histor
 deleted ones. Use a trusted repository whose history you can disclose.
 A text question can use a generated brief without importing the project.
 The room database, working directories and exported files have separate
-lifetimes. Choose a persistent private work directory if later access to
-the copies matters. Create it before setting `GLADSHEIM_WORK`.
+lifetimes. The working directories stay in the home until you remove them. A
+directory of your own must exist before you set `GLADSHEIM_WORK` to it.
 
 A [work assignment](assignments.md#assign-the-implementation-and-review)
 defaults to rehearsal. Actual changes require explicit host permissions
@@ -188,7 +188,7 @@ To answer a request for access, deletion or recovery, use the ticket from
 |---|---|---|
 | Engine owner, GLADSHEIM_HOME | Plaintext state.sqlite3, job IDs, questions, answers, decisions, checks, assignments, notes, delivery metadata, config and saved groups | Local records persist until explicit action. Use the procedure below. Inspect config and reusable presets separately. |
 | Engine owner, `GLADSHEIM_HOME/answer-*.txt` | Finished native answers awaiting delivery to the room, private to the owner | Removed after delivery or when the job is no longer waiting. Room deletion and conversation expiry also remove these files. Backups exclude them. |
-| Workspace owner | Private Git clones in GLADSHEIM_WORK or system temp, restored clones in the new home, and implementations under the home | Full history, ignored files and synthetic BRIEF.md files may be present. Temp space can vanish on restart. The evidence rule covers registered copies. Review the source repository and any unregistered copies separately. |
+| Workspace owner | Private Git clones in GLADSHEIM_WORK or the folder `work` in the home, restored clones in the new home, and implementations under the home | Full history, ignored files and synthetic BRIEF.md files may be present. Temp space can vanish on restart. The evidence rule covers registered copies. Review the source repository and any unregistered copies separately. |
 | Engine owner, `GLADSHEIM_HOME/codex` | Private Codex homes per room and seat or assignment step. Session files can contain prompts, replies, tool output and notebook excerpts. | Room deletion and the first approved expiry of any category remove the room's private homes. Backups include session history and exclude the login copy. |
 | Operator of each native CLI | Session files, tool output, login material and caches under that client's account | Unknown. Match recorded clients and jobs with local records. Use the client's own controls to revoke access and manage history. |
 | Provider or gateway administrator | Submitted prompts, selected context and any content the CLI read and sent, including code and prior answers | **External, period unknown.** Check actual account, endpoint, terms, logging and deletion options. A client label cannot identify every downstream service or establish delivery. |
@@ -269,8 +269,9 @@ category, descendants, settings and independent copies. A room stub, routing
 IDs, event times, hashes, phase, client names and delivery state remain to
 explain the workflow and prevent duplicate work. This is not anonymization.
 
-Stop the bridge and engine first. Set GLADSHEIM_WORK to the original
-workspace root, explicitly including the temporary directory if used.
+Stop the bridge and engine first. Set GLADSHEIM_WORK as for the engine. Rooms
+from before v0.1.0-beta.2 without that setting have their copies in the
+temporary directory, name it then.
 Check for holds or unmerged work and preserve any material still required.
 A clean writer checkout can contain the only copy of an accepted commit.
 

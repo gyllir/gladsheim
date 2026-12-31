@@ -27,7 +27,7 @@ Run these commands from the Gladsheim checkout in a POSIX shell.
 Replace the example path with an existing local Git repository.
 A subdirectory selects the entire enclosing repository at the chosen commit.
 Use the repository root explicitly when working inside nested projects.
-The optional GLADSHEIM_WORK directory must already exist outside the source.
+Working copies are in the home. An optional GLADSHEIM_WORK directory must already exist outside the source.
 
 ```sh
 export PATH="${CARGO_TARGET_DIR:-$PWD/target}/debug:$PATH"

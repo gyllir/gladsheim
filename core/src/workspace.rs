@@ -473,7 +473,7 @@ pub fn verify(path: &Path, sha: &str) -> Result<()> {
         !path
             .symlink_metadata()
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
-        "The working copy {} is gone. Was the temporary directory emptied? This room cannot go on, its answers stay readable. Open a new one and set GLADSHEIM_WORK to a permanent directory",
+        "The working copy {} is gone. Was the temporary directory emptied? This room cannot go on, its answers stay readable. Open a new one. If GLADSHEIM_WORK is set, let it name a permanent directory",
         path.display()
     );
     // Reject a replaced checkout or a fallback to an enclosing repository.
@@ -811,13 +811,13 @@ pub(crate) fn prepare_source(
 ) -> Result<(String, Vec<TempDir>, std::path::PathBuf)> {
     let repo = repository_root(repo)?;
     let sha = resolve_commit(&repo, revision)?;
-    let root = root.map(Path::to_owned).unwrap_or_else(std::env::temp_dir);
+    let root = work_root(root);
     let root = root
         .canonicalize()
         .map_err(|e| capacity::failure(&root, count, &e.into()))?;
     ensure!(
         !root.starts_with(&repo),
-        "choose a workspace outside the repository"
+        "The working copies would be inside this repository. Set GLADSHEIM_WORK to a private directory outside it"
     );
     let wanted = Wanted {
         repo,
@@ -836,6 +836,19 @@ pub(crate) fn prepare_source(
     });
     let copies = prepared.unwrap_or_else(|| wanted.copies())?;
     Ok((wanted.sha, copies, wanted.repo))
+}
+
+static DEFAULT_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Name the place for working copies when a request names none. The program does so at start.
+pub fn set_default_root(path: PathBuf) {
+    let _ = DEFAULT_ROOT.set(path);
+}
+
+pub(crate) fn work_root(root: Option<&Path>) -> PathBuf {
+    root.or(DEFAULT_ROOT.get().map(PathBuf::as_path))
+        .map(Path::to_owned)
+        .unwrap_or_else(std::env::temp_dir) // library use without a home
 }
 
 /// Private copies a request needs. Fetching a long history takes many seconds, so the
@@ -991,10 +1004,7 @@ pub(crate) fn topic_source(brief: &str, root: Option<&Path>) -> Result<TempDir> 
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    let dir = match root {
-        Some(p) => builder.tempdir_in(p)?,
-        None => builder.tempdir()?,
-    };
+    let dir = builder.tempdir_in(work_root(root))?;
     let path = dir.path();
     git(
         path,

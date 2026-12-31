@@ -10119,26 +10119,73 @@ os.execv({shutil.which("git")!r},sys.argv)
         self.rescue(False)
 
     @windows_gap
-    def test_rescue_temp(self):
+    def test_rescue_default_folder(self):
         self.rescue(True)
 
-    def rescue(self, use_temp):
+    def test_rooms_keep_their_copies_in_the_home_by_default(self):
         self.ok("shutdown")
         self.engine.wait(timeout=5)
         temp=self.root/"system-temp"
         temp.mkdir()
         self.env.update(TMPDIR=str(temp),TEMP=str(temp),TMP=str(temp))
-        if use_temp:
+        work=Path(self.env.pop("GLADSHEIM_WORK"))
+        fresh=self.root/"fresh"
+        before=dict(self.env,GLADSHEIM_HOME=str(fresh))
+        doctor=lambda env: json.loads(sp.run([BIN,"--json","doctor","--paths"],cwd=self.repo,env=env,text=True,
+            capture_output=True,check=True,timeout=20).stdout)["data"]
+        report=doctor(before)
+        self.assertEqual((report["paths"]["work"],report["work_directory"],report["work_temporary"]),(str(fresh/"work"),True,False))
+        self.assertFalse(fresh.exists())
+        self.assertTrue(doctor(dict(self.env,GLADSHEIM_WORK=str(temp)))["work_temporary"])
+        self.launch()
+        home=(self.home/"work").resolve()
+        for args in (("new","Why?"),("chat","Topic","--member","Reviewer")):
+            room=self.ok(*args)
+            self.ok("stop",room["id"])
+            for job in room["jobs"]:
+                self.assertEqual(Path(self.ok("checkout",job["job"])["path"]).parent,home)
+        self.assertEqual([p for p in temp.iterdir() if p.name.startswith("gladsheim-") and "check" not in p.name],[])
+        # The engine's own setting counts for a client that has none.
+        self.ok("shutdown")
+        self.engine.wait(timeout=5)
+        self.env["GLADSHEIM_WORK"]=str(work)
+        self.launch()
+        del self.env["GLADSHEIM_WORK"]
+        room=self.ok("new","Where?")
+        self.ok("stop",room["id"])
+        self.assertEqual(Path(self.ok("checkout",room["jobs"][0]["job"])["path"]).parent,work.resolve())
+
+    def test_a_room_from_the_temporary_directory_can_still_be_saved(self):
+        self.ok("shutdown")
+        self.engine.wait(timeout=5)
+        self.env["GLADSHEIM_WORK"]=self.env["TMPDIR"]
+        self.launch()
+        room=self.ok("new","Older room")
+        job=room["jobs"][0]["job"]
+        self.ok("stop",room["id"])
+        self.ok("shutdown")
+        self.engine.wait(timeout=5)
+        del self.env["GLADSHEIM_WORK"]
+        self.assertTrue(Path(self.ok("rescue","save",job,self.root)["directory"],"checkout").is_dir())
+
+    def rescue(self, use_default):
+        self.ok("shutdown")
+        self.engine.wait(timeout=5)
+        temp=self.root/"system-temp"
+        temp.mkdir()
+        self.env.update(TMPDIR=str(temp),TEMP=str(temp),TMP=str(temp))
+        place=self.home/"work" if use_default else self.work
+        if use_default:
             self.env.pop("GLADSHEIM_WORK")
         self.launch()
-        foreign=(temp if use_temp else self.work)/"gladsheim-keep"
+        foreign=place/"gladsheim-keep"
         foreign.mkdir()
         (foreign/"untouched").write_text("private")
         r=self.ok("new","Local installer")
         job=r["jobs"][0]["job"]
         self.ok("stop",r["id"])
         src=Path(self.ok("checkout",job)["path"])
-        self.assertEqual(src.parent,(temp if use_temp else self.work).resolve())
+        self.assertEqual(src.parent,place.resolve())
         def git(p,*args):
             return sp.check_output(["git","-c","user.name=Sample","-c","user.email=test@example.invalid",
                 "-c","commit.gpgSign=false",*args],cwd=p,text=True).strip()

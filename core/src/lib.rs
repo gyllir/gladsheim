@@ -2021,10 +2021,10 @@ fn apply_room(
                 (1..=100).contains(&budget) && (1..=2592000).contains(&seconds),
                 "invalid budget or duration"
             );
-            let path = root.clone().unwrap_or_else(std::env::temp_dir);
+            let path = workspace::work_root(root.as_deref());
             let count = if names.is_empty() { 2 } else { names.len() };
             capacity::probe(&path, count)?;
-            source = workspace::topic_source(&brief, root.as_deref())
+            source = workspace::topic_source(&brief, Some(&path))
                 .map_err(|e| capacity::failure(&path, count, &e))?;
             New {
                 test: None,

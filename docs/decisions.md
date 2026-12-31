@@ -207,7 +207,7 @@ preview and a code. Repeat the command with `--approve CODE` to open the room,
 or with `--cancel`. After the room opened, `--cancel` only names it and how to
 stop it. `gladsheim linked ROOM` lists the decision a room continues
 from and its follow-ups. The new working copies use `--root`, then
-`GLADSHEIM_WORK`, then the system temporary directory. The command line
+`GLADSHEIM_WORK`, then the folder `work` in the home. The command line
 resolves relative paths where you run it.
 
 What to expect:

@@ -114,11 +114,14 @@ fn source(db: &Connection, job: &str) -> Result<(String, String, PathBuf, i64)> 
     )
     .context("expected a job from a closed review or a stopped implementation")
 }
-fn root() -> Result<PathBuf> {
-    Ok(env::var_os("GLADSHEIM_WORK")
-        .map(PathBuf::from)
-        .unwrap_or_else(env::temp_dir)
-        .canonicalize()?)
+/// Rooms from before v0.1.0-beta.2 can have their copies in the temporary directory.
+fn in_root(path: &Path, home: &Path) -> bool {
+    let old = env::var_os("GLADSHEIM_WORK").is_none().then(env::temp_dir);
+    work_dir(home)
+        .into_iter()
+        .chain(old)
+        .filter_map(|root| root.canonicalize().ok())
+        .any(|root| path.parent() == Some(&root))
 }
 fn eligible(path: &Path, home: &Path, original: &Path) -> Result<()> {
     let owned = home.canonicalize()?;
@@ -128,7 +131,7 @@ fn eligible(path: &Path, home: &Path, original: &Path) -> Result<()> {
         path.canonicalize()? == path
             && ((restored && path.parent() == Some(&owned))
                 || path.parent() == Some(&owned.join("implementations"))
-                || path.parent() == Some(&root()?))
+                || in_root(path, home))
             && !owned.starts_with(path)
             && path
                 .file_name()

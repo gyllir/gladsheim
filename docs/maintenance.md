@@ -173,9 +173,9 @@ declarations because it cannot supply those dependencies.
 
 State lives under GLADSHEIM_HOME (default ~/.gladsheim on Unix) in plaintext.
 Set this to a private absolute directory. Each reviewer gets a separate
-clone under GLADSHEIM_WORK or the system temp directory. The pilot retains
-these directories. Inspect them for local changes before removing them.
-Temporary storage can disappear on restart. Keep all work read-only.
+clone under GLADSHEIM_WORK or, if it is unset, in the folder `work` of the home.
+The pilot retains these directories. Inspect them for local changes before
+removing them. Keep all work read-only.
 
 See [native tests and limits](development/verification.md) before trying the
 experimental adapters. Results apply to the build, host and client versions
@@ -243,7 +243,7 @@ To trace a job or apply separate periods for conversations, decisions and
 evidence, see [data flows and recovery](data.md). Start with
 `gladsheim retention TICKET --inventory` while the engine is stopped.
 
-For offline checkout quarantine, set GLADSHEIM_WORK explicitly and preview with
+For offline checkout quarantine, set GLADSHEIM_WORK as for the engine and preview with
 gladsheim retire --days 90. Only clean direct child checkouts of closed
 rooms qualify. Copies that cannot be archived, including those with symbolic
 links, count as skipped. Repeat with --approve HASH to move those directories into

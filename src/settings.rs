@@ -431,10 +431,11 @@ pub fn doctor(home: &Path, paths: bool) -> Result<Value> {
             .is_ok()
     });
     let config = shared.map(|ok| ok && presets::Config::load(home).is_ok());
-    let work = env::var_os("GLADSHEIM_WORK")
-        .map(PathBuf::from)
-        .unwrap_or_else(env::temp_dir);
-    let volume = gladsheim_core::capacity::probe(&work, 0);
+    let work = env::var_os("GLADSHEIM_WORK").map_or_else(|| home.join("work"), PathBuf::from);
+    // The default folder comes with the first run. Until then its future parent counts.
+    let ready = env::var_os("GLADSHEIM_WORK").is_some() || work.exists();
+    let place = work.ancestors().find(|p| ready || p.is_dir());
+    let volume = gladsheim_core::capacity::probe(place.unwrap_or(&work), 0);
     let mut report = json!({"home":status,"config_valid":config,"engine_reachable":safe&&name(home).is_ok_and(probe),"database_header_version":version,"work_directory":work.is_absolute()&&volume.is_ok(),"available_bytes":volume.ok(),"git":installed("git"),"git_current":git_current(),"claude":installed("claude"),"codex":installed("codex"),"auth":"not checked"});
     report["codex_isolation"] = json!(if report["codex"] != true {
         "Codex not installed. Sandbox not checked.".to_owned()
@@ -447,8 +448,7 @@ pub fn doctor(home: &Path, paths: bool) -> Result<Value> {
             ),
         }
     });
-    report["work_temporary"] =
-        json!(env::var_os("GLADSHEIM_WORK").is_none() && work == env::temp_dir());
+    report["work_temporary"] = json!(work == env::temp_dir());
     if config == Some(false) && shared == Some(true) {
         report["invalid_settings"] = json!("project");
     }
@@ -499,7 +499,7 @@ pub fn show_doctor(report: &Value) {
         );
         if report["work_temporary"] == true {
             println!(
-                "         This is the temporary directory. Many systems empty it at a restart, and open rooms\n         cannot go on without their files. Set GLADSHEIM_WORK to a private directory to keep them."
+                "         This is the temporary directory. Many systems empty it at a restart, and open rooms\n         cannot go on without their files. Unset GLADSHEIM_WORK or name a permanent directory."
             );
         }
     } else {

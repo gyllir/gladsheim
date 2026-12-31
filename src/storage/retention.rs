@@ -144,11 +144,8 @@ fn inspect(db: &Connection, home: &Path, id: &str, path: &Path) -> Result<String
         // Restored checkouts are in the home, and so are those of later checks.
         owned.clone()
     } else {
-        PathBuf::from(
-            env::var_os("GLADSHEIM_WORK")
-                .context("set GLADSHEIM_WORK to the original workspace root")?,
-        )
-        .canonicalize()?
+        // Rooms from before v0.1.0-beta.2 can need GLADSHEIM_WORK set to the temporary directory.
+        work_dir(home)?.canonicalize()?
     };
     ensure!(
         !outside

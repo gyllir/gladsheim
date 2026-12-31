@@ -96,17 +96,10 @@ On Windows run this once and open a new window:
 [Environment]::SetEnvironmentVariable("Path", "$PWD;" + [Environment]::GetEnvironmentVariable("Path", "User"), "User")
 ```
 
-**Keep rooms over a restart.** Each room has working copies. By default they are
-in the temporary directory, which many systems empty when they start. Then a room
-stays readable but cannot go on. Create a private directory and set it in the
-same place as PATH, before you start the engine:
-
-```sh
-mkdir -p -m 700 "$HOME/.local/share/gladsheim-work"
-export GLADSHEIM_WORK="$HOME/.local/share/gladsheim-work"
-```
-
-Windows does not empty its temporary directory at a restart.
+**Working copies.** Each room has its own copies of the repository. They are in
+the folder `work` of the Gladsheim home and stay until you remove them. To keep
+them on another disk, create a private directory and set `GLADSHEIM_WORK` to it in
+the same place as PATH, before you start the engine.
 
 **Ask your first question.** Answers from models need Claude Code or Codex CLI,
 signed in with your own account. Run
@@ -157,8 +150,8 @@ new database, so going back needs this backup. With several machines, a chat
 bridge or running assignments [rehearse the upgrade](update.md) first.
 
 To remove Gladsheim, stop the engine and run `gladsheim doctor --paths`. It shows where
-your rooms, settings, downloaded sources and working copies are. In the temporary
-directory the working copies are named `gladsheim-*`. Then delete the program
+your rooms, settings, downloaded sources and working copies are. Rooms from before
+v0.1.0-beta.2 can have copies named `gladsheim-*` in the temporary directory. Then delete the program
 directory, and the data only if you no longer need the history.
 
 ## Use Nix

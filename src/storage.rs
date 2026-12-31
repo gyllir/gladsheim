@@ -24,6 +24,13 @@ fn exclusive(home: &Path) -> Result<fs::File> {
     recover_moves(home)?;
     Ok(lock)
 }
+/// Where working copies go: `GLADSHEIM_WORK`, else a folder in the private home.
+pub fn work_dir(home: &Path) -> Result<PathBuf> {
+    Ok(match env::var_os("GLADSHEIM_WORK") {
+        Some(path) => std::path::absolute(path)?,
+        None => home.join("work"),
+    })
+}
 fn fresh(parent: &Path) -> Result<tempfile::TempDir> {
     let mut b = tempfile::Builder::new();
     #[cfg(unix)]
@@ -346,9 +353,7 @@ fn needed_by_assignment(db: &Connection, path: &str, batch: bool) -> Result<bool
 
 pub fn retire(home: &Path, days: u32, approve: Option<String>) -> Result<Value> {
     let _guard = exclusive(home)?;
-    let root =
-        PathBuf::from(env::var_os("GLADSHEIM_WORK").context("set GLADSHEIM_WORK explicitly")?)
-            .canonicalize()?;
+    let root = work_dir(home)?.canonicalize()?;
     let mut db = open(&home.join("state.sqlite3"))?;
     validate(&db)?;
     let tx = db.transaction()?;

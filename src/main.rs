@@ -413,6 +413,11 @@ fn home() -> Result<PathBuf> {
     }
     #[cfg(windows)]
     fs::create_dir_all(&p)?;
+    let work = storage::work_dir(&p)?;
+    if work == p.join("work") {
+        fs::create_dir_all(&work)?;
+    }
+    gladsheim_core::workspace::set_default_root(work);
     Ok(p)
 }
 #[cfg(unix)]
