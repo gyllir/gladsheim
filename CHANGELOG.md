@@ -127,6 +127,8 @@ Terminal
 - Shared histories say who asked a question, keep the question of a passed first turn and can be shared after a passed turn.
 - A private question is refused with a Mattermost destination instead of appearing in the channel.
 - `quote` without an answer number uses the latest published answer. Names that end in a number work.
+- Forseti replies with bold names are read, `*` inside the text is kept and capital letters do not matter in any language.
+- New decision steps leave out steps from before the selected history.
 - A blind review is listed for its reveal once nothing is pending. Paused and stopped ones are not.
 - A notification says when a reply is missing.
 - Suggested and saved profiles come from turns that were answered. A saved group keeps the room's order and the brainstorm.

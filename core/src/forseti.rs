@@ -132,12 +132,17 @@ pub fn opening(view: &Value, roles: &[meeting::Role]) -> Opening {
     }
 }
 
+/// The only turn of an advice thread. An attempt that was repeated does not count.
+fn sole(view: &Value) -> Option<&Value> {
+    let mut turns = view["jobs"].as_array()?.iter();
+    let turn = turns.find(|j| j["repeated"] != true)?;
+    turns.all(|j| j["repeated"] == true).then_some(turn)
+}
+
 fn read_opening(view: &Value, roles: &[meeting::Role]) -> Read<Opening> {
     const FORM: &str = "Expected one clarifying question or one complete plan.";
     const OTHER: &str = "Not a Forseti opening.";
-    let [job] = view["jobs"].as_array().map_or(&[][..], Vec::as_slice) else {
-        return Err(OTHER);
-    };
+    let job = sole(view).ok_or(OTHER)?;
     // The request records how many seats it asked for and whether it may ask back.
     let request: Value = job["question"]
         .as_str()
@@ -333,9 +338,7 @@ pub fn moderation(view: &Value, seat: &str, focus: Option<&str>) -> Result<Actio
 pub(super) fn brief(view: &Value, focus: Option<&str>) -> Result<String> {
     let jobs = view["jobs"].as_array().context("missing turns")?;
     ensure!(
-        view["phase"] == "open"
-            && view["paused"] == false
-            && jobs.iter().all(|j| j["state"] == "done"),
+        view["phase"] == "open" && view["paused"] == false && jobs.iter().all(mention::settled),
         "finish the round first"
     );
     ensure!(view["remaining"].as_i64() > Some(0), "no turns left");
@@ -410,7 +413,7 @@ fn read_review(view: &Value, job: &str) -> Read<Review> {
     let next = match (&questions[..], &proposals[..]) {
         ([question], []) if uncertain.is_empty() => {
             let text = one_question(question)?;
-            if guide::repeated(view, &text) {
+            if guide::repeated(&json!({"jobs":jobs[..at]}), &text) {
                 return Err("Forseti repeated a question the room already discussed.");
             }
             Next::Question { text }
@@ -444,19 +447,38 @@ fn read_review(view: &Value, job: &str) -> Read<Review> {
     })
 }
 
+/// A value without the emphasis around all of it. Other asterisks belong to the text.
+fn bare(value: &str) -> &str {
+    let value = value.trim();
+    ["***", "**", "*"]
+        .iter()
+        .find_map(|mark| value.strip_prefix(mark)?.strip_suffix(mark))
+        .filter(|inner| !inner.contains('*'))
+        .map_or(value, str::trim)
+}
+
 /// (tag, value) of each line that starts with a tag. Markdown emphasis and
 /// list marks around a tag are ignored; other lines are prose.
 fn tagged<'a>(answer: &'a str, tags: &[&'static str]) -> Vec<(&'static str, &'a str)> {
     answer
         .lines()
         .filter_map(|line| {
-            let line = line
-                .trim()
-                .trim_start_matches(['*', '_', '#', '-', '>', ' ']);
+            let full = line.trim();
+            let line = full.trim_start_matches(['*', '_', '#', '-', '>', ' ']);
+            let marks = &full[..full.len() - line.len()];
+            let mark = &marks[marks.trim_end_matches('*').len()..];
             tags.iter().find_map(|tag| {
-                let rest = line.strip_prefix(tag)?.trim_start_matches(['*', '_']);
-                let value = rest.strip_prefix(':')?;
-                Some((*tag, value.trim_matches(['*', ' '])))
+                let rest = line.strip_prefix(tag)?;
+                let after = rest.trim_start_matches(['*', '_']);
+                let mut value = after.strip_prefix(':')?.trim();
+                // Emphasis that began before the tag ends after it, after the colon or with the line.
+                if !mark.is_empty() && after.len() == rest.len() {
+                    value = value
+                        .strip_prefix(mark)
+                        .or_else(|| value.strip_suffix(mark))
+                        .unwrap_or(value);
+                }
+                Some((*tag, bare(value)))
             })
         })
         .collect()
@@ -489,12 +511,12 @@ fn reasoned(value: &str) -> Read<(&str, String)> {
     let (head, reason) = value
         .split_once('|')
         .ok_or("Expected a bar between the choice and its reason.")?;
-    Ok((head.trim(), text(reason.trim())?))
+    Ok((bare(head), text(bare(reason))?))
 }
 
 fn cite(value: &str, voices: &[&str], least: usize) -> Read<Cited> {
     let (who, text) = reasoned(value)?;
-    let mut seats: Vec<String> = who.split(',').map(|s| s.trim().to_lowercase()).collect();
+    let mut seats: Vec<String> = who.split(',').map(|s| bare(s).to_lowercase()).collect();
     seats.sort();
     seats.dedup();
     if seats.len() < least || !seats.iter().all(|s| voices.contains(&s.as_str())) {
@@ -638,13 +660,11 @@ pub fn follow(view: &Value, own: &[String], roles: &[meeting::Role]) -> Result<F
         Opening::Clarify { question } if own.is_empty() => {
             return refused(json!({"refused":"clarify","question":question}));
         }
+        // With roles of their own the owner starts with the thought alone.
+        Opening::Plan(plan) if !own.is_empty() => (plan.order, own.to_vec(), thought),
         Opening::Plan(plan) => (
             plan.order,
-            if own.is_empty() {
-                plan.seats.iter().map(|s| s.role.clone()).collect()
-            } else {
-                own.to_vec()
-            },
+            plan.seats.iter().map(|s| s.role.clone()).collect(),
             plan.message(&thought),
         ),
         _ => (Order::Together, own.to_vec(), thought),
@@ -730,7 +750,7 @@ pub fn clarify(view: &Value, answer: &str, roles: &[meeting::Role]) -> Result<Fo
 /// the parsed reply, its outline and, for a plan, the first message to edit.
 pub fn read(view: &Value, roles: &[meeting::Role], job: Option<&str>) -> Result<Value> {
     let jobs = view["jobs"].as_array().context("missing turns")?;
-    if let Some(request) = asked(view).filter(|_| job.is_none() && jobs.len() == 1) {
+    if let Some(request) = asked(view).filter(|_| job.is_none() && sole(view).is_some()) {
         let opening = opening(view, roles);
         let mut out = serde_json::to_value(&opening)?;
         out["outline"] = json!(opening.outline());
@@ -837,7 +857,11 @@ mod tests {
         view["launch"]["followed"] = json!([["Architect", "Skeptic"]]);
         assert_eq!(why(&view, &[]), "followed");
         let own = |a: &str, b: &str| vec![a.to_owned(), b.to_owned()];
-        assert_eq!(why(&view, &own("Skeptic", "Architect")), "open");
+        let Follow::Open(open) = follow(&view, &own("Skeptic", "Architect"), &roles()).unwrap()
+        else {
+            panic!()
+        };
+        assert!(matches!(open.0, Action::Chat { question, .. } if question == "Which queue?"));
         assert_eq!(why(&view, &own("Skeptic", "Nobody")), "roles");
         assert_eq!(why(&view, &["Skeptic".to_owned()]), "roles");
         view["jobs"][0]["answer"] = json!("CLARIFY: For which site?");
@@ -851,6 +875,42 @@ mod tests {
         );
         assert_eq!(next.1, ["claude:x:low"]);
         assert!(next.2.advice.is_some());
+    }
+
+    #[test]
+    fn a_repeated_opening_is_still_read() {
+        let ask = opening_request("Which queue?", None, 5, &roles(), None).unwrap();
+        let mut view = thread(&ask, None);
+        let mut again = view["jobs"][0].clone();
+        view["jobs"][0]["repeated"] = json!(true);
+        view["jobs"][0]["omission"] = json!("missing");
+        again["answer"] = json!(PLAN);
+        view["jobs"].as_array_mut().unwrap().push(again.clone());
+        assert_eq!(read(&view, &roles(), None).unwrap()["kind"], "plan");
+        view["jobs"].as_array_mut().unwrap().push(again);
+        assert!(unusable_opening(&view).contains("Not a Forseti opening"));
+    }
+
+    #[test]
+    fn only_emphasis_is_taken_off_a_value() {
+        let read = |line| tagged(line, &["GAP"])[0].1;
+        for (line, value) in [
+            (
+                "GAP: Missing coverage for src/**",
+                "Missing coverage for src/**",
+            ),
+            ("- **GAP:** Missing src/**", "Missing src/**"),
+            ("**GAP**: Missing src/**", "Missing src/**"),
+            ("**GAP: Missing test**", "Missing test"),
+            ("* GAP: *.rs", "*.rs"),
+            ("GAP: **Missing test**", "Missing test"),
+        ] {
+            assert_eq!(read(line), value, "{line}");
+        }
+        let (name, reason) = reasoned("**Test first** | *Runs src/ first*").unwrap();
+        assert_eq!((name, reason.as_str()), ("Test first", "Runs src/ first"));
+        let cited = cite("**A**, **B** | Loss decides.", &["a", "b"], 2).unwrap();
+        assert_eq!(cited.seats, ["a", "b"]);
     }
 
     #[test]
@@ -1193,6 +1253,18 @@ mod tests {
         assert_eq!(unusable["outline"][0][0], "Not usable");
         assert!(read(&room(), &roles(), None).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn a_summary_stays_readable_after_its_question_was_sent() {
+        let asked = "Which restart test settles it?";
+        let mut view = moderated(Some(&format!("{SUMMARY}QUESTION: {asked}")));
+        let sent = json!({"job":"next","seat":"a","state":"ready","question":asked,
+            "discussion":{"first":true}});
+        view["jobs"].as_array_mut().unwrap().push(sent.clone());
+        assert!(matches!(review(&view, "forseti"), Review::Summary { .. }));
+        view["jobs"].as_array_mut().unwrap().insert(0, sent);
+        assert!(unusable_review(&view, "forseti").contains("repeated"));
     }
 
     #[test]

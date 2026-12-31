@@ -213,7 +213,11 @@ pub fn begin(view: &Value, seat: &str, ask: Option<&str>) -> Result<Action> {
 
 pub(crate) fn first_brief(view: &Value, ask: Option<&str>) -> Result<String> {
     let ask = ask.map(str::trim).filter(|a| !a.is_empty());
-    let (carried, trail) = match (ask, latest(view)) {
+    // A step before the history the owner selected stays out.
+    let from = view["setup"]["history_start"].as_u64().unwrap_or_default() as usize;
+    let shown = view["jobs"].as_array().and_then(|jobs| jobs.get(from..));
+    let earlier = shown.is_some_and(|jobs| jobs.iter().any(|j| j["forseti"] == "step"));
+    let (carried, trail) = match (ask, latest(view).filter(|_| earlier)) {
         (None, Some(job)) => context(job)
             .map(|c| (c["ask"].as_str().map(String::from), entries(&c)))
             .unwrap_or_default(),
@@ -526,7 +530,7 @@ fn read_step(view: &Value, job: &str) -> Read<Step> {
                     label.map_or_else(|| names.find(',').unwrap_or(names.len()), str::len),
                 );
                 let left = rest_names.trim_start().strip_prefix(',');
-                let (shown, own) = cite(name.trim_end(), objection).ok_or(if objection {
+                let (shown, own) = cite(bare(name), objection).ok_or(if objection {
                     "An objection cited something that is no participant with a published reply and no unresolved point."
                 } else {
                     "The recommendation cited something that is no published reply of a participant, recorded point, earlier answer or source of this room."
@@ -552,7 +556,7 @@ fn read_step(view: &Value, job: &str) -> Read<Step> {
             let mut options: Vec<Alternative> = vec![];
             for option in all(&items, "OPTION") {
                 let (name, effect) = reasoned(option)?;
-                let known = |o: &Alternative| o.name.eq_ignore_ascii_case(name);
+                let known = |o: &Alternative| o.name.to_lowercase() == name.to_lowercase();
                 // A number as a name would shadow the owner's short answer.
                 if name.is_empty() || name.parse::<usize>().is_ok() || options.iter().any(known) {
                     return Err("Expected distinct option names.");
@@ -566,7 +570,7 @@ fn read_step(view: &Value, job: &str) -> Read<Step> {
             let (name, reason) = reasoned(recommend)?;
             let recommend = options
                 .iter()
-                .find(|o| o.name.eq_ignore_ascii_case(name))
+                .find(|o| o.name.to_lowercase() == name.to_lowercase())
                 .ok_or("The recommendation named no listed option.")?
                 .name
                 .clone();
@@ -1358,6 +1362,36 @@ mod tests {
             assert_eq!(*point, json!({"ref":point["ref"],"verdict":verdict}));
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_new_start_leaves_out_steps_before_the_history_start() -> Result<()> {
+        let first = brief(begin(&started(DECISION), "b", None)?);
+        assert!(first.contains("Which queue do I pick?"));
+        let mut view = started(DECISION);
+        view["jobs"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"job":"later","seat":"a","state":"done",
+            "shared":true,"question":"New topic?","answer":"Fine."}));
+        view["setup"]["history_start"] = json!(view["jobs"].as_array().unwrap().len() - 1);
+        let first = brief(begin(&view, "b", None)?);
+        assert!(!first.contains("Which queue do I pick?"), "{first}");
+        Ok(())
+    }
+
+    #[test]
+    fn option_names_match_in_any_case() {
+        let german = DECISION
+            .replace("OPTION: Test first", "OPTION: Übernehmen")
+            .replace("RECOMMEND: test first", "RECOMMEND: übernehmen");
+        assert_ne!(german, DECISION);
+        let shown = read(&started(&german), None).unwrap();
+        assert_eq!(shown["recommend"], "Übernehmen", "{shown}");
+        let twice = german.replace("OPTION: Choose now", "OPTION: übernehmen");
+        assert_eq!(read(&started(&twice), None).unwrap()["kind"], "unusable");
+        let bold = DECISION.replace("BASIS: A, c |", "BASIS: **A**, c |");
+        assert_eq!(read(&started(&bold), None).unwrap()["kind"], "decision");
     }
 
     #[test]
