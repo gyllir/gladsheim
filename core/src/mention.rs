@@ -351,12 +351,6 @@ pub(super) fn stopped(tx: &Connection, session: &str) -> Result<Value> {
     Ok(json!({ "noted": noted }))
 }
 
-/// Nothing is left to wait for: the turn ended, or a participant asked for it and
-/// nobody started it, so it gives way.
-pub(super) fn settled(job: &Value) -> bool {
-    job["state"] == "done" || job["state"] == "ready" && job["asked_by"].is_string()
-}
-
 /// The owner has the last word: a question among participants that nobody
 /// started gives way to the owner's next message.
 pub(super) fn give_way(tx: &Connection, id: &str) -> Result<()> {

@@ -338,7 +338,7 @@ pub fn moderation(view: &Value, seat: &str, focus: Option<&str>) -> Result<Actio
 pub(super) fn brief(view: &Value, focus: Option<&str>) -> Result<String> {
     let jobs = view["jobs"].as_array().context("missing turns")?;
     ensure!(
-        view["phase"] == "open" && view["paused"] == false && jobs.iter().all(mention::settled),
+        view["phase"] == "open" && view["paused"] == false && !rights::busy(jobs),
         "finish the round first"
     );
     ensure!(view["remaining"].as_i64() > Some(0), "no turns left");
