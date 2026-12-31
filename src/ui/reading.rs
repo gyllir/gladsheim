@@ -194,7 +194,7 @@ pub(super) fn guidance(view: &Value, native: bool) -> (&'static str, &'static st
             .as_array()
             .into_iter()
             .flatten()
-            .any(|j| j["omission"].is_string()) =>
+            .any(room::missing) =>
         {
             (
                 "Incomplete review",
@@ -267,7 +267,17 @@ pub(super) fn guidance(view: &Value, native: bool) -> (&'static str, &'static st
         ),
         'a' if view["remaining"].as_u64().unwrap_or(0) >= 2 => (
             "Continue the conversation",
-            "Press m to rotate the first speaker or w to roll a D20. The second reviewer sees the first reply. Use a or b for a single question, c for a cross-check or d to decide.",
+            match order(view) {
+                "together" => {
+                    "Press m to ask both at the same time or w to roll a D20. Use a or b for a single question, c for a cross-check or d to decide."
+                }
+                "d20" => {
+                    "Press m to roll a D20 for the first speaker. The second reviewer sees the first reply. Use a or b for a single question, c for a cross-check or d to decide."
+                }
+                _ => {
+                    "Press m to rotate the first speaker or w to roll a D20. The second reviewer sees the first reply. Use a or b for a single question, c for a cross-check or d to decide."
+                }
+            },
         ),
         'a' => (
             "Compare answers",
@@ -324,6 +334,32 @@ mod tests {
             prose("# Title\n**Result** in `a ** b`\n```\n# example\n```"),
             "Title\nResult in a ** b\n    \n    # example\n"
         );
+    }
+    #[test]
+    fn the_guide_of_a_review_follows_its_order() {
+        let mut view = json!({"phase":"open","purpose":"topic","remaining":4,"paused":false,
+            "deadline":u64::MAX,"participants":[{"seat":"a"},{"seat":"b"}],
+            "jobs":[{"state":"done"},{"state":"done"}]});
+        assert!(guidance(&view, false).1.contains("rotate"));
+        view["order"] = json!("together");
+        let text = guidance(&view, false).1;
+        assert!(!text.contains("sees the first reply"), "{text}");
+        view["order"] = json!("d20");
+        assert!(!guidance(&view, false).1.contains("rotate"));
+    }
+    #[test]
+    fn a_repeated_turn_leaves_nothing_missing() {
+        let mut view = json!({"phase":"blind","purpose":"topic","remaining":0,"paused":false,
+            "deadline":u64::MAX,"participants":[{"seat":"a"},{"seat":"b"}],
+            "jobs":[{"seat":"a","state":"done","omission":"missing"},{"seat":"b","state":"done"}]});
+        assert_eq!(guidance(&view, true).0, "Incomplete review");
+        view["jobs"][0]["repeated"] = json!(true);
+        view["jobs"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"seat":"a","state":"done","repeat":true}));
+        assert_eq!(guidance(&view, true).0, "Both answers are ready");
+        assert!(room::commands(&view, true).contains(&('r', "Reveal both")));
     }
     #[test]
     fn a_decision_step_without_turns_is_explained() {

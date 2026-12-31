@@ -18,6 +18,35 @@ pub(super) fn open(view: &Value) -> Option<Value> {
         .filter(|step| step["open"] == true)
 }
 
+/// Why nobody can answer the open step. The owner can still stop it.
+pub(super) fn stuck(view: &Value, step: &Value, native: bool) -> Option<&'static str> {
+    if step["voice"].is_object() {
+        (!native).then_some("Its fresh client needs an engine with --enable-native.")
+    } else {
+        let people = view["participants"].as_array();
+        people?
+            .iter()
+            .any(|p| p["seat"] == step["seat"] && p["session"] == true)
+            .then_some("A running session holds the seat of its moderator, so it takes no answer.")
+    }
+}
+
+/// Stopping needs no client, turn or time.
+pub(super) fn stop(home: &Path, view: &Value, why: &str) -> Result<Option<(String, String)>> {
+    if !repositories::confirm(
+        "Stop the open decision step?",
+        "Stop",
+        &format!("{why} Nothing will be sent."),
+    )? {
+        return Ok(None);
+    }
+    crate::decide::stop(home, view)?;
+    Ok(Some((
+        field(&view["id"]).to_owned(),
+        "Decision step stopped. Nothing sent.".into(),
+    )))
+}
+
 /// Entries below the seats in the `!` list.
 pub(super) fn entries(view: &Value) -> Vec<(String, String)> {
     let mut items = vec![];

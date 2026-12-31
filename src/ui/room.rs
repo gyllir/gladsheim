@@ -282,6 +282,63 @@ fn settled(jobs: &[Value]) -> bool {
         .all(|j| j["state"] == "done" || j["asked_by"].is_string() && j["state"] == "ready")
 }
 
+/// A turn without an answer. One that was asked again leaves nothing open.
+pub(super) fn missing(job: &Value) -> bool {
+    job["omission"].is_string() && job["repeated"] != true
+}
+
+fn expired(view: &Value) -> bool {
+    view["project_test"]["running"] != true && reading::seconds_left(view) == 0
+}
+
+/// The question before a blind review ends with the answers there are.
+fn partial(view: &Value) -> (String, Vec<(String, String)>) {
+    let count = |state: &str| {
+        let jobs = view["jobs"].as_array().into_iter().flatten();
+        jobs.filter(|j| j["state"] == state && j["omission"].is_null())
+            .count()
+    };
+    let (ready, open) = (count("done"), count("ready"));
+    let s = |n: usize| if n == 1 { "" } else { "s" };
+    (
+        format!("End blind review with {ready} opinion{}?", s(ready)),
+        vec![
+            (
+                format!("Wait for {open} more reviewer{}", s(open)),
+                "No answers will be revealed.".into(),
+            ),
+            (
+                format!("Reveal {ready} available answer{}", s(ready)),
+                format!(
+                    "{open} unstarted opinion{} will be marked missing. This cannot be undone.",
+                    s(open)
+                ),
+            ),
+        ],
+    )
+}
+
+#[test]
+fn a_partial_reveal_counts_the_opinions() {
+    let view = json!({"jobs":[{"state":"done"},{"state":"done"},{"state":"ready"},{"state":"ready"},
+        {"state":"done","omission":"passed"}]});
+    let (title, options) = partial(&view);
+    assert_eq!(title, "End blind review with 2 opinions?");
+    assert_eq!(options[0].0, "Wait for 2 more reviewers");
+    assert!(options[1].1.starts_with("2 unstarted opinions "));
+}
+
+#[test]
+fn an_expired_room_can_stop_its_decision_step() {
+    let mut view = json!({"phase":"open","purpose":"chat","remaining":0,"paused":false,
+        "deadline":0,"jobs":[{"job":"step","state":"done","shared":true,
+        "forseti":"step","question":"Step\n{}","answer":"FACT: Why?"}]});
+    let stop = ('!', "Stop decision step");
+    assert!(commands(&view, true).contains(&stop));
+    view["jobs"][0]["step_stopped"] = json!(true);
+    assert!(!commands(&view, true).contains(&stop));
+}
+
 #[test]
 fn a_running_one_off_request_can_be_withdrawn() {
     for state in ["ready", "queued", "reserved", "uncertain"] {
@@ -337,6 +394,8 @@ fn a_session_that_ran_in_a_vm_is_never_resumed() {
     assert!(resumable(&view, &json!({})));
     assert!(!resumable(&view, &json!({"vm":true,"state":"done"})));
     assert!(resumable(&view, &json!({"vm":true,"state":"ready"})));
+    // The engine refuses to continue any check.
+    assert!(!resumable(&view, &json!({"reassessment":true})));
 }
 
 pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'static str)> {
@@ -403,9 +462,7 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
             if running_voice {
                 keys.push(('k', "Withdraw request"));
             }
-            let expired =
-                view["project_test"]["running"] != true && reading::seconds_left(view) == 0;
-            if expired
+            if expired(view)
                 && !jobs
                     .iter()
                     .all(|j| j["state"] == "done" && phase == "blind")
@@ -414,6 +471,9 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
                     keys.push(('l', "Extend time"));
                 }
                 if owners_turn {
+                    if decide::open(view).is_some() {
+                        keys.push(('!', "Stop decision step"));
+                    }
                     keys.push(('d', "Decide"));
                 }
                 keys.push(('p', "Pause"));
@@ -445,7 +505,7 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
                     if phase == "blind" {
                         keys.push((
                             'r',
-                            if jobs.iter().any(|j| j["omission"].is_string()) {
+                            if jobs.iter().any(missing) {
                                 "Reveal available"
                             } else {
                                 if count == 2 {
@@ -1182,21 +1242,8 @@ pub(super) fn perform(
             }
         }
         'y' if view["phase"] == "blind" => {
-            if setup::choose(
-                "End blind review with one opinion?",
-                vec![
-                    (
-                        "Wait for the other reviewer".into(),
-                        "No answers will be revealed.".into(),
-                    ),
-                    (
-                        "Reveal available answer".into(),
-                        "All unstarted opinions will be marked missing. This cannot be undone."
-                            .into(),
-                    ),
-                ],
-            )? != Some(1)
-            {
+            let (title, options) = partial(view);
+            if setup::choose(&title, options)? != Some(1) {
                 return Ok(None);
             }
             Action::RevealPartial { id }
@@ -1261,25 +1308,15 @@ pub(super) fn perform(
             Action::Stop { id }
         }
         'r' if view["phase"] == "blind" => Action::Reveal { id },
-        '!' if view["remaining"] == 0 => {
-            if !repositories::confirm(
-                "Stop the open decision step?",
-                "Stop",
-                "No turns left. Nothing will be sent.",
-            )? {
-                return Ok(None);
-            }
-            crate::decide::stop(home, view)?;
-            return Ok(Some((id, "Decision step stopped. Nothing sent.".into())));
-        }
+        '!' if view["remaining"] == 0 => return decide::stop(home, view, "No turns left."),
+        '!' if expired(view) => return decide::stop(home, view, "Time expired."),
         '!' | 'r' | '@' | 'o' | '3' | 'f' | 'g' | 'i' | 'n' | 'G' | 't' | 'a' | 'b' | 'm' | 'w'
         | 'h' | 'c' => {
             return compose::write(home, view, key, native_enabled, drafts, focus, None);
         }
         'l' => {
             let remaining = view["remaining"].as_u64().unwrap_or(0);
-            let expired =
-                view["project_test"]["running"] != true && reading::seconds_left(view) == 0;
+            let expired = expired(view);
             let Some(v) = form(
                 "Extend this thread",
                 &format!(
@@ -1579,6 +1616,7 @@ fn resumable(view: &Value, job: &Value) -> bool {
         && !(job["vm"] == true && job["state"] == "done")
         && job["point"]["material"].is_null()
         && job["point_questions"].is_null()
+        && job["reassessment"] != true
 }
 
 fn launch(home: &Path, view: &Value) -> Result<Option<(String, String)>> {

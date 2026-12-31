@@ -193,7 +193,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
     let mut typing = typing_default;
     let mut connected = false;
     let mut lost_room = false;
-    let mut opening = owner && demo.is_none() && typing_default;
+    let mut opening = owner && demo.is_none() && (typing_default || reading);
     let color = env::var_os("NO_COLOR").is_none();
     let mut notice = String::new();
     let config = if owner {
@@ -344,7 +344,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                         if i == index { ">" } else { " " },
                         reading::phase(item),
                         item["remaining"],
-                        field(&item["question"])
+                        item["title"].as_str().unwrap_or(field(&item["question"]))
                     ));
                 }
                 lines.push(String::new());
@@ -354,14 +354,10 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 && let Some(n) = view["unread"].as_u64()
             {
                 let jobs = view["jobs"].as_array().context("missing answers")?;
-                let open = view["points"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|p| matches!(field(&p["status"]), "open" | "deferred"))
-                    .count();
+                let open = view["unresolved"].as_array().map_or(0, Vec::len);
                 let missing = jobs
                     .iter()
+                    .filter(|j| j["repeated"] != true)
                     .filter(|j| match j["omission"].as_str() {
                         Some(omission) => omission != "passed",
                         None => j["state"] != "done",
@@ -460,7 +456,7 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 items,
                 rows["newest"].as_u64().unwrap_or_default(),
                 selection.as_deref(),
-                !pending.is_empty(),
+                notifications.running(!pending.is_empty(), &view),
                 notify::stuck(&view),
             ) {
                 notify::desktop(message);
@@ -793,7 +789,10 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
                 None => to.into(),
             };
             let label = if typing {
-                format!("{to}   ·   Enter send   ·   Esc commands")
+                format!(
+                    "{to}   ·   {}   ·   Esc commands",
+                    send_keys(room::unframed())
+                )
             } else {
                 format!("{to}   ·   m or Enter to write")
             };
@@ -1357,6 +1356,14 @@ pub fn watch(home: &Path, demo: Option<Step>, owner: bool, review: Option<String
     }
 }
 
+fn send_keys(unframed: bool) -> &'static str {
+    if unframed {
+        "Enter review, then F2 sends"
+    } else {
+        "Enter send"
+    }
+}
+
 /// The footer below 108 columns. While typing, letters belong to the message.
 fn narrow_help(typing: bool, unframed: bool, reading: bool) -> &'static str {
     if typing && unframed {
@@ -1478,6 +1485,9 @@ fn details(
         (screen.page.saturating_sub(9).min(6) / writers).max(1)
     };
     let mut text = String::new();
+    let open_step = gladsheim_core::forseti::choices::read(v, None)
+        .ok()
+        .filter(|step| step["open"] == true);
     if v["project_test"]["running"] == true {
         rows.extend(wrap("Project test running", width));
     } else if let Some(summary) = v["project_test"]["summary"].as_str() {
@@ -1676,11 +1686,16 @@ fn details(
                     "outside room history"
                 };
             let report = gladsheim_core::mention::is_report(job);
+            // The seat can have another client by now.
             let from = match job["asked_by"].as_str() {
-                Some(asker) => name(v, asker),
+                Some(_) if report => reading::author(v, job),
+                Some(asker) => v["jobs"].as_array().unwrap()[..index]
+                    .iter()
+                    .rfind(|j| j["seat"] == asker && j["answer"].is_string())
+                    .map_or_else(|| name(v, asker), |j| reading::author(v, j)),
                 None => "You".into(),
             };
-            let recipient = if job["voice"].is_object() {
+            let recipient = if job["voice"].is_object() || job["native"].is_object() {
                 reading::author(v, job)
             } else {
                 name(v, seat)
@@ -1695,10 +1710,19 @@ fn details(
         }
         turns.push(rows.len());
         let state = match field(&job["state"]) {
-            "done" if job["voice"].is_object() && job["omission"].is_string() => "Withdrawn",
+            "done" if job["voice"].is_object() && job["omission"].is_string() => {
+                if gladsheim_core::voice::withdrawn(job) {
+                    "Withdrawn"
+                } else {
+                    "No answer"
+                }
+            }
             "reserved" if job["native"]["state"] == "started" => "Working",
             "reserved" => "Waiting for delivery",
             "done" if job["omission"] == "passed" => "Passed",
+            "done" if job["omission"] == "missing" && job["repeated"] == true => {
+                "Missing · asked again below"
+            }
             "done" if job["omission"] == "missing" => "Missing · incomplete review",
             "done" if job["answer"].is_string() => "Answered",
             "done" if v["phase"] == "stopped" => "Closed",
@@ -1834,7 +1858,14 @@ fn details(
                 text.push_str(answer)
             } else if let Some(step) = gladsheim_core::forseti::choices::rendered(v, job) {
                 text.push_str(&step);
-                text.push_str("\n! answers or stops this step.");
+                if job["step_stopped"] == true {
+                    text.push_str("\nThis step was stopped.");
+                } else if open_step
+                    .as_ref()
+                    .is_some_and(|open| open["job"] == job["job"])
+                {
+                    text.push_str("\n! answers or stops this step.");
+                }
             } else {
                 text.push_str(&prose(answer));
             }
@@ -1974,6 +2005,75 @@ mod tests {
         };
         assert!(shown("Verify this quoted claim").contains("Verify this quoted claim"));
         assert!(!shown("Is it safe?").contains("Sent to the reviewers"));
+    }
+
+    fn transcript(jobs: Value) -> String {
+        let view = json!({"phase":"open","purpose":"chat","question":"Q","remaining":4,
+            "participants":[{"seat":"a","label":"A"},{"seat":"b","label":"B"}],"jobs":jobs});
+        let screen = Screen::new(100, 60, false, false);
+        let (mut rows, mut turns, mut headers) = (vec![], vec![], vec![]);
+        details(
+            &view,
+            &screen,
+            &mut rows,
+            &mut turns,
+            &mut headers,
+            true,
+            false,
+        );
+        rows.join("\n")
+    }
+
+    #[test]
+    fn a_question_keeps_the_client_that_asked_it() {
+        let turn = |seat: &str, provider: &str| {
+            json!({"job":format!("{seat}-{provider}"),"seat":seat,"state":"done","question":"Q",
+                "answer":"x","shared":true,"room_reply":true,
+                "native":{"provider":provider,"state":"done"}})
+        };
+        let mut asked = turn("b", "codex");
+        asked["asked_by"] = json!("a");
+        asked["question"] = json!("Which queue?");
+        let text = transcript(json!([turn("a", "claude"), asked, turn("a", "codex")]));
+        assert!(text.contains("Claude (A) to Codex (B)"), "{text}");
+    }
+
+    #[test]
+    fn only_the_owner_withdraws_a_request() {
+        let voice = |state: &str| {
+            transcript(
+                json!([{"job":"v","seat":"a","state":"done","omission":"missing",
+                "question":"Q","voice":{"kind":"moderator"},"native":{"provider":"claude","state":state}}]),
+            )
+        };
+        assert!(voice("started").contains("Withdrawn"));
+        let failed = voice("done");
+        assert!(failed.contains("No answer") && !failed.contains("Withdrawn"));
+    }
+
+    #[test]
+    fn only_the_open_decision_step_offers_an_answer() {
+        let step = |job: &str| {
+            json!({"job":job,"seat":"a","state":"done","shared":true,"room_reply":true,
+                "forseti":"step","question":"Step\n{}","answer":"FACT: Why?\nBLOCKS: Release."})
+        };
+        let offer = "! answers or stops this step.";
+        assert_eq!(
+            transcript(json!([step("1"), step("2")]))
+                .matches(offer)
+                .count(),
+            1
+        );
+        let mut stopped = step("1");
+        stopped["step_stopped"] = json!(true);
+        let text = transcript(json!([stopped]));
+        assert!(!text.contains(offer) && text.contains("This step was stopped."));
+    }
+
+    #[test]
+    fn the_input_frame_names_the_keys_that_send() {
+        assert_eq!(send_keys(true), "Enter review, then F2 sends");
+        assert!(narrow_help(true, true, true).contains("F2"));
     }
 
     #[test]

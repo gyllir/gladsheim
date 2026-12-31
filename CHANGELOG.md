@@ -58,6 +58,7 @@ Rooms and points
 - The reader copy no longer contains the ID of an older review.
 - Two decision questions that differ only in `<`, `>` or `=` count as different.
 - `rounds` stops at once when a client cannot start, and its preview says when the time of the room is over.
+- The history of a carried point names the commit that was checked, also when the quotation comes from another one. The terminal does the same for earlier reviews of a point.
 - A one-off request the provider refused no longer counts as withdrawn by you.
 - `gladsheim pass JOB` settles a one-off request whose client has ended at once. The room can then be deleted.
 - An independent review repeated after the reveal keeps its instructions, and its findings become numbered points.
@@ -159,6 +160,7 @@ Settings, copies and retention
 - In a restored home, rescue and retention accept the working copies of later checks.
 - Evidence can expire when Git only reports different line endings in a working copy.
 - Expiring evidence also clears the prompts of ordinary checks and of turns that were asked again. Decisions on points carried from an earlier room stay until decisions expire.
+
 Terminal
 
 - The header names a differing engine build at every window width.
@@ -178,6 +180,16 @@ Terminal
 - The private passage preview names a running session that holds a seat. **F6** leaves out findings that earlier decision steps only listed.
 - Opening advice ends with the reason when the client could not be started, and shows a long question in full.
 - Alerts say that the open room needs you when its client failed, stay silent when a background question brought no reply and no longer count deleted rooms.
+- The alert about complete replies waits for a running session that still answers in the same round.
+- **F6** also checks source names and the proposal of a topic room for likely secrets, and masks both.
+- **+** keeps the history range, sources and profiles of a message draft you saved from its form.
+- **!** can stop an open decision step after the time ran out or while a session holds the moderator's seat. Only the open step offers an answer.
+- A one-off request whose client gave no answer no longer appears as withdrawn. A participant's question keeps the name of the client that asked it.
+- Revealing without all opinions says how many are there and how many will be missing. A review is complete again once a repeated turn was answered.
+- A recheck that is refused on approval keeps its form. Its session is no longer offered for resuming, which was always refused.
+- The list counts confirmed but unfixed points as unresolved and shows your titles in narrow windows too. A renamed thread leaves the full-text hits of its old title.
+- With `GLADSHEIM_ROOM_INPUT=commands`, `room --review` also opens a chat at the first unread reply.
+- The input field, the guide and the opening advice name the keys, speaking order and settings that really apply.
 - **Ctrl** or **Alt** with a letter does nothing in the leave dialog. After archiving, the selection stays in place.
 - A repeated turn takes the place of the refused one: in the round's order and start, the exchange limit, the reading copy, guides, series, Forseti plans and the board.
 - A repeat of your own turn goes first. A question among participants that nobody started gives way to it.

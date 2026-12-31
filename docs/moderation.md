@@ -204,7 +204,7 @@ Without an open step, even `2` is an ordinary message.
 
 | Where | Answer | Stop |
 | --- | --- | --- |
-| Terminal room | **!**, then **Answer the open decision step** | type `stop` to close the step. Esc leaves it open |
+| Terminal room | **!**, then **Answer the open decision step** | type `stop` to close the step. Esc leaves it open. |
 | Mattermost thread | `!glad step 2`, `!glad step ok`, `!glad step your text` | `!glad step stop` |
 | Command line | `--step answer` in place of `--step begin`, with the answer as text | `gladsheim forseti ROOM --answer stop`, or `--step answer` with `stop` |
 
@@ -212,8 +212,8 @@ Limits and errors:
 
 * Each step is one reply from the moderator's seat and counts against the
   conversation's remaining turns. Stopping closes the step in both the terminal and the thread.
-  It sends nothing and costs nothing. With no turns left, press **!**
-  and confirm **Stop** in the terminal.
+  It sends nothing and costs nothing. With no turns or time left, or while a
+  session holds the moderator's seat, the terminal only offers to stop the step.
   When no turn is left, your last answer comes back with what is settled.
 * Nothing is decided for you. Record the decision yourself with **d** or
   `!glad decide Decision | Evidence`.

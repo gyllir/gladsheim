@@ -28,6 +28,19 @@ pub(super) fn stuck(view: &Value) -> bool {
 }
 
 impl Monitor {
+    /// Whether the open room still answers. A session that shares the round with a
+    /// client keeps it running after the client has finished.
+    pub fn running(&self, clients: bool, view: &Value) -> bool {
+        let list = |key: &str| view[key].as_array().into_iter().flatten();
+        clients
+            || self.running
+                && self.active.as_deref() == view["id"].as_str()
+                && !stuck(view)
+                && list("participants").any(|p| {
+                    p["session"] == true
+                        && list("jobs").any(|j| j["seat"] == p["seat"] && j["state"] != "done")
+                })
+    }
     pub fn changes(
         &mut self,
         items: &[Value],
@@ -205,6 +218,32 @@ fn a_lost_reply_is_not_complete() {
             ["Replies are complete · 0 rooms wait"]
         );
     }
+}
+#[test]
+fn a_session_still_answering_keeps_the_round_open() {
+    use serde_json::json;
+    let mut m = Monitor::default();
+    let mut view = json!({"id":"a","paused":false,
+        "participants":[{"seat":"a"},{"seat":"b","session":true}],
+        "jobs":[{"seat":"a","state":"reserved"},{"seat":"b","state":"reserved"}]});
+    let mut step = |clients: bool, view: &Value| {
+        let running = m.running(clients, view);
+        m.changes(&[], 1, Some("a"), running, stuck(view))
+    };
+    assert!(step(true, &view).is_empty());
+    view["jobs"][0]["state"] = json!("done");
+    assert!(step(false, &view).is_empty());
+    view["jobs"][1]["state"] = json!("done");
+    assert_eq!(step(false, &view), ["Replies are complete · 0 rooms wait"]);
+    // A session that answers alone was never announced, and a lost client is at once.
+    view["jobs"][1]["state"] = json!("reserved");
+    assert!(step(false, &view).is_empty());
+    assert!(step(true, &view).is_empty());
+    view["paused"] = json!(true);
+    assert_eq!(
+        step(false, &view),
+        ["The open room needs you · 0 rooms wait"]
+    );
 }
 #[test]
 fn notify_once_on_transition() {

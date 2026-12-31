@@ -510,6 +510,11 @@ pub(super) fn write(
                 Some(seats[i])
             } else if i < first_step || i == one_off {
                 return fresh::write(home, view, fresh::Ask::Moderate, drafts);
+            } else if i == first_step
+                && let Some(why) =
+                    decide::open(view).and_then(|step| decide::stuck(view, &step, native))
+            {
+                return decide::stop(home, view, why);
             } else {
                 let Some((mode, seat)) = decide::pick(view, i - first_step, &seats, native)? else {
                     return Ok(None);

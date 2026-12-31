@@ -477,7 +477,7 @@ pub(super) fn insert(
 }
 
 /// The owner took this turn back. A client that ended without an answer did not.
-pub(super) fn withdrawn(job: &Value) -> bool {
+pub fn withdrawn(job: &Value) -> bool {
     job["omission"].is_string() && job["native"]["state"] != "done"
 }
 

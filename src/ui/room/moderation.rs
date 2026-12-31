@@ -212,7 +212,7 @@ fn evidence(view: &Value, p: &Value, inbox: bool) -> Result<bool> {
         if record["review"].is_string() {
             body += &format!(
                 "\nEarlier review at {}\n{}\n",
-                field(&record["revision"]),
+                read_at(record),
                 field(&record["answer"])
             );
         }
@@ -543,6 +543,26 @@ fn verdicts(ready: bool, newer: bool) -> Vec<(&'static str, &'static str)> {
         options[0].1 = "Finish or resume the round before deciding.";
     }
     options
+}
+/// The commit an earlier review was read at. Its quotation can come from another one.
+fn read_at(record: &Value) -> &str {
+    [
+        &record["checked"]["revision"],
+        &record["basis"]["commit"],
+        &record["revision"],
+    ]
+    .into_iter()
+    .find_map(Value::as_str)
+    .unwrap_or_default()
+}
+#[test]
+fn an_earlier_review_names_the_commit_it_read() {
+    let mut record = json!({"revision":"quoted"});
+    assert_eq!(read_at(&record), "quoted");
+    record["basis"] = json!({"commit":"basis"});
+    assert_eq!(read_at(&record), "basis");
+    record["checked"] = json!({"revision":"checked"});
+    assert_eq!(read_at(&record), "checked");
 }
 #[test]
 fn fixed_needs_a_newer_commit() {

@@ -360,6 +360,8 @@ pub(super) fn open(
                     },
                 )?;
                 entries = load(home)?;
+                // The old title no longer matches.
+                full = full.map(|_| matches(home, &query)).transpose()?;
                 restore = Some(id);
             }
             KeyCode::Delete if owner && !hits.is_empty() => {

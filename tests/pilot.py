@@ -2730,6 +2730,17 @@ esac
         self.assertEqual({r["question"] for r in self.ok("browse")["items"] if r["archived"]},{"Topic 2","Topic 1"})
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_renamed_thread_leaves_the_full_text_hits(self):
+        i=self.ok("chat","hello")["id"]
+        self.ok("organize",i,"--title","Walrus")
+        ui,step,master=self.open_room()
+        step(b"Walrus",b"/")
+        step(b"1 of 1",b"Walrus\x1b[15~")
+        step(b"1 of 1",b"\x1bOQ")
+        step(b"Walrus",b"\x15Heron\r")
+        step(b"0 of 0")
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_plain_picker(self):
         self.answered_chat()
         self.env["NO_COLOR"]="1"
@@ -5823,6 +5834,15 @@ exec "{git}" "$@"
         step((b"What follows?",b"Esc commands"))
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_command_mode_opens_at_the_end(self):
+        room=self.ok("chat","Long history","--order","together")
+        for job in room["jobs"]:
+            self.ok("reply",job["job"],"First "+job["seat"]+"\n"+"line\n"*60+"Final "+job["seat"])
+        self.ok("catch-up",room["id"],"--through",room["jobs"][-1]["job"])
+        ui,step,master=self.open_room("--review",room["id"])
+        step((b"Final b",b"m or Enter to write"))
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_blocked_enter(self):
         del self.env["GLADSHEIM_ROOM_INPUT"]
         rid=self.answered_chat()
@@ -7420,6 +7440,41 @@ esac
         step(b"Decision step stopped")
         self.assertFalse(self.ok("forseti",i)["open"])
         self.assertEqual(len(self.ok("show",i)["jobs"]),3)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_stop_a_step_nobody_can_answer(self):
+        for why in ("seat","time"):
+            with self.subTest(why):
+                view=self.ok("new","Question","--budget","9")
+                i=view["id"]
+                for job in view["jobs"]:
+                    self.ok("reply",job["job"],"Evidence")
+                self.ok("reveal",i)
+                ui,step,master=self.open_room()
+                step(b"Ask A",b"!")
+                step(b"Decide step by step",b"\x1b[B\x1b[B\r")
+                step(b"choose the moderator",b"\r")
+                step(b"One step per turn",b"Next?\r")
+                step(b"decision step 1")
+                self.ok("reply",self.ok("show",i)["jobs"][-1]["job"],"FACT: When?\nBLOCKS: Release.")
+                ui.kill()
+                if why=="seat":
+                    self.ok("seat",i,"a")
+                else:
+                    with closing(sqlite3.connect(self.home/"state.sqlite3")) as db,db:
+                        db.execute("UPDATE reviews SET deadline=1 WHERE id=?",(i,))
+                ui,step,master=self.open_room()
+                if why=="seat":
+                    step(b"[!] Forseti",b"!")
+                    step(b"Answer the open decision step",b"\x1b[B\x1b[B\r")
+                else:
+                    step(b"Stop decision step",b"!")
+                step(b"Stop the open decision step?",b"\x1b[B")
+                step(b"holds the seat of its moderator" if why=="seat" else b"Time expired.",b"\r")
+                step(b"Decision step stopped")
+                ui.kill()
+                self.assertFalse(self.ok("forseti",i)["open"])
+                self.assertEqual(len(self.ok("show",i)["jobs"]),3)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_forseti(self):
