@@ -140,7 +140,8 @@ pub fn approve_round(db: &Connection, id: &str, profiles: &[String]) -> Result<(
 }
 
 /// Continue an approved round after an answer or a definite client failure.
-/// A usage limit leaves the next seat ready for a manual start.
+/// A usage limit leaves the next seat ready for a manual start, and so does another
+/// VM setting than the one an approved series was shown with.
 pub fn ready_round(db: &Connection, after: Option<&str>) -> Result<Vec<(String, String)>> {
     Ok(db.prepare(
         "SELECT j.job,profile FROM round_profiles JOIN jobs j USING(job)
@@ -151,7 +152,12 @@ pub fn ready_round(db: &Connection, after: Option<&str>) -> Result<Vec<(String, 
              SELECT 1 FROM turn_failures f WHERE f.job=prev.job AND prev.state='done' AND f.reason IN ('provider','empty')))
          AND j.state='ready'
          AND p.owner NOT LIKE 'session:%' AND r.phase='open' AND r.paused=0
-         AND r.remaining>0 AND r.deadline>unixepoch()")?
+         AND r.remaining>0 AND r.deadline>unixepoch()
+         AND NOT EXISTS(SELECT 1 FROM events s WHERE s.job=n.first_job AND s.kind='approved series'
+             AND coalesce((SELECT kind FROM events WHERE review=r.id AND kind IN ('vm on','vm off')
+                 ORDER BY seq DESC LIMIT 1),'vm off')
+             !=coalesce((SELECT kind FROM events WHERE review=r.id AND kind IN ('vm on','vm off')
+                 AND seq<s.seq ORDER BY seq DESC LIMIT 1),'vm off'))")?
         .query_map([after],|r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }

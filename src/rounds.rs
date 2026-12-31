@@ -181,6 +181,13 @@ impl Plan {
         preview["guard"] = json!(guide::guard(&view)?);
         let points = view["points"].clone();
         let recipients = guide::recipients(&view);
+        let unchanged = |view: &Value| {
+            ensure!(
+                guide::recipients(view) == recipients,
+                "participants or VM setting changed. Preview again"
+            );
+            Ok(())
+        };
         let hash = digest(&preview)?;
         let Some(token) = self.approve else {
             preview["approve"] = json!(hash);
@@ -211,10 +218,7 @@ impl Plan {
                 view["points"] == points,
                 "guide branch changed. Preview again"
             );
-            ensure!(
-                guide::recipients(&view) == recipients,
-                "participants or VM setting changed. Preview again"
-            );
+            unchanged(&view)?;
             let previous = jobs(&view)?;
             let after = previous
                 .last()
@@ -257,6 +261,7 @@ impl Plan {
                         .is_some_and(|j| j["job"] == expected),
                     "another message arrived"
                 );
+                unchanged(&view)?;
                 if ready(&view, from, false)? {
                     break;
                 }
