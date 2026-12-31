@@ -65,6 +65,33 @@ Rooms and points
 - When everyone answers at once, nobody sees an answer to the same question first.
 - A session no longer misses shared answers after a private exchange or a check of selected material.
 - A question to a participant who was busy with a private question starts once that is answered.
+- A repeated turn takes the place of the refused one: in the round's order and start, the exchange limit, the reading copy, guides, series, Forseti plans and the board.
+- A repeat of your own turn goes first. A question among participants that nobody started gives way to it.
+- A participant's question that nobody started no longer blocks guides, checks, rechecks, commissioned replies, moderation or scheduling a repeat.
+- A question from a participant that arrives in a paused or expired room is recorded as not asked.
+- `gladsheim pass JOB` withdraws an unstarted turn in a paused or expired room. It also settles an interrupted turn, so the room can be deleted.
+- A running session gets the full history until it has answered. Turns it never answered no longer count.
+- An independent second opinion is not repeated once your own answer is known.
+- Decision records name the checked original commit, list open objections of resolved points and stay readable after their evidence expired.
+- Decision records count a turn whose question reached a VM, also when it was repeated without one.
+- Shared histories say who asked a question, keep the question of a passed first turn and can be shared after a passed turn.
+- The title post of a shared room masks known credentials in names and mentions nobody.
+- Passwords with an `@` are masked when you share a room.
+- A private question is refused with a Mattermost destination instead of appearing in the channel. One that an earlier version queued is no longer posted.
+- `quote` without an answer number uses the latest published answer. Names that end in a number work.
+- Forseti replies with bold names are read, `*` inside the text is kept and capital letters do not matter in any language.
+- Decision steps leave out the questions and answers from before the selected history, also in the requests of earlier steps.
+- `--step answer stop` ends the step. `--step` and `--forseti` find the saved turn when you repeat a command with the same send ID.
+- A blind review is listed for its reveal once nothing is pending. Paused and stopped ones are not.
+- A notification says when a reply is missing.
+- Suggested and saved profiles come from turns that were answered. A saved group keeps the room's order and the brainstorm.
+- Search finds published answers of stopped rooms and no longer matches internal field names.
+- Search also finds what you added to a running turn, once its answer is published.
+- `gladsheim rounds` ignores missing replies from before the series, waits for long turns and stops when participants, a session on a seat or the VM setting change.
+- `gladsheim source pin` accepts a tag of the remote. Files with a backslash, a leading space or bytes outside UTF-8 in their name no longer block updates and removal.
+- `gladsheim source remove` keeps a downloaded copy that is also registered as a local source.
+- The check for a public GitHub repository no longer uses a login from `~/.netrc`.
+- `gladsheim tally` counts repeated assignment steps correctly and dates all steps of an assignment by its start. Answers given after a session left its seat count as yours.
 
 Follow-up rooms
 
@@ -190,33 +217,6 @@ Terminal
 - With `GLADSHEIM_ROOM_INPUT=commands`, `room --review` also opens a chat at the first unread reply.
 - The input field, the guide and the opening advice name the keys, speaking order and settings that really apply.
 - **Ctrl** or **Alt** with a letter does nothing in the leave dialog. After archiving, the selection stays in place.
-- A repeated turn takes the place of the refused one: in the round's order and start, the exchange limit, the reading copy, guides, series, Forseti plans and the board.
-- A repeat of your own turn goes first. A question among participants that nobody started gives way to it.
-- A participant's question that nobody started no longer blocks guides, checks, rechecks, commissioned replies, moderation or scheduling a repeat.
-- A question from a participant that arrives in a paused or expired room is recorded as not asked.
-- `gladsheim pass JOB` withdraws an unstarted turn in a paused or expired room. It also settles an interrupted turn, so the room can be deleted.
-- A running session gets the full history until it has answered. Turns it never answered no longer count.
-- An independent second opinion is not repeated once your own answer is known.
-- Decision records name the checked original commit, list open objections of resolved points and stay readable after their evidence expired.
-- Decision records count a turn whose question reached a VM, also when it was repeated without one.
-- Shared histories say who asked a question, keep the question of a passed first turn and can be shared after a passed turn.
-- The title post of a shared room masks known credentials in names and mentions nobody.
-- Passwords with an `@` are masked when you share a room.
-- A private question is refused with a Mattermost destination instead of appearing in the channel. One that an earlier version queued is no longer posted.
-- `quote` without an answer number uses the latest published answer. Names that end in a number work.
-- Forseti replies with bold names are read, `*` inside the text is kept and capital letters do not matter in any language.
-- Decision steps leave out the questions and answers from before the selected history, also in the requests of earlier steps.
-- `--step answer stop` ends the step. `--step` and `--forseti` find the saved turn when you repeat a command with the same send ID.
-- A blind review is listed for its reveal once nothing is pending. Paused and stopped ones are not.
-- A notification says when a reply is missing.
-- Suggested and saved profiles come from turns that were answered. A saved group keeps the room's order and the brainstorm.
-- Search finds published answers of stopped rooms and no longer matches internal field names.
-- Search also finds what you added to a running turn, once its answer is published.
-- `gladsheim rounds` ignores missing replies from before the series, waits for long turns and stops when participants, a session on a seat or the VM setting change.
-- `gladsheim source pin` accepts a tag of the remote. Files with a backslash, a leading space or bytes outside UTF-8 in their name no longer block updates and removal.
-- `gladsheim source remove` keeps a downloaded copy that is also registered as a local source.
-- The check for a public GitHub repository no longer uses a login from `~/.netrc`.
-- `gladsheim tally` counts repeated assignment steps correctly and dates all steps of an assignment by its start. Answers given after a session left its seat count as yours.
 
 ## v0.1.0-alpha.4
 
