@@ -94,7 +94,8 @@ pub fn is_step(question: &str) -> bool {
 /// An earlier step's request as the shared history shows it. Its known list
 /// repeats text of turns the owner may have left out since. A message that only
 /// starts like a step stays as it is.
-pub fn past(question: String, hidden: &mut usize) -> String {
+/// `before` keeps what was settled before the first step shown.
+pub fn past(question: String, before: &mut Option<Vec<Value>>) -> String {
     if !is_step(&question) {
         return question;
     }
@@ -115,9 +116,15 @@ pub fn past(question: String, hidden: &mut usize) -> String {
     }
     let trail = data["trail"].as_array_mut().map(std::mem::take);
     let trail = trail.unwrap_or_default();
-    *hidden = trail.len().min(*hidden);
-    data["trail"] = trail[*hidden..].into();
-    if *hidden > 0
+    let before = before.get_or_insert_with(|| trail.clone());
+    if trail.is_empty() {
+        before.clear();
+    }
+    data["trail"] = trail
+        .strip_prefix(before.as_slice())
+        .unwrap_or(&trail)
+        .into();
+    if !before.is_empty()
         && let Some(data) = data.as_object_mut()
     {
         data.remove("ask");
@@ -232,11 +239,17 @@ pub(crate) fn first_brief(view: &Value, ask: Option<&str>) -> Result<String> {
 fn carry(view: &Value, asked: &Value, trail: &[Entry]) -> Result<String> {
     let from = view["setup"]["history_start"].as_u64().unwrap_or_default() as usize;
     let jobs = view["jobs"].as_array().into_iter().flatten().skip(from);
-    let first = jobs.filter_map(context).map(|c| entries(&c).len()).min();
-    let ask = asked["ask"].as_str().filter(|_| first == Some(0));
-    // What the owner answers right now is new.
-    let before = entries(asked).len();
-    request(view, ask, &trail[first.unwrap_or(before)..])
+    let shown: Vec<_> = jobs.filter_map(context).map(|c| entries(&c)).collect();
+    let whole = shown.iter().any(Vec::is_empty);
+    let ask = asked["ask"].as_str().filter(|_| whole);
+    // What the owner answers right now is new. An earlier cut leaves nothing to remove again.
+    let before = match shown.first() {
+        _ if whole => vec![],
+        Some(first) => first.clone(),
+        None => entries(asked),
+    };
+    let trail = trail.strip_prefix(before.as_slice()).unwrap_or(trail);
+    request(view, ask, trail)
 }
 
 /// Start from a concrete question without a discussion: a room with one
@@ -1425,11 +1438,23 @@ mod tests {
         let on = brief(next(&view, "THIRD-ANSWER"));
         let old = view["jobs"][at]["question"].as_str().unwrap().to_owned();
         assert!(old.contains("FIRST-ANSWER") && on.contains("THIRD-ANSWER"));
-        for text in [&again, &on, &past(old, &mut usize::MAX.clone())] {
+        for text in [&again, &on, &past(old, &mut None)] {
             for hidden in ["FIRST-ANSWER", "SECOND-ANSWER", "Which queue do I pick?"] {
                 assert!(!text.contains(hidden), "{hidden}: {text}");
             }
         }
+        // What is settled from here on stays settled.
+        let request = next(&view, "THIRD-ANSWER");
+        let first = view["jobs"][at]["question"].as_str().unwrap().to_owned();
+        let reply = DECISION.replace("Do you accept a restart test before choosing?", "FOURTH?");
+        let mut longer = answered(view.clone(), request, Some(&reply));
+        longer["remaining"] = json!(3);
+        let request = brief(next(&longer, "FOURTH-ANSWER"));
+        assert!(request.contains("THIRD-ANSWER") && !request.contains("SECOND-ANSWER"));
+        let mut before = None;
+        past(first, &mut before);
+        let second = longer["jobs"][at + 1]["question"].as_str().unwrap();
+        assert!(past(second.to_owned(), &mut before).contains("THIRD-ANSWER"));
         // Steps that began in the selected history keep what they settled.
         view["setup"]["history_start"] = json!(at - 2);
         let on = brief(next(&view, "THIRD-ANSWER"));
@@ -1504,7 +1529,7 @@ mod tests {
             r#"{"trail":[],"known":[{"quote":"mine"}, 1],"sources":[]}"#,
         ] {
             let question = format!("{TURN}{STEP}1.\n{data}");
-            assert_eq!(past(question.clone(), &mut usize::MAX.clone()), question);
+            assert_eq!(past(question.clone(), &mut None), question);
         }
     }
 

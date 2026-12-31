@@ -103,7 +103,9 @@ fn turn<'a>(view: &'a Value, seat: &str, after: Option<&str>) -> Result<&'a Valu
     let mut at = from
         .and_then(|i| (i..jobs.len()).find(|&i| jobs[i]["seat"] == seat))
         .context("missing turn")?;
-    while let Some(next) = gladsheim_core::continuation::replacement(jobs, at) {
+    while jobs[at]["repeated_by"].is_string()
+        && let Some(next) = jobs.iter().position(|j| j["job"] == jobs[at]["repeated_by"])
+    {
         at = next;
     }
     Ok(&jobs[at])
@@ -325,13 +327,13 @@ fn same_provider(profile: &str, codex: bool, claude: bool) -> bool {
 fn a_repeat_after_a_usage_limit_answers_for_its_turn() -> Result<()> {
     let mut view = json!({"jobs":[
         {"job":"a","seat":"a","question":"q"},
-        {"job":"refused","seat":"b","question":"q","repeated":true},
+        {"job":"refused","seat":"b","question":"q","repeated_by":"again"},
         {"job":"other","seat":"b","question":"else"},
         {"job":"again","seat":"b","question":"q"},
         {"job":"later","seat":"b","question":"q"}]});
     assert_eq!(turn(&view, "b", None)?["job"], "again");
     assert_eq!(turn(&view, "b", Some("again"))?["job"], "later");
-    view["jobs"][1]["repeated"] = json!(false);
+    view["jobs"][1]["repeated_by"] = Value::Null;
     assert_eq!(turn(&view, "b", Some("a"))?["job"], "refused");
     Ok(())
 }

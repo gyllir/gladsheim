@@ -251,7 +251,7 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
             if choices::is_step(&question) {
                 db.execute(
                     "UPDATE jobs SET question=? WHERE job=?",
-                    params![choices::past(question, &mut 0), job],
+                    params![choices::past(question, &mut Some(vec![])), job],
                 )?;
             }
         }

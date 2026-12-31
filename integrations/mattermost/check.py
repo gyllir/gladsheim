@@ -1593,7 +1593,7 @@ class Test(unittest.TestCase):
         return wire, b, root, question, view
 
     def repeat(self, view, **new):
-        view["jobs"][0]["repeated"] = True
+        view["jobs"][0].update(repeated=True, repeated_by="three")
         view["jobs"].append(dict(job="three", seat="a", question="Why?", **new))
 
     def test_a_repeated_question_answers_in_its_thread(self):
@@ -1612,6 +1612,18 @@ class Test(unittest.TestCase):
                     self.assertEqual(str(wire.out).count(answer), int(not changed))
                 self.assertFalse(b.one("SELECT 1 FROM pending"))
                 self.assertEqual(str(wire.out).count("Kein automatischer Neustart"), 1)
+
+    def test_an_answer_after_two_repeats_arrives_in_a_decided_room(self):
+        wire, b, root, question, view = self.limited()
+        # Another participant asked the same in between. That answer belongs to no repeat.
+        view["jobs"].append(dict(job="other", seat="a", question="Why?", state="done", answer="Other answer"))
+        self.repeat(view, state="done", omission="missing", failure="usage_limit", repeated=True, repeated_by="four")
+        view["jobs"].append(dict(job="four", seat="a", question="Why?", state="done", answer="Late answer"))
+        view["phase"] = "decided"
+        for _ in range(3):
+            b.tick()
+        self.assertEqual((str(wire.out).count("Late answer"), str(wire.out).count("Other answer")), (1, 0), wire.out)
+        self.assertFalse(b.one("SELECT 1 FROM pending"))
 
     def test_a_repeated_question_that_cannot_start_or_fails_again_is_told_once(self):
         for new, reason, told in ((dict(state="ready"), "Could not start: checkout", "Fortsetzung abgesagt"),

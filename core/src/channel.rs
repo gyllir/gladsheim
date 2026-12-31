@@ -84,12 +84,9 @@ fn history(view: &Value, importing: bool, language: &str) -> Result<Vec<(usize, 
             continue;
         }
         // A round's question stands once, also if a later speaker answered before the first.
-        if j["discussion"].is_object()
-            && (said != Some(&j["question"])
-                || j["discussion"]["first"] == true && continuation::origin(jobs, i) == i)
-        {
-            said = Some(&j["question"]);
-            round = said.map(field);
+        if j["discussion"].is_object() && said != Some(&j["discussion"]["round"]) {
+            said = Some(&j["discussion"]["round"]);
+            round = Some(field(&j["question"]));
         }
         let Some(answer) = j["answer"].as_str() else {
             continue;

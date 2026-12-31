@@ -62,35 +62,33 @@ pub(super) fn cancel(db: &Connection, id: &str, reason: &str) -> Result<()> {
     Ok(())
 }
 
-/// A turn that was not asked again.
-pub(super) const CURRENT: &str = "NOT EXISTS(SELECT 1 FROM repeated WHERE job=j.job)";
+/// Each refused turn of a room with the turn that took its place, oldest first.
+/// Before the event existed, a repeat was the next turn for its seat with the same question.
+/// A participant can ask that too, after the refused turn began. Its own request tells it apart.
+pub(super) fn repeats(db: &Connection, id: &str) -> Result<Vec<(String, String)>> {
+    let mut q = db.prepare(
+        "SELECT job,next FROM (SELECT j.job AS job,j.rowid AS at,coalesce(
+            (SELECT job FROM events WHERE review=j.review AND kind='repeats '||j.job),
+            (SELECT n.job FROM jobs n WHERE n.review=j.review AND n.seat=j.seat
+                AND n.question=j.question AND n.rowid>j.rowid
+             ORDER BY EXISTS(SELECT 1 FROM events e WHERE e.job=n.job AND e.kind LIKE 'asked by %'
+                AND e.seq>(SELECT max(seq) FROM events WHERE job=j.job AND kind='reserved')),n.rowid
+             LIMIT 1)) AS next
+         FROM jobs j JOIN repeated USING(job) WHERE j.review=?) WHERE next IS NOT NULL ORDER BY at",
+    )?;
+    let rows = q.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
 
-/// Where the turn was first asked: its own row, or that of the refused attempt it took over from.
-pub(super) const ORIGIN: &str =
-    "coalesce((SELECT min(o.rowid) FROM jobs o JOIN repeated USING(job)
-     WHERE o.review=j.review AND o.seat=j.seat AND o.question=j.question AND o.rowid<j.rowid
-     AND NOT EXISTS(SELECT 1 FROM jobs n WHERE n.review=j.review AND n.seat=j.seat AND n.question=j.question
-         AND n.rowid>o.rowid AND n.rowid<j.rowid AND NOT EXISTS(SELECT 1 FROM repeated WHERE job=n.job))),j.rowid)";
-
-/// The same for a turn a surface already has.
+/// Where a turn in a room's view was first asked: itself, or the refused turn it took over from.
 pub(super) fn origin(jobs: &[Value], mut at: usize) -> usize {
-    while let Some(old) = (0..at).find(|&old| replacement(jobs, old) == Some(at)) {
+    while let Some(old) = jobs[..at]
+        .iter()
+        .position(|j| j["repeated_by"].is_string() && j["repeated_by"] == jobs[at]["job"])
+    {
         at = old;
     }
     at
-}
-
-/// The turn that took over from a refused one: the next with the same seat and question.
-pub fn replacement(jobs: &[Value], old: usize) -> Option<usize> {
-    let j = &jobs[old];
-    if j["repeated"] != true {
-        return None;
-    }
-    let same = |n: &Value| n["seat"] == j["seat"] && n["question"] == j["question"];
-    jobs.iter()
-        .skip(old + 1)
-        .position(same)
-        .map(|n| old + 1 + n)
 }
 
 /// The one turn since `start` that a usage limit refused.
@@ -197,6 +195,19 @@ fn target(
         let start = limits::round_start(jobs, participants::count(db, id)?);
         let j = refused(jobs, start)?;
         let job = j["job"].as_str().context("Missing job")?;
+        if j["question"].as_str().is_some_and(forseti::turn) {
+            forseti::open_seat(db, id, j["seat"].as_str().unwrap_or_default())?;
+        }
+        // The owner approved the history a commissioned moderator gets. The repeat would read on.
+        ensure!(
+            !matches!(j["voice"]["kind"].as_str(), Some("moderation" | "step"))
+                || !jobs
+                    .iter()
+                    .rev()
+                    .take_while(|later| later["job"] != j["job"])
+                    .any(|later| later["shared"] == true && later["answer"].is_string()),
+            "New replies arrived. Preview the request to the moderator again"
+        );
         // An independent second opinion never sees the answer recorded after its start.
         ensure!(
             !discussion::second_review(db, id, job)?
@@ -319,10 +330,10 @@ pub fn change(
 fn repeat(db: &Connection, old: &str) -> Result<String> {
     let job = fresh();
     let args = params![job, old];
+    let id: String = db.query_row("SELECT review FROM jobs WHERE job=?", [old], |r| r.get(0))?;
+    let asker = mention::asked_by(db, old)?;
     // The owner's turn comes back, and a waiting question gives way to it as to any other.
-    if mention::asked_by(db, old)?.is_none() {
-        let id: String =
-            db.query_row("SELECT review FROM jobs WHERE job=?", [old], |r| r.get(0))?;
+    if asker.is_none() {
         mention::give_way(db, &id)?;
     }
     db.execute("INSERT INTO jobs(job,review,seat,path,question) SELECT ?,review,seat,path,question FROM jobs WHERE job=?",args)?;
@@ -344,12 +355,15 @@ fn repeat(db: &Connection, old: &str) -> Result<String> {
         "UPDATE points SET check_job=? WHERE check_job=?",
         "UPDATE point_questions SET job=? WHERE job=?",
         "UPDATE amendments SET job=? WHERE job=?",
-        "INSERT INTO events(review,kind,job) SELECT review,kind,?1 FROM events WHERE job=?2 AND kind LIKE 'asked by %'",
         "UPDATE reassessments SET job=? WHERE job=?",
         "UPDATE round_turns SET job=? WHERE job=?",
         "INSERT INTO chat_dispatch(job) SELECT ? FROM chat_dispatch WHERE job=?",
     ] {
         db.execute(sql, args)?;
+    }
+    event(db, &id, &format!("repeats {old}"), Some(&job), "engine")?;
+    if let Some(seat) = asker {
+        event(db, &id, &format!("asked by {seat}"), Some(&job), "engine")?;
     }
     Ok(job)
 }
@@ -637,6 +651,73 @@ C2 met: b');
     }
 
     #[test]
+    fn a_repeat_is_told_apart_from_the_same_question_of_a_participant() -> Result<()> {
+        let db = limited()?;
+        event(&db, "r", "reserved", Some("j"), "engine")?;
+        db.execute(
+            "INSERT INTO jobs(job,review,seat,path,question) VALUES('k','r','a','','q')",
+            [],
+        )?;
+        event(&db, "r", "asked by b", Some("k"), "engine")?;
+        let new = repeat(&db, "j")?;
+        let next = |db: &Connection| -> Result<Value> {
+            Ok(state(db, "r")?["jobs"][0]["repeated_by"].clone())
+        };
+        assert_eq!(next(&db)?, new);
+        // An engine before this record left only the turns.
+        db.execute(
+            "UPDATE events SET kind='older' WHERE kind LIKE 'repeats %'",
+            [],
+        )?;
+        assert_eq!(next(&db)?, new);
+        // It moved the record of who asked from the refused turn to the new one.
+        db.execute(
+            "INSERT INTO events(seq,review,kind,job) VALUES(0,'r','asked by b',?)",
+            [&new],
+        )?;
+        assert_eq!(next(&db)?, new);
+        Ok(())
+    }
+
+    #[test]
+    fn a_round_with_an_answer_is_no_standstill_after_a_failed_repeat() -> Result<()> {
+        let (db, new) = round()?;
+        db.execute("UPDATE jobs SET answer=NULL WHERE job=?", [&new])?;
+        db.execute("INSERT INTO omissions VALUES(?,'missing')", [&new])?;
+        db.execute_batch(
+            "UPDATE jobs SET state='done' WHERE job='l'; INSERT INTO omissions VALUES('l','passed');",
+        )?;
+        let brief = forseti::brief(&state(&db, "r")?, None)?;
+        assert!(!brief.contains("standstill"), "{brief}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_same_question_in_the_next_round_stands_on_its_own() -> Result<()> {
+        let (db, _) = round()?;
+        db.execute_batch(
+            "UPDATE jobs SET state='done',answer='from C' WHERE job='l';
+            INSERT INTO jobs(job,review,seat,path,question,state,answer) VALUES
+                ('j2','r','a','','q','done',NULL),('k2','r','b','','q','done','again B'),
+                ('l2','r','c','','q','done','again C');
+            INSERT INTO omissions VALUES('j2','missing');
+            INSERT INTO round_turns VALUES('j2','j2',0,'Round robin'),('k2','j2',1,'Round robin'),('l2','j2',2,'Round robin');",
+        )?;
+        let new = repeat(&db, "j2")?;
+        db.execute(
+            "UPDATE jobs SET state='done',answer='again A' WHERE job=?",
+            [&new],
+        )?;
+        let copy = channel::transcript(&state(&db, "r")?)?;
+        assert_eq!(
+            copy,
+            "You\nq\n\nB\nfrom B\n\nC\nfrom C\n\nA\nfrom A\n\n\
+             You\nq\n\nB\nagain B\n\nC\nagain C\n\nA\nagain A\n\n"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_repeat_does_not_reset_the_exchange_limit() -> Result<()> {
         // The refused turn answers a participant, or it is the owner's own turn.
         for asked in [&["y", "j"][..], &["y", "z"]] {
@@ -690,6 +771,30 @@ C2 met: b');
             followup(&view, &view["jobs"][0]),
             "P1 · assessment 2 · Does it hold?"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_moderator_is_asked_again_only_as_approved() -> Result<()> {
+        let mut db = limited()?;
+        db.execute("UPDATE jobs SET question=? WHERE job='j'", [forseti::TURN])?;
+        db.execute_batch(
+            "INSERT INTO direct_replies VALUES('j'); INSERT INTO room_replies VALUES('j');
+            UPDATE participants SET owner='session:0';",
+        )?;
+        assert!(arm(&mut db).unwrap_err().to_string().contains("session"));
+        db.execute("UPDATE participants SET owner='local-owner'", [])?;
+        // The commissioned moderator got a preview of the history. A report came in since.
+        db.execute_batch(
+            "UPDATE jobs SET seat='forseti1'; INSERT INTO voices VALUES('j','moderation','claude:fixture:low',NULL,NULL);
+            INSERT INTO jobs(job,review,seat,path,question,state,answer) VALUES('k','r','a','','Reported','done','news');
+            INSERT INTO direct_replies VALUES('k');",
+        )?;
+        event(&db, "r", "asked by a", Some("k"), "owner")?;
+        db.execute("INSERT INTO room_replies VALUES('k')", [])?;
+        assert!(arm(&mut db).unwrap_err().to_string().contains("Preview"));
+        db.execute("DELETE FROM room_replies WHERE job='k'", [])?;
+        assert_eq!(arm(&mut db)?["continuation"]["job"], "j");
         Ok(())
     }
 

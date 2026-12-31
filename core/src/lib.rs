@@ -1240,6 +1240,11 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
     view["basis"] = jobs.last().context("missing initial jobs")?["basis"].clone();
     let mut jobs = jobs;
+    for (old, new) in continuation::repeats(db, id)? {
+        if let Some(job) = jobs.iter_mut().find(|j| j["job"] == old) {
+            job["repeated_by"] = json!(new);
+        }
+    }
     let mut additions =
         db.prepare("SELECT seq,state,text FROM additions WHERE job=? ORDER BY seq")?;
     for item in &mut jobs {
@@ -1710,12 +1715,11 @@ pub fn quotation(job: &Value, answer: &str) -> Result<String> {
 // Collapse only a complete quotation of a previously published turn.
 pub fn followup(view: &Value, job: &Value) -> String {
     // What a repeated turn asked is recorded with the turn that replaced it.
-    if job["repeated"] == true
+    if job["repeated_by"].is_string()
         && let Some(jobs) = view["jobs"].as_array()
-        && let Some(old) = jobs.iter().position(|j| j["job"] == job["job"])
-        && let Some(new) = continuation::replacement(jobs, old)
+        && let Some(new) = jobs.iter().find(|j| j["job"] == job["repeated_by"])
     {
-        return followup(view, &jobs[new]);
+        return followup(view, new);
     }
     if job["voice"]["kind"] == "moderation" {
         return job["question"]
@@ -2811,7 +2815,7 @@ fn apply_room(
                 [&id],
             )?;
             if discussion::purpose(&tx, &id)? == "review" {
-                points::collect(&tx, &id)?;
+                points::collect(&tx, &id, None)?;
             }
             event(&tx, &id, "partial reveal", None, "owner")?;
             state(&tx, &id)?
@@ -2968,6 +2972,15 @@ fn apply_room(
                     )?;
                 }
                 result["asked"] = json!(mention::deliver(&tx, &id, job, text)?);
+                // The reveal collected the findings of the others.
+                if discussion::opening_again(&tx, job)?
+                    && discussion::purpose(&tx, &id)? == "review"
+                    && !tx
+                        .prepare("SELECT 1 FROM reviews WHERE id=? AND phase='blind'")?
+                        .exists([&id])?
+                {
+                    points::collect(&tx, &id, Some(job))?;
+                }
             }
             event(
                 &tx,
@@ -3280,7 +3293,7 @@ fn apply_room(
                         "paused"
                     );
                     if discussion::purpose(&tx, id)? == "review" {
-                        points::collect(&tx, id)?;
+                        points::collect(&tx, id, None)?;
                     }
                     "reveal"
                 }

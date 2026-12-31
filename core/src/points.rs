@@ -939,12 +939,16 @@ fn only_the_fixed_paragraph_marks_a_missing_source() {
 const MISSING_PLACE: &str = "place not found in this commit";
 
 /// Number the defects the independent answers report, after the points already here.
-pub(super) fn collect(db: &Connection, id: &str) -> Result<()> {
+/// `late` names the one answer that arrived after the reveal.
+pub(super) fn collect(db: &Connection, id: &str, late: Option<&str>) -> Result<()> {
     let mut answers = db.prepare(
-        "SELECT job,seat,answer,revision FROM jobs JOIN reviews ON review=id WHERE review=? AND answer IS NOT NULL ORDER BY jobs.rowid",
+        "SELECT job,seat,answer,revision FROM jobs JOIN reviews ON review=id WHERE review=?1 AND answer IS NOT NULL
+         AND (?2 IS NULL OR job=?2) ORDER BY jobs.rowid",
     )?;
     let answers: Vec<[String; 4]> = answers
-        .query_map([id], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?]))?
+        .query_map(params![id, late], |r| {
+            Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?])
+        })?
         .collect::<rusqlite::Result<_>>()?;
     use rusqlite::OptionalExtension;
     let previous: Option<String> = db
@@ -970,8 +974,8 @@ pub(super) fn collect(db: &Connection, id: &str) -> Result<()> {
         }
     }
     let carried = db
-        .prepare("SELECT num,body FROM kept_points WHERE review=?")?
-        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .prepare("SELECT num,body FROM kept_points WHERE review=?1 AND ?2 IS NULL")?
+        .query_map(params![id, late], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<Vec<(usize, String)>>>()?
         .into_iter()
         .map(|(n, body)| Ok((n, serde_json::from_str(&body)?)))

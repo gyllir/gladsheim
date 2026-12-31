@@ -7,7 +7,6 @@
 //! `exchanges 2`), so the prototype needs no schema change; own columns when
 //! this stays.
 use super::*;
-use continuation::{CURRENT, ORIGIN};
 use rusqlite::OptionalExtension;
 
 pub const DEFAULT_LIMIT: i64 = 2;
@@ -167,6 +166,35 @@ pub(super) fn limit(db: &Connection, id: &str) -> Result<i64> {
         .unwrap_or(DEFAULT_LIMIT))
 }
 
+/// Turns among participants since the owner's last message. A turn that was asked again
+/// after a usage limit counts once, where it was first asked.
+fn exchanges(db: &Connection, id: &str) -> Result<i64> {
+    let repeats = continuation::repeats(db, id)?;
+    let mut q = db.prepare(&format!(
+        "SELECT job,{ASKED},{REPORT} FROM jobs j WHERE review=? ORDER BY rowid"
+    ))?;
+    let turns = q
+        .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<Vec<(String, bool, bool)>>>()?;
+    let mut used = 0;
+    for (job, ..) in &turns {
+        if repeats.iter().any(|(_, new)| new == job) {
+            continue;
+        }
+        // An older engine kept the record of who asked only with the last attempt.
+        let mut last = job;
+        while let Some((_, new)) = repeats.iter().find(|(old, _)| old == last) {
+            last = new;
+        }
+        match turns.iter().find(|(job, ..)| job == last) {
+            Some((_, false, _)) => used = 0,
+            Some((_, true, false)) => used += 1,
+            _ => (),
+        }
+    }
+    Ok(used)
+}
+
 /// Called with a finished answer: every `@Name?` in it becomes a turn for that
 /// participant, while the limit and the room's budget allow.
 pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Result<Vec<String>> {
@@ -213,16 +241,8 @@ pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Resul
         .exists([id, job])?;
     // A paused or expired room starts nothing. It still shows what was asked.
     let limit = if series || !active { 0 } else { limit(tx, id)? };
+    let mut used = exchanges(tx, id)?;
     for (seat, ask, body) in parse(text, &people, &author) {
-        // Turns among participants since the owner's last message.
-        let used: i64 = tx.query_row(
-            &format!(
-                "SELECT count(*) FROM jobs j WHERE review=?1 AND {CURRENT} AND {ASKED} AND NOT {REPORT} AND {ORIGIN}>coalesce(
-                 (SELECT max({ORIGIN}) FROM jobs j WHERE review=?1 AND {CURRENT} AND NOT {ASKED}),0)"
-            ),
-            [id],
-            |r| r.get(0),
-        )?;
         if !ask {
             continue;
         }
@@ -241,6 +261,7 @@ pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Resul
             event(tx, id, &format!("unasked {seat}"), Some(job), "engine")?;
             continue;
         }
+        used += 1;
         tx.execute("INSERT INTO direct_replies VALUES(?)", [&new])?;
         tx.execute("INSERT INTO room_replies VALUES(?)", [&new])?;
         event(tx, id, &format!("asked by {author}"), Some(&new), "engine")?;

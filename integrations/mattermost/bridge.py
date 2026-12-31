@@ -3044,10 +3044,11 @@ class Bridge:
 
     @staticmethod
     def repeated(view, job):
-        """The turn that took the place of one refused by a usage limit, or the turn itself."""
-        later = view["jobs"][view["jobs"].index(job)+1:]
-        return next((j for j in later if (j["seat"], j["question"]) == (job["seat"], job["question"])),
-                    job) if job.get("repeated") else job
+        """The last turn that took the place of one refused by a usage limit, or the turn itself."""
+        turns = {j["job"]: j for j in view["jobs"]}
+        while job.get("repeated_by") in turns:
+            job = turns[job["repeated_by"]]
+        return job
 
     @staticmethod
     def led_to(view, jobs):

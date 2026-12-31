@@ -2553,6 +2553,98 @@ fn worker_completion_and_recovery() -> Result<()> {
 }
 
 #[test]
+fn a_review_repeated_after_the_reveal_still_reports_points() -> Result<()> {
+    use gladsheim_core::continuation::{Options, change, check};
+    let (_dir, mut db, id, [a, b]) = fixture()?;
+    let respond = |job: &str, text: &str| Respond {
+        job: job.into(),
+        text: text.into(),
+    };
+    apply(&mut db, respond(&b, "FINDING high b.rs:1 Loses data"))?;
+    db.execute_batch(&format!(
+        "UPDATE jobs SET state='done' WHERE job='{a}';
+         INSERT INTO omissions VALUES('{a}','missing');
+         INSERT INTO deliveries SELECT job,'claude',input_sha,'done' FROM job_inputs WHERE job='{a}';
+         INSERT INTO native_runs(job,provider,model,effort) VALUES('{a}','claude','fixture','low');
+         INSERT INTO turn_failures VALUES('{a}','claude','here','usage_limit',NULL);
+         INSERT INTO provider_limits VALUES('{id}','{a}','claude','seven_day','rejected',unixepoch()+200);"
+    ))?;
+    let view = apply(&mut db, Reveal { id: id.clone() })?;
+    assert_eq!(view["points"].as_array().unwrap().len(), 1);
+    let options = Options {
+        at_reset: true,
+        cancel: false,
+    };
+    change(&mut db, &id, false, &options, true, |_, _| Ok(None))?;
+    db.execute("UPDATE continuations SET due=unixepoch()-1", [])?;
+    let (job, _) = check(&mut db, &id, |_, _| Ok(None))?.unwrap();
+    let prompt = apply(
+        &mut db,
+        Prompt {
+            id: id.clone(),
+            seat: "a".into(),
+        },
+    )?;
+    let prompt = prompt["prompt"].as_str().unwrap();
+    assert!(prompt.contains("FINDING") && !prompt.contains("Follow-up question"));
+    apply(&mut db, respond(&job, "FINDING low a.rs:2 Slow"))?;
+    let view = apply(&mut db, Show { id })?;
+    let points = view["points"].as_array().unwrap();
+    assert_eq!(points.len(), 2, "{points:?}");
+    assert_eq!(points[1]["number"], 2);
+    assert_eq!(points[1]["source"], job);
+    Ok(())
+}
+
+#[test]
+fn an_approved_series_starts_nobody_under_another_vm_setting() -> Result<()> {
+    use gladsheim_core::{
+        Order, Switch,
+        send::{Submission, ready_round},
+    };
+    let (_dir, mut db, id, _) = fixture()?;
+    db.execute("UPDATE jobs SET state='done',answer='public'", [])?;
+    apply(&mut db, Reveal { id: id.clone() })?;
+    let vm = |db: &mut _, state| {
+        let id = id.clone();
+        apply(db, Vm { id, state })
+    };
+    let before = vm(&mut db, Switch::On)?;
+    let (view, _) = Submission {
+        token: "series".into(),
+        mattermost: None,
+        resume: None,
+        label: Default::default(),
+        message: Discuss {
+            id: id.clone(),
+            question: "Next?".into(),
+            order: Some(Order::RoundRobin),
+            after: None,
+            guide: None,
+            setup: None,
+            guard: Some(format!(
+                "series:{}",
+                gladsheim_core::guide::series(&before)?
+            )),
+        },
+        profiles: vec!["codex:fixture:low".into(), "claude:fixture:low".into()],
+    }
+    .accept(&mut db)?;
+    vm(&mut db, Switch::Off)?;
+    apply(
+        &mut db,
+        Respond {
+            job: view["jobs"][2]["job"].as_str().unwrap().into(),
+            text: "answer".into(),
+        },
+    )?;
+    assert!(ready_round(&db, None)?.is_empty());
+    vm(&mut db, Switch::On)?;
+    assert_eq!(ready_round(&db, None)?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn a_session_can_take_the_seat_after_preparation() -> Result<()> {
     let (_dir, mut db, id, [job, _]) = fixture()?;
     let t = prepare(

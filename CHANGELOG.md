@@ -57,6 +57,9 @@ Rooms and points
 - Two decision questions that differ only in `<`, `>` or `=` count as different.
 - `rounds` stops at once when a client cannot start, and its preview says when the time of the room is over.
 - A one-off request the provider refused no longer counts as withdrawn by you.
+- An independent review repeated after the reveal keeps its instructions, and its findings become numbered points.
+- A moderator refused by a usage limit gets no newer answers without a new preview. A session that took the seat meanwhile does not receive the request.
+- When everyone answers at once, nobody sees an answer to the same question first.
 
 Follow-up rooms
 
