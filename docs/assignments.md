@@ -159,7 +159,8 @@ writable roots outside the clone. It must not commit. The writer returns
 one nonempty summary or a question for the owner. Each reply must contain
 exactly one JSON object valid for that role. A sentence or code fence around
 it is fine. A malformed object, a repeated field, a missing reply or an
-ambiguous reply holds the assignment.
+ambiguous reply holds the assignment. So does a verdict inside a list, or next
+to an unclosed brace or a second verdict.
 Gladsheim saves allowed edits before a question in the private working copy.
 The next writer continues there. Tests and review wait for a finished change.
 On success Gladsheim removes ignored build output. It checks that the
@@ -169,7 +170,7 @@ dotfiles, files in dot directories, agent instruction files (`CLAUDE.md`,
 `AGENTS.md` and variants) or anything outside `files`, links and
 submodules, including their deletion. It checks for unresolved conflict blocks, commits locally and
 runs the owner's test command in that clone with the time limit. If a
-correction undoes the whole change, the assignment holds without a test or
+correction undoes the whole change or changes nothing, the assignment holds without a test or
 review. CRLF,
 trailing spaces and heading underlines are allowed. Files that Git would
 only normalize stay out of the change if their bytes still match the commit.

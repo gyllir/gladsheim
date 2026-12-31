@@ -165,8 +165,8 @@ pub fn run(
         ..Default::default()
     };
     let (revision, edits) = if req.with_edits {
-        // The reviewer can get more of the diff than the writer, so check all of it.
-        let (sha, paths) = workspace::preview_edits(&repo, &mut scan, None, 64 * 1024 * 1024)?;
+        // The reviewer can get the start of any diff, so check all of it.
+        let (sha, paths) = workspace::preview_edits(&repo, &mut scan, None, isize::MAX as usize)?;
         (sha, Some(paths))
     } else {
         (head.clone(), None)

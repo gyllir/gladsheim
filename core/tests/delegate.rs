@@ -147,7 +147,7 @@ fn the_approved_snapshot_is_reviewed_and_adopted_from_head() -> Result<()> {
     assert_eq!(git(&repo, &["count-objects", "-v"]), objects);
     assert_eq!(apply(&mut db, Action::List)?, json!([]));
     // The reviewer also gets a large deletion, so the preview checks it.
-    let big = format!("{token}\n{}", "filler line\n".repeat(14_000));
+    let big = format!("{token}\n{}", "-".repeat(65 << 20));
     fs::write(repo.join("big"), big)?;
     git(&repo, &["add", "big"]);
     git(&repo, &["commit", "-qm", "large file", "--", "big"]);

@@ -1443,6 +1443,19 @@ pub fn next(plan: &Value, result: &Value) -> Result<Option<Value>> {
         .context("missing assignment history")?;
     let revision = &result["revision"];
     let follow_up = plan["follow_up"] == true;
+    if let Some((writer, earlier)) = history.split_last()
+        && writer["role"] == "writer"
+        && writer["verdict"] != "question"
+    {
+        // Another try on a rejected commit could only pass by chance. After an answered
+        // question the owner can have said to leave it.
+        ensure!(
+            earlier.last().is_none_or(|h| {
+                h["verdict"] == "question" || h["revision"] != writer["revision"]
+            }),
+            "The writer changed nothing in response to the finding"
+        );
+    }
     let mut remaining = Vec::new();
     let mut write = history.last().is_none_or(|h| h["verdict"] == "fix");
     if let Some(writer) = history.last().filter(|h| {
@@ -2640,6 +2653,24 @@ mod tests {
             assert!(!tested(&p, &r["history"][0], &r["revision"]));
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_correction_without_a_change_gets_no_review() {
+        let plan = json!({"follow_up":true,"writer":"w","reviewer":"r","budget":8,"fixes":3});
+        for test in ["passed", "failed"] {
+            let writer = json!({"role":"writer","profile":"w","revision":"one",
+                "tests":test,"test_status":test,"tests_passed":test == "passed"});
+            let fix = json!({"role":"reviewer","profile":"r","revision":"one","verdict":"fix","finding":"broken"});
+            let r = json!({"revision":"one","started":3,"history":[writer, fix, writer]});
+            let error = next(&plan, &r).unwrap_err().to_string();
+            assert!(error.contains("changed nothing"), "{error}");
+        }
+        // After an answered question the same commit can be the finished work.
+        let asked = json!({"role":"writer","profile":"w","revision":"one","verdict":"question","finding":"Which?","answer":"This"});
+        let done = json!({"role":"writer","profile":"w","revision":"one","tests":"passed","tests_passed":true});
+        let r = json!({"revision":"one","started":2,"history":[asked, done]});
+        assert_eq!(next(&plan, &r).unwrap().unwrap()["role"], "reviewer");
     }
 
     #[test]

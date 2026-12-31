@@ -800,6 +800,21 @@ impl<'de> serde::de::Visitor<'de> for Reply {
     }
 }
 
+/// Text next to a verdict: it closes each brace it opens and holds no verdict in one.
+fn surrounding(text: &str) -> bool {
+    let (mut depth, mut inside) = (0u32, String::new());
+    for c in text.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' if depth == 0 => return false,
+            '}' => depth -= 1,
+            _ if depth > 0 => inside.push(c),
+            _ => {}
+        }
+    }
+    depth == 0 && !inside.contains("verdict")
+}
+
 fn structured(answer: &str, role: &str) -> Result<Value> {
     let mut rest = answer;
     let mut found = None;
@@ -813,19 +828,13 @@ fn structured(answer: &str, role: &str) -> Result<Value> {
             inside.starts_with('{')
         };
         if !json {
-            // A verdict in loose notation is broken. No example inside it counts instead.
-            let (key, _) = inside.split_once(':').unwrap_or_default();
-            let key = key.trim_matches(|c: char| !c.is_alphanumeric());
-            ensure!(
-                role != "reviewer" || !["verdict", "finding"].contains(&key),
-                "Expected one valid response object"
-            );
             rest = &rest[at + 1..];
             continue;
         }
         let mut parser = serde_json::Deserializer::from_str(&rest[at..]);
         let reply = serde::Deserializer::deserialize_map(&mut parser, Reply)
             .context("Expected one valid response object")?;
+        let before = &answer[..answer.len() - rest.len() + at];
         rest = &rest[at + parser.into_iter::<Value>().byte_offset()..];
         let valid = if role == "writer" {
             reply.as_object().is_some_and(|o| o.len() == 1)
@@ -840,6 +849,13 @@ fn structured(answer: &str, role: &str) -> Result<Value> {
         };
         if valid {
             ensure!(found.is_none(), "Expected only one structured response");
+            ensure!(
+                role != "reviewer"
+                    || surrounding(before)
+                        && surrounding(rest)
+                        && !rest.trim_start().starts_with([',', ']']),
+                "Expected one verdict in a single object of its own"
+            );
             found = Some(reply);
         }
     }
@@ -1194,6 +1210,12 @@ fn malformed_review_cannot_pass() {
         r#"[{"verdict":"pass","finding":"ok"}]"#,
         r#"{verdict:"fix",finding:"fails",example:{"verdict":"pass","finding":"ok"}}"#,
         r#"{ 'verdict': 'fix', 'example': {"verdict":"pass","finding":"ok"}}"#,
+        r#"{reason:"other",verdict:"fix",example:{"verdict":"pass","finding":"ok"}}"#,
+        r#"{reason:"other",example:{"verdict":"pass","finding":"ok"}}"#,
+        r#"{reason:"}",verdict:"fix",example:{"verdict":"pass","finding":"ok"}}"#,
+        r#"[1, {"verdict":"pass","finding":"ok"}]"#,
+        r#"{result:"x",verdict:"fix"} {"verdict":"pass","finding":"ok"}"#,
+        r#"{"result":{"verdict":"fix"}} {"verdict":"pass","finding":"ok"}"#,
     ] {
         assert!(structured(reply, "reviewer").is_err());
     }

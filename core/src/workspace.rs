@@ -1090,9 +1090,10 @@ pub fn reviewed_diff(dir: &Path, base: &str, reviewed: &str) -> Result<serde_jso
                 // In Rust .skip( belongs to iterators. Its attribute can state a reason.
                 if rust {
                     // ponytail: by line. A string that spans lines can still look like one.
-                    let line = line.replace([' ', '\t'], "");
-                    let code = line.split("//").next().unwrap_or_default();
-                    return code.starts_with("+#[")
+                    let line = line.replace([' ', '\t'], "").replace("\\\"", "");
+                    let code: String = line.split('"').step_by(2).collect();
+                    let code = code.split("//").next().unwrap_or_default();
+                    return code.starts_with('+')
                         && (code.contains("#[ignore]") || code.contains("#[ignore="));
                 }
                 line.starts_with('+')
@@ -1182,7 +1183,7 @@ pub fn red_green(
         );
         ensure!(!stop(), "Red-green stopped");
         permitted()?;
-        // The restored tests are staged. Compare Git's settings before its status.
+        // The restored tests are staged. Compare Git's settings before anything else.
         let state = || -> Result<_> {
             Ok((
                 git_state(copy)?,
@@ -1190,6 +1191,7 @@ pub fn red_green(
                     copy,
                     &["status", "--porcelain", "-z", "--no-renames", "-uno"],
                 )?,
+                git(copy, &["write-tree"])?,
             ))
         };
         let before = state()?;
@@ -2771,6 +2773,12 @@ mod tests {
             ("h.rs", "let text = \"#[ignore]\";", false),
             ("i.rs", "#[test] // was #[ignore]", false),
             (
+                "i1.rs",
+                "mod tests { #[test] #[ignore] fn slow() {} }",
+                true,
+            ),
+            ("i2.rs", "check(\"a \\\"#[ignore]\\\" b\");", false),
+            (
                 "j.rs",
                 "#[test] #[ignore = \"see https://example.org\"]",
                 true,
@@ -2869,10 +2877,14 @@ mod tests {
         red_green(p, &plan, &mut writer, &|| false, &|| Ok(()))?;
         assert_eq!(writer["red_green"], "could not run");
         // A test that rewrites tracked files proves nothing.
-        for file in ["a.txt", "test_a"] {
-            plan["policy"]["test"] = json!(["sh", "-c", format!("echo new > {file}; exit 1")]);
+        for change in [
+            "echo new > a.txt",
+            "echo new > test_a",
+            "echo new > test_a; git add test_a",
+        ] {
+            plan["policy"]["test"] = json!(["sh", "-c", format!("{change}; exit 1")]);
             red_green(p, &plan, &mut writer, &|| false, &|| Ok(()))?;
-            assert_eq!(writer["red_green"], "could not run", "{file}");
+            assert_eq!(writer["red_green"], "could not run", "{change}");
         }
         Ok(())
     }

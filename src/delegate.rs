@@ -90,7 +90,7 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
             order["stamp"].as_str().unwrap_or_default()
         ),
         "held" if result["limit_job"].is_string() => format!(
-            "{status} To continue with one more call after the reset, run gladsheim work {room} resume --at-reset. To end it, run gladsheim work {room} cancel {}.",
+            "{status} If enough calls are left, continue after the reset with gladsheim work {room} resume --at-reset. To end it, run gladsheim work {room} cancel {}.",
             order["stamp"].as_str().unwrap_or_default()
         ),
         "held" | "uncertain" => format!(

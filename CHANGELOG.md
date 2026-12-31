@@ -49,7 +49,8 @@ Assignments
 - A client that ends without an answer holds the assignment and names the reason. Before, the receipt counted as uncertain.
 - No setup or project test starts after you stop the work or its time ran out.
 - `--red-green` reports **could not run** when the test changes tracked files on the base.
-- A reviewer's verdict inside a malformed answer no longer counts.
+- A reviewer's verdict counts only as one object of its own. A second verdict, an unclosed brace or a list around it holds the assignment.
+- A writer that changes nothing after a finding or a failed test holds the assignment. The unchanged commit gets no second review.
 - An added comment or text with `#[ignore]` is no longer reported as a skipped Rust test.
 - `work ROOM history` and a rehearsal hide likely secrets in the task and the criteria.
 - A `work-policy.json` for another commit is named as such.
