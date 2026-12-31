@@ -129,7 +129,12 @@ pub fn apply(db: &Connection, op: Op, view: &dyn Fn(&str) -> Result<Value>) -> R
             let Some((text, job, origin)) = row else {
                 return Ok(Value::Null);
             };
-            if job != crate::queue::last(&view(&room)?) {
+            let v = view(&room)?;
+            let last = crate::queue::last(&v);
+            // An older draft can name a participant's turn after the owner's last one.
+            let mut jobs = v["jobs"].as_array().into_iter().flatten().rev();
+            let found = jobs.find(|j| j["job"] == job || j["job"] == last);
+            if found.is_some_and(|j| j["job"] != job) {
                 bail!("The correction belongs to an earlier answer. Write it again");
             }
             Ok(json!({"text":text,"origin":origin}))
@@ -179,7 +184,12 @@ mod tests {
         let shown = apply(&db, Op::Show { room: "r".into() }, &view)?;
         assert_eq!(shown["text"], "use the staging data");
         assert_eq!(shown["origin"], "post:stamp");
+        // Earlier versions stored the participant's turn.
+        db.execute("UPDATE corrections SET job='j9'", [])?;
+        let shown = apply(&db, Op::Show { room: "r".into() }, &view)?;
+        assert_eq!(shown["text"], "use the staging data");
         assert!(set(" ").is_err());
+        db.execute("UPDATE corrections SET job='j1'", [])?;
         *last.borrow_mut() = ("open", "j2");
         assert!(
             apply(&db, Op::Show { room: "r".into() }, &view)

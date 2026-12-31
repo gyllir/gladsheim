@@ -559,6 +559,22 @@ fn both_statements_and_every_shared_source_can_be_taken_along() -> Result<()> {
     let offered = preview(&mut db, &req)?["available"]["sources"].clone();
     assert_eq!(offered, json!(["Decision", "Decision (2)"]));
     req.take.points = vec![1];
+    // The numbers are those the checker was sent. Without them none are given.
+    let excerpt: String = db.query_row("SELECT excerpt FROM points", [], |r| r.get(0))?;
+    let mut ask = |first: &str, second: &str| -> Result<String> {
+        db.execute(
+            "UPDATE jobs SET question=? WHERE job=(SELECT check_job FROM points)",
+            [format!(
+                "Statement 1: {}\nStatement 2: {}",
+                json!(first),
+                json!(second)
+            )],
+        )?;
+        Ok(successor::describe(&preview(&mut db, &req)?))
+    };
+    assert!(ask("OTHER_SIDE", &excerpt)?.contains("Statement 1: OTHER_SIDE"));
+    assert!(ask("neither", "nor")?.contains("Opposing statement: OTHER_SIDE"));
+    ask(&excerpt, "OTHER_SIDE")?;
     req.take.sources = vec!["Decision (2)".into(), "Decision".into()];
     for (seconds, limit) in [(900, "15 min"), (5400, "90 min"), (7200, "2 h")] {
         req.seconds = seconds;
@@ -578,6 +594,14 @@ fn both_statements_and_every_shared_source_can_be_taken_along() -> Result<()> {
             ]
         );
     }
+    // The longest label still has room for its number.
+    db.execute(
+        "UPDATE room_settings SET body=replace(body,'\"Decision\"',?)",
+        [json!("ä".repeat(96)).to_string()],
+    )?;
+    let offered = preview(&mut db, &request(&origin, "Next?"))?["available"]["sources"].clone();
+    req.take.sources = serde_json::from_value(offered)?;
+    preview(&mut db, &req)?;
     Ok(())
 }
 

@@ -274,6 +274,20 @@ fn ready_question_allows_start_pass_and_reply() {
         "jobs":[{"state":"done"},{"state":"ready","asked_by":"a","seat":"b"}]});
     let keys: String = commands(&view, true).iter().map(|(k, _)| *k).collect();
     assert!("skmdl".chars().all(|key| keys.contains(key)), "{keys}");
+    let mut view = view;
+    view["points"] = json!([{"number":1}]);
+    view["paused"] = json!(false);
+    let open = |view: &Value| commands(view, true).iter().any(|(k, _)| *k == 'j');
+    assert!(open(&view));
+    view["jobs"][1]["state"] = json!("reserved");
+    assert!(!open(&view));
+}
+
+/// The owner's next message, check or decision replaces a participant's question
+/// that nobody has started.
+fn settled(jobs: &[Value]) -> bool {
+    jobs.iter()
+        .all(|j| j["state"] == "done" || j["asked_by"].is_string() && j["state"] == "ready")
 }
 
 #[test]
@@ -355,12 +369,7 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
             let idle = jobs
                 .iter()
                 .all(|j| matches!(field(&j["state"]), "ready" | "waiting" | "done"));
-            // The owner's next message, check or decision replaces a participant's
-            // question that nobody has started.
-            let owners_turn = phase == "open"
-                && jobs.iter().all(|j| {
-                    j["state"] == "done" || j["asked_by"].is_string() && j["state"] == "ready"
-                });
+            let owners_turn = phase == "open" && settled(jobs);
             if view["can"]["partial"] == true {
                 keys.push(('y', "Reveal incomplete"));
             }
@@ -507,11 +516,7 @@ pub(super) fn commands(view: &Value, native_enabled: bool) -> Vec<(char, &'stati
     if phase == "open"
         && view["points"].is_array()
         && view["paused"] == false
-        && view["jobs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|j| j["state"] == "done")
+        && settled(view["jobs"].as_array().unwrap())
     {
         keys.insert(0, ('j', "Points"));
     }

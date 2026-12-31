@@ -247,7 +247,7 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
                 }
             }
         }
-        let ready = view["paused"] == false && jobs.iter().all(|j| j["state"] == "done");
+        let ready = view["paused"] == false && !crate::rights::busy(jobs);
         if jobs.last().is_some_and(|job| job["forseti"] == "step")
             && let Ok(step) = forseti::choices::read(&view, None)
             && step["open"] == true

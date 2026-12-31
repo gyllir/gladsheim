@@ -111,7 +111,11 @@ fn text(v: &Value) -> Option<&str> {
 /// A label nobody else has: the label itself or a numbered one.
 fn distinct(label: &str, taken: impl Fn(&str) -> bool) -> String {
     std::iter::once(label.to_owned())
-        .chain((2..).map(|n| format!("{label} ({n})")))
+        .chain((2..).map(|n| {
+            // A label has at most 192 bytes.
+            let number = format!(" ({n})");
+            label[..label.floor_char_boundary(192 - number.len())].to_owned() + &number
+        }))
         .find(|name| !taken(name))
         .expect("numbers do not run out")
 }
@@ -268,9 +272,13 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
         ensure!(seen.insert(n), "duplicate point P{n}");
         let p = points::find(&view, n)?;
         let excerpt = p["excerpt"].as_str().unwrap_or_default();
-        // The findings refer to the statements by number.
+        // The findings can refer to the statements by number.
         let claim = match p["against"]["excerpt"].as_str() {
-            Some(other) => format!("Statement 1: {excerpt}\nStatement 2: {other}"),
+            Some(other) => match points::reversed(&view, p) {
+                Some(false) => format!("Statement 1: {excerpt}\nStatement 2: {other}"),
+                Some(true) => format!("Statement 1: {other}\nStatement 2: {excerpt}"),
+                None => format!("Statement: {excerpt}\nOpposing statement: {other}"),
+            },
             None => excerpt.to_owned(),
         };
         findings += &format!(

@@ -136,16 +136,7 @@ fn source(view: &Value) -> Result<Value> {
                 )
             };
             let (first, second) = (said(p), said(&p["against"]));
-            // The evidence can name a number. Use those the checker was sent.
-            let mut jobs = view["jobs"].as_array().into_iter().flatten();
-            let request = jobs
-                .find(|j| j["job"] == p["check_job"])
-                .map_or(&view["question"], |j| &j["question"]);
-            match points::reversed(
-                text(request),
-                text(&p["excerpt"]),
-                text(&p["against"]["excerpt"]),
-            ) {
+            match points::reversed(view, p) {
                 Some(false) => format!("Statement 1 {first}\nStatement 2 {second}"),
                 Some(true) => format!("Statement 1 {second}\nStatement 2 {first}"),
                 None => format!("Statement {first}\nOpposing statement {second}"),
@@ -2123,11 +2114,12 @@ pub fn validate_targets(plan: &Value) -> Result<()> {
     Ok(())
 }
 /// A point keeps its text for one assessment, so its version and basis tell
-/// whether it changed. The wording of the task can differ between releases.
+/// whether it changed. The basis holds the commit if somebody read one. The wording of
+/// the task and the commit named for a quoted argument can differ between releases.
 fn same_point(current: &Value, approved: &Value) -> bool {
     approved.is_object()
         && current.is_object()
-        && ["version", "revision", "fingerprint"]
+        && ["version", "fingerprint"]
             .iter()
             .all(|k| current[k] == approved[k])
 }
@@ -2948,6 +2940,11 @@ mod tests {
         plan["choices"]["p1"]["task"] =
             json!("P1 v1 · Which holds?\nZero passes.\nStatement 1 is correct.");
         assert!(current_source(&view, &plan)?);
+        // Earlier versions named the copy that held only an argument.
+        plan["choices"]["p1"]["revision"] = json!("copy");
+        assert!(current_source(&view, &plan)?);
+        view["points"][0]["finding"] = json!(true);
+        plan["choices"] = source(&view)?;
         for (field, value) in [
             ("version", json!(2)),
             ("criterion", json!("Windows")),

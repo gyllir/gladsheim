@@ -4029,21 +4029,36 @@ fn a_recheck_of_one_point_does_not_cover_another() -> Result<()> {
 
 #[test]
 fn a_check_names_its_own_commit_and_not_that_of_the_quotation() -> Result<()> {
-    let (dir, mut db, id, sha) = finding_room()?;
-    let mut req = assessment(&id);
-    req.repo = Some(dir.path().join("repo"));
-    req.revision = Some(sha);
-    let view = recheck(&mut db, req)?;
-    settle(&mut db, &view, Some("Still broken"))?;
-    let source = view["jobs"][2]["job"].as_str().unwrap();
-    let view = apply(&mut db, check_original(&id, source, true))?;
-    settle(&mut db, &view, Some("Read it"))?;
-    let room = view["revision"].as_str().unwrap();
-    let why = why(&mut db, &id, "[P2]")?;
-    assert!(
-        why.contains(&format!("P2 checked at {room} (original)")),
-        "{why}"
-    );
+    for carried in [false, true] {
+        let (dir, mut db, id, sha) = finding_room()?;
+        let mut req = assessment(&id);
+        req.repo = Some(dir.path().join("repo"));
+        req.revision = Some(sha);
+        let view = recheck(&mut db, req)?;
+        settle(&mut db, &view, Some("Still broken"))?;
+        let source = view["jobs"][2]["job"].as_str().unwrap();
+        let view = apply(&mut db, check_original(&id, source, true))?;
+        settle(&mut db, &view, Some("Read it"))?;
+        let room = view["revision"].as_str().unwrap();
+        if carried {
+            let next = apply(&mut db, revision(&dir, &id, &later_commit(&dir)?, None))?;
+            let id = finish_revision(&mut db, &next)?;
+            why(&mut db, &id, "[P2]")?;
+            let export = apply(&mut db, Export { id })?;
+            let (_, last) = export
+                .as_str()
+                .unwrap()
+                .rsplit_once("Earlier assessment at ")
+                .unwrap();
+            assert!(last.starts_with(room), "{last}");
+        } else {
+            let why = why(&mut db, &id, "[P2]")?;
+            assert!(
+                why.contains(&format!("P2 checked at {room} (original)")),
+                "{why}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -4108,6 +4123,14 @@ fn an_unstarted_question_gives_way_to_work_on_a_point() -> Result<()> {
                 r.get::<_, String>(0)
             })
         };
+        let view = apply(
+            &mut db,
+            Waiting {
+                id: Some(id.clone()),
+                after: 0,
+            },
+        )?;
+        assert_eq!(view["items"][0]["ready"], true, "{view}");
         match what {
             "check" => {
                 let code = apply(&mut db, ask_points(&id, None))?["approve"].clone();
@@ -4143,6 +4166,27 @@ fn a_session_that_starts_listening_keeps_the_approval() -> Result<()> {
         },
     )?;
     apply(&mut db, ask_points(&id, code.as_str()))?;
+    Ok(())
+}
+
+#[test]
+fn an_approval_is_for_the_session_that_holds_the_seat() -> Result<()> {
+    let (_dir, mut db, id, _) = finding_room()?;
+    let mut code = serde_json::Value::Null;
+    for session in ["first", "second"] {
+        let seat = |release, session: Option<&str>| Seat {
+            id: id.clone(),
+            seat: "a".into(),
+            release,
+            session: session.map(String::from),
+        };
+        apply(&mut db, seat(false, Some(session)))?;
+        if session == "first" {
+            code = apply(&mut db, ask_points(&id, None))?["approve"].clone();
+            apply(&mut db, seat(true, None))?;
+        }
+    }
+    assert!(apply(&mut db, ask_points(&id, code.as_str())).is_err());
     Ok(())
 }
 

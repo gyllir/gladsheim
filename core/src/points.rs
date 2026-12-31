@@ -53,9 +53,18 @@ fn pair(first: &str, second: &str) -> String {
     )
 }
 
-/// Whether this request numbered the opposing statement first, as earlier
-/// versions could. None: it does not contain both.
-pub(super) fn reversed(request: &str, excerpt: &str, other: &str) -> Option<bool> {
+/// Whether the checker of a disputed point was sent the opposing statement first, as
+/// earlier versions could. The evidence can name a number. None: the request is not known.
+pub(super) fn reversed(view: &Value, point: &Value) -> Option<bool> {
+    let excerpt = point["excerpt"].as_str()?;
+    let other = point["against"]["excerpt"].as_str()?;
+    let request = view["jobs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|j| j["job"] == point["check_job"])
+        .map_or(&view["question"], |j| &j["question"])
+        .as_str()?;
     if request.contains(&pair(excerpt, other)) {
         Some(false)
     } else {
@@ -98,7 +107,10 @@ pub(super) fn scoped_prompt(db: &Connection, job: &str, sha: &str) -> Result<Opt
     let mut other = counter(db, job)?.unwrap_or_default();
     // Keep the order recorded with a check that was already waiting.
     if let Some(text) = other["excerpt"].as_str().map(str::to_owned)
-        && reversed(&request, &excerpt, &text) == Some(true)
+        && reversed(
+            &json!({"question":request}),
+            &json!({"excerpt":excerpt,"against":other}),
+        ) == Some(true)
     {
         other["excerpt"] = json!(excerpt);
         excerpt = text;
@@ -332,15 +344,11 @@ pub(super) fn ask(
         "Finish the round and reveal first."
     );
     ensure!(view["remaining"].as_u64() > Some(0), "No turns left.");
-    let mut person = view["participants"]
-        .as_array()
+    // The stored entry names the session, but not whether it polls right now.
+    let person = participants::roster(db, id)?
         .into_iter()
-        .flatten()
         .find(|p| p["seat"] == *seat)
-        .context("Unknown participant")?
-        .clone();
-    // Whether a session polls right now is no part of the approval.
-    person.as_object_mut().unwrap().remove("listening");
+        .context("Unknown participant")?;
     let mut items = Vec::new();
     let mut body = String::new();
     for word in source.split(',') {
@@ -1183,15 +1191,7 @@ pub(super) fn carry(db: &Connection, old: &Value, id: &str, n: usize) -> Result<
     let checked = recheck::checked(&item, old);
     let mut past = item.get_mut("past").map(Value::take).unwrap_or(json!([]));
     let (_, answer) = recheck::prior(&item, old["jobs"].as_array().context("missing turns")?);
-    let revision = if item["check_job"].is_null()
-        && checked["unanswered"].is_null()
-        && checked["revision"].is_string()
-    {
-        &checked["revision"]
-    } else {
-        &item["revision"]
-    };
-    past.as_array_mut().context("invalid history")?.push(json!({"review":old["id"],"requests":item["requests"],"revision":revision,"decisions":item["decisions"],"answer":answer,"basis":recheck::basis(&item),"version":item["version"],"checked":checked}));
+    past.as_array_mut().context("invalid history")?.push(json!({"review":old["id"],"requests":item["requests"],"revision":item["revision"],"decisions":item["decisions"],"answer":answer,"basis":recheck::basis(&item),"version":item["version"],"checked":checked}));
     // Reveal checks the place again at the new commit.
     let place = item["place_note"]
         .as_str()
@@ -1346,16 +1346,29 @@ pub(super) fn report(
             .flatten()
             .chain(std::iter::once(p))
         {
+            // The quotation can come from another commit than the one that was read.
+            let skipped = &record["checked"]["unanswered"];
+            let read = if skipped.is_object() {
+                skipped
+            } else {
+                &record["checked"]
+            };
+            let previous = [
+                &read["revision"],
+                &record["basis"]["commit"],
+                &record["revision"],
+            ]
+            .into_iter()
+            .find_map(Value::as_str);
             if let Some(citation) = record["check_citation"].as_str() {
                 out += &format!("Current assessment · {citation}\n\n");
             } else if let Some(citation) = record["citation"].as_str() {
                 out += &format!("Earlier assessment · {citation}\n\n");
                 out += &quoted(&record["answer"]);
-            } else if let Some(previous) = record["revision"]
-                .as_str()
-                .filter(|_| record["review"].is_string())
+            } else if record["review"].is_string()
+                && let Some(previous) = previous
             {
-                let kind = if record["checked"]["unanswered"].is_object() {
+                let kind = if skipped.is_object() {
                     "check without an answer"
                 } else {
                     "assessment"
