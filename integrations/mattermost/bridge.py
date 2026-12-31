@@ -2359,7 +2359,8 @@ class Bridge:
             if op == "status":
                 details = ""
                 if can["unrequest"] == "ok":
-                    details += t(
+                    # The reason of a request that was never sent follows below.
+                    details += "\n" + t("Withdraw with `!glad unrequest`. No automatic restart.") if fresh.request(view).get("not_sent") else t(
                         "\nOne-off request start uncertain. Check first, then withdraw with `!glad "
                         "unrequest`. No automatic restart."
                     )
@@ -3112,9 +3113,12 @@ class Bridge:
         receipt = self.one("SELECT receipt FROM outbox WHERE id=?", "notice-"+msg)
         old = self.db.execute("SELECT msg,stamp,jobs,receipt,completed FROM room_status WHERE root=?", (root,)).fetchone()
         # Reveal publishes the available ones of these turns without creating another status post.
-        if not receipt and old and set(json.loads(ids)) & set(json.loads(old[2])):
+        if old and (old[0] == msg or not receipt and set(json.loads(ids)) & set(json.loads(old[2]))):
+            if old[2] != ids:
+                # A repeat takes the place of the refused turn.
+                self.db.execute("UPDATE room_status SET jobs=? WHERE root=?", (ids, root))
             return old[0], old[1]
-        if receipt and (not old or old[0] != msg):
+        if receipt:
             # Record the new post first. A lost delete response ends the attempt.
             self.db.execute("INSERT OR REPLACE INTO room_status VALUES(?,?,?,?,?,NULL)",
                             (root,msg,stamp,ids,receipt))
@@ -3180,7 +3184,8 @@ class Bridge:
         view = self.call("round", room, *selected)
         # In an expired room without a planned repeat no turn starts, so nobody needs to wait for one.
         expected = view.get("continuation") or (view.get("deadline") or 0) > time.time()
-        if (stage == "asked" and (view.get("material") or {}).get("purpose") in ("review", "topic")
+        material = view.get("material") or {}
+        if (stage == "asked" and material.get("purpose") in ("review", "topic") and material.get("opening") == "independent"
                 and any(j["job"] in selected for j in self.opening(view))):
             # A blind review with a refused opinion. Its repeat completes the review before the owner reveals it.
             again = any(j.get("repeated") for j in view["jobs"] if j["job"] in selected)

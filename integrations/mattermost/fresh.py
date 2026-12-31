@@ -105,8 +105,13 @@ def command(bridge, post, root, view, choice, op, question, say, signature):
     return True
 
 
+def request(view):
+    """The latest turn, apart from reports the participants added later."""
+    return next(j for j in reversed(view["jobs"]) if j.get("asked_by") != j["seat"])
+
+
 def withdraw(bridge, post, root, view, busy, say, signature):
-    job = next(j for j in reversed(view["jobs"]) if j.get("asked_by") != j["seat"])
+    job = request(view)
     if view["can"]["unrequest"] != "ok" or busy:
         say(t("No pending one-off request with an uncertain start. Check `!glad status`."))
         return

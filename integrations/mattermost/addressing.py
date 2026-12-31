@@ -257,12 +257,18 @@ def preview(bridge, root, view, op, text, say, post, signature):
     select = lambda target: bridge.call("cite", "set", *thread, *origin, room, "--", target)
     pin = (select(text) if op == "quote" else
            bridge.call("cite", "switch", *thread, *origin, "--material", op, room, *(["--", text] if text else [])))
-    if (op == "quote" and not pin.get("refused") and not text[-1:].isdigit()
+    # The engine read the room later than this bridge. What came in between was never checked here.
+    moved = lambda: not pin.get("refused") and pin["after"] != view["jobs"][-1]["job"]
+    if (op == "quote" and not pin.get("refused") and not moved()
             and not published(bridge, view["jobs"][pin["answer"]-1], root)):
         # The latest answer of the room is in another thread. This one may have its own.
-        own = [i for i, j in enumerate(view["jobs"], 1) if j.get("shared") is not False and published(bridge, j, root)]
-        if own:
-            pin = select(f"{text} {own[-1]}")
+        own = [(j.get("answer_seq") or 0, i) for i, j in enumerate(view["jobs"], 1)
+               if j.get("shared") is not False and published(bridge, j, root)]
+        # With a number of the owner's own this names nobody, and the first selection stays refused.
+        if own and not (nearest := select(f"{text} {max(own)[1]}")).get("refused"):
+            pin = nearest
+    if moved():
+        pin = dict(refused="stale")
     def refuse(why):
         bridge.call("cite", "drop", *thread)
         say(safe(why))

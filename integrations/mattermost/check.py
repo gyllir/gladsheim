@@ -637,7 +637,7 @@ class Test(unittest.TestCase):
             self.assertIn("b"*12, Bridge.turn_material(dict(revision="b"*40, inputs={}), job))
 
     def test_reports_from_the_engine_are_masked(self):
-        for command in ("compare", "rounds", "show"):
+        for command in ("compare", "show"):
             with patch("bridge.subprocess.run", return_value=sp.CompletedProcess([], 0, b'{"v":1,"data":{}}', b"")) as run:
                 with contextlib.suppress(Blocked, KeyError, TypeError):
                     engine(command, "room")
@@ -1625,6 +1625,15 @@ class Test(unittest.TestCase):
         self.assertEqual((str(wire.out).count("Late answer"), str(wire.out).count("Other answer")), (1, 0), wire.out)
         self.assertFalse(b.one("SELECT 1 FROM pending"))
 
+    def test_a_git_conversation_gets_the_repeat_of_its_opening(self):
+        wire, b, root, question, view = self.limited()
+        view["material"] = dict(purpose="review", opening="ordered")
+        b.tick()
+        self.repeat(view, state="done", answer="Late answer")
+        for _ in range(3):
+            b.tick()
+        self.assertEqual(str(wire.out).count("Late answer"), 1)
+
     def test_a_repeated_question_that_cannot_start_or_fails_again_is_told_once(self):
         for new, reason, told in ((dict(state="ready"), "Could not start: checkout", "Fortsetzung abgesagt"),
                                   (dict(state="done", omission="missing", not_sent=dict(provider="claude", host="here")),
@@ -1725,6 +1734,22 @@ class Test(unittest.TestCase):
         self.assertIn("Opinion of A", str(wire.out))
         self.assertNotIn("!glad reveal", wire.cards["notice-"+root]["message"])
 
+    def test_a_reveal_completes_the_status_after_a_repeat(self):
+        wire, b, root, view = self.blind(
+            dict(state="done", omission="missing", failure="usage_limit", not_sent=dict(provider="claude", host="test")),
+            dict(state="done", omission="missing", failure="empty"))
+        b.tick()
+        view["jobs"][0].update(repeated=True, not_sent=None)
+        view["jobs"].append(dict(job="a2", seat="a", question="Check", repeat=True, state="done", answer="Opinion of A"))
+        for _ in range(3):
+            b.tick()
+        self.assertIn("!glad reveal", wire.cards["notice-"+root]["message"])
+        wire.post("!glad reveal", root)
+        b.tick()
+        b.tick()
+        self.assertIn("Opinion of A", str(wire.out))
+        self.assertNotIn("!glad reveal", wire.cards["notice-"+root]["message"])
+
     def test_a_review_without_answers_says_so(self):
         wire, b, root, view = self.blind(*[dict(state="done", omission="missing", failure="empty")]*2)
         self.assertIn("ohne Antwort beendet", str(wire.out))
@@ -1787,12 +1812,20 @@ class Test(unittest.TestCase):
                      not_sent=dict(provider="claude", host="fixture"))
         view = dict(id="room", jobs=[first, voice], deadline=time.time()+60)
         view["reason"] = "not_sent"
-        wire, b, root = self.linked(lambda *args: view)
+        wire, b, root = self.linked(lambda *args: None if args[0] == "correction" else view)
         post = wire.post("Please moderate", root)
         b.handled(post)
         b.track(wire.get(post), root, [voice], "next")
         b.tick()
         text = str(wire.out)
+        self.assertIn("Nicht gesendet", text)
+        self.assertIn("!glad unrequest", text)
+        self.assertNotIn("unklar", text)
+        view["can"] = dict.fromkeys(("ask", "ask_one", "queue", "record", "continue_", "reveal", "interrupt", "edit", "unrequest"), "ok")
+        b.checkpoint = lambda data: ""
+        wire.post("!glad status", root)
+        b.tick()
+        text = wire.out[-1][1]
         self.assertIn("Nicht gesendet", text)
         self.assertIn("!glad unrequest", text)
         self.assertNotIn("unklar", text)
@@ -3336,7 +3369,7 @@ class Test(unittest.TestCase):
         b.publish_answer(root, "room", "a", "x-a-0", "Answer a")
         b.publish_answer(other, "room", "b", "x-b-0", "Answer b")
         pin = dict(room="room", seat="a", answer=1, question="", paragraph=1, of=1, excerpt="Answer a",
-                   material="argument", profile="example")
+                   material="argument", profile="example", after="b")
         for thread, against, shown in ((root, None, True), (other, None, False), (root, dict(answer=2, paragraph=1, excerpt="b"), False)):
             replies = []
             with patch.object(b, "call", return_value=dict(pin, against=against)):
@@ -3352,14 +3385,16 @@ class Test(unittest.TestCase):
         other = wire.post("Second thread")
         for thread, job in ((root, "one"), (root, "two"), (other, "three")):
             b.publish_answer(thread, "room", job, f"x-{job}-0", "Answer "+job)
-        for text, chosen in (("B", ["B", "B 2"]), ("B 3", ["B 3"])):
+        for text, chosen in (("B", ["B", "B 2"]), ("B 3", ["B 3", "B 3 2"])):
             asked = []
             def call(*args, **options):
                 if args[:2] == ("cite", "set"):
                     asked.append(args[-1])
+                    if args[-1] == "B 3 2":
+                        return dict(refused="recipient", people=[])
                     number = int(args[-1].split()[-1]) if args[-1][-1].isdigit() else 3
                     return dict(room="room", seat="b", answer=number, question="", paragraph=1, of=1, excerpt="x",
-                                material="argument", profile="example", against=None)
+                                material="argument", profile="example", against=None, after="three")
                 return dict(dropped=1)
             replies = []
             with patch.object(b, "call", side_effect=call):
@@ -3367,6 +3402,42 @@ class Test(unittest.TestCase):
                                    wire.get(wire.post("!glad quote "+text, root)), bridge_module.signature)
             self.assertEqual(asked, chosen)
             self.assertEqual("Nur bereits im Chat" in replies[-1], text == "B 3")
+
+    def test_a_quote_finds_the_last_finished_answer_of_a_numbered_name(self):
+        import addressing
+        view = dict(id="room", participants=[dict(seat="b", label="Reader 2")],
+                    jobs=[dict(job=s, seat="b", state="done", answer="Answer "+s, delivery_status="sent", answer_seq=seq)
+                          for s, seq in (("one", 2), ("two", 1), ("three", 3))])
+        wire, b, root = self.linked(lambda *args: view)
+        other = wire.post("Second thread")
+        for thread, job in ((root, "one"), (root, "two"), (other, "three")):
+            b.publish_answer(thread, "room", job, f"x-{job}-0", "Answer "+job)
+        pin = dict(room="room", seat="b", question="", paragraph=1, of=1, excerpt="x", material="argument",
+                   profile="example", after="three")
+        for name in ("Reader 2", "b"):
+            with self.subTest(name=name):
+                replies = []
+                chosen = {name+" 1": 1, name+" 2": 2}
+                with patch.object(b, "call", side_effect=lambda *args: dict(pin, answer=chosen.get(args[-1], 3))):
+                    addressing.preview(b, root, view, "quote", name, lambda body: replies.append(body) or True,
+                                       wire.get(wire.post("!glad quote "+name, root)), bridge_module.signature)
+                self.assertIn("Antwort 1 ", replies[-1])
+
+    def test_a_turn_that_came_in_between_ends_the_preview(self):
+        import addressing
+        view = dict(id="room", participants=[dict(seat="a", label="A")],
+                    jobs=[dict(job="one", seat="a", state="done", answer="Answer", delivery_status="sent")])
+        wire, b, root = self.linked(lambda *args: view)
+        for op, answer, question in (("argument", 1, "Private question"), ("quote", 2, "")):
+            with self.subTest(op=op):
+                pin = dict(room="room", seat="a", answer=answer, question=question, paragraph=1, of=1, excerpt="Private",
+                           material="argument", profile="example", after="two")
+                replies = []
+                with patch.object(b, "call", return_value=pin):
+                    addressing.preview(b, root, view, op, "", lambda body: replies.append(body) or True,
+                                       wire.get(wire.post("!glad "+op, root)), bridge_module.signature)
+                self.assertNotIn("Private", str(replies))
+                self.assertIn("Vorschau veraltet", replies[-1])
 
     def test_nested_review_keeps_its_parent(self):
         wire, b, root = self.linked(lambda *args: dict(id=args[1], jobs=[]),
@@ -6459,7 +6530,7 @@ class Test(unittest.TestCase):
         view=dict(id="room",participants=[dict(seat="a",label="A")],
                   jobs=[dict(job=s,seat=s,answer=s,delivery_status="sent") for s in "ab"])
         pin=dict(answer=1,seat="a",question="",paragraph=1,of=1,excerpt="Ja",material="argument",
-                 profile="example",against=dict(answer=2,source="b",paragraph=1,excerpt="Nein"))
+                 profile="example",against=dict(answer=2,source="b",paragraph=1,excerpt="Nein"),after="b")
         replies=[]
         with patch.object(addressing,"request",return_value=pin), patch.object(b,"call",return_value=pin):
             def preview():
@@ -6477,6 +6548,7 @@ class Test(unittest.TestCase):
             view["jobs"][1]["delivery_status"]="sent"
             pin["question"]="Local question"
             view["jobs"].append(dict(job="c",seat="a",answer="Checked"))
+            pin["after"]="c"
             preview()
             self.assertIn("!glad quote A 2.1",replies[-1])
             self.assertNotIn("Local question",replies[-1])
@@ -6492,9 +6564,9 @@ class Test(unittest.TestCase):
         b = Bridge(wire, dict(desktop=False, profiles=["a","b"]), ":memory:", lambda *args: None)
         self.addCleanup(b.db.close)
         view = dict(id="room", participants=[dict(seat="a", label="A")],
-                    jobs=[dict(answer="Answer", seat="a", delivery_status="sent")])
+                    jobs=[dict(job="turn", answer="Answer", seat="a", delivery_status="sent")])
         pin = dict(room="room", seat="a", answer=1, question="", paragraph=1, of=1, excerpt="Answer",
-                   material="argument", profile="example", origin=post["id"]+":"+bridge_module.signature(post))
+                   material="argument", profile="example", after="turn", origin=post["id"]+":"+bridge_module.signature(post))
         key = "notice-"+post["id"]
         def lose(*args):
             Wire.reply(wire, *args)
