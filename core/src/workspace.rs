@@ -345,22 +345,26 @@ fn local_git(dir: &Path) -> Result<Command> {
         ]);
     Ok(cmd)
 }
+/// Git with the owner's own settings, always for this repository.
+fn owner_git(repo: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(repo);
+    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"] {
+        cmd.env_remove(key);
+    }
+    cmd
+}
 /// One value of the owner's own Git settings for a repository, empty if unset.
 /// `local_git` leaves these out.
 pub(crate) fn owner_config(repo: &Path, kind: &str, key: &str) -> Result<String> {
-    let value = Command::new("git")
-        .current_dir(repo)
+    let value = owner_git(repo)
         .args(["config", kind, "--get", key])
         .output()?;
     Ok(String::from_utf8(value.stdout)?.trim().to_owned())
 }
 /// Where a push to this remote goes with the owner's Git settings. Contacts nothing.
 pub(crate) fn push_urls(repo: &Path, remote: &str) -> Result<Vec<String>> {
-    let value = Command::new("git")
-        .current_dir(repo)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
+    let value = owner_git(repo)
         .args(["remote", "get-url", "--push", "--all", "--", remote])
         .output()?;
     Ok(String::from_utf8(value.stdout)?
@@ -398,7 +402,7 @@ pub(crate) fn git_code(dir: &Path, args: &[&str]) -> Result<(Option<i32>, String
     let out = local_git(dir)?.args(args).output()?;
     Ok((out.status.code(), String::from_utf8(out.stdout)?))
 }
-fn raw_git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn raw_git(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(git_bytes(dir, args)?)?)
 }
 pub(crate) fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
@@ -2169,6 +2173,12 @@ fn run_command(
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn owner_settings_come_from_the_named_repository() {
+        let cmd = owner_git(Path::new("."));
+        assert!(cmd.get_envs().any(|e| e == ("GIT_DIR".as_ref(), None)));
+    }
 
     fn repo() -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().unwrap();

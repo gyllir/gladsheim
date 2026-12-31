@@ -625,9 +625,14 @@ fn plan(
     let exists = existing.as_deref() == Some(commit.as_str());
     // Also refused: an unborn HEAD on that name, which would change what the checkout shows.
     ensure!(
-        (existing.is_none() || exists)
-            && git(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(full.as_str()),
+        exists
+            || existing.is_none()
+                && git(&["symbolic-ref", "--quiet", "HEAD"]).ok().as_deref() != Some(full.as_str()),
         "Branch {branch} exists in {name}. Choose a new name; an existing branch is never moved"
+    );
+    ensure!(
+        !exists || onto.as_deref() != Some(branch),
+        "Branch {branch} already holds this accepted work. Name the branch it is meant for with --onto"
     );
     if let Some(other) = sources::conflicting_ref(dir, "refs/heads/", &full)? {
         anyhow::bail!("Git cannot keep branch {branch} next to {other}. Choose another name");
@@ -658,15 +663,19 @@ fn plan(
             ),
         }
     };
-    let changed = trial(&[
-        "diff",
-        "--name-only",
-        "--no-renames",
-        "-z",
-        &work.base,
-        &commit,
-        "--",
-    ])?;
+    // Untrimmed: the first name can start with a space.
+    let changed = workspace::raw_git(
+        scratch.path(),
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            &work.base,
+            &commit,
+            "--",
+        ],
+    )?;
     let (files, files_total) = listed(&changed, 0);
     // A name for the resolution that is free as a branch and as a folder next to the checkout.
     let free = |c: &String| {
@@ -829,8 +838,9 @@ fn steps(p: &Plan) -> Vec<String> {
             ),
             match &p.resolve {
                 Some(resolve) => format!(
-                    "Resolve in a worktree of its own, so {branch} keeps the accepted work and your checkout with its local changes stays as it is: in {name} run `git worktree add ../{} -b {resolve} {branch}`, then in that new folder `git merge {}`, fix the listed files and commit.",
+                    "Resolve in a worktree of its own, so {branch} keeps the accepted work and your checkout with its local changes stays as it is: in {name} run `git worktree add ../{} -b {resolve} {}`, then in that new folder `git merge {}`, fix the listed files and commit.",
                     folder(resolve),
+                    quote(&full_if_ambiguous(&p.path, branch)),
                     quote(&full_if_ambiguous(&p.path, onto))
                 ),
                 None => format!(
@@ -846,7 +856,7 @@ fn steps(p: &Plan) -> Vec<String> {
     steps
 }
 
-/// The target as `git merge` needs it: `@` or the name of a tag would mean something else.
+/// A branch as `git merge` and `git worktree add` need it: `@` or the name of a tag would mean something else.
 fn full_if_ambiguous(dir: &Path, branch: &str) -> String {
     let tag = format!("refs/tags/{branch}");
     if branch == "@" || workspace::git(dir, &["rev-parse", "--verify", "--quiet", &tag]).is_ok() {
@@ -1065,7 +1075,9 @@ fn private(word: &str, room: &str) -> bool {
     let local = prefixes.iter().any(|p| {
         bare.match_indices(p).any(|(i, _)| {
             !bare[..i].ends_with(|c: char| c.is_alphanumeric() || "/._-~+*)]}".contains(c))
-        })
+        }) || ["-I", "-L", "-F", "-isystem"]
+            .iter()
+            .any(|flag| word.contains(&format!("{flag}{p}")))
     }) || bare.split(['=', '(', '"', '\'', '`']).any(|part| {
         part.starts_with(|c: char| c.is_ascii_alphabetic())
             && matches!(part.get(1..3), Some(":\\" | ":/"))
@@ -1137,9 +1149,14 @@ fn handover(work: &Accepted, target: &Entry, rec: &Record, remote: &str) -> Resu
     };
     sources::valid_name(remote)?;
     // Read from the checkout's settings only. No remote is contacted.
-    let mut url = workspace::git(dir, &["config", "--get", &format!("remote.{remote}.url")])
-        .ok()
-        .filter(|u| !u.is_empty());
+    // Git fetches from the first address. Further ones only receive pushes.
+    let mut url = workspace::git(
+        dir,
+        &["config", "--get-all", &format!("remote.{remote}.url")],
+    )
+    .ok()
+    .and_then(|all| all.lines().next().map(str::to_owned))
+    .filter(|u| !u.is_empty());
     let mut scan = crate::secrets::Scan::default();
     let mut pushed = workspace::push_urls(dir, remote)?;
     // Hide the whole address before deriving a repository or fork owner from it.
@@ -2298,6 +2315,15 @@ mod tests {
         // No dead end: the old approval is void, the new preview says that only
         // the record is missing, and approving it completes the adoption.
         assert!(fails(w.branch("topic", Some(&code))).contains("Preview again"));
+        // Also while the branch is checked out, once the target is named.
+        sh(&w.project, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
+        assert!(fails(w.branch("topic", None)).contains("--onto"));
+        let mut named = request(&w, None);
+        if let Op::Branch { onto, .. } = &mut named {
+            *onto = Some("main".into());
+        }
+        assert_eq!(w.run(named)?["preview"]["exists"], true);
+        sh(&w.project, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         let preview = w.branch("topic", None)?["preview"].clone();
         assert!(
             preview["summary"]
@@ -2337,6 +2363,9 @@ mod tests {
             "[diagnostics](/home/ana/client/report.log)",
             "host:/home/ana/client",
             "main.rs,/home/ana/client",
+            "-I/home/ana/sdk/include",
+            "CFLAGS=-isystem/opt/sdk/include",
+            "`-L/home/ana/lib`",
             "file:/home/ana/client",
             r"C:\Users\Alice\private",
             "C:/Users/Alice/private",
@@ -2728,6 +2757,13 @@ mod tests {
         let plan = super::handover(&work, &target, &work.adopted[0], "origin")?;
         assert_eq!(plan["handover"]["pull_request"]["head"], "topic");
         assert_eq!(plan["handover"]["commands"].as_array().unwrap().len(), 4);
+        // A second address of the remote is a mirror. The first one is fetched.
+        sh(&p, &["config", "--unset-all", "remote.origin.pushurl"]);
+        let mirror = "https://github.com/ana/app";
+        sh(&p, &["config", "--add", "remote.origin.url", mirror]);
+        let plan = super::handover(&work, &target, &work.adopted[0], "origin")?;
+        let argv = &plan["handover"]["commands"][3]["argv"];
+        assert_eq!(argv[4], "acme/app", "{argv}");
         Ok(())
     }
 
@@ -2816,6 +2852,20 @@ mod tests {
     }
 
     #[test]
+    fn a_leading_space_stays_in_the_first_file_name() -> Result<()> {
+        let mut w = world();
+        let old = std::mem::replace(&mut w.revision, commit(&w.checkout, " a", "x\n"));
+        w.db.execute(
+            "UPDATE work_orders SET result=replace(result,?,?)",
+            params![old, w.revision],
+        )?;
+        w.accept();
+        let preview = w.branch("topic", None)?["preview"].take();
+        assert_eq!(preview["files"], json!([" a", "f"]));
+        Ok(())
+    }
+
+    #[test]
     fn a_tag_of_the_same_name_does_not_replace_the_target_branch() -> Result<()> {
         let mut w = World::accepted();
         sh(&w.project, &["tag", "main"]);
@@ -2825,6 +2875,12 @@ mod tests {
         assert_eq!(preview["state"], "conflict");
         let summary = preview["summary"].as_str().unwrap();
         assert!(summary.contains("`git merge refs/heads/main`"), "{summary}");
+        assert!(summary.contains("-b topic-resolved topic`"), "{summary}");
+        sh(&w.project, &["tag", "topic", &w.base]);
+        let tagged = w.branch("topic", None)?["preview"]["summary"].clone();
+        let full = "-b topic-resolved refs/heads/topic`";
+        assert!(tagged.as_str().unwrap().contains(full), "{tagged}");
+        sh(&w.project, &["tag", "-d", "topic"]);
         // The steps changed with the tag: a code for the other wording is void.
         sh(&w.project, &["tag", "-d", "main"]);
         let error = fails(w.branch("topic", preview["approval"].as_str()));

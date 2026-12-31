@@ -80,6 +80,11 @@ Handing work over
 
 - `delegate --with-edits` goes on to test and review when your edits already complete the task. It refuses unresolved conflict blocks in them and checks large deletions for secrets.
 - `delegate` names the assignment in its adoption command, the way to continue after a usage limit, and when an answer cannot continue the work.
+- `delegate` shows a verdict only for the current commit. Repeating an approved command also shows unmet criteria.
+- `adopt` completes a missing record while the branch is checked out, if you name the target with `--onto`.
+- `adopt` uses the author settings of the target checkout even if `GIT_DIR` names another one. The suggested worktree command works when a tag has the name of the branch.
+- The handover hides local paths in compiler options such as `-I/home/…` and names the repository your remote fetches from.
+- The adoption preview keeps a space at the start of the first file name.
 - The next adoption command always names the assignment you previewed. The suggested branch for a conflict avoids names Git would refuse.
 - The handover hides IPv4 addresses next to punctuation. Its title skips blank lines.
 - `adopt handover` works after the evidence of the assignment expired.
