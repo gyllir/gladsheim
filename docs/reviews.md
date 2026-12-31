@@ -258,6 +258,8 @@ For a held assignment use `gladsheim work ROOM resume --at-reset`, enter
 seat or step, client, model and start time (engine local time and UTC)
 in the reply, `show`, the TUI or `!glad status`. Cancel with
 `gladsheim resume ROOM --cancel`, **U**, `!glad resume cancel` or by pausing.
+A question from a Mattermost thread is answered in that thread, unless the
+thread has moved on to a new question or another room.
 
 The same seat gets the same question and profile as a new turn. The rest
 of an approved round can then continue. An assignment resumes the held

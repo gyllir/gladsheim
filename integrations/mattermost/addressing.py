@@ -232,11 +232,14 @@ def published(bridge, job, root=None):
         and not job.get("omission")
         and (
             job.get("delivery_status") == "sent"
-            # A later part without a receipt may never have arrived.
+            # A later part without a receipt may never have arrived. While the parts are kept,
+            # only the last receipt says that all of them did. The terminal has a status instead.
             or bridge.one(
-                "SELECT 1 FROM outbox WHERE id LIKE ?1||'0' AND receipt IS NOT NULL"
-                " AND NOT EXISTS(SELECT 1 FROM outbox WHERE id LIKE ?1||'%' AND receipt IS NULL)",
-                "%-" + job["job"] + "-",
+                "SELECT 1 FROM outbox WHERE id LIKE ?1||'-0' AND receipt IS NOT NULL"
+                " AND NOT EXISTS(SELECT 1 FROM outbox WHERE id LIKE ?1||'-%' AND receipt IS NULL)"
+                " AND (id NOT LIKE 'parts-%' OR EXISTS(SELECT 1 FROM outbox WHERE id LIKE 'complete-'||?1)"
+                " OR ?2 IS NULL AND NOT EXISTS(SELECT 1 FROM drafts WHERE prefix LIKE ?1))",
+                "%-" + job["job"], job.get("delivery_status"),
             )
         )
     )

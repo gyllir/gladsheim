@@ -521,7 +521,7 @@ class Limits(pilot.Pilot):
             self.assertNotIn("abgelehnt", fallback)
             self.assertIn("No findings.", fallback)
 
-    def test_private_thread_gets_the_repeated_answer(self):
+    def test_thread_gets_the_answers_after_a_reset(self):
         wire = Wire()
         config = dict(profiles=["claude:fixture:low", "codex:fixture:low"],
                       conversation=True, url="https://chat.invalid", channel=wire.channel)
@@ -537,19 +537,42 @@ class Limits(pilot.Pilot):
                     time.sleep(.05)
                 self.fail(wire.out[-1])
 
-            idle = lambda: not bridge.one("SELECT count(*) FROM pending")
+            idle = lambda: not bridge.one("SELECT count(*) FROM pending WHERE stage!='asked'")
             root = wire.post("!glad chat clean-review-case opening")
             ticks(idle)
             room = bridge.one("SELECT room FROM active_threads WHERE root=?", root)
-            wire.post("!glad a clean-review-case claude-window-block", root)
-            ticks(idle)
-            self.future_reset(room)
+
+            def limited(question):
+                (self.root / "reset").unlink(missing_ok=True)
+                wire.post(question, root)
+                ticks(lambda: idle() and self.ok("show", room).get("current_limits"))
+                self.future_reset(room)
+
+            def answers(count):
+                before = str(wire.out).count("No findings.")
+                (self.root / "reset").touch()
+                self.due(room)
+                ticks(lambda: str(wire.out).count("No findings.") == before + count)
+                self.assertFalse(bridge.one("SELECT count(*) FROM pending"))
+
+            limited("!glad a clean-review-case claude-window-block")
             wire.post("!glad resume at reset", root)
             ticks(lambda: self.ok("show", room).get("continuation"))
-            before = str(wire.out).count("No findings.")
-            (self.root / "reset").touch()
+            answers(1)
+            wire.post("!glad order round-robin", root)
+            bridge.tick()
+            limited("!glad next clean-review-case codex-window-block reset-round")
+            self.assertEqual(self.ok("show", room)["jobs"][-1]["seat"], "a")
+            self.ok("resume", room, "--at-reset")
+            answers(2)
+
+            limited("!glad a clean-review-case claude-window-block again")
+            self.ok("resume", room, "--at-reset")
+            self.kill()
+            self.work.rename(self.root / "unavailable")
             self.due(room)
-            ticks(lambda: str(wire.out).count("No findings.") > before)
+            self.launch("--enable-native")
+            ticks(lambda: "konnte nicht starten" in str(wire.out))
             self.assertTrue(idle())
 
     def test_overage_keeps_success_and_separate_weekly_warning(self):

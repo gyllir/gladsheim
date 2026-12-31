@@ -1490,7 +1490,7 @@ class Bridge:
             self.db.execute("BEGIN IMMEDIATE")
             if (self.db.execute(state, (root,)).fetchone() != before
                     or not -30000 <= now()-p["create_at"] <= 120000
-                    or self.one("SELECT 1 FROM pending WHERE root=?", root)
+                    or self.one("SELECT 1 FROM pending WHERE root=? AND stage!='asked'", root)
                     or not self.one("SELECT 1 FROM proposals WHERE root=?1 AND json_extract(data,'$.origin')=?1", root)
                     # A retried refresh can run after a newer one. The time only moves forward.
                     or self.one("SELECT 1 FROM edits WHERE root=? AND since>=?", root, p["create_at"])):
@@ -1792,7 +1792,7 @@ class Bridge:
             op, question = "chat", parts[1]
         if plain and heard["why"] and not attached:
             reason = projects.explain(self, root, msg)
-            if reason:
+            if reason and not (msg != root and self.quoted(root)):
                 say(reason)
                 return
         if plain:
@@ -2346,9 +2346,6 @@ class Bridge:
                             result = self.call("work", room, "resume", "--at-reset")
                         else:
                             result = self.call("resume", room, "--at-reset")
-                    # The answer to the repeated question belongs under the message that asked it.
-                    self.db.execute("UPDATE questions SET id='repeat-'||substr(id,7),room=? WHERE id=?",
-                                    ("repeat-"+room, "limit-"+str((result.get("continuation") or {}).get("job"))))
                     say(continuation(result))
                 except Blocked as error:
                     say(continuation_problem(getattr(error, "detail", "")))
@@ -2370,12 +2367,14 @@ class Bridge:
                         shown = True
                 if not shown and (record := additions(view["jobs"])):
                     details += "\n" + record
-                if not shown and view.get("current_limits"):
-                    details += "\n" + addressing.limit_text(view["current_limits"])
-                if view.get("continuation") or view.get("continuation_reason"):
+                private = {j["job"] for j in view["jobs"] if j.get("shared") is False}
+                limits = [n for n in view.get("current_limits", []) if n.get("job") not in private]
+                if not shown and limits:
+                    details += "\n" + addressing.limit_text(limits)
+                if view.get("continuation_reason") or view.get("continuation") and view["continuation"].get("job") not in private:
                     details += "\n" + continuation(view)
                 for job in view["jobs"]:
-                    if job.get("shared") is not False and (reason := turn_problem(job)):
+                    if job["job"] not in private and (reason := turn_problem(job)):
                         details += f"\n{addressing.name(job)} · {reason}"
                 checkpoint = self.checkpoint(self.call("progress",room))
                 if (test := view.get("project_test")) and not test.get("running"):
@@ -2468,7 +2467,7 @@ class Bridge:
                     target, stamp = self.db.execute("SELECT root,stamp FROM pending WHERE id=?", (busy,)).fetchone()
                     self.update(busy, target, stamp, t("Round stopped."), set())
                     self.last.pop(busy, None)
-                if not view.get("project_test") or self.one("SELECT receipt FROM outbox WHERE id=?", "test-"+room):
+                if not missing and (not view.get("project_test") or self.one("SELECT receipt FROM outbox WHERE id=?", "test-"+room)):
                     self.db.execute("DELETE FROM pending WHERE id=?", (busy,))
                 self.advance(room)
                 say(t("Room stopped. Requests already sent may continue.") + missing)
@@ -3030,29 +3029,6 @@ class Bridge:
         self.db.execute("INSERT INTO pending VALUES(?,?,?,?,?)",
                         (p["id"], root, signature(p), json.dumps([j["job"] for j in jobs]), stage))
 
-    def repeats(self):
-        """Follow questions the engine asks once more after a usage limit."""
-        for key, room, root, msg, stamp in self.db.execute(
-                "SELECT * FROM questions WHERE id LIKE 'repeat-%'").fetchall():
-            try:
-                view = self.call("show", room.removeprefix("repeat-"))
-            except (Blocked, OSError, ValueError, subprocess.SubprocessError) as error:
-                if "room was deleted" in getattr(error, "detail", ""):
-                    self.db.execute("DELETE FROM questions WHERE id=?", (key,))
-                continue
-            old = next((j for j in view["jobs"] if "repeat-"+j["job"] == key), {})
-            if old.get("repeated"):
-                new = next(j for j in view["jobs"][view["jobs"].index(old)+1:]
-                           if (j["seat"], j["question"]) == (old["seat"], old["question"]))
-                if not self.db.execute("INSERT OR IGNORE INTO pending VALUES(?,?,?,?,?)",
-                                       (msg, root, stamp, json.dumps([new["job"]]),
-                                        "asked" if new.get("asked_by") else "publish")).rowcount:
-                    continue  # Another round of this thread goes first.
-                self.db.execute("DELETE FROM questions WHERE id=?", (key,))
-            elif not view.get("continuation"):
-                # Cancelled. The owner can still schedule it again.
-                self.db.execute("UPDATE questions SET id='limit-'||substr(id,8),room='' WHERE id=?", (key,))
-
     def busy(self, room, view):
         """The post whose round this bridge still delivers. While participants answer each other
         the engine says whether the room is free. Finished answers still go first."""
@@ -3060,6 +3036,13 @@ class Bridge:
                 "SELECT id,jobs,stage FROM pending JOIN active_threads USING(root) WHERE room=?", (room,)):
             if stage != "asked" or any(j["job"] in json.loads(jobs) and j.get("answer") for j in view["jobs"]):
                 return msg
+
+    @staticmethod
+    def repeated(view, job):
+        """The turn that took the place of one refused by a usage limit, or the turn itself."""
+        later = view["jobs"][view["jobs"].index(job)+1:]
+        return next((j for j in later if (j["seat"], j["question"]) == (job["seat"], job["question"])),
+                    job) if job.get("repeated") else job
 
     @staticmethod
     def led_to(view, jobs):
@@ -3287,7 +3270,7 @@ class Bridge:
                     "**{seat}**{role} · `{label}`{checkout} · Answer {index}\n\n",
                     seat=seat, role=role, label=label, checkout=checkout, index=index,
                 )
-                if asked:
+                if asked and j.get("asked_by"):
                     head = ""
                     body = t(
                         "**{asker} asked {seat}** · Answer {index} · {question}\n\n**{seat}**{material}\n"
@@ -3325,9 +3308,17 @@ class Bridge:
             return
         # What these answers asked other participants for follows under the same message.
         follow = self.led_to(view, jobs) if stage != "blind" else []
-        if asked and view["phase"] == "open":
-            # A failed start or an uncertain turn can still receive an answer.
-            follow = [j for j in jobs if j["state"] not in ("done", "cancelled")] + follow
+        limited = [j for j in jobs if j.get("failure") == "usage_limit"] if stage != "blind" else []
+        if (asked or limited) and view["phase"] == "open":
+            # A failed start or an uncertain turn can still receive an answer. So can a question that
+            # the engine asks once more after a usage limit, whoever scheduled it.
+            follow = [j for j in jobs if j["state"] not in ("done", "cancelled")] + limited + follow
+            follow = [self.repeated(view, j) for j in follow]
+            again = [self.repeated(view, j) for j in view["jobs"] if j.get("repeated")]
+            for j in jobs:
+                if j["state"] == "ready" and j in again and "Could not start" in (view.get("continuation_reason") or ""):
+                    self.notice("dropped-"+j["job"], root, msg, stamp, f"{addressing.name(j)} · {continuation(view)} "
+                                + t("Start this turn in the terminal, or skip it with `!glad interrupt` and then `!glad resume`."))
         follow = [j["job"] for j in view["jobs"] if j in follow]
         if asked and not finished and (running or not failed):
             self.db.execute("UPDATE pending SET jobs=? WHERE id=?", (json.dumps(follow), msg))
@@ -3337,7 +3328,7 @@ class Bridge:
             self.update(status, root, origin, *self.activity(choice, jobs, stage, view.get("paused"), live=True), live=live)
             return
         note = None
-        if failed and (not asked or any(j["state"] == "uncertain" for j in jobs)):
+        if failed and any(not asked or not j.get("asked_by") or j["state"] == "uncertain" for j in jobs):
             note = {"start_unknown": t("Delivery uncertain. Check locally. Withdraw with `!glad unrequest`. No automatic restart."),
                     "withdrawn": t("One-off request withdrawn. No automatic restart.")}.get(
                 view["round"]["reason"], t("Round incomplete. Check locally. No automatic restart."))
@@ -3364,9 +3355,8 @@ class Bridge:
                 note = "\n".join(problems + [note])
             if limits:
                 note = addressing.limit_text(limits) + "\n" + note
-            key = "failed-"+msg
-            if self.one("SELECT 1 FROM outbox WHERE id=?", key):
-                key += "-"+selected[-1]  # The question was asked again after a usage limit.
+            # Told once per turn. A question asked again after a usage limit is a new one.
+            key = "failed-"+next((j["job"] for j in jobs if j["state"] == "uncertain" or j.get("omission")), selected[0])
         elif stage == "blind" and public and view["phase"] != "open":
             # Revealed and decided at the terminal. The thread only shows answers revealed in chat.
             self.update(status, root, origin, refused()["closed"], set())
@@ -3376,7 +3366,7 @@ class Bridge:
             key = "ready-"+msg
             note = self.call_owner(fallback + t("Review complete. Reveal together with `!glad reveal`.")
                       + (t(" Return to the conversation with !glad back.") if self.one("SELECT room FROM review_threads WHERE root=?",root) else ""))
-        if finished and stage == "publish":
+        if finished and stage != "blind":
             if view.get("criterion_table") and any(j["job"] in selected for j in self.opening(view)):
                 table = addressing.criterion_table(view["criterion_table"])
                 for key, part in self.parts("criteria-"+msg, table):
@@ -3386,6 +3376,7 @@ class Bridge:
                     except Uncertain:
                         not_found(key, t("Criterion verdicts"))
                         break
+        if finished and stage == "publish":
             body = self.summary(view, choice, jobs, stage)
             if self.update(status, root, origin, body, set()) and not protected and not unsure:
                 # All chunks have receipts. Only this exact finished status can be removed.
@@ -3396,10 +3387,6 @@ class Bridge:
             self.db.execute("BEGIN IMMEDIATE")
             if note:
                 self.notice(key, root, msg, stamp, note)
-            for job in jobs if stage != "blind" else ():
-                if job.get("failure") == "usage_limit":
-                    self.db.execute("INSERT OR REPLACE INTO questions VALUES(?,'',?,?,?)",
-                                    ("limit-"+job["job"], root, msg, stamp))
             if follow:
                 self.db.execute("UPDATE pending SET jobs=?,stage='asked' WHERE id=?", (json.dumps(follow), msg))
             else:
@@ -4294,12 +4281,11 @@ class Bridge:
                 print("Addition status unavailable. Check the room.", file=sys.stderr)
             del self.addition_posts[msg]
             self.last.pop(msg, None)
-        self.repeats()
         for args in self.db.execute("SELECT * FROM pending").fetchall():
             try:
                 self.deliver(*args)
             except (Blocked, OSError) as error:
-                if "room was deleted" in getattr(error, "detail", ""):
+                if any(gone in getattr(error, "detail", "") for gone in ("room was deleted", "not a round of this room")):
                     self.db.execute("DELETE FROM pending WHERE id=?", (args[0],))
                     continue
                 print("Delivery held. Check source, audience and local state.", file=sys.stderr)

@@ -173,7 +173,7 @@ def reply_action(bridge, root, question):
         post = ticket.get("preview")
         if not post or bridge.channel.approval(post) is None:
             return "next"
-    if passive and int(time.time()*1000) > deadline(bridge,ticket,"renewable"):
+    if (passive or ticket.get("room") and ticket.get("ready")) and int(time.time()*1000) > deadline(bridge,ticket,"renewable"):
         # Nobody can use or renew it any more. The conversation goes on.
         bridge.db.execute("DELETE FROM proposals WHERE root=?", (root,))
         return "next"
@@ -319,8 +319,14 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             said.append(t("Source preview discarded. Nothing changed."))
         say(" ".join(said) or t("No pending proposal."))
         return
+    pending = db.execute("SELECT stage,jobs FROM pending JOIN active_threads USING(root) WHERE room=?", (room,)).fetchall()
+    # A question among participants gives way only until its turn starts.
+    asked = [job for stage, jobs in pending if stage == "asked" for job in json.loads(jobs)]
+    running = any(stage != "asked" for stage, _ in pending) or asked and any(
+        j["job"] in asked and (j["state"] in ("queued", "reserved") or j.get("answer"))
+        for j in bridge.call("show", room)["jobs"])
     if op == "back":
-        if bridge.one("SELECT id FROM pending WHERE root=?", root):
+        if running:
             say(t("Round in progress. Wait for it to finish or use !glad stop."))
             return
         if db.execute("DELETE FROM review_threads WHERE root=?", (root,)).rowcount:
@@ -333,12 +339,7 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
         # One thread keeps one parent. A second level would lose the way back.
         say(t("This thread already switched to another room. Return with `!glad back` first or send the command in the channel. Nothing started."))
         return
-    pending = db.execute("SELECT stage,jobs FROM pending JOIN active_threads USING(root) WHERE room=?", (room,)).fetchall()
-    # A question among participants gives way only until its turn starts.
-    asked = [job for stage, jobs in pending if stage == "asked" for job in json.loads(jobs)]
-    if any(stage != "asked" for stage, _ in pending) or asked and any(
-            j["job"] in asked and (j["state"] in ("queued", "reserved") or j.get("answer"))
-            for j in bridge.call("show", room)["jobs"]):
+    if running:
         say(
             t("Round in progress. Wait for answers before changing projects.")
             + (t(" Check again with !glad refresh.") if reaction is not None else "")

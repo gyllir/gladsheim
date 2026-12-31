@@ -75,9 +75,9 @@ def command(bridge, post, root, view, choice, op, question, say, signature):
         if not pin:
             say(t("Select a profile and paragraph with `!glad quote B 1.1` first. Nothing sent."))
             return True
-        question = question or (view["jobs"][-1]["point"]["question"] if pin.get("repeat_question") else pin["question"])
-        if re.fullmatch(r"(?:now|jetzt) [0-9a-f]{10}", question) and pin["question"]:
-            question = pin["question"] + " " + question
+        saved = view["jobs"][-1]["point"]["question"] if pin.get("repeat_question") else pin["question"]
+        if saved and (not question or re.fullmatch(r"(?:now|jetzt) [0-9a-f]{10}", question)):
+            question = f"{saved} {question}".strip()
         if not question:
             say(t("Send the question to the fresh reviewer with `!glad fresh Question`."))
             return True
