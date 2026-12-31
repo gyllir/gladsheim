@@ -266,6 +266,6 @@ fn notify_once_on_transition() {
     rooms[0]["notice"]["complete"] = json!(10);
     assert_eq!(
         m.changes(&rooms, 3, None, false, false),
-        ["An answer is needed · 2 rooms wait"]
+        ["A reply is missing · 2 rooms wait"]
     );
 }
