@@ -120,10 +120,8 @@ pub fn past(question: String, before: &mut Option<Vec<Value>>) -> String {
     if trail.is_empty() {
         before.clear();
     }
-    data["trail"] = trail
-        .strip_prefix(before.as_slice())
-        .unwrap_or(&trail)
-        .into();
+    // An earlier cut can have removed the start of one trail and not of the other.
+    data["trail"] = trail.into_iter().filter(|e| !before.contains(e)).collect();
     if !before.is_empty()
         && let Some(data) = data.as_object_mut()
     {
@@ -248,8 +246,9 @@ fn carry(view: &Value, asked: &Value, trail: &[Entry]) -> Result<String> {
         Some(first) => first.clone(),
         None => entries(asked),
     };
-    let trail = trail.strip_prefix(before.as_slice()).unwrap_or(trail);
-    request(view, ask, trail)
+    let mut trail = trail.to_vec();
+    trail.retain(|e| !before.contains(e));
+    request(view, ask, &trail)
 }
 
 /// Start from a concrete question without a discussion: a room with one
@@ -1455,6 +1454,25 @@ mod tests {
         past(first, &mut before);
         let second = longer["jobs"][at + 1]["question"].as_str().unwrap();
         assert!(past(second.to_owned(), &mut before).contains("THIRD-ANSWER"));
+        // A second, later selection hides what the first one still showed.
+        let mut twice = view.clone();
+        twice["setup"]["history_start"] = json!(at - 1);
+        let request = next(&twice, "THIRD-ANSWER");
+        let mut twice = answered(twice, request, Some(&reply));
+        twice["remaining"] = json!(3);
+        twice["setup"]["history_start"] = json!(at);
+        let on = brief(next(&twice, "FOURTH-ANSWER"));
+        let mut before = None;
+        let shown = [at, at + 1].map(|i| {
+            let question = twice["jobs"][i]["question"].as_str().unwrap();
+            past(question.to_owned(), &mut before)
+        });
+        for text in [&on, &shown[1]] {
+            assert!(
+                text.contains("THIRD-ANSWER") && !text.contains("SECOND-ANSWER"),
+                "{text}"
+            );
+        }
         // Steps that began in the selected history keep what they settled.
         view["setup"]["history_start"] = json!(at - 2);
         let on = brief(next(&view, "THIRD-ANSWER"));
