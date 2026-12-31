@@ -647,6 +647,228 @@ fn stopped_voice_can_be_passed_after_exit() -> Result<()> {
 }
 
 #[test]
+fn an_interrupted_turn_can_be_settled_and_the_room_deleted() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut db = open(&home.path().join("test.db"))?;
+    let id = held_room(home.path(), &mut db, 1)?;
+    let seat = Seat {
+        id: id.clone(),
+        seat: "a".into(),
+        release: true,
+        session: None,
+    };
+    apply(&mut db, seat)?;
+    let ask = |seat: &str| Challenge {
+        id: id.clone(),
+        seat: seat.into(),
+        question: "Next?".into(),
+        criterion: false,
+        shared_context: true,
+        after: None,
+    };
+    db.execute("UPDATE reviews SET remaining=9", [])?;
+    let job = key(last(&apply(&mut db, ask("a"))?));
+    start(&mut db, &job, CLAUDE)?;
+    complete_native(&mut db, job, "Answered.".into())?;
+    // A passed turn leaves the seat's profile for others to copy.
+    let job = key(last(&apply(&mut db, ask("a"))?));
+    apply(&mut db, Pass { job })?;
+    let copied = Request {
+        profile: None,
+        template: Some("a".into()),
+        ..moderation(&id, None)
+    };
+    preview(&mut db, copied)?;
+    let job = key(last(&apply(&mut db, ask("a"))?));
+    start(&mut db, &job, CLAUDE)?;
+    let after = job.clone();
+    apply(
+        &mut db,
+        Interrupt {
+            id: id.clone(),
+            after,
+        },
+    )?;
+    apply(&mut db, Stop { id: id.clone() })?;
+    let pass = || Pass { job: job.clone() };
+    assert!(apply(&mut db, pass()).is_err());
+    db.execute("UPDATE local_workers SET status='finished'", [])?;
+    assert!(apply(&mut db, Delete { id: id.clone() }).is_err());
+    apply(&mut db, pass())?;
+    assert!(apply(&mut db, pass()).is_err());
+    apply(&mut db, Delete { id })?;
+    Ok(())
+}
+
+/// A room with P1 in which A's last answer asks B, and nobody started B.
+fn asked_room(home: &std::path::Path, db: &mut Connection) -> Result<String> {
+    let id = held_room(home, db, 2)?;
+    for seat in ["a", "b"] {
+        apply(
+            db,
+            Seat {
+                id: id.clone(),
+                seat: seat.into(),
+                release: true,
+                session: None,
+            },
+        )?;
+    }
+    let source = key(&show(db, &id)?["jobs"][1]);
+    let checked = apply(
+        db,
+        Check {
+            approve: None,
+            again: false,
+            id: id.clone(),
+            seat: "a".into(),
+            source,
+            question: "Evidence?".into(),
+            against: None,
+            paragraph: None,
+            material: Some(MaterialChoice::Argument),
+            after: None,
+        },
+    )?;
+    by_hand(db, &key(last(&checked)), "Unclear")?;
+    let view = apply(
+        db,
+        Challenge {
+            id: id.clone(),
+            seat: "a".into(),
+            question: "Anything else?".into(),
+            criterion: false,
+            shared_context: true,
+            after: None,
+        },
+    )?;
+    by_hand(db, &key(last(&view)), "@Lin? Which test?")?;
+    assert_eq!(last(&show(db, &id)?)["state"], "ready");
+    Ok(id)
+}
+
+#[test]
+fn an_unstarted_question_gives_way_to_every_owner_request() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut db = open(&home.path().join("test.db"))?;
+    let gave_way = |view: &Value| {
+        let jobs = view["jobs"].as_array().unwrap();
+        let asked = jobs.iter().find(|j| j["asked_by"] == "a").unwrap();
+        assert_eq!(asked["omission"], "passed", "{view}");
+        assert_eq!(last(view)["state"], "ready");
+    };
+
+    // A summary by a seat and by a commissioned voice.
+    let id = asked_room(home.path(), &mut db)?;
+    let request = forseti::moderation(&show(&mut db, &id)?, "b", None)?;
+    gave_way(&apply(&mut db, request)?);
+    let id = asked_room(home.path(), &mut db)?;
+    gave_way(&confirmed(&mut db, "summary", moderation(&id, None))?.0);
+
+    // A guided question, bound to the room as shown.
+    let id = asked_room(home.path(), &mut db)?;
+    let view = show(&mut db, &id)?;
+    let discuss = |guard: String| Discuss {
+        id: id.clone(),
+        question: "Which queue first?".into(),
+        after: None,
+        order: Some(Order::Together),
+        setup: None,
+        guide: None,
+        guard: Some(guard),
+    };
+    assert!(apply(&mut db, discuss("other".into())).is_err());
+    gave_way(&apply(
+        &mut db,
+        discuss(gladsheim_core::guide::guard(&view)?),
+    )?);
+
+    // Recorded points: a preview changes nothing, the approval goes first.
+    let id = asked_room(home.path(), &mut db)?;
+    let check = |approve| Check {
+        approve,
+        again: false,
+        id: id.clone(),
+        seat: "a".into(),
+        source: "P1".into(),
+        question: String::new(),
+        against: None,
+        paragraph: None,
+        material: Some(MaterialChoice::Argument),
+        after: None,
+    };
+    let shown = apply(&mut db, check(None))?;
+    assert_eq!(last(&show(&mut db, &id)?)["state"], "ready");
+    let code = shown["approve"].as_str().unwrap().to_owned();
+    gave_way(&apply(&mut db, check(Some(code)))?);
+
+    let id = asked_room(home.path(), &mut db)?;
+    let mut req = recheck::Request {
+        id: id.clone(),
+        number: 1,
+        question: None,
+        criterion: Some("Windows".into()),
+        material: None,
+        repo: None,
+        revision: None,
+        seat: None,
+        independent: false,
+        client: None,
+        again: false,
+        approve: None,
+    };
+    let shown = apply(&mut db, Recheck(Box::new(req.clone())))?;
+    assert_eq!(last(&show(&mut db, &id)?)["state"], "ready");
+    req.approve = Some(shown["approve"].as_str().unwrap().into());
+    gave_way(&apply(&mut db, Recheck(Box::new(req)))?);
+    Ok(())
+}
+
+#[test]
+fn an_unstarted_turn_can_be_withdrawn_in_a_paused_or_expired_room() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut db = open(&home.path().join("test.db"))?;
+    for sql in ["paused=1", "deadline=1"] {
+        let id = asked_room(home.path(), &mut db)?;
+        let job = key(last(&show(&mut db, &id)?));
+        db.execute(&format!("UPDATE reviews SET {sql} WHERE id=?"), [&id])?;
+        assert!(by_hand(&mut db, &job, "late").is_err());
+        apply(&mut db, Pass { job })?;
+        assert_eq!(last(&show(&mut db, &id)?)["omission"], "passed");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_series_is_bound_to_the_people_it_was_approved_for() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut db = open(&home.path().join("test.db"))?;
+    let id = held_room(home.path(), &mut db, 2)?;
+    let seat = |release| Seat {
+        id: id.clone(),
+        seat: "b".into(),
+        release,
+        session: None,
+    };
+    apply(&mut db, seat(true))?;
+    let guard = gladsheim_core::guide::series(&show(&mut db, &id)?)?;
+    let ask = || Discuss {
+        id: id.clone(),
+        question: "Which queue first?".into(),
+        after: None,
+        order: Some(Order::Together),
+        setup: None,
+        guide: None,
+        guard: Some(format!("series:{guard}")),
+    };
+    apply(&mut db, seat(false))?;
+    assert!(apply(&mut db, ask()).is_err());
+    apply(&mut db, seat(true))?;
+    apply(&mut db, ask())?;
+    Ok(())
+}
+
+#[test]
 fn a_refused_request_books_nothing_and_a_withdrawn_voice_ends() -> Result<()> {
     let home = tempfile::tempdir()?;
     let mut db = open(&home.path().join("test.db"))?;

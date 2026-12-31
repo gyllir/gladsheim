@@ -972,6 +972,46 @@ fn local_history_requires_reveal_and_same_preview() -> Result<()> {
 }
 
 #[test]
+fn a_private_question_never_goes_to_the_channel() -> Result<()> {
+    use gladsheim_core::send::Submission;
+    let (_d, mut db, id, jobs) = fixture()?;
+    for job in jobs {
+        apply(&mut db, Start { job: job.clone() })?;
+        let text = "ok".into();
+        apply(&mut db, Answer { job, text })?;
+    }
+    apply(&mut db, Reveal { id: id.clone() })?;
+    let scope = "a".repeat(64);
+    db.execute("UPDATE reviews SET remaining=1", [])?;
+    db.execute(
+        "INSERT INTO chat_origins VALUES(?,?)",
+        [id.as_str(), &scope],
+    )?;
+    let mut ask = |shared_context| {
+        Submission {
+            token: format!("ask-{shared_context}"),
+            mattermost: Some(scope.clone()),
+            message: Challenge {
+                id: id.clone(),
+                seat: "a".into(),
+                question: "Why?".into(),
+                criterion: false,
+                shared_context,
+                after: None,
+            },
+            profiles: vec!["claude:fixture:low".into()],
+            resume: None,
+            label: Default::default(),
+        }
+        .accept(&mut db)
+    };
+    let refused = ask(false).unwrap_err().to_string();
+    assert!(refused.contains("--shared-context"), "{refused}");
+    assert!(ask(true)?.1);
+    Ok(())
+}
+
+#[test]
 fn recover_only_a_confirmed_private_review() -> Result<()> {
     use gladsheim_core::send::Submission;
     let (d, mut db, initial, _) = fixture()?;
@@ -2295,6 +2335,50 @@ fn held_seat_needs_no_client_and_shows_who_listens() -> Result<()> {
 }
 
 #[test]
+fn a_session_keeps_the_history_after_a_turn_it_never_answered() -> Result<()> {
+    let (_d, mut db, id, _) = fixture()?;
+    db.execute("UPDATE jobs SET state='done',answer='EARLIER-'||seat", [])?;
+    apply(&mut db, Reveal { id: id.clone() })?;
+    apply(
+        &mut db,
+        Seat {
+            id: id.clone(),
+            seat: "b".into(),
+            release: false,
+            session: None,
+        },
+    )?;
+    for passed in [true, false] {
+        let after = db.query_row("SELECT job FROM jobs ORDER BY rowid DESC", [], |r| r.get(0))?;
+        let view = apply(
+            &mut db,
+            Challenge {
+                id: id.clone(),
+                seat: "b".into(),
+                question: "And now?".into(),
+                after,
+                shared_context: true,
+                criterion: false,
+            },
+        )?;
+        let job = view["jobs"].as_array().unwrap().last().unwrap()["job"].clone();
+        if passed {
+            let job = job.as_str().unwrap().to_owned();
+            apply(&mut db, Pass { job })?;
+        }
+    }
+    let prompt = apply(
+        &mut db,
+        Prompt {
+            id,
+            seat: "b".into(),
+        },
+    )?;
+    assert!(prompt.to_string().contains("EARLIER-a"), "{prompt}");
+    Ok(())
+}
+
+#[test]
 fn ordered_round_survives_a_session_answer_and_restart() -> Result<()> {
     use gladsheim_core::{
         Order, apply_session,
@@ -3364,7 +3448,10 @@ fn private_and_approved_answers_give_no_extra_turn() -> Result<()> {
         Discuss {
             id: id.clone(),
             question: "approved".into(),
-            guard: Some(format!("series:{}", gladsheim_core::guide::guard(&before)?)),
+            guard: Some(format!(
+                "series:{}",
+                gladsheim_core::guide::series(&before)?
+            )),
             guide: None,
             order: Some(gladsheim_core::Order::Together),
             setup: None,

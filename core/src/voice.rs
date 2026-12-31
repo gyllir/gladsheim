@@ -276,9 +276,7 @@ pub(super) fn commission(
 fn place(db: &Connection, req: &Request) -> Result<TurnPlan<Placement>> {
     let id = req.id.as_str();
     enabled(db, id)?;
-    if matches!(req.task, Task::Check { .. }) {
-        mention::give_way(db, id)?;
-    }
+    mention::give_way(db, id)?;
     let view = state(db, id)?;
     let jobs = view["jobs"].as_array().context("missing turns")?;
     ensure!(
@@ -297,7 +295,7 @@ fn place(db: &Connection, req: &Request) -> Result<TurnPlan<Placement>> {
     };
     let profile = match (&req.profile, req.template.as_deref()) {
         (Some(profile), _) => profile.clone(),
-        (None, Some(seat)) => channel::previous_native(jobs, seat)
+        (None, Some(seat)) => channel::answered_native(jobs, seat)
             .map(|j| channel::profile_spec(&j["native"]))
             .with_context(|| {
                 format!(

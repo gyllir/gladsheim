@@ -660,6 +660,7 @@ pub(super) fn prepare(
         proposed: mut new,
         ..
     } = current;
+    mention::give_way(db, id)?;
     let job = fresh();
     let path = dir.path().to_str().context("invalid checkout path")?;
     if let (true, Some(profile)) = (req.independent, &req.client) {

@@ -117,10 +117,21 @@ Terminal
 - Opening advice ends with the reason when the client could not be started, and shows a long question in full.
 - Alerts say that the open room needs you when its client failed, stay silent when a background question brought no reply and no longer count deleted rooms.
 - **Ctrl** or **Alt** with a letter does nothing in the leave dialog. After archiving, the selection stays in place.
+- A repeated turn takes the place of the refused one: in the round's order and start, the exchange limit, the reading copy, guides, series, Forseti plans and the board.
+- A participant's question that nobody started no longer blocks guides, checks, rechecks, commissioned replies, moderation or scheduling a repeat.
+- A question from a participant that arrives in a paused or expired room is recorded as not asked.
+- `gladsheim pass JOB` withdraws an unstarted turn in a paused or expired room. It also settles an interrupted turn, so the room can be deleted.
+- A running session gets the full history until it has answered. Turns it never answered no longer count.
+- An independent second opinion is not repeated once your own answer is known.
 - Decision records name the checked original commit, list open objections of resolved points and stay readable after their evidence expired.
 - Shared histories say who asked a question, keep the question of a passed first turn and can be shared after a passed turn.
+- A private question is refused with a Mattermost destination instead of appearing in the channel.
 - `quote` without an answer number uses the latest published answer. Names that end in a number work.
+- A blind review is listed for its reveal once nothing is pending. Paused and stopped ones are not.
+- A notification says when a reply is missing.
+- Suggested and saved profiles come from turns that were answered. A saved group keeps the room's order and the brainstorm.
 - Search finds published answers of stopped rooms and no longer matches internal field names.
+- `gladsheim rounds` ignores missing replies from before the series, waits for long turns and stops when participants change.
 - `gladsheim source pin` accepts a tag of the remote. Files with a backslash or a leading space in their name no longer block updates and removal.
 - The check for a public GitHub repository no longer uses a login from `~/.netrc`.
 - `gladsheim tally` counts repeated assignment steps correctly and dates all steps of an assignment by its start. Answers given after a session left its seat count as yours.

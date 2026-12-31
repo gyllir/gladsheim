@@ -7,6 +7,7 @@
 //! `exchanges 2`), so the prototype needs no schema change; own columns when
 //! this stays.
 use super::*;
+use continuation::REPLACEMENT;
 use rusqlite::OptionalExtension;
 
 pub const DEFAULT_LIMIT: i64 = 2;
@@ -173,11 +174,11 @@ pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Resul
     if !matches!(discussion::purpose(tx, id)?.as_str(), "chat" | "brainstorm") {
         return Ok(asked);
     }
-    let (open, author, question): (bool, String, String) = tx.query_row(
-        "SELECT phase='open' AND paused=0 AND deadline>unixepoch()
-         AND EXISTS(SELECT 1 FROM shared_turns WHERE job=jobs.job),seat,jobs.question FROM jobs JOIN reviews ON review=id WHERE job=?",
+    let (open, active, author, question): (bool, bool, String, String) = tx.query_row(
+        "SELECT phase='open' AND EXISTS(SELECT 1 FROM shared_turns WHERE job=jobs.job),
+         paused=0 AND deadline>unixepoch(),seat,jobs.question FROM jobs JOIN reviews ON review=id WHERE job=?",
         [job],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
     // A moderator's reply hands nobody a turn: one explicit call, one answer.
     // The same holds for every commissioned voice.
@@ -186,17 +187,18 @@ pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Resul
     }
     // Only this answer can hand off to a question already waiting for its seat.
     // Capture it now, before another participant can create a new question.
-    if let Some(next) = tx
-        .query_row(
-            &format!(
-                "SELECT j.job FROM jobs j WHERE review=?1 AND seat=?2 AND state='ready'
+    if active
+        && let Some(next) = tx
+            .query_row(
+                &format!(
+                    "SELECT j.job FROM jobs j WHERE review=?1 AND seat=?2 AND state='ready'
                   AND {ASKED} AND j.rowid>(SELECT rowid FROM jobs WHERE job=?3)
                   ORDER BY j.rowid LIMIT 1"
-            ),
-            [id, &author, job],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?
+                ),
+                [id, &author, job],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
     {
         asked.push(next);
     }
@@ -209,13 +211,14 @@ pub(super) fn deliver(tx: &Connection, id: &str, job: &str, text: &str) -> Resul
          AND (j.job=?2 OR j.state NOT IN ('done','cancelled'))",
         )?
         .exists([id, job])?;
-    let limit = if series { 0 } else { limit(tx, id)? };
+    // A paused or expired room starts nothing. It still shows what was asked.
+    let limit = if series || !active { 0 } else { limit(tx, id)? };
     for (seat, ask, body) in parse(text, &people, &author) {
         // Turns among participants since the owner's last message.
         let used: i64 = tx.query_row(
             &format!(
-                "SELECT count(*) FROM jobs j WHERE review=?1 AND {ASKED} AND NOT {REPORT} AND j.rowid>coalesce(
-                 (SELECT max(j.rowid) FROM jobs j WHERE review=?1 AND NOT {ASKED}),0)"
+                "SELECT count(*) FROM jobs j WHERE review=?1 AND {ASKED} AND NOT {REPORT} AND NOT {REPLACEMENT} AND j.rowid>coalesce(
+                 (SELECT max(j.rowid) FROM jobs j WHERE review=?1 AND NOT {ASKED} AND NOT {REPLACEMENT}),0)"
             ),
             [id],
             |r| r.get(0),
@@ -348,6 +351,12 @@ pub(super) fn stopped(tx: &Connection, session: &str) -> Result<Value> {
     Ok(json!({ "noted": noted }))
 }
 
+/// Nothing is left to wait for: the turn ended, or a participant asked for it and
+/// nobody started it, so it gives way.
+pub(super) fn settled(job: &Value) -> bool {
+    job["state"] == "done" || job["state"] == "ready" && job["asked_by"].is_string()
+}
+
 /// The owner has the last word: a question among participants that nobody
 /// started gives way to the owner's next message.
 pub(super) fn give_way(tx: &Connection, id: &str) -> Result<()> {
@@ -405,6 +414,28 @@ pub fn startable(db: &Connection, answer: &Value) -> Result<Vec<(String, String)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_paused_room_still_shows_what_was_asked() -> Result<()> {
+        for sql in ["paused=1", "deadline=1", "phase='open'"] {
+            let db = open(Path::new(":memory:"))?;
+            db.execute_batch(&format!(
+                "INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','v',5,unixepoch()+99,'open');
+                 INSERT INTO purposes VALUES('r','chat');
+                 INSERT INTO participants VALUES('r','a','s','A','local-owner'),('r','b','t','B','local-owner');
+                 INSERT INTO jobs(job,review,seat,path,question,state,answer) VALUES
+                    ('j','r','a','','q','done','x'),('k','r','b','','q','done','y'),('w','r','a','','And A?','ready',NULL);
+                 UPDATE reviews SET {sql};"
+            ))?;
+            event(&db, "r", "asked by b", Some("w"), "engine")?;
+            let asked = deliver(&db, "r", "j", "@B? Can you confirm this?")?;
+            let view = state(&db, "r")?;
+            let runs = sql.starts_with("phase");
+            assert_eq!(asked.len(), if runs { 2 } else { 0 }, "{sql}");
+            assert_eq!(view["jobs"][0]["unasked"].is_null(), runs, "{sql}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn an_owner_addresses_one_or_all() {
         let view = json!({"participants":[{"seat":"a","label":"A"},{"seat":"b","label":"Ops team"}],

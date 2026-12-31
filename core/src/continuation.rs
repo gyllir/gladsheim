@@ -62,6 +62,25 @@ pub(super) fn cancel(db: &Connection, id: &str, reason: &str) -> Result<()> {
     Ok(())
 }
 
+/// The turn that took over from a refused one: the next with the same seat and question.
+pub(super) const REPLACEMENT: &str =
+    "EXISTS(SELECT 1 FROM jobs o JOIN repeated USING(job) WHERE o.review=j.review
+     AND j.rowid=(SELECT min(n.rowid) FROM jobs n WHERE n.review=o.review AND n.seat=o.seat
+                  AND n.question=o.question AND n.rowid>o.rowid))";
+
+/// The same for a turn a surface already has.
+pub(super) fn replacement(jobs: &[Value], old: usize) -> Option<usize> {
+    let j = &jobs[old];
+    if j["repeated"] != true {
+        return None;
+    }
+    let same = |n: &Value| n["seat"] == j["seat"] && n["question"] == j["question"];
+    jobs.iter()
+        .skip(old + 1)
+        .position(same)
+        .map(|n| old + 1 + n)
+}
+
 fn target(
     db: &Connection,
     id: &str,
@@ -121,9 +140,12 @@ fn target(
         let start = limits::round_start(jobs, participants::count(db, id)?);
         // A later turn on the same seat supersedes its earlier refusal.
         let mut seen = std::collections::BTreeSet::new();
+        // A question from a participant that nobody started supersedes nothing.
+        let unstarted = |j: &Value| j["state"] == "ready" && j["asked_by"].is_string();
         let mut rejected = jobs[start..]
             .iter()
             .rev()
+            .filter(|j| !unstarted(j))
             .filter(|j| seen.insert(j["seat"].as_str()) && j["failure"] == "usage_limit");
         let j = rejected
             .next()
@@ -132,7 +154,25 @@ fn target(
             rejected.next().is_none(),
             "More than one seat reached a usage limit"
         );
+        ensure!(
+            j["asked_by"].is_null() || !jobs.iter().any(|o| o["seat"] == j["seat"] && unstarted(o)),
+            "Another question waits for this seat. Start or pass it first"
+        );
         let job = j["job"].as_str().context("Missing job")?;
+        // An independent second opinion never sees the answer recorded after its start.
+        ensure!(
+            !discussion::second_review(db, id, job)?
+                || !db
+                    .prepare(
+                        "SELECT 1 FROM jobs a JOIN events own ON own.job=a.job
+                         JOIN events started ON started.job=?2
+                         WHERE a.review=?1 AND a.answer IS NOT NULL AND a.job<>?2
+                         AND own.kind IN ('done','manual_recovery')
+                         AND started.kind='reserved' AND started.seq<own.seq",
+                    )?
+                    .exists([id, job])?,
+            "The other agent would read your answer. Ask for a fresh independent opinion in a new room"
+        );
         // A blind room hides answers in its view. Check the receipt directly.
         let (revision, unanswered): (String, bool) = db
             .query_row(
@@ -260,7 +300,7 @@ fn repeat(db: &Connection, old: &str) -> Result<String> {
         "UPDATE points SET check_job=? WHERE check_job=?",
         "UPDATE point_questions SET job=? WHERE job=?",
         "UPDATE amendments SET job=? WHERE job=?",
-        "UPDATE events SET job=? WHERE job=? AND kind LIKE 'asked by %'",
+        "INSERT INTO events(review,kind,job) SELECT review,kind,?1 FROM events WHERE job=?2 AND kind LIKE 'asked by %'",
         "UPDATE reassessments SET job=? WHERE job=?",
         "UPDATE round_turns SET job=? WHERE job=?",
         "INSERT INTO chat_dispatch(job) SELECT ? FROM chat_dispatch WHERE job=?",
@@ -489,6 +529,159 @@ C2 met: b');
         // The limit of the first attempt is settled.
         assert!(view["jobs"][0]["limits"].is_array());
         assert!(view["current_limits"].is_null(), "{view}");
+        Ok(())
+    }
+
+    /// A asked first and reached the limit, was asked again and answered. B's turn waits.
+    fn round() -> Result<(Connection, String)> {
+        let db = limited()?;
+        db.execute_batch(
+            "UPDATE reviews SET remaining=9;
+            INSERT INTO participants VALUES('r','b','seat-b','B','local-owner'),('r','c','seat-c','C','local-owner');
+            INSERT INTO jobs(job,review,seat,path,question,state) VALUES('k','r','b','','q','waiting'),('l','r','c','','q','waiting');
+            INSERT INTO round_turns VALUES('j','j',0,'Round robin'),('k','j',1,'Round robin'),('l','j',2,'Round robin');",
+        )?;
+        let new = repeat(&db, "j")?;
+        db.execute(
+            "UPDATE jobs SET state='done',answer='from A' WHERE job=?",
+            [&new],
+        )?;
+        db.execute(
+            "UPDATE jobs SET state='done',answer='from B' WHERE job='k'",
+            [],
+        )?;
+        Ok((db, new))
+    }
+
+    #[test]
+    fn a_round_keeps_its_start_order_and_kind_after_a_repeat() -> Result<()> {
+        let (mut db, _) = round()?;
+        let rows = discussion::shared_rows(&db, "r", "l", None)?;
+        let answers: Vec<_> = rows.iter().map(|r| r["answer"].as_str().unwrap()).collect();
+        assert_eq!(answers, ["from A", "from B"]);
+        assert_eq!(
+            material::Opening::recorded(&db, "r")?,
+            material::Opening::Ordered
+        );
+        assert_eq!(lineup::from_room(&db, "r")?["git_chat"], true);
+        let view = state(&db, "r")?;
+        assert_eq!(view["jobs"][0]["discussion"]["first"], true);
+        assert_eq!(view["jobs"][3]["discussion"]["first"], false);
+        assert!(!guide::incomplete(&view));
+
+        // An earlier round, so that the opening is not the whole room.
+        db.execute_batch(
+            "UPDATE jobs SET rowid=rowid+100;
+            INSERT INTO jobs(rowid,job,review,seat,path,question,state,answer) VALUES
+            (1,'x','r','a','','old','done','x'),(2,'y','r','b','','old','done','y'),(3,'z','r','c','','old','done','z');
+            UPDATE jobs SET answer=NULL WHERE job='k'; UPDATE jobs SET state='done' WHERE job='l';
+            INSERT INTO omissions VALUES('k','missing'),('l','passed');
+            INSERT INTO deliveries VALUES('k','claude','v','done');
+            INSERT INTO native_runs(job,provider,model,effort) VALUES('k','claude','fixture','low');
+            INSERT INTO turn_failures VALUES('k','claude','here','usage_limit',NULL);
+            INSERT INTO provider_limits VALUES('r','k','claude','seven_day','rejected',unixepoch()+200);",
+        )?;
+        let view = state(&db, "r")?;
+        assert_eq!(limits::round_start(view["jobs"].as_array().unwrap(), 3), 3);
+        assert_eq!(view["current_limits"][0]["job"], "k", "{view}");
+        assert_eq!(arm(&mut db)?["continuation"]["job"], "k");
+        Ok(())
+    }
+
+    #[test]
+    fn a_repeat_does_not_reset_the_exchange_limit() -> Result<()> {
+        // The refused turn answers a participant, or it is the owner's own turn.
+        for asked in [&["y", "j"][..], &["y", "z"]] {
+            let db = limited()?;
+            db.execute_batch(
+                "UPDATE reviews SET remaining=9; INSERT INTO purposes VALUES('r','chat');
+                INSERT INTO participants VALUES('r','b','seat-b','B','local-owner');
+                INSERT INTO jobs(job,review,seat,path,question,state,answer) VALUES
+                    ('x','r','a','','hello','done','x'),('y','r','b','','first','done','y'),
+                    ('z','r','b','','second','done','z');
+                INSERT INTO direct_replies SELECT job FROM jobs; INSERT INTO room_replies SELECT job FROM jobs;",
+            )?;
+            if asked.contains(&"j") {
+                db.execute("UPDATE jobs SET rowid=9 WHERE job='j'", [])?;
+            }
+            for job in asked {
+                event(&db, "r", "asked by c", Some(job), "engine")?;
+            }
+            if asked.contains(&"z") {
+                db.execute("UPDATE jobs SET rowid=0 WHERE job='x'", [])?;
+            } else {
+                db.execute("DELETE FROM room_replies WHERE job='z'", [])?;
+                db.execute("DELETE FROM direct_replies WHERE job='z'", [])?;
+                db.execute("DELETE FROM jobs WHERE job='z'", [])?;
+            }
+            let new = repeat(&db, "j")?;
+            db.execute(
+                "UPDATE jobs SET state='done',answer='A' WHERE job=?",
+                [&new],
+            )?;
+            assert!(mention::deliver(&db, "r", &new, "@B? And now?")?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_repeated_recheck_shows_only_its_question() -> Result<()> {
+        let db = limited()?;
+        db.execute("UPDATE jobs SET question='prompt with SUPPLEMENT'", [])?;
+        let new = repeat(&db, "j")?;
+        let mut view = state(&db, "r")?;
+        view["points"] = json!([{"number":1,"check_job":new,"version":2,
+            "basis":{"question":"Does it hold?"}}]);
+        assert_eq!(
+            followup(&view, &view["jobs"][0]),
+            "P1 · assessment 2 · Does it hold?"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_unstarted_question_leaves_the_refusal_open() -> Result<()> {
+        let mut db = limited()?;
+        db.execute(
+            "INSERT INTO jobs(job,review,seat,path,question) VALUES('k','r','a','','more?')",
+            [],
+        )?;
+        event(&db, "r", "asked by b", Some("k"), "engine")?;
+        assert_eq!(arm(&mut db)?["continuation"]["job"], "j");
+        change(
+            &mut db,
+            "r",
+            false,
+            &Options {
+                at_reset: false,
+                cancel: true,
+            },
+            true,
+            |_, _| Ok(None),
+        )?;
+        event(&db, "r", "asked by b", Some("j"), "engine")?;
+        assert!(arm(&mut db).unwrap_err().to_string().contains("waits"));
+        Ok(())
+    }
+
+    #[test]
+    fn an_independent_second_opinion_is_not_repeated_after_the_own_answer() -> Result<()> {
+        for (first, refused) in [("j", true), ("own", false)] {
+            let mut db = limited()?;
+            db.execute_batch(
+                "UPDATE jobs SET rowid=2,seat='b';
+                INSERT INTO jobs(rowid,job,review,seat,path,question,state,answer)
+                    VALUES(1,'own','r','a','','q','done','WITHHELD');
+                INSERT INTO participants VALUES('r','b','seat-b','B','local-owner');
+                INSERT INTO sent_messages(token,review,digest) VALUES('second-x','r','d');",
+            )?;
+            for job in [first, if refused { "own" } else { "j" }] {
+                let kind = if job == "j" { "reserved" } else { "done" };
+                event(&db, "r", kind, Some(job), "owner")?;
+            }
+            let armed = arm(&mut db);
+            assert_eq!(armed.is_err(), refused, "{armed:?}");
+        }
         Ok(())
     }
 

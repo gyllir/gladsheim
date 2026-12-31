@@ -95,6 +95,8 @@ impl Monitor {
             } else if changed("complete") {
                 add(if now["answer"] == true {
                     "An answer is needed"
+                } else if now["missing"] == true {
+                    "A reply is missing"
                 } else {
                     "Replies are complete"
                 });
@@ -226,6 +228,11 @@ fn notify_once_on_transition() {
         ]
     );
     assert!(m.changes(&rooms, 2, None, false, false).is_empty());
+    rooms[1]["notice"] = json!({"complete":8,"missing":true});
+    assert_eq!(
+        m.changes(&rooms, 2, None, false, false),
+        ["A reply is missing · 2 rooms wait"]
+    );
     assert!(
         m.changes(
             &[json!({"id":"old","cursor":0,"notice":{"reports":1}})],

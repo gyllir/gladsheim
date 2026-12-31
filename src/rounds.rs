@@ -36,19 +36,23 @@ fn deferred(view: &Value) -> bool {
         .flatten()
         .any(|p| p["status"] == "deferred")
 }
-const INCOMPLETE: &str = "incomplete delivery. Inspect this room first";
 const BUDGET: &str = "insufficient budget";
 const RUNNING: &str = "finish the current round";
-fn omitted(view: &Value) -> Result<bool> {
-    Ok(jobs(view)?.iter().any(|j| j["omission"].is_string()))
-}
-fn ready(view: &Value, single: bool) -> Result<bool> {
+/// `from` is where the running plan started. What was missing before is the owner's to judge.
+fn ready(view: &Value, from: usize, single: bool) -> Result<bool> {
     ensure!(
         view["phase"] == "open" && view["paused"] == false,
         "room closed or paused"
     );
     let jobs = jobs(view)?;
-    ensure!(!jobs.iter().any(|j| j["state"] == "uncertain"), INCOMPLETE);
+    ensure!(
+        !jobs
+            .iter()
+            .enumerate()
+            .any(|(i, j)| j["state"] == "uncertain"
+                || i >= from && j["omission"].is_string() && j["repeated"] != true),
+        "incomplete delivery. Inspect this room first"
+    );
     // A question among participants that nobody started gives way to one owner question.
     Ok(jobs.iter().all(|j| {
         j["state"] == "done" || single && j["state"] == "ready" && j["asked_by"].is_string()
@@ -74,9 +78,8 @@ impl Plan {
         let mut view = show()?;
         // A guide preview also serves whoever sends one question at a time.
         let single = self.template.is_some() && self.approve.is_none();
-        ensure!(ready(&view, single)?, RUNNING);
-        let incomplete = omitted(&view)?;
-        ensure!(single || !incomplete, INCOMPLETE);
+        let from = jobs(&view)?.len();
+        ensure!(ready(&view, from, single)?, RUNNING);
         let branch = deferred(&view);
         let mut path = Vec::new();
         let mut template = None;
@@ -169,19 +172,18 @@ impl Plan {
         let remaining = view["remaining"].as_u64().unwrap_or_default();
         let short = remaining < max as u64;
         ensure!(!short || single && remaining >= count as u64, BUDGET);
-        let mut preview = json!({"id":self.id,"room":view["question"],"revision":view["revision"],"context":view["setup"],"participants":view["participants"],"profiles":self.participant,"template":self.template,"deferred":branch,"order":self.order,"questions":self.ask,"max_turns":max,"history_sha256":digest(&view)?});
+        let mut preview = json!({"id":self.id,"room":view["question"],"revision":view["revision"],"context":view["setup"],"participants":view["participants"],"profiles":self.participant,"template":self.template,"deferred":branch,"order":self.order,"questions":self.ask,"max_turns":max});
         preview["path"] = json!(path);
         preview["guide_sha256"] = json!(digest(&json!(template))?);
         preview["guard"] = json!(guide::guard(&view)?);
         let points = view["points"].clone();
+        let people = view["participants"].clone();
         let hash = digest(&preview)?;
         let Some(token) = self.approve else {
             preview["approve"] = json!(hash);
-            if incomplete {
-                preview["blocked"] = json!(INCOMPLETE);
-            } else if short {
+            if short {
                 preview["blocked"] = json!(BUDGET);
-            } else if !ready(&view, false)? {
+            } else if !ready(&view, from, false)? {
                 preview["blocked"] = json!(RUNNING);
             }
             return Ok(preview);
@@ -198,6 +200,14 @@ impl Plan {
                 view["points"] == points,
                 "guide branch changed. Preview again"
             );
+            let owners = |v: &Value| -> Vec<Value> {
+                let list = v.as_array().into_iter().flatten();
+                list.map(|p| json!([p["id"], p["owner"]])).collect()
+            };
+            ensure!(
+                owners(&view["participants"]) == owners(&people),
+                "participants changed. Preview again"
+            );
             let previous = jobs(&view)?;
             let after = previous
                 .last()
@@ -209,7 +219,7 @@ impl Plan {
                 Action::Send(Box::new(Submission {
                     mattermost: None,
                     message: Action::Discuss {
-                        guard: Some(format!("series:{}", guide::guard(&view)?)),
+                        guard: Some(format!("series:{}", guide::series(&view)?)),
                         id: self.id.clone(),
                         question: q.clone(),
                         after: Some(after),
@@ -231,7 +241,8 @@ impl Plan {
                 "plan interrupted. Check saved turns"
             );
             let expected = jobs(&next)?.last().unwrap()["job"].clone();
-            let limit = std::time::Instant::now() + Duration::from_secs(900);
+            // A running turn ends by its own time limits. Only a round that stands still expires.
+            let mut moved = std::time::Instant::now();
             loop {
                 view = show()?;
                 ensure!(
@@ -239,12 +250,17 @@ impl Plan {
                         .is_some_and(|j| j["job"] == expected),
                     "another message arrived"
                 );
-                ensure!(!omitted(&view)?, INCOMPLETE);
-                if ready(&view, false)? {
+                if ready(&view, from, false)? {
                     break;
                 }
+                if jobs(&view)?
+                    .iter()
+                    .any(|j| matches!(j["state"].as_str(), Some("queued" | "reserved")))
+                {
+                    moved = std::time::Instant::now();
+                }
                 ensure!(
-                    std::time::Instant::now() < limit,
+                    moved.elapsed() < Duration::from_secs(900),
                     "wait expired. Inspect active turn before continuing"
                 );
                 std::thread::sleep(Duration::from_millis(200));

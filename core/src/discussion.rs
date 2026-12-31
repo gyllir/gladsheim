@@ -237,6 +237,15 @@ pub(super) fn annotate(db: &Connection, id: &str, jobs: &mut [Value]) -> Result<
                 json!({"summary":row.get::<_,String>(2)?,"first":row.get::<_,usize>(1)?==0});
         }
     }
+    // A round starts where it was asked, also after another attempt took over a place in it.
+    for old in (0..jobs.len()).rev() {
+        if let Some(new) = continuation::replacement(jobs, old)
+            && jobs[new]["discussion"].is_object()
+        {
+            jobs[old]["discussion"] = jobs[new]["discussion"].clone();
+            jobs[new]["discussion"]["first"] = json!(false);
+        }
+    }
     Ok(())
 }
 
@@ -482,7 +491,9 @@ pub(super) fn shared_rows(
              SELECT 1 FROM round_turns prior JOIN round_turns current USING(first_job)
              WHERE prior.job=t.job AND current.job=?2 AND prior.position<current.position))
         AND (?4 IS NULL OR (seq>=?4 AND seat<>(SELECT seat FROM jobs WHERE job=?2)))
-        AND EXISTS(SELECT 1 FROM shared_turns WHERE job=t.job) ORDER BY seq",
+        AND EXISTS(SELECT 1 FROM shared_turns WHERE job=t.job)
+        ORDER BY coalesce((SELECT f.rowid FROM round_turns r JOIN jobs f ON f.job=r.first_job WHERE r.job=t.job),seq),
+            (SELECT position FROM round_turns WHERE job=t.job)",
     )?;
     let rows = stmt
         .query_map(
@@ -527,6 +538,7 @@ fn context(db: &Connection, id: &str, job: &str, first: Option<&str>) -> Result<
                 JOIN jobs o ON o.job=s.job WHERE r.job=l.job),l.rowid)
              FROM jobs l JOIN participants p ON p.review=l.review AND p.seat=l.seat
              WHERE l.review=?1 AND l.seat=(SELECT seat FROM jobs WHERE job=?2) AND l.job<>?2 AND l.state='done'
+             AND l.answer IS NOT NULL
              AND p.owner LIKE 'session:%' AND l.rowid>CAST(substr(p.owner,9) AS INTEGER)
              -- a report answers nothing, so it does not show what the session has read
              AND NOT EXISTS(SELECT 1 FROM events e WHERE e.job=l.job AND e.kind='asked by '||l.seat)

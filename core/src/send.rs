@@ -338,6 +338,17 @@ impl Submission {
                 ),
             "unsupported channel message"
         );
+        ensure!(
+            self.mattermost.is_none()
+                || !matches!(
+                    self.message,
+                    Challenge {
+                        shared_context: false,
+                        ..
+                    }
+                ),
+            "A private question stays out of the channel. Add --shared-context or leave the channel out"
+        );
         // A channel approval names a frozen snapshot. Retries above need only the receipt.
         if let Some(code) = self.token.strip_prefix("mm-sources-") {
             let setup = match &mut self.message {

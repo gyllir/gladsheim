@@ -1703,6 +1703,14 @@ pub fn quotation(job: &Value, answer: &str) -> Result<String> {
 
 // Collapse only a complete quotation of a previously published turn.
 pub fn followup(view: &Value, job: &Value) -> String {
+    // What a repeated turn asked is recorded with the turn that replaced it.
+    if job["repeated"] == true
+        && let Some(jobs) = view["jobs"].as_array()
+        && let Some(old) = jobs.iter().position(|j| j["job"] == job["job"])
+        && let Some(new) = continuation::replacement(jobs, old)
+    {
+        return followup(view, &jobs[new]);
+    }
     if job["voice"]["kind"] == "moderation" {
         return job["question"]
             .as_str()
@@ -2544,6 +2552,7 @@ fn apply_room(
                 "SELECT n.provider,n.model,n.effort FROM native_runs n
                  JOIN jobs j USING(job) JOIN deliveries d USING(job)
                  WHERE j.seat=? AND j.state='done' AND d.state='done'
+                 AND n.job NOT IN (SELECT job FROM omissions)
                  AND NOT EXISTS(SELECT 1 FROM events WHERE review=j.review AND kind='role advice')
                  ORDER BY n.rowid DESC LIMIT 1",
             )?;
@@ -2620,10 +2629,12 @@ fn apply_room(
                      THEN (SELECT max(seq) FROM events WHERE review=reviews.id AND kind IN ('reveal','partial reveal')) END,
                   CASE WHEN phase='open' THEN substr(turn.question,1,64) END,
                   CASE WHEN phase='open' THEN substr(rtrim(turn.answer, char(9,10,13,32)),-1)='?' END,
-                  EXISTS(SELECT 1 FROM points WHERE check_job=last.job)
+                  EXISTS(SELECT 1 FROM points WHERE check_job=last.job),
+                  EXISTS(SELECT 1 FROM jobs j JOIN omissions o USING(job) WHERE j.review=reviews.id
+                     AND o.reason='missing' AND j.question=turn.question AND j.job NOT IN (SELECT job FROM repeated))
                  FROM reviews
                  LEFT JOIN events last ON last.seq=(SELECT max(seq) FROM events WHERE review=reviews.id
-                     AND kind IN ('done','manual_recovery','pass'))
+                     AND kind IN ('done','manual_recovery','pass','no answer'))
                  LEFT JOIN jobs turn ON turn.job=last.job
                  WHERE reviews.rowid < coalesce(?,9223372036854775807)
                  ORDER BY reviews.rowid DESC LIMIT 51 OFFSET ?",
@@ -2640,7 +2651,7 @@ fn apply_room(
                         || r.get::<_,Option<String>>(18)?.as_deref().is_some_and(forseti::choices::is_step);
                     Ok(json!({
                         "notice":{"assignment":r.get::<_,Option<String>>(16)?,"reports":r.get::<_,u64>(14)?,
-                            "complete":done,"answer":answer,"decision":decision},
+                            "complete":done,"answer":answer,"missing":r.get::<_,bool>(21)?,"decision":decision},
                         "cursor":r.get::<_,i64>(0)?,"id":r.get::<_,String>(1)?,
                         "phase":phase,"paused":r.get::<_,bool>(3)?,
                         "remaining":r.get::<_,i64>(4)?,"question":r.get::<_,String>(5)?,
@@ -2713,6 +2724,19 @@ fn apply_room(
             response
         }
         Recheck(_) | Voice(_) => unreachable!(),
+        // An interrupted or withdrawn turn is closed. Only its delivery is left to settle.
+        Pass { job } if tx.prepare(
+            "SELECT 1 FROM jobs JOIN deliveries d USING(job) WHERE job=? AND jobs.state='done'
+             AND answer IS NULL AND d.state='uncertain' AND NOT EXISTS(
+                SELECT 1 FROM voices JOIN local_workers w USING(job) WHERE job=jobs.job AND w.status!='finished')"
+        )?.exists([&job])? => {
+            delivery::ended(&tx, &job)?;
+            tx.execute("UPDATE deliveries SET state='cancelled' WHERE job=?", [&job])?;
+            let id: String =
+                tx.query_row("SELECT review FROM jobs WHERE job=?", [&job], |r| r.get(0))?;
+            event(&tx, &id, "pass", Some(&job), "owner")?;
+            json!({"job":job,"state":"done","new":true})
+        }
         // A stopped voice can only settle an uncertain delivery after its client ends.
         Pass { job } if voice::is(&tx, &job)? && !tx.prepare(
             "SELECT 1 FROM jobs JOIN reviews ON id=review WHERE job=? AND phase='stopped' AND state='uncertain'"
@@ -2821,7 +2845,13 @@ fn apply_room(
                         withdrawn = recheck::recipient(&tx, job)?.flatten().is_some();
                         if withdrawn { "passed" } else { "missing" }
                     } else {
-                        enabled(&tx, &id)?;
+                        ensure!(
+                            tx.prepare(
+                                "SELECT 1 FROM reviews WHERE id=? AND phase IN ('open','blind')"
+                            )?
+                            .exists([&id])?,
+                            "review closed"
+                        );
                         ensure!(old == "ready", "Only a ready turn can pass.");
                         "passed"
                     };
@@ -3127,6 +3157,11 @@ fn apply_room(
                 ));
             }
             ensure!(phase == "blind" || phase == "open", "review closed");
+            // The guard names the room as the owner saw it.
+            let seen = match &action {
+                Discuss { guard: Some(_), .. } => state(&tx, id)?,
+                _ => Value::Null,
+            };
             if matches!(action, Discuss { .. } | Challenge { .. } | Check { .. } | Decide { .. }) {
                 mention::give_way(&tx, id)?;
             }
@@ -3246,13 +3281,14 @@ fn apply_room(
                     discussion::check_latest(&tx, id, after.as_deref())?;
                     let series = guard.as_deref().and_then(|g| g.strip_prefix("series:"));
                     if let Some(expected) = series.or(guard.as_deref()) {
-                        let current = state(&tx, id)?;
+                        let current = if series.is_some() {
+                            guide::series(&seen)?
+                        } else {
+                            guide::guard(&seen)?
+                        };
+                        ensure!(expected == current, "Room or evidence changed.");
                         ensure!(
-                            expected == guide::guard(&current)?,
-                            "Room or evidence changed."
-                        );
-                        ensure!(
-                            !guide::repeated(&current, question),
+                            !guide::repeated(&seen, question),
                             "Question already discussed. Inspect the previous answers."
                         );
                     }

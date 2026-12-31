@@ -191,9 +191,9 @@ pub(super) fn waiting(db: &Connection, id: Option<&str>, after: i64) -> Result<V
             AND w.state IN ('draft','held','paused','uncertain','complete')
         WHERE (?1 IS NULL OR id=?1) AND
         (r.phase='open' OR (r.phase='decided' AND (w.ticket IS NOT NULL OR revisit<=?4))
-         OR (r.phase='blind' AND EXISTS (SELECT 1 FROM jobs WHERE review=r.id)
-             AND NOT EXISTS (SELECT 1 FROM jobs WHERE review=r.id
-                             AND (state!='done' OR answer IS NULL))))
+         OR (r.phase='blind' AND r.paused=0 AND EXISTS (SELECT 1 FROM jobs WHERE review=r.id AND answer IS NOT NULL)
+             AND NOT EXISTS (SELECT 1 FROM jobs WHERE review=r.id AND (state!='done'
+                             OR (answer IS NULL AND job NOT IN (SELECT job FROM omissions))))))
         ORDER BY r.id IN (SELECT value FROM json_each(?3)) DESC, r.rowid LIMIT 26 OFFSET ?2",
     )?;
     let mut age = db.prepare(
@@ -416,8 +416,11 @@ pub(super) fn board(db: &Connection, rooms: &[String], scope: Option<&str>) -> R
         if matches!(order.as_deref(), Some("complete" | "accepted")) {
             done = row.get(5)?;
             item["kind"] = json!(order);
-        } else {
+        } else if history::public(db, &id)? || phase != "stopped" {
             item["kind"] = json!(phase);
+        } else {
+            // Stopped before the reveal: there is nothing to read.
+            continue;
         }
         if let Some(at) = done.filter(|at| *at >= now - 86400) {
             item["at"] = json!(at);
@@ -459,6 +462,36 @@ mod tests {
         progress::end("shared");
         assert_eq!(data["running"][0]["last"], "public step");
         assert_eq!(data["running"][0]["steps"], 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_blind_review_waits_for_its_reveal_once_nothing_is_pending() -> Result<()> {
+        let db = open(Path::new(":memory:"))?;
+        db.execute_batch(
+            "INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','abc',1,0,'blind');
+             INSERT INTO jobs(job,review,seat,path,question,state,answer) VALUES
+                ('old','r','a','','q','done',NULL),('new','r','a','','q','reserved',NULL),('b','r','b','','q','done','x');
+             INSERT INTO omissions VALUES('old','missing');
+             INSERT INTO events(review,kind,job) VALUES('r','done','b');",
+        )?;
+        let listed =
+            || -> Result<usize> { Ok(waiting(&db, None, 0)?["items"].as_array().unwrap().len()) };
+        assert_eq!(listed()?, 0);
+        db.execute(
+            "UPDATE jobs SET state='done',answer='y' WHERE job='new'",
+            [],
+        )?;
+        assert_eq!(listed()?, 1);
+        // Resume comes before the reveal.
+        db.execute("UPDATE reviews SET paused=1", [])?;
+        assert_eq!(listed()?, 0);
+        let finished =
+            || -> Result<Value> { Ok(board(&db, &["r".into()], None)?["finished"].take()) };
+        db.execute("UPDATE reviews SET phase='stopped',paused=0", [])?;
+        assert_eq!(finished()?, json!([]));
+        event(&db, "r", "reveal", None, "owner")?;
+        assert_eq!(finished()?[0]["kind"], "stopped");
         Ok(())
     }
 

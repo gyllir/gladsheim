@@ -8,7 +8,8 @@ pub(super) fn from_room(db: &Connection, id: &str) -> Result<Value> {
     ensure!(!members.is_empty(), "missing participants");
     let mut profiles = json!({});
     let mut profile=db.prepare("SELECT provider,model,effort FROM native_runs n JOIN jobs j USING(job)
-        JOIN deliveries d USING(job) WHERE j.review=? AND seat=? AND j.state='done' AND d.state='done' ORDER BY n.rowid DESC LIMIT 1")?;
+        JOIN deliveries d USING(job) WHERE j.review=? AND seat=? AND j.state='done' AND d.state='done'
+        AND n.job NOT IN (SELECT job FROM omissions) ORDER BY n.rowid DESC LIMIT 1")?;
     for member in &members {
         let seat = member["seat"].as_str().context("missing seat")?;
         if let Some(spec) = profile
@@ -30,7 +31,7 @@ pub(super) fn from_room(db: &Connection, id: &str) -> Result<Value> {
     let purpose = discussion::purpose(db, id)?;
     let git_chat = purpose == "review"
         && db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM round_turns WHERE job=(
+            "SELECT EXISTS(SELECT 1 FROM round_turns WHERE first_job=(
         SELECT job FROM jobs WHERE review=? ORDER BY rowid LIMIT 1))",
             [id],
             |r| r.get::<_, bool>(0),
@@ -40,15 +41,16 @@ pub(super) fn from_room(db: &Connection, id: &str) -> Result<Value> {
         "size":members.len(),"purpose":purpose,
         "roles":settings.assignments(members.len()),
         "profiles":profiles,
-        "order":match order.as_deref() {
-            Some(discussion::TOGETHER) => "together",
-            Some(s) if s.starts_with("D20") => "d20",
+        "order":match (discussion::standing(db, id)?, order.as_deref()) {
+            (Some(Order::Together), _) | (None, Some(discussion::TOGETHER)) => "together",
+            (Some(Order::D20), _) => "d20",
+            (None, Some(s)) if s.starts_with("D20") => "d20",
             _ => "rotate",
         }
     }))
 }
 pub(super) fn last(db: &Connection, purpose: &str, size: usize) -> Result<Value> {
-    let id:Option<String>=db.query_row("SELECT id FROM reviews r JOIN purposes p ON p.review=r.id WHERE p.kind=? AND (SELECT count(*) FROM participants WHERE review=r.id)=?
+    let id:Option<String>=db.query_row("SELECT id FROM reviews r LEFT JOIN purposes p ON p.review=r.id WHERE coalesce(p.kind,'review')=? AND (SELECT count(*) FROM participants WHERE review=r.id)=?
         AND NOT EXISTS(SELECT 1 FROM events WHERE review=r.id AND kind='role advice')
         AND EXISTS(SELECT 1 FROM jobs WHERE review=r.id AND answer IS NOT NULL)
         AND NOT EXISTS(SELECT 1 FROM jobs WHERE review=r.id AND state!='done')
@@ -166,8 +168,10 @@ impl Action {
                 members,
                 setup,
                 order,
+                brainstorm,
                 ..
             } => {
+                *brainstorm |= group["purpose"] == "brainstorm";
                 if group["order"] == "d20" {
                     *order = Order::D20;
                 } else if group["order"] == "together" {
@@ -281,6 +285,77 @@ impl send::Submission {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_profile_that_never_answered_is_not_suggested() -> Result<()> {
+        let mut db = open(Path::new(":memory:"))?;
+        db.execute_batch(
+            "INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','abc',1,unixepoch()+99,'open');
+             INSERT INTO participants VALUES('r','a','seat','A','local-owner');
+             INSERT INTO jobs(job,review,seat,path,question,state,answer) VALUES
+                ('j','r','a','','q','done','x'),('k','r','a','','next','done',NULL);
+             INSERT INTO deliveries VALUES('j','claude','v','done'),('k','codex','v','done');
+             INSERT INTO native_runs(job,provider,model,effort) VALUES('j','claude','works','low'),('k','codex','fails','low');
+             INSERT INTO omissions VALUES('k','missing');",
+        )?;
+        event(&db, "r", "done", Some("j"), "adapter")?;
+        // A room without a recorded purpose is a review.
+        let group = last(&db, "review", 1)?;
+        assert_eq!(group["profiles"]["a"], "claude:works:low");
+        assert_eq!(group["order"], "rotate");
+        assert_eq!(apply(&mut db, Action::LastProfiles)?["a"]["model"], "works");
+        // The same failure is what the room list reports.
+        event(&db, "r", "no answer", Some("k"), "adapter")?;
+        let browse = Action::Browse {
+            around: None,
+            before: None,
+        };
+        let notice = apply(&mut db, browse)?["items"][0]["notice"].take();
+        assert_eq!(notice["missing"], true);
+        assert_eq!(notice["complete"], 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_saved_order_is_the_rooms_own_setting() -> Result<()> {
+        let db = open(Path::new(":memory:"))?;
+        db.execute_batch(
+            "INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','q','abc',1,unixepoch()+99,'open');
+             INSERT INTO participants VALUES('r','a','seat','A','local-owner');
+             INSERT INTO jobs(job,review,seat,path,question,state,answer) VALUES('j','r','a','','q','done','x');
+             INSERT INTO round_turns VALUES('j','j',0,'D20   A 8');",
+        )?;
+        assert_eq!(from_room(&db, "r")?["order"], "d20");
+        discussion::switch(&db, "r", Order::Together)?;
+        assert_eq!(from_room(&db, "r")?["order"], "together");
+        Ok(())
+    }
+
+    #[test]
+    fn a_saved_brainstorm_starts_as_one() -> Result<()> {
+        let catalog = json!([{"version":"v","size":1,"purpose":"brainstorm","roles":{},
+            "profiles":{"a":"claude:x:low"}}]);
+        let chat = Action::Chat {
+            question: "Ideas?".into(),
+            members: vec![],
+            setup: None,
+            advice: false,
+            brainstorm: false,
+            order: Order::RoundRobin,
+            root: None,
+            budget: 4,
+            seconds: 3600,
+        };
+        let started = chat.with_lineup(&catalog, "v", &["claude:x:low".into()], &[])?;
+        assert!(matches!(
+            started,
+            Action::Chat {
+                brainstorm: true,
+                ..
+            }
+        ));
+        Ok(())
+    }
+
     #[test]
     fn change_group_keeps_a_brainstorm() -> Result<()> {
         for purpose in ["brainstorm", "chat"] {

@@ -52,7 +52,7 @@ impl Opening {
     // Determine the opening before any filtering or regrouping for a reader.
     pub(crate) fn recorded(db: &rusqlite::Connection, id: &str) -> rusqlite::Result<Self> {
         db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM round_turns t WHERE t.job=j.job)
+            "SELECT EXISTS(SELECT 1 FROM round_turns t WHERE t.first_job=j.job)
             FROM jobs j WHERE review=? ORDER BY j.rowid LIMIT 1",
             [id],
             |r| Ok(Self::planned(r.get(0)?)),

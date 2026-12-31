@@ -7386,9 +7386,10 @@ esac
                 view=self.ok("discuss",i,"Anything else?")
             self.ok("pass",next(j["job"] for j in view["jobs"] if j["state"]=="ready"))
         plan=self.ok(*cmd)
-        self.assertIn("incomplete delivery",plan["blocked"])
+        # The owner saw what was missing before the series.
+        self.assertNotIn("blocked",plan)
         self.assertTrue(plan["questions"])
-        self.reject(*cmd,"--approve",plan["approve"])
+        self.assertTrue(self.ok(*cmd,"--approve",plan["approve"])["completed"])
 
     def test_guide_preview_replaces_an_unstarted_question(self):
         self.guide_conflict()

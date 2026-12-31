@@ -93,6 +93,7 @@ pub fn incomplete(view: &Value) -> bool {
         .as_array()
         .into_iter()
         .flatten()
+        .filter(|j| j["repeated"] != true)
         .any(|j| j["omission"].is_string() || j["state"] == "uncertain")
 }
 
@@ -196,6 +197,17 @@ pub fn guard(view: &Value) -> Result<String> {
         view["jobs"]
     ]);
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&data)?)))
+}
+
+/// An approved series also belongs to the people it was approved for.
+pub fn series(view: &Value) -> Result<String> {
+    let people: Vec<_> = view["participants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| json!([p["seat"], p["id"], p["owner"]]))
+        .collect();
+    work::digest(&json!([guard(view)?, people]))
 }
 #[cfg(test)]
 mod tests {
