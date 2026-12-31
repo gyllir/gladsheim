@@ -3308,20 +3308,23 @@ class Bridge:
             return
         # What these answers asked other participants for follows under the same message.
         follow = self.led_to(view, jobs) if stage != "blind" else []
+        # A repeat that already exists comes first. It may have answered while the bridge was away.
+        moved = [new for j in jobs if stage != "blind" and j.get("repeated")
+                 and ((new := self.repeated(view, j)).get("answer") or view["phase"] == "open")]
         # In an expired room without a planned repeat no turn starts, so nobody needs to wait for one.
         expected = view.get("continuation") or (view.get("deadline") or 0) > time.time()
         limited = [j for j in jobs if j.get("failure") == "usage_limit"] if stage != "blind" and expected else []
-        if (asked or limited) and view["phase"] == "open":
+        if (asked or limited or moved) and view["phase"] == "open":
             # A failed start or an uncertain turn can still receive an answer. So can a question that
             # the engine asks once more after a usage limit, whoever scheduled it.
-            follow = [j for j in jobs if j["state"] not in ("done", "cancelled", *(() if expected else ("ready",)))] + limited + follow
-            follow = [self.repeated(view, j) for j in follow]
+            follow = [j for j in jobs if j["state"] not in ("done", "cancelled", *(() if expected else ("ready", "waiting")))] + [
+                j for j in limited if not j.get("repeated")] + follow
             again = [self.repeated(view, j) for j in view["jobs"] if j.get("repeated")]
             for j in jobs:
                 if j["state"] == "ready" and j in again and "Could not start" in (view.get("continuation_reason") or ""):
                     self.notice("dropped-"+j["job"], root, msg, stamp, f"{addressing.name(j)} · {continuation(view)} "
                                 + t("Start this turn in the terminal, or skip it with `!glad interrupt` and then `!glad resume`."))
-        follow = [j["job"] for j in view["jobs"] if j in follow]
+        follow = [j["job"] for j in view["jobs"] if j in follow + moved]
         if asked and not finished and (running or not failed):
             self.db.execute("UPDATE pending SET jobs=? WHERE id=?", (json.dumps(follow), msg))
             return
@@ -4291,7 +4294,10 @@ class Bridge:
                     self.db.execute("DELETE FROM pending WHERE id=?", (args[0],))
                     continue
                 print("Delivery held. Check source, audience and local state.", file=sys.stderr)
-        self.db.execute("DELETE FROM drafts WHERE msg IS NOT NULL AND msg NOT IN (SELECT id FROM pending)")
+        # The kept parts of an answer that was cut off stay as the sign that it is incomplete.
+        self.db.execute("""DELETE FROM drafts WHERE msg IS NOT NULL AND msg NOT IN (SELECT id FROM pending)
+            AND (NOT EXISTS(SELECT 1 FROM outbox WHERE id='parts-'||prefix||'-0')
+                 OR EXISTS(SELECT 1 FROM outbox WHERE id='complete-'||prefix))""")
         self.publish_desktop()
         for key, root, msg, stamp, body, tries in self.db.execute("SELECT * FROM notices").fetchall():
             try:

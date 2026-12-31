@@ -1560,9 +1560,41 @@ class Test(unittest.TestCase):
         b.tick()
         self.assertTrue(b.one("SELECT 1 FROM pending"))
         del view["continuation"]
+        view["jobs"].append(dict(job="last", seat="b", state="waiting", question="Why?"))
+        b.db.execute("UPDATE pending SET jobs=?", (json.dumps(["one", "two", "last"]),))
         b.tick()
         b.tick()
         self.assertFalse(b.one("SELECT 1 FROM pending"))
+
+    def test_a_repeat_that_finished_meanwhile_is_posted(self):
+        for ended in (dict(deadline=time.time()-1), dict(phase="decided")):
+            with self.subTest(ended=ended):
+                wire, b, root, question, view = self.limited()
+                self.repeat(view, state="done", answer="Late answer")
+                view.update(ended)
+                for _ in range(3):
+                    b.tick()
+                self.assertEqual(str(wire.out).count("Late answer"), 1)
+                self.assertFalse(b.one("SELECT 1 FROM pending"))
+
+    def test_an_answer_cut_off_by_an_edit_takes_no_quote(self):
+        import addressing
+        job = dict(job="one", seat="a", state="done", answer="Long answer. "*3000)
+        wire, b, root = self.linked(lambda *args: dict(id="room", jobs=[job]))
+        question = wire.post("Why?", root)
+        b.handled(question)
+        b.track(wire.get(question), root, [job], "publish")
+        def reply(*args):
+            receipt = Wire.reply(wire, *args)
+            if args[2].startswith("parts-"):
+                wire.posts[question]["edit_at"] = now()
+            return receipt
+        with patch.object(wire, "reply", side_effect=reply):
+            b.tick()
+        b.tick()
+        self.assertEqual(b.one("SELECT count(*) FROM outbox WHERE id LIKE 'parts-%'"), 1)
+        self.assertFalse(b.one("SELECT 1 FROM pending"))
+        self.assertFalse(addressing.published(b, job))
 
     def test_a_running_session_still_answers_after_a_failure(self):
         jobs = [dict(job="a", seat="a", state="uncertain"), dict(job="b", seat="b", state="ready")]
@@ -2360,7 +2392,7 @@ class Test(unittest.TestCase):
                 job = dict(job="asked", seat="b", asked_by="a", question="Port?", state="uncertain")
                 if failure == "not_sent":
                     job.update(state="ready", not_sent=dict(provider="client", host="local"))
-                wire, b, root = self.linked(lambda *args: dict(id="room", jobs=[job]))
+                wire, b, root = self.linked(lambda *args: dict(id="room", jobs=[job], deadline=time.time()+60))
                 b.track(wire.get(root), root, [job], "asked")
                 b.tick()
                 job.update(state="done", answer="Port 8065", not_sent=None)
@@ -6452,7 +6484,7 @@ class Test(unittest.TestCase):
         for case in ("channel", "edited", "outage", "command line", "report", "unstarted", "passed", "late"):
             with self.subTest(case=case):
                 jobs, sent = [dict(job="old", seat="b", state="done", answer="Old")], []
-                view = dict(id="room", phase="open", jobs=jobs)
+                view = dict(id="room", phase="open", jobs=jobs, deadline=time.time()+60)
                 def turn(job, seat, answer=None, **more):
                     jobs.append(dict(job=job, seat=seat, state="done" if answer else "reserved", answer=answer,
                                      **(dict(question="Question") | more)))
