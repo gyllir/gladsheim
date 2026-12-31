@@ -442,7 +442,7 @@ def build():
 def engine(*args, timeout=40, files=None, on_slow=None):
     env = dict(os.environ)
     env.pop("CREDENTIALS_DIRECTORY", None)
-    if args[0] in ("adr", "export", "reading-copy", "catch-up", "highlights", "show"):
+    if args[0] in ("adr", "export", "reading-copy", "catch-up", "highlights", "show", "why"):
         args = ("--channel-report", *args)
     command = [os.environ.get("GLADSHEIM_BIN", "gladsheim"), "--json", *args]
     if on_slow:

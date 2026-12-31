@@ -7,7 +7,7 @@ Mattermost
 - A follow-up that is asked again after a usage limit now answers in its thread.
 - A failed start or a usage limit of one participant no longer hides the answers of the others, also when a running session gives them.
 - Answers that finish while you interrupt or stop a round are posted, also when you stop the room in the terminal.
-- `!glad status` leaves out failures of private exchanges. Known credentials are masked in acceptance reasons, in points and in the reasons of earlier rejections.
+- `!glad status` leaves out failures of private exchanges. Known credentials are masked in `!glad why`, in acceptance reasons, in points and in the reasons of earlier rejections.
 - After a repository selection, `!glad reveal` checks that the first question is unchanged.
 - Approving a review checks the current source list. A source removed in the terminal no longer starts one.
 - An assignment notice or a shared room waits when Mattermost fails before the post. It no longer counts as uncertain.

@@ -5923,7 +5923,7 @@ exec "{git}" "$@"
             self.ok("reply",job["job"],"PROPOSAL: Use "+token)
         claim = room["jobs"][0]["job"]
         self.ok("check",room["id"],claim,"b","Is "+token+" right?","--paragraph","1")
-        for command in ("catch-up","highlights","show"):
+        for command in ("catch-up","highlights","show","why"):
             with self.subTest(command=command):
                 self.assertIn(token,json.dumps(self.ok(command,room["id"])))
                 shown = self.ok("--channel-report",command,room["id"])

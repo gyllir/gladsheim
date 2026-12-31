@@ -2844,9 +2844,11 @@ fn run() -> Result<()> {
             let history = args.channel_report
                 && matches!(
                     cmd,
-                    Action::CatchUp { through: None, .. } | Action::Show { .. }
+                    Action::CatchUp { through: None, .. }
+                        | Action::Show { .. }
+                        | Action::Why { .. }
                 );
-            let room = matches!(cmd, Action::Show { .. });
+            let review = matches!(cmd, Action::CatchUp { .. });
             let tally = matches!(cmd, Action::Tally { .. });
             let mut data = call(&home, cmd).inspect_err(|err| {
                 if args.json
@@ -2860,7 +2862,10 @@ fn run() -> Result<()> {
             }
             if history {
                 let mut scan = gladsheim_core::secrets::Scan::default();
-                if !room {
+                if data.is_string() {
+                    scan.field("history", &mut data);
+                }
+                if review {
                     // A review without its own question sends the one of its room.
                     scan.field("history", &mut data["question"]);
                 }
