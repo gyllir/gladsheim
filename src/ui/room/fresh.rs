@@ -100,7 +100,11 @@ pub(super) fn write(
             String::new(),
         ));
     }
-    let key = (id.clone(), title, hint.clone());
+    let about = match ask {
+        Ask::Answer(_) => field(&latest["job"]).to_owned(),
+        _ => hint.clone(),
+    };
+    let key = (id.clone(), title, about);
     let (req, profile) = loop {
         if let Some((after, saved)) = drafts.fresh.get(&key) {
             for (i, ((_, field), value)) in fields.iter_mut().zip(saved).enumerate() {

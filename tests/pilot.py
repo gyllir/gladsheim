@@ -6793,6 +6793,33 @@ esac
         self.assertEqual(prompt.count("Later answer"),2)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_changed_group_draft_keeps_another_thread(self):
+        other=self.ok("chat","hello","--order","together")["id"]
+        for j in self.ok("show",other)["jobs"]:
+            self.ok("reply",j["job"],"Elsewhere")
+        rid=self.answered_chat()
+        ui,step,master=self.open_room()
+        def branch(seen):
+            step(seen,b"2")
+            step(b"Change group",b"\r")
+            step(b"Start empty",b"\x1b[B\x1b[B\r")
+            step(b"Enter attach",b"\r")
+        branch(b"Ask both")
+        step(b"Your question",b"Kept words\x1bOS")
+        step(b"[1] Thread",b"1")
+        step(b"Delete removes",b"\x1b[3~")
+        step(b"Room setup",b"r")
+        step(b"hello",b"\x1b[B\r")
+        step(b"Elsewhere",b"\r")
+        step(b"[1] Thread",b"\r")
+        step(b"Kept words",b"\x1b")
+        branch(b"Ask both")
+        step(b"Kept words",b"\r")
+        step(b"Pass turn")
+        prompt=self.ok("prompt",self.ok("list")[0]["id"],"a")["prompt"]
+        self.assertIn("Elsewhere",prompt)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_change_group(self):
         self.launch_fixture_pair()
         (self.home/"config.toml").write_text('[profiles]\na="claude:fixture:low"\nb="claude:fixture:low"\n')

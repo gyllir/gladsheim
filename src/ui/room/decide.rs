@@ -98,12 +98,16 @@ pub(super) fn form(mode: &Mode) -> (&'static str, &str, &'static str) {
     }
 }
 
-/// Keeps a step's unsent text apart from a moderation focus for the same seat.
-pub(super) fn draft(seat: &str, mode: &Option<Mode>) -> String {
+/// Keeps a step's unsent text apart from a moderation focus for the same seat. An
+/// open step is the room's last turn.
+pub(super) fn draft(seat: &str, mode: &Option<Mode>, jobs: &[Value]) -> String {
     match mode {
         None => seat.into(),
         Some(Mode::Begin) => format!("{seat}:begin"),
-        Some(Mode::Answer(hint)) => format!("{seat}:answer:{hint}"),
+        Some(Mode::Answer(_)) => {
+            let step = jobs.last().map_or("", |j| field(&j["job"]));
+            format!("{seat}:answer:{step}")
+        }
     }
 }
 

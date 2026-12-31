@@ -172,24 +172,41 @@ impl Drafts {
     /// The unsent texts of a room that takes no more messages.
     pub(in crate::ui) fn stranded(&mut self, view: &Value) -> Option<String> {
         let id = field(&view["id"]);
-        let own = self
-            .text
-            .remove(&(id.to_owned(), 'm', String::new()))
-            .and_then(|draft| draft.values.into_iter().next())
-            .filter(|text| !text.trim().is_empty());
         let mut texts: Vec<_> = self
             .waiting(id)
             .map(|(_, seat, text)| {
-                format!("Addition for {}\n{text}", returned_to(view, seat, text))
+                let to = returned_to(view, seat, text);
+                (format!("Addition for {to}\n"), text.to_owned())
             })
             .collect();
-        if texts.is_empty() {
-            return own;
+        for ((room, kind, detail), draft) in &self.text {
+            if room == id && *kind != RETURNED {
+                let title = match (kind, detail.is_empty()) {
+                    ('m', true) => "Your message\n",
+                    _ => "Another draft\n",
+                };
+                texts.push((title.into(), draft.values[0].clone()));
+            }
         }
-        self.text
-            .retain(|(room, kind, _), _| room != id || *kind != RETURNED);
-        texts.extend(own.map(|text| format!("Your message\n{text}")));
-        Some(texts.join("\n\n"))
+        for ((room, title, _), (_, values)) in &self.fresh {
+            if room == id {
+                texts.push((format!("{title}\n"), values[0].clone()));
+            }
+        }
+        self.text.retain(|(room, ..), _| room != id);
+        self.fresh.retain(|(room, ..), _| room != id);
+        texts.retain(|(_, text)| !text.trim().is_empty());
+        match texts.as_slice() {
+            [] => None,
+            [(title, text)] if title == "Your message\n" => Some(text.clone()),
+            _ => Some(
+                texts
+                    .iter()
+                    .map(|(a, b)| a.clone() + b)
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            ),
+        }
     }
 
     pub(in crate::ui) fn input(&mut self, id: &str) -> &mut String {
@@ -693,7 +710,7 @@ pub(super) fn write(
                     .map(|p| field(&p["key"]).to_owned())
             })
             .or_else(|| quote.map(|(j, p)| format!("{}:{p:?}:{opposing:?}", field(&j["job"]))))
-            .or_else(|| recipient.map(|seat| decide::draft(seat, &step)))
+            .or_else(|| recipient.map(|seat| decide::draft(seat, &step, jobs)))
             .or_else(|| point.map(|p| format!("P{}{}", p["number"], field(&p["draft"]))))
             .unwrap_or_default(),
     );
@@ -1051,7 +1068,7 @@ pub(super) fn write(
                 .plan
                 .sources
                 .iter_mut()
-                .find(|source| source.label == new.label)
+                .find(|old| old.label == new.label && new.text.starts_with(&old.text))
         {
             *old = new;
         }
@@ -1611,8 +1628,19 @@ mod tests {
         drafts.input("r").push_str("My message");
         drafts.give_back(1, "r", "b", "Correction");
         drafts.give_back(2, "other", "", "Elsewhere");
+        let reply = ("r".to_owned(), 'a', "a".to_owned());
+        drafts.text.insert(reply, Draft::new(false, "Reply to A"));
+        let fresh = ("r".to_owned(), "Independent check", String::new());
+        let values = vec!["Is it so?".to_owned(), "claude:fixture:low".to_owned()];
+        drafts.fresh.insert(fresh, (Value::Null, values));
         let text = drafts.stranded(&view).unwrap();
-        for part in ["Addition for B", "Correction", "My message"] {
+        for part in [
+            "Addition for B",
+            "Correction",
+            "My message",
+            "Reply to A",
+            "Independent check\nIs it so?",
+        ] {
             assert!(text.contains(part), "{text}");
         }
         assert!(!text.contains("Elsewhere"));
@@ -1623,8 +1651,10 @@ mod tests {
 
     #[test]
     fn an_answer_belongs_to_the_step_it_was_written_for() {
-        let key = |hint: &str| decide::draft("a", &Some(decide::Mode::Answer(hint.into())));
-        assert_ne!(key("Who runs the test?"), key("When does it run?"));
+        // The same question can come back with its options in another order.
+        let step = Some(decide::Mode::Answer("Who runs the test?".into()));
+        let key = |job: &str| decide::draft("a", &step, &[json!({"job":job})]);
+        assert_ne!(key("first"), key("second"));
     }
 
     #[test]

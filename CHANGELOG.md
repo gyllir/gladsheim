@@ -104,7 +104,7 @@ Terminal
 - A participant's question without a turn names the turn budget as a possible reason.
 - Tabs in answers, code and original text appear as spaces.
 - A review of one claim shows the request its reviewers receive.
-- When a room closes elsewhere, additions that waited as drafts appear for copying together with your message.
+- When a room closes elsewhere, all its unsent drafts appear for copying together with your message.
 - **m** and **Enter** return to the input field while a round runs or the room is paused, also with a kept draft. Pasted line breaks stay in the text.
 - **k** withdraws a one-off moderator or check that is already running.
 - **l** adds time or turns before an independent review starts and before its reveal. **m** asks one participant with the last turn of a review.
