@@ -945,6 +945,7 @@ fn request(home: &Path, mut cmd: Action) -> Result<(Value, bool, bool)> {
         name(home).and_then(|n| Ok(Stream::connect(n)?)).with_context(|| match &cmd {
             // Only a second opinion asks this first, and it needs models.
             Action::LastProfiles => "No engine is running. Start one with gladsheim engine --enable-native in another terminal",
+            Action::Shutdown => "No engine is running. Nothing to stop",
             _ => "No engine is running. Start one with gladsheim up, or gladsheim engine --enable-native for agent turns",
         })?;
     #[cfg(unix)]
@@ -2587,7 +2588,9 @@ fn run() -> Result<()> {
                 Action::New { repo, root, .. }
                 | Action::ProjectChat { repo, root, .. }
                 | Action::Revise { repo, root, .. } => {
-                    *repo = repo.canonicalize()?;
+                    *repo = repo
+                        .canonicalize()
+                        .with_context(|| format!("No such repository: {}", repo.display()))?;
                     if root.is_none() {
                         *root = env::var_os("GLADSHEIM_WORK").map(PathBuf::from)
                     }

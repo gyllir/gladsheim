@@ -407,8 +407,8 @@ pub(crate) fn raw_git(dir: &Path, args: &[&str]) -> Result<String> {
 }
 pub(crate) fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = local_git(dir)?.args(args).output().map_err(|e| {
-        // The directory exists, so this is the program.
-        if e.kind() == std::io::ErrorKind::NotFound {
+        // A missing directory gives the same error as a missing program.
+        if e.kind() == std::io::ErrorKind::NotFound && dir.is_dir() {
             std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
                 "Git is missing from PATH. Install Git 2.45 or later",
@@ -469,6 +469,13 @@ pub fn rescue_status(path: &Path) -> Result<serde_json::Value> {
     Ok(serde_json::json!({"head":head,"changes":status.lines().collect::<Vec<_>>()}))
 }
 pub fn verify(path: &Path, sha: &str) -> Result<()> {
+    ensure!(
+        !path
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+        "The working copy {} is gone. Was the temporary directory emptied? This room cannot go on, its answers stay readable. Open a new one and set GLADSHEIM_WORK to a permanent directory",
+        path.display()
+    );
     // Reject a replaced checkout or a fallback to an enclosing repository.
     for entry in [path.to_owned(), path.join(".git")] {
         ensure!(
@@ -687,10 +694,22 @@ fn change_text(
     }
     Ok(text)
 }
+/// Say what Git's refusal means. A missing or old Git and file errors keep their own message.
+fn explain(e: anyhow::Error, meaning: impl FnOnce() -> String) -> anyhow::Error {
+    if e.is::<std::io::Error>() {
+        e
+    } else {
+        e.context(meaning())
+    }
+}
 /// Use Git's relative path so checkout names with whitespace survive intact.
 pub fn repository_root(directory: &Path) -> Result<std::path::PathBuf> {
     let directory = directory.canonicalize()?;
-    let up = git(&directory, &["rev-parse", "--show-cdup"])?;
+    let up = git(&directory, &["rev-parse", "--show-cdup"]).map_err(|e| {
+        explain(e, || {
+            format!("Not a Git repository: {}", directory.display())
+        })
+    })?;
     ensure!(
         up.chars().all(|c| matches!(c, '.' | '/')),
         "invalid repository path"
@@ -722,7 +741,15 @@ pub fn resolve_commit(repo: &Path, revision: &str) -> Result<String> {
             "--end-of-options",
             &format!("{revision}^{{commit}}"),
         ],
-    )?;
+    )
+    .map_err(|e| {
+        explain(e, || {
+            format!(
+                "No commit {revision} in {}. Choose a Git repository with at least one commit",
+                repo.display()
+            )
+        })
+    })?;
     ensure!(
         matches!(sha.len(), 40 | 64) && sha.bytes().all(|c| c.is_ascii_hexdigit()),
         "expected one commit"

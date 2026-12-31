@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The first error now names what is missing: Git, a running engine, `codex` or `claude`, a profile, a repository or a commit.
+- `gladsheim doctor` recognizes a Git that is too old, shows why the Codex sandbox check failed and warns when working copies are in the temporary directory. Many systems empty it at a restart, and a room cannot go on without them.
+- In the terminal room the cause of a failed send comes before the instructions, so a narrow window no longer cuts it off.
+- The [installation guide](docs/install.md) covers PATH, updates, removal and checking a download without a GitHub login.
+
 ## v0.1.0-alpha.5
 
 Restart the engine and the bridge together. The protocol (28) and the databases stay as they are in alpha.4.

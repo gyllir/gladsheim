@@ -40,10 +40,11 @@ Gladsheim handles turn order and records decisions without a model of its own.
 
 [Download a release](docs/install.md#start-from-a-pilot-zip) for Linux, macOS or Windows,
 [use the Nix flake](docs/install.md#use-nix) or build from source.
-For a source build, use a recent stable Rust toolchain, a C compiler, Git
-and Python 3. From the Gladsheim checkout on Linux or macOS run
+For a source build, use Rust 1.89 or later, a C compiler, Git 2.45 or later
+and Python 3.11 or later. On Linux or macOS run
 
 ```sh
+git clone https://github.com/gyllir/gladsheim && cd gladsheim
 cargo build --locked
 export PATH="${CARGO_TARGET_DIR:-$PWD/target}/debug:$PATH"
 python3 scripts/demo.py --tui
@@ -91,8 +92,10 @@ You authorize work separately and control the final integration.
 
 ## Ask for a second opinion
 
-Use the running native engine or start `gladsheim engine --enable-native`
-in a separate terminal. Use the same account and `GLADSHEIM_HOME` as your
+Real answers need [Claude Code](https://code.claude.com/docs/en/setup) or
+[Codex CLI](https://github.com/openai/codex), signed in with your own account. Run
+`gladsheim setup` once to choose their models. Then use the running native engine or
+start `gladsheim engine --enable-native` in a separate terminal. Use the same account and `GLADSHEIM_HOME` as your
 running session. Check [what you share](docs/sources.md#limit-what-you-share) first.
 
 Tell the session you work in, for example Claude Code: “Get a second

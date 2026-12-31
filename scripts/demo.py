@@ -6,6 +6,7 @@ import sys
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess as sp
 import tempfile
 import time
@@ -233,10 +234,12 @@ def demo(tmp, interactive=False, tui=False):
         print("Synthetic review · scripted reviewers · no model calls\n")
         print(output)
     finally:
-        if entered:
-            sys.stdout.write("\x1b[0m\x1b[?25h\x1b[?1049l")
-            sys.stdout.flush()
-        cli("shutdown")
+        try:
+            cli("shutdown")
+        finally:
+            if entered:
+                sys.stdout.write("\x1b[0m\x1b[?25h\x1b[?1049l")
+                sys.stdout.flush()
         for _ in range(100):
             if not (tmp / "state" / "engine.sock").exists():
                 break
@@ -255,5 +258,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if sp.run(["git", "--no-lazy-fetch", "--version"], capture_output=True).returncode:
         raise SystemExit("Gladsheim needs Git 2.45 or later. Found " + sp.getoutput("git --version"))
+    if hasattr(signal, "SIGHUP"):  # A closed terminal must not leave the engine running.
+        signal.signal(signal.SIGHUP, lambda *_: sys.exit(1))
     with tempfile.TemporaryDirectory() as work:
         demo(Path(work).resolve(), args.interactive, args.tui)

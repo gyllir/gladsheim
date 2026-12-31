@@ -693,7 +693,7 @@ class Pilot(unittest.TestCase):
         step(b"New note",b"Remember the bread")
         self.kill()
         step(b"bread",b"\r")
-        step((b"run gladsheim engine",b"Remember the bread"))
+        step((b"No engine is running",b"Remember the bread"))
         self.launch()
         os.write(master,b"\r")
         step(b"Private note saved locally",b"N")
@@ -3726,6 +3726,18 @@ print(json.dumps(dict(title="Example",state="open",user=dict(login="author"),
         self.assertIn("Git is missing from PATH",self.exec("new","T","--repo",str(self.repo)).stderr)
         self.assertIn("codex is not installed",self.exec("second","Any gaps?","--client","codex").stderr)
         self.env["PATH"]=path
+
+    def test_wrong_paths_and_lost_copies_are_named(self):
+        self.assertIn("No such repository: /missing",self.exec("new","T","--repo","/missing").stderr)
+        empty=self.root/"empty"
+        empty.mkdir()
+        self.assertIn("Not a Git repository",self.exec("new","T","--repo",str(empty)).stderr)
+        sp.run(["git","init","-q",str(empty)],check=True)
+        self.assertIn("No commit HEAD in",self.exec("new","T","--repo",str(empty)).stderr)
+        room=self.ok("topic","Any gaps?","Why")["id"]
+        os.rename(self.ok("prompt",room,"a")["path"],self.root/"gone")
+        self.assertIn("is gone. Was the temporary directory emptied?",self.exec("prompt",room,"a").stderr)
+        self.assertEqual(self.exec("show",room).returncode,0)
 
     def test_second_opinion_while_working(self):
         # One command: preview, then room, seat, other agent, own answer and its reply.

@@ -1496,12 +1496,12 @@ pub(super) fn write(
         if key == 'h' {
             return e.context("Press h to preview again");
         }
-        let kept = format!("Draft kept. Press {shortcut} and reopen the same action to edit");
-        // The notice is one line. What the owner has to check must not be cut off.
-        if e.to_string() == CHANGED {
-            return anyhow::anyhow!("{CHANGED} {kept}");
-        }
-        e.context(kept)
+        // The notice is one line. A narrow window cuts off its end, never the cause.
+        let cause = format!("{e:#}");
+        anyhow::anyhow!(
+            "Draft kept. {}. Press {shortcut} and reopen the same action to edit",
+            cause.trim_end_matches('.')
+        )
     })?;
     drafts.text.remove(&draft_key);
     let mut notice = field(&result["notice"]).to_owned();

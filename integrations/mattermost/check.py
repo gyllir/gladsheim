@@ -8378,7 +8378,7 @@ exec """ + shlex.quote(git) + ' "$@"\n')
                     git("push","-q",str(bare),"main")
                     second=git("rev-parse","HEAD")
                     wire.votes[first_card]=now()
-                    self.assertIn("Remote changed",settle())
+                    self.assertIn("the remote changed",settle())
                     self.assertNotIn("tool",b.projects)
                     # Offer again in the thread without pasting the URL: a new card, the old stays used.
                     wire.post("!glad link",msg)

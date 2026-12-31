@@ -1361,7 +1361,10 @@ fn plan(
 }
 
 fn download(plan: &Plan, code: &str) -> Result<Entry> {
-    ensure!(plan.approval == code, "Remote changed. Preview again");
+    ensure!(
+        plan.approval == code,
+        "This code does not match. It was mistyped or the remote changed. Preview again"
+    );
     let parent = plan.path.parent().context("Missing parent")?;
     let mut dir = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -2273,7 +2276,7 @@ mod tests {
                 approve: Some(code),
             })
             .unwrap_err();
-        assert!(err.to_string().contains("Remote changed"));
+        assert!(err.to_string().contains("the remote changed"));
         assert!(list(&w.db)?.is_empty() && !w.home.join("sources/g").exists());
         Ok(())
     }

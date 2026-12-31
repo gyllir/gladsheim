@@ -435,14 +435,20 @@ pub fn doctor(home: &Path, paths: bool) -> Result<Value> {
         .map(PathBuf::from)
         .unwrap_or_else(env::temp_dir);
     let volume = gladsheim_core::capacity::probe(&work, 0);
-    let mut report = json!({"home":status,"config_valid":config,"engine_reachable":safe&&name(home).is_ok_and(probe),"database_header_version":version,"work_directory":work.is_absolute()&&volume.is_ok(),"available_bytes":volume.ok(),"git":installed("git"),"claude":installed("claude"),"codex":installed("codex"),"auth":"not checked"});
+    let mut report = json!({"home":status,"config_valid":config,"engine_reachable":safe&&name(home).is_ok_and(probe),"database_header_version":version,"work_directory":work.is_absolute()&&volume.is_ok(),"available_bytes":volume.ok(),"git":installed("git"),"git_current":git_current(),"claude":installed("claude"),"codex":installed("codex"),"auth":"not checked"});
     report["codex_isolation"] = json!(if report["codex"] != true {
-        "Codex not installed. Sandbox not checked."
-    } else if native::codex::doctor().is_ok() {
-        "Private CODEX_HOME. Sandbox check passed."
+        "Codex not installed. Sandbox not checked.".to_owned()
     } else {
-        "Sandbox check failed. Update Codex before starting a turn."
+        match native::codex::doctor() {
+            Ok(()) => "Private CODEX_HOME. Sandbox check passed.".into(),
+            Err(e) => format!(
+                "Sandbox check failed. Codex turns cannot start. Update Codex if it is old. Cause: {}",
+                format!("{e:#}").lines().next().unwrap_or_default()
+            ),
+        }
     });
+    report["work_temporary"] =
+        json!(env::var_os("GLADSHEIM_WORK").is_none() && work == env::temp_dir());
     if config == Some(false) && shared == Some(true) {
         report["invalid_settings"] = json!("project");
     }
@@ -451,6 +457,14 @@ pub fn doctor(home: &Path, paths: bool) -> Result<Value> {
             "sources":presets::Config::sources_dir(home).ok()});
     }
     Ok(report)
+}
+
+/// Git before 2.45 does not know this option and fails.
+fn git_current() -> bool {
+    std::process::Command::new("git")
+        .args(["--no-lazy-fetch", "version"])
+        .output()
+        .is_ok_and(|out| out.status.success())
 }
 
 pub fn show_doctor(report: &Value) {
@@ -483,6 +497,11 @@ pub fn show_doctor(report: &Value) {
             "Work     writable · {} MiB available here. Each checkout is checked separately.",
             report["available_bytes"].as_u64().unwrap_or_default() / 1_048_576
         );
+        if report["work_temporary"] == true {
+            println!(
+                "         This is the temporary directory. Many systems empty it at a restart, and open rooms\n         cannot go on without their files. Set GLADSHEIM_WORK to a private directory to keep them."
+            );
+        }
     } else {
         println!(
             "Work     check free space and write access. Set GLADSHEIM_WORK to an existing absolute directory."
@@ -491,6 +510,8 @@ pub fn show_doctor(report: &Value) {
     for name in ["git", "claude", "codex"] {
         let detail = if let Some(next) = report["clients"][name]["next"].as_str() {
             next
+        } else if name == "git" && report["git"] == true && report["git_current"] == false {
+            "too old · install Git 2.45 or later before opening a conversation"
         } else if report[name] == true {
             "found"
         } else if name == "git" {

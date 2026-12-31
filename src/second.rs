@@ -80,7 +80,7 @@ fn client(home: &Path, req: &Request, repo: Option<&Path>, view: Option<&Value>)
         Some(name @ ("claude" | "codex")) if !settings::installed(name) => {
             format!("{name} is not installed or not on PATH. Check with gladsheim doctor")
         }
-        _ => "No such profile in gladsheim defaults. Use --client provider:model:effort".into(),
+        _ => "No profile for this client yet. Run gladsheim setup once, or use --client provider:model:effort".into(),
     })
 }
 

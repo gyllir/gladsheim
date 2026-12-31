@@ -13,7 +13,7 @@ using a signed-in client. Run examples from the root of the ZIP or checkout.
 | macOS on Apple silicon | `gladsheim-macos-arm64.zip` |
 | Windows 11 on x86-64 | `gladsheim-windows-x86_64.zip` |
 
-You need Git 2.45 or later and Python 3.11 or later. Check with
+You need Git 2.45 or later and Python 3.11 or later, on Linux also `unzip`. Check with
 `git --version`. Even conversations without a project need Git for the
 private workspace. Use a normal account and a private directory.
 
@@ -47,11 +47,15 @@ Expand-Archive $file .
 
 The two digests must match. This finds a damaged download. To check that
 GitHub built the ZIP from this repository, use the
-[GitHub CLI](https://cli.github.com/).
+[GitHub CLI](https://cli.github.com/). Version 2.46 from Debian 13 is too old,
+2.107 works. With the downloaded signature you need no GitHub login.
 
 ```sh
-gh attestation verify "$file" --repo gyllir/gladsheim
+curl -fLO "$release/gladsheim.sigstore.json"
+gh attestation verify "$file" --repo gyllir/gladsheim --bundle gladsheim.sigstore.json
 ```
+
+In PowerShell write `curl.exe` and `$file` without quotes.
 
 The programs carry no Apple or Microsoft signature. A ZIP saved by a
 browser is marked as downloaded, and the system may refuse to start the
@@ -59,14 +63,13 @@ program. The commands above avoid the mark. After checking the ZIP you can
 also remove it with `xattr -d com.apple.quarantine gladsheim` on macOS or
 `Unblock-File gladsheim.exe` on Windows.
 
-Upgrading an existing installation? [Rehearse the upgrade](update.md) first.
+Upgrading an existing installation? See [update or remove](#update-or-remove).
 Now check the setup in the same directory. The demo uses scripted answers
 and a temporary home.
 
 On Linux or macOS run
 
 ```sh
-./gladsheim compatibility
 ./gladsheim doctor
 PATH="$PWD:$PATH" python3 scripts/demo.py --tui
 ```
@@ -74,13 +77,39 @@ PATH="$PWD:$PATH" python3 scripts/demo.py --tui
 On Windows 11 run in PowerShell
 
 ```powershell
-.\gladsheim.exe compatibility
 .\gladsheim.exe doctor
 $env:Path = "$PWD;$env:Path"
 python.exe scripts\demo.py --interactive
 ```
 
-To ask your first question with a signed-in client, run
+**Put the program on your PATH.** The other pages write `gladsheim` without a
+path. On Linux or macOS add this line to `~/.profile` or your shell's settings,
+with the directory you unpacked to:
+
+```sh
+export PATH="$HOME/gladsheim:$PATH"
+```
+
+On Windows run this once and open a new window:
+
+```powershell
+[Environment]::SetEnvironmentVariable("Path", "$PWD;" + [Environment]::GetEnvironmentVariable("Path", "User"), "User")
+```
+
+**Keep rooms over a restart.** Each room has working copies. By default they are
+in the temporary directory, which many systems empty when they start. Then a room
+stays readable but cannot go on. Create a private directory and set it in the
+same place as PATH, before you start the engine:
+
+```sh
+mkdir -p -m 700 "$HOME/.local/share/gladsheim-work"
+export GLADSHEIM_WORK="$HOME/.local/share/gladsheim-work"
+```
+
+Windows does not empty its temporary directory at a restart.
+
+**Ask your first question.** Answers from models need Claude Code or Codex CLI,
+signed in with your own account. Run
 `./gladsheim room --enable-native` (Windows `.\gladsheim.exe room --enable-native`).
 Press **o**, type the question and press **F7**. This checks both clients
 and lists available profiles. Inside the list, **F2** jumps to Claude and
@@ -101,6 +130,36 @@ The [operations skill](../skills/gladsheim-ops/SKILL.md) covers setup and recove
 Run `gladsheim skill --operations` to print it. Saved as
 `~/.claude/skills/gladsheim-ops/SKILL.md` or `~/.codex/skills/gladsheim-ops/SKILL.md`
 it also lets your session [call in a second opinion](second-opinion.md#call-in-a-second-opinion-while-you-work).
+
+## Update or remove
+
+Wait until no answer is running. Stop the engine, save its data and unpack the
+new ZIP over the old one.
+
+```sh
+gladsheim shutdown
+gladsheim backup "$HOME" && unzip -o "$file"
+```
+
+On Windows
+
+```powershell
+gladsheim shutdown
+gladsheim backup $HOME
+if ($LASTEXITCODE) { "Backup failed, nothing was replaced." } else { Expand-Archive -Force $file . }
+```
+
+Then start Gladsheim the way you did before, for example with `gladsheim room --enable-native`.
+A failed backup names the reason, such as a room whose working copy is gone.
+
+`backup` prints a digest, keep it with the copy. An older program may not read the
+new database, so going back needs this backup. With several machines, a chat
+bridge or running assignments [rehearse the upgrade](update.md) first.
+
+To remove Gladsheim, stop the engine and run `gladsheim doctor --paths`. It shows where
+your rooms, settings, downloaded sources and working copies are. In the temporary
+directory the working copies are named `gladsheim-*`. Then delete the program
+directory, and the data only if you no longer need the history.
 
 ## Use Nix
 
@@ -201,7 +260,16 @@ Try `r`, then `b`, then `f` to reveal the answers, challenge the maintainer
 and record a fix. The prompts and replies go to stderr. To save just the
 decision, pipe stdout to `Out-File -Encoding utf8 -NoClobber decision.md`.
 
-The [room examples](rooms.md#work-in-a-local-room) use POSIX shell syntax.
+Windows PowerShell 5.1 changes umlauts and other special characters when it passes
+text between programs. Run these lines first in every window where you save or pipe text:
+
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$env:PYTHONUTF8 = 1
+```
+
+The [room examples](rooms.md#work-in-a-local-room) use POSIX shell syntax. PowerShell
+does not know `<`. Write `Get-Content -Raw -Encoding utf8 proposal.md | gladsheim topic "Title" -`.
 
 ## Private local packages
 
