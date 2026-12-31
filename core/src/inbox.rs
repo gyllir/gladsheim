@@ -340,7 +340,9 @@ pub(super) fn board(db: &Connection, rooms: &[String], scope: Option<&str>) -> R
             AND (job IS NULL OR EXISTS(SELECT 1 FROM shared_turns WHERE job=events.job))),
          (SELECT min(at) FROM events WHERE review=r.id AND kind='reserved' AND job IN
             (SELECT coalesce(o.job,j.job) FROM jobs j LEFT JOIN round_turns t ON t.job=j.job
-             LEFT JOIN round_turns o ON o.first_job=t.first_job WHERE j.review=r.id AND j.state='reserved'))
+             LEFT JOIN round_turns o ON o.first_job=t.first_job WHERE j.review=r.id AND j.state='reserved'
+             -- the first speaker's own turn, also when it was asked again
+             UNION SELECT first_job FROM round_turns JOIN jobs j USING(job) WHERE j.review=r.id AND j.state='reserved'))
          FROM reviews r LEFT JOIN work_orders w ON w.rowid=(
             SELECT max(rowid) FROM work_orders WHERE review=r.id)
          WHERE r.id IN (SELECT value FROM json_each(?1))
@@ -488,6 +490,12 @@ mod tests {
             [],
         )?;
         let start: i64 = db.query_row("SELECT min(at) FROM events", [], |r| r.get(0))?;
+        assert_eq!(shown()?["running"][0]["since"], start);
+        // The first speaker was asked again, so another turn holds the place.
+        db.execute_batch(
+            "INSERT INTO jobs(job,review,seat,path,question,state,answer) VALUES('again','r','a','','q','done','x');
+             UPDATE round_turns SET job='again' WHERE job='a';",
+        )?;
         assert_eq!(shown()?["running"][0]["since"], start);
         Ok(())
     }

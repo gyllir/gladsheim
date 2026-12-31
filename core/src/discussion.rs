@@ -335,13 +335,29 @@ fn change(db: &Connection, checkout: &Path, id: &str, job: &str, revision: &str)
     ))
 }
 
+/// The turn of the other agent in a second opinion, also when it was asked again.
 pub(super) fn second_review(db: &Connection, id: &str, job: &str) -> Result<bool> {
-    Ok(db
-        .prepare(
-            "SELECT 1 FROM sent_messages WHERE review=?1 AND token LIKE 'second-%'
-        AND ?2=(SELECT job FROM jobs WHERE review=?1 ORDER BY rowid LIMIT 1 OFFSET 1)",
-        )?
-        .exists(params![id, job])?)
+    let other: Option<String> = db
+        .query_row(
+            "SELECT job FROM jobs WHERE review=?1 AND EXISTS(
+                SELECT 1 FROM sent_messages WHERE review=?1 AND token LIKE 'second-%')
+             ORDER BY rowid LIMIT 1 OFFSET 1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(mut turn) = other else {
+        return Ok(false);
+    };
+    for (old, new) in continuation::repeats(db, id)? {
+        if turn == old {
+            turn = new;
+        }
+        if turn == job {
+            break;
+        }
+    }
+    Ok(turn == job)
 }
 
 /// An opening answer without a round, given again after a usage limit.
@@ -418,13 +434,14 @@ pub(super) fn prompt(
         out += &change(db, checkout, id, job, revision)?;
         if let Some(test) = test_result(db, id)?
             && !delivery::testing(db, id)?
-            && db
-                .prepare(
-                    "SELECT 1 FROM jobs WHERE review=?1 AND job=?2 AND (rowid=(
+            && (second_review(db, id, job)?
+                || db
+                    .prepare(
+                        "SELECT 1 FROM jobs WHERE review=?1 AND job=?2 AND (rowid=(
                  SELECT min(j.rowid) FROM jobs j WHERE j.review=?1 AND j.seat=jobs.seat)
                  OR EXISTS(SELECT 1 FROM repeats WHERE job=?2))",
-                )?
-                .exists(params![id, job])?
+                    )?
+                    .exists(params![id, job])?)
         {
             out += &test_evidence(&test);
         }
@@ -493,7 +510,8 @@ pub(super) fn shared_rows(
         WHERE state='done' AND answer IS NOT NULL AND n>=?3
         -- Within a round the speaking order decides. A replacement for a refused speaker
         -- was booked after the waiting seats. A simultaneous round has no order, whoever is faster.
-        AND coalesce((SELECT prior.position<current.position AND current.summary NOT LIKE ?5 FROM round_turns prior
+        -- Only a second opinion that challenges the owner's answer starts after it.
+        AND coalesce((SELECT prior.position<current.position AND (?6 OR current.summary NOT LIKE ?5) FROM round_turns prior
              JOIN round_turns current USING(first_job) WHERE prior.job=t.job AND current.job=?2),
             seq<(SELECT rowid FROM jobs WHERE job=?2))
         AND EXISTS(SELECT 1 FROM shared_turns WHERE job=t.job)
@@ -508,7 +526,8 @@ pub(super) fn shared_rows(
                 job,
                 meeting::latest(db, id)?.history_start,
                 since,
-                format!("{TOGETHER}%")
+                format!("{TOGETHER}%"),
+                second_review(db, id, job)?
             ],
             |r| {
                 let asked_by = r.get::<_, Option<String>>(7)?;
@@ -571,6 +590,7 @@ fn context(db: &Connection, id: &str, job: &str, first: Option<&str>) -> Result<
         params![job, format!("{TOGETHER}%")],
         |r| r.get(0),
     )?;
+    let challenge = second_review(db, id, job)? && !rows.is_empty();
     let others = mention::people(db, id)?
         .into_iter()
         .filter(|(other, ..)| *other != seat)
@@ -607,7 +627,7 @@ fn context(db: &Connection, id: &str, job: &str, first: Option<&str>) -> Result<
             "Another participant asked you this in the room. Answer directly. Everyone will see this exchange."
         }
         None => "You were addressed in the room. Answer directly. Everyone will see this exchange.",
-        Some(_) if together => {
+        Some(_) if together && !challenge => {
             "Everyone answers this message at the same time, so you do not see the others' replies to it yet. Answer it directly."
         }
         Some(f) if f == job => "You speak first.",

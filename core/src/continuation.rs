@@ -205,7 +205,13 @@ fn target(
                     .iter()
                     .rev()
                     .take_while(|later| later["job"] != j["job"])
-                    .any(|later| later["shared"] == true && later["answer"].is_string()),
+                    .any(|later| later["shared"] == true && later["answer"].is_string())
+                    && !db
+                        .prepare(
+                            "SELECT 1 FROM events WHERE review=?1 AND kind='share reply' AND seq>
+                             (SELECT max(seq) FROM events WHERE job=?2 AND kind='reserved')",
+                        )?
+                        .exists([id, job])?,
             "New replies arrived. Preview the request to the moderator again"
         );
         // An independent second opinion never sees the answer recorded after its start.
@@ -795,6 +801,37 @@ C2 met: b');
         assert!(arm(&mut db).unwrap_err().to_string().contains("Preview"));
         db.execute("DELETE FROM room_replies WHERE job='k'", [])?;
         assert_eq!(arm(&mut db)?["continuation"]["job"], "j");
+        db.execute("DELETE FROM continuations", [])?;
+        // An older private exchange was shared since.
+        db.execute_batch(
+            "UPDATE jobs SET rowid=-1 WHERE job='k'; UPDATE reviews SET deadline=unixepoch()+600;",
+        )?;
+        event(&db, "r", "reserved", Some("j"), "owner")?;
+        apply(&mut db, Action::ShareReply { job: "k".into() })?;
+        assert!(arm(&mut db).unwrap_err().to_string().contains("Preview"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_repeated_second_opinion_is_still_a_review() -> Result<()> {
+        let db = limited()?;
+        db.execute_batch(
+            "INSERT INTO jobs(rowid,job,review,seat,path,question,state) VALUES(-1,'own','r','b','','q','done');
+             INSERT INTO participants VALUES('r','b','seat-b','B','session:0');
+             INSERT INTO omissions VALUES('own','passed');
+             INSERT INTO round_turns VALUES('own','own',0,'Together'),('j','own',1,'Together');
+             INSERT INTO sent_messages VALUES('second-code','x','r');",
+        )?;
+        let again = repeat(&db, &repeat(&db, "j")?)?;
+        let prompt = discussion::prompt(&db, Path::new(""), "r", &again, "v", Some("q"), "q")?;
+        assert!(prompt.contains(points::FORM), "{prompt}");
+        db.execute(
+            "UPDATE jobs SET state='done',answer='x' WHERE job=?",
+            [&again],
+        )?;
+        db.execute("UPDATE jobs SET state='done' WHERE state='ready'", [])?;
+        let view = state(&db, "r")?;
+        assert!(view["jobs"][3]["coverage"].is_object(), "{}", view["jobs"]);
         Ok(())
     }
 

@@ -1429,8 +1429,8 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
                 && (job["reassessment"] == true
                     || job["point"]["material"] == "original"
                     || (view["purpose"] == "review"
-                        && (i < people.len() || job["repeat"] == true)
-                        && (job["discussion"].is_null()
+                        && ((job["discussion"].is_null()
+                            && (i < people.len() || job["repeat"] == true))
                             || discussion::second_review(db, id, job["job"].as_str().unwrap())?)))
             {
                 job["coverage"] = coverage(answer);
@@ -1855,8 +1855,13 @@ fn apply_inner(
 ) -> Result<Value> {
     // Whatever fails on a deleted room says so, instead of "no rows".
     let room = erase::target(&cmd);
-    if let Action::Interrupt { id, .. } | Action::Stop { id } = &cmd {
-        answers::settle(db, id);
+    // A refused interrupt books nothing: the worker does, and starts who comes next.
+    match &cmd {
+        Action::Stop { id } => answers::settle(db, id),
+        Action::Interrupt { id, after } if interruptible(db, id, after).is_ok() => {
+            answers::settle(db, id)
+        }
+        _ => {}
     }
     let caller = if worker {
         Caller::Worker
@@ -1869,6 +1874,27 @@ fn apply_inner(
         }
         _ => e,
     })
+}
+
+fn interruptible(db: &Connection, id: &str, after: &str) -> Result<()> {
+    if delivery::testing(db, id)? {
+        return discussion::check_latest(db, id, Some(after));
+    }
+    // What participants say among themselves does not end the owner's round.
+    let round: String = db.query_row(
+        &format!(
+            "SELECT job FROM jobs j WHERE review=? AND NOT {} ORDER BY rowid DESC LIMIT 1",
+            mention::ASKED
+        ),
+        [id],
+        |r| r.get(0),
+    )?;
+    if after != round {
+        discussion::check_latest(db, id, Some(after))?;
+    }
+    let unknown:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE review=? AND state NOT IN ('ready','waiting','done','reserved','queued'))",[id],|r|r.get(0))?;
+    ensure!(!unknown, "inspect uncertain delivery first");
+    Ok(())
 }
 
 enum Caller {
@@ -3203,7 +3229,7 @@ fn apply_room(
             )?;
             let kind = match &action {
                 Interrupt { after, .. } if delivery::testing(&tx, id)? => {
-                    discussion::check_latest(&tx, id, Some(after))?;
+                    interruptible(&tx, id, after)?;
                     tx.execute("UPDATE reviews SET paused=1 WHERE id=?", [id])?;
                     queue::withdraw(&tx, id)?;
                     "interrupt"
@@ -3213,17 +3239,7 @@ fn apply_room(
                         phase == "open" && pending > 0,
                         "expected an ongoing discussion"
                     );
-                    // What participants say among themselves does not end the owner's round.
-                    let round: String = tx.query_row(
-                        &format!("SELECT job FROM jobs j WHERE review=? AND NOT {} ORDER BY rowid DESC LIMIT 1", mention::ASKED),
-                        [id],
-                        |r| r.get(0),
-                    )?;
-                    if *after != round {
-                        discussion::check_latest(&tx, id, Some(after))?;
-                    }
-                    let unknown:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE review=? AND state NOT IN ('ready','waiting','done','reserved','queued'))",[id],|r|r.get(0))?;
-                    ensure!(!unknown, "inspect uncertain delivery first");
+                    interruptible(&tx, id, after)?;
                     tx.execute("INSERT INTO omissions SELECT job,'missing' FROM jobs WHERE review=? AND state!='done'",[id])?;
                     // No client has claimed a pending delivery, so its turn was not used.
                     tx.execute("UPDATE reviews SET remaining=remaining+(SELECT count(*) FROM deliveries JOIN jobs USING(job)

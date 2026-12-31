@@ -62,7 +62,7 @@ Rooms and points
 - A one-off request the provider refused no longer counts as withdrawn by you.
 - `gladsheim pass JOB` settles a one-off request whose client has ended at once. The room can then be deleted.
 - An independent review repeated after the reveal keeps its instructions, and its findings become numbered points.
-- A moderator refused by a usage limit gets no newer answers without a new preview. A session that took the seat meanwhile does not receive the request.
+- A moderator refused by a usage limit gets no newer answers and no exchange you shared since without a new preview. A session that took the seat meanwhile does not receive the request.
 - When everyone answers at once, nobody sees an answer to the same question first.
 - A session no longer misses shared answers after a private exchange or a check of selected material.
 - A question to a participant who was busy with a private question starts once that is answered.
@@ -145,6 +145,7 @@ Second opinions and follow-ups
 - A saved second opinion can be fetched after you stopped the room. A room opened by a follow-up is shown again without a signed-in client.
 - When a client is signed out, `second --test` pauses the room and its project test instead of leaving the test running.
 - Repeating an approved second opinion returns the answer that came after a usage limit.
+- A second opinion on code that is asked again after a usage limit keeps its review instructions, the test result and the coverage line.
 - A second opinion in a review works when the working copy of another participant is missing and after a new version without changes.
 - `second --with-edits --base` refuses edits that leave no difference before you approve.
 

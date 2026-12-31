@@ -2599,6 +2599,96 @@ fn a_review_repeated_after_the_reveal_still_reports_points() -> Result<()> {
 }
 
 #[test]
+fn only_a_second_opinion_that_challenges_reads_the_first_answer() -> Result<()> {
+    use gladsheim_core::{Order, send::Submission};
+    let (dir, mut db, ..) = fixture()?;
+    for (token, reads) in [("second-code", true), ("chat", false)] {
+        let (view, _) = Submission {
+            token: token.into(),
+            mattermost: None,
+            resume: None,
+            label: Default::default(),
+            message: Chat {
+                advice: false,
+                members: vec![],
+                setup: None,
+                question: "Is it safe?".into(),
+                brainstorm: false,
+                order: Order::Together,
+                root: Some(dir.path().into()),
+                budget: 4,
+                seconds: 600,
+            },
+            profiles: vec![],
+        }
+        .accept(&mut db)?;
+        let id = view["id"].as_str().unwrap().to_owned();
+        let job = view["jobs"][0]["job"].as_str().unwrap().to_owned();
+        let prompt = |db: &mut _| {
+            let (id, seat) = (id.clone(), "b".into());
+            Ok::<_, anyhow::Error>(apply(db, Prompt { id, seat })?.to_string())
+        };
+        assert!(prompt(&mut db)?.contains("you do not see the others' replies"));
+        let text = "MY OWN VIEW".into();
+        apply(&mut db, Respond { job, text })?;
+        let shown = prompt(&mut db)?;
+        assert_eq!(shown.contains("MY OWN VIEW"), reads, "{shown}");
+        assert_eq!(
+            shown.contains("preceding speaker's answer"),
+            reads,
+            "{shown}"
+        );
+        assert_eq!(shown.contains("you do not see"), !reads, "{shown}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_refused_interrupt_leaves_a_finished_answer_to_its_worker() -> Result<()> {
+    let (dir, mut db, id, [a, b]) = fixture()?;
+    db.execute("UPDATE jobs SET state='done',answer='x'", [])?;
+    apply(&mut db, Reveal { id: id.clone() })?;
+    let view = apply(
+        &mut db,
+        Challenge {
+            id: id.clone(),
+            seat: "a".into(),
+            question: "Next?".into(),
+            criterion: false,
+            shared_context: true,
+            after: Some(b.clone()),
+        },
+    )?;
+    let job = view["jobs"][2]["job"].as_str().unwrap().to_owned();
+    apply(&mut db, Start { job: job.clone() })?;
+    db.execute(
+        "INSERT INTO native_runs(job,provider) VALUES(?,'claude')",
+        [&job],
+    )?;
+    db.execute(
+        "INSERT INTO deliveries VALUES(?,'claude','sha','started')",
+        [&job],
+    )?;
+    gladsheim_core::answers::Answer::store(dir.path(), &id, &job, "finished")?;
+    let state = |db: &rusqlite::Connection| -> Result<String> {
+        Ok(db.query_row("SELECT state FROM jobs WHERE job=?", [&job], |r| r.get(0))?)
+    };
+    let interrupt = |after: &str| Interrupt {
+        id: id.clone(),
+        after: after.into(),
+    };
+    assert!(apply(&mut db, interrupt(&a)).is_err());
+    assert_eq!(state(&db)?, "reserved");
+    // A valid one still books it first.
+    let _ = apply(&mut db, interrupt(&job));
+    assert_eq!(state(&db)?, "done");
+    let answer: String =
+        db.query_row("SELECT answer FROM jobs WHERE job=?", [&job], |r| r.get(0))?;
+    assert_eq!(answer, "finished");
+    Ok(())
+}
+
+#[test]
 fn an_approved_series_starts_nobody_under_another_vm_setting() -> Result<()> {
     use gladsheim_core::{
         Order, Switch,
@@ -2643,6 +2733,17 @@ fn an_approved_series_starts_nobody_under_another_vm_setting() -> Result<()> {
     assert!(ready_round(&db, None)?.is_empty());
     vm(&mut db, Switch::On)?;
     assert_eq!(ready_round(&db, None)?.len(), 1);
+    // A session took a seat of the series.
+    apply(
+        &mut db,
+        Seat {
+            id,
+            seat: "a".into(),
+            release: false,
+            session: Some("other".into()),
+        },
+    )?;
+    assert!(ready_round(&db, None)?.is_empty());
     Ok(())
 }
 
