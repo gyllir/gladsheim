@@ -636,6 +636,13 @@ class Test(unittest.TestCase):
             job = dict(job="turn", voice=dict(kind=kind, checkout=True))
             self.assertIn("b"*12, Bridge.turn_material(dict(revision="b"*40, inputs={}), job))
 
+    def test_reports_from_the_engine_are_masked(self):
+        for command in ("compare", "rounds", "show"):
+            with patch("bridge.subprocess.run", return_value=sp.CompletedProcess([], 0, b'{"v":1,"data":{}}', b"")) as run:
+                with contextlib.suppress(Blocked, KeyError, TypeError):
+                    engine(command, "room")
+            self.assertIn("--channel-report", run.call_args.args[0])
+
     def test_seat_after_long_answer(self):
         jobs = [dict(job=s, seat=s, state="reserved", native=dict(state="started")) for s in "ab"]
         view = dict(id="room", jobs=jobs, participants=[dict(seat=s) for s in "ab"])
@@ -1806,6 +1813,37 @@ class Test(unittest.TestCase):
             b.incoming(wire.get(wire.post("!glad defaults reset app")))
         self.assertIn("2 Stunden", wire.out[-1][1])
         self.assertIn("24 Stunden", wire.out[-1][1])
+
+    def test_the_manual_needs_no_valid_defaults(self):
+        wire, b, root = self.linked(lambda *args: dict(id="room", jobs=[]))
+        with patch.object(b, "defaults", side_effect=Blocked("Two participants need two turns")):
+            for text, manual in (("!glad help all", True), ("!glad defaults", False)):
+                b.incoming(wire.get(wire.post(text)))
+                self.assertIn("Vorgaben nicht verfügbar", str(wire.out[-3:]))
+                self.assertEqual("!glad tally" in str(wire.out[-3:]), manual)
+                wire.out.clear()
+
+    def test_a_guide_works_with_a_running_session(self):
+        plans = []
+        def call(*args):
+            if args[0] == "rounds":
+                plans.append(args)
+                return dict(status="already discussed")
+            return dict(id="room", jobs=[], participants=[dict(seat="a"), dict(seat="b", session=True, listening=True)],
+                        launch=dict(pair=["claude:fixture:low", None], source="home", turns=12, hours=24))
+        wire, b, root = self.linked(call)
+        wire.post("!glad guide Checklist", root)
+        b.tick()
+        self.assertEqual(plans[0].count("claude:fixture:low"), 2, wire.out)
+
+    def test_a_guide_shows_the_masked_question(self):
+        plan = dict(approve="0123456789ab", path=[], max_turns=1, questions=["Use password=x"], shown_question="Use [removed]",
+                    secrets=dict(count=1, places=[], committed=False))
+        wire, b, root = self.linked(lambda *args: plan if args[0] == "rounds" else dict(id="room", jobs=[]))
+        wire.post("!glad guide Checklist", root)
+        b.tick()
+        self.assertIn("Use [removed]", wire.out[-1][1])
+        self.assertNotIn("password=x", str(wire.out))
 
     def test_a_follow_up_without_turns_names_the_budget(self):
         wire, b, root = self.linked(lambda *args: dict(id="room", jobs=[dict(job="a", seat="a", state="reserved")]))

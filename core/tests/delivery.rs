@@ -1374,6 +1374,27 @@ fn one_approval_covers_only_the_open_points_shown() -> Result<()> {
     assert!(fresh);
     assert!(!send().accept(&mut db)?.1);
     assert_eq!(sent["jobs"].as_array().unwrap().len(), 3);
+    // The channel shows this question without the credentials of the findings.
+    let tx = db.unchecked_transaction()?;
+    tx.execute(
+        "INSERT INTO chat_origins VALUES(?,?)",
+        [&id, &"a".repeat(64)],
+    )?;
+    tx.execute(
+        "INSERT INTO chat_dispatch(job,status) VALUES(?,'queued')",
+        [sent["jobs"][2]["job"].as_str()],
+    )?;
+    tx.execute(
+        "UPDATE jobs SET question=question||' password=Hunter2BigSecret' WHERE job=?",
+        [sent["jobs"][2]["job"].as_str()],
+    )?;
+    tx.commit()?;
+    let shown = apply(&mut db, Show { id: id.clone() })?["jobs"][2]["display_question"].to_string();
+    assert!(
+        shown.contains("first") && !shown.contains("Hunter2"),
+        "{shown}"
+    );
+    db.execute("DELETE FROM chat_origins", [])?;
     let prompt = apply(
         &mut db,
         Prompt {

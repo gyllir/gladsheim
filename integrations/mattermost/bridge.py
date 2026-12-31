@@ -442,7 +442,7 @@ def build():
 def engine(*args, timeout=40, files=None, on_slow=None):
     env = dict(os.environ)
     env.pop("CREDENTIALS_DIRECTORY", None)
-    if args[0] in ("adr", "export", "reading-copy", "catch-up", "highlights", "show", "why"):
+    if args[0] in ("adr", "compare", "export", "reading-copy", "catch-up", "highlights", "rounds", "show", "why"):
         args = ("--channel-report", *args)
     command = [os.environ.get("GLADSHEIM_BIN", "gladsheim"), "--json", *args]
     if on_slow:
@@ -3847,7 +3847,7 @@ class Bridge:
                 step=plan['step'], next=c['next'], reason=c['reason'], consequence=c['consequence'],
             ) for c in plan["choices"]]
             lines.append(t("Choose with `{again} {step}=TARGET`. Nothing sent.", again=again, step=plan['step']))
-            say(addressing.safe("\n".join(lines)))
+            say(addressing.secret_notice(plan) + addressing.safe("\n".join(lines)))
             return None
         if plan.get("status") == "already discussed":
             say(t("All guide questions already discussed. Nothing sent."))
@@ -3862,14 +3862,14 @@ class Bridge:
                     step=step['step'], reason=c['reason'], consequence=c['consequence'],
                 )
                              + (t(" · already discussed, skipping") if step["already_discussed"] else ""))
-            lines.append(t("Next question: {questions}", questions=plan['questions'][0]))
+            lines.append(t("Next question: {questions}", questions=plan['shown_question']))
             if code:
                 lines.append(t("Path or conversation changed since preview."))
             lines.append(t(
                 "Send with `{again} now {approve}`. Then use `{again}` again for the next question.",
                 again=again, approve=plan['approve'][:10],
             ))
-            say(addressing.safe("\n".join(lines)))
+            say(addressing.secret_notice(plan) + addressing.safe("\n".join(lines)))
             return None
         return plan["questions"][0], plan["guard"], f"{name}={plan['guide_sha256']}"
 

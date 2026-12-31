@@ -5348,6 +5348,14 @@ exec "{git}" "$@"
         self.assertIn("Evidence basis · docs/runbook.md, P1 · commit",self.ok("adr",i,"--point","1"))
         self.assertIn("by owner via mattermost",why)
         comparison=self.ok("compare",i)
+        self.assertEqual(self.ok("--channel-report","compare",i),comparison)
+        token="gl"+"pat-"+"L7cp"*5
+        with closing(sqlite3.connect(self.home/"state.sqlite3")) as db, db:
+            db.execute("UPDATE reviews SET question=? WHERE id=?",("Check "+token,room["id"]))
+        self.assertIn(token,self.ok("compare",i))
+        masked=self.ok("--channel-report","compare",i)
+        self.assertNotIn(token,masked)
+        self.assertIn("Check [removed]",masked)
         for change in ("P1 status changed","- rejected","+ confirmed","P1 evidence changed","- old evidence","+ new evidence"):
             self.assertIn(change,comparison)
         if os.name=="posix":
@@ -7147,6 +7155,14 @@ esac
         preview=self.ok(*cmd)
         self.assertEqual(preview["max_turns"],2)
         self.assertEqual(len(calls.read_text().splitlines()),1)
+        token="gl"+"pat-"+"L7cp"*5
+        secret=["rounds",i,"--ask","Is "+token+" valid?","--participant",p]
+        shown=self.ok("--channel-report",*secret)
+        self.assertEqual(shown["shown_question"],"Is [removed] valid?")
+        self.assertEqual(shown["secrets"]["count"],1)
+        # The approval stays bound to what is sent.
+        self.assertEqual(shown["questions"],["Is "+token+" valid?"])
+        self.assertEqual(shown["approve"],self.ok(*secret)["approve"])
         self.reject(*cmd,"--ask","Extra","--approve",preview["approve"])
         self.assertEqual(self.ok(*cmd,"--approve",preview["approve"])["completed"],2)
         self.reject(*cmd,"--approve",preview["approve"])

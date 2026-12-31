@@ -1488,6 +1488,9 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
         if job["delivery_status"].is_string() {
             if let Some(q) = job["point"]["question"].as_str() {
                 job["display_question"] = json!(q);
+            } else if job["point_questions"].is_array() {
+                let brief = job["question"].as_str().unwrap_or_default();
+                job["display_question"] = json!(secrets::Scan::default().redact("question", brief));
             } else if job["forseti"].is_string() {
                 job["display_question"] = json!(followup(&view, job));
             }

@@ -1872,7 +1872,21 @@ fn run() -> Result<()> {
         ),
         Cmd::Import(selection) => print_value(selection.run(&home)?, args.json),
         Cmd::Knowledge { operation } => print_value(knowledge::run(&home, operation)?, args.json),
-        Cmd::Rounds(plan) => print_value(plan.run(&home)?, args.json),
+        Cmd::Rounds(plan) => {
+            let mut data = plan.run(&home)?;
+            if args.channel_report {
+                // The channel reads the masked copy. `questions` stays what is sent and approved.
+                data["shown_question"] = data["questions"][0].clone();
+                let mut scan = gladsheim_core::secrets::Scan::default();
+                for key in ["question", "shown_question", "choices", "path"] {
+                    if let Some(value) = data.get_mut(key) {
+                        scan.fields("question", value);
+                    }
+                }
+                scan.preview(&mut data);
+            }
+            print_value(data, args.json)
+        }
         Cmd::Models { .. } => unreachable!(),
         Cmd::ChatPreview { id, bind_digest } => {
             print_value(channel::preview(&home, id, bind_digest)?, args.json)
@@ -2851,6 +2865,7 @@ fn run() -> Result<()> {
                 && matches!(
                     cmd,
                     Action::CatchUp { through: None, .. }
+                        | Action::Compare { .. }
                         | Action::Show { .. }
                         | Action::Why { .. }
                 );
