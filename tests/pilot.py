@@ -7083,9 +7083,15 @@ esac
         self.reject(*cmd,"--ask","Extra","--approve",preview["approve"])
         self.assertEqual(self.ok(*cmd,"--approve",preview["approve"])["completed"],2)
         self.reject(*cmd,"--approve",preview["approve"])
+        # Reading on, and a turn withdrawn before the plan, leave the approval valid.
+        self.ok("pass",self.ok("challenge",i,"a","Not now","--shared-context")["jobs"][-1]["job"])
+        later=["rounds",i,"--ask","And now?","--participant",p]
+        preview=self.ok(*later)
+        self.ok("catch-up",i,"--through",self.ok("show",i)["jobs"][-2]["job"])
+        self.assertEqual(self.ok(*later,"--approve",preview["approve"])["completed"],1)
         self.ok("pause",i)
         self.reject(*cmd)
-        self.assertEqual(len(calls.read_text().splitlines()),3)
+        self.assertEqual(len(calls.read_text().splitlines()),4)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_advice_ends_when_nothing_was_sent(self):
@@ -7168,6 +7174,34 @@ esac
         self.assertEqual([j["native"]["provider"] for j in room["jobs"][:2]],["claude","codex"])
         self.assertEqual(len(room["setup"]["sources"]),1)
         self.assertEqual(len(calls.read_text().splitlines()),6)
+
+    @unittest.skipUnless(os.name=="posix", "uses executable stand-ins")
+    def test_decision_step_commands(self):
+        calls=self.launch_fixture_pair()
+        view=self.ok("new","Compare two queues","--budget","9")
+        i=view["id"]
+        for job in view["jobs"]:
+            self.ok("reply",job["job"],"Evidence")
+        view=self.ok("reveal",i)
+        send=lambda name: ["--send-id",name,"--profile","claude:fixture:low"]
+        ask=lambda seat,after,text: ["challenge",i,seat,"--shared-context","--after",after,text]
+        # The same command after a lost reply finds the saved turn and starts nothing.
+        for seat,kind in [("a",["--forseti"]),("b",["--step","begin"])]:
+            after=self.ok("show",i)["jobs"][-1]["job"]
+            again=[*send("again"+kind[-1]),*kind,*ask(seat,after,"summary-case")]
+            first=self.ok(*again)["jobs"]
+            self.ok("wait",i,"--seconds","8")
+            started=len(calls.read_text().splitlines())
+            self.assertEqual(len(self.ok(*again)["jobs"]),len(first))
+            self.assertEqual(len(calls.read_text().splitlines()),started)
+            self.reject(*send("new"+kind[-1]),*kind,*ask(seat,after,"summary-case"))
+        turn=self.ok(*send("step"),"--step","begin",*ask("b",self.ok("show",i)["jobs"][-1]["job"],"When?"))["jobs"][-1]["job"]
+        self.ok("wait",i,"--seconds","8")
+        other=self.exec(*send("other"),"--step","answer",*ask("a",turn,"Today"))
+        self.assertNotEqual(other.returncode,0)
+        self.assertIn("belongs to seat B",str(other.stderr))
+        self.assertEqual(self.ok(*send("stop"),"--step","answer",*ask("b",turn,"stop"))["move"],"stop")
+        self.assertFalse(self.ok("forseti",i)["open"])
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_stop_last_decision_step(self):

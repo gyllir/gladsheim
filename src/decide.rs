@@ -31,6 +31,12 @@ pub fn stop(home: &std::path::Path, view: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Record the stop and say what is settled.
+fn stopped(home: &std::path::Path, view: &Value, summary: &Value) -> Result<Value> {
+    stop(home, view)?;
+    Ok(json!({"move":"stop","text":choices::stopped(summary),"summary":summary}))
+}
+
 /// `gladsheim forseti ROOM`: the latest Forseti turn, read by its kind. With
 /// an answer, preview the next step or record a stop.
 pub fn shown(
@@ -49,10 +55,7 @@ pub fn shown(
     if let Some(answer) = answer {
         ensure!(step && job.is_none(), "No decision step to answer here.");
         return Ok(match choices::reply(view, answer)? {
-            Move::Stop(summary) => {
-                stop(home, view)?;
-                json!({"move":"stop","text":choices::stopped(&summary),"summary":summary})
-            }
+            Move::Stop(summary) => stopped(home, view, &summary)?,
             Move::Step(action) => match *action {
                 Action::Challenge { seat, .. } => json!({"move":"step","seat":seat}),
                 Action::Voice(req) => json!({"move":"step","profile":req.profile}),
@@ -66,9 +69,25 @@ pub fn shown(
     forseti::read(view, roles, job)
 }
 
+/// The room as it was when this turn was the latest. The same command after a lost
+/// reply builds the same request, so its send ID leads to the saved turn. The engine
+/// still refuses a new send that is not bound to the latest reply.
+pub fn as_of(mut view: Value, after: &str) -> Value {
+    if let Some(jobs) = view["jobs"].as_array_mut()
+        && let Some(at) = jobs.iter().position(|j| j["job"] == after)
+        && gladsheim_core::mention::latest(&jobs[at + 1..]).is_some()
+    {
+        jobs.truncate(at + 1);
+        // The saved turn already paid for itself.
+        view["remaining"] = json!(view["remaining"].as_i64().unwrap_or_default() + 1);
+    }
+    view
+}
+
 /// `--step`: turn a shared challenge bound to the latest reply into the step
 /// request. The engine's brief replaces the text; a changed room is refused.
-pub fn request(view: &Value, cmd: &Action, mode: Mode) -> Result<Action> {
+/// A stop is recorded here and sends nothing.
+pub fn request(home: &std::path::Path, view: Value, cmd: &Action, mode: Mode) -> Result<Move> {
     let Action::Challenge {
         seat,
         question,
@@ -80,17 +99,31 @@ pub fn request(view: &Value, cmd: &Action, mode: Mode) -> Result<Action> {
     else {
         bail!("a decision step requires a shared challenge bound to the latest reply");
     };
-    let request = match mode {
-        Mode::Begin => choices::begin(view, seat, Some(question))?,
-        Mode::Answer => match choices::reply(view, question)? {
-            Move::Step(action) => *action,
-            Move::Stop(summary) => bail!("{}", choices::stopped(&summary)),
-        },
-    };
+    let view = as_of(view, after);
+    let latest = gladsheim_core::mention::latest(view["jobs"].as_array().context("missing turns")?);
     ensure!(
-        matches!(&request, Action::Challenge { after: latest, seat: to, .. }
-            if latest.as_ref() == Some(after) && to == seat),
+        latest.is_some_and(|j| j["job"] == *after),
         "Conversation changed. Check the latest replies before sending."
     );
-    Ok(request)
+    let action = match mode {
+        Mode::Begin => choices::begin(&view, seat, Some(question))?,
+        Mode::Answer => match choices::reply(&view, question)? {
+            Move::Step(action) => *action,
+            Move::Stop(summary) => return Ok(Move::Stop(stopped(home, &view, &summary)?)),
+        },
+    };
+    match &action {
+        Action::Challenge { seat: to, .. } if to == seat => (),
+        Action::Challenge { seat: to, .. } => bail!(
+            "This step belongs to seat {}. Answer it with that seat.",
+            to.to_uppercase()
+        ),
+        Action::Voice(req) => bail!(
+            "This step belongs to the independent profile {profile}. Answer it with gladsheim voice {} --client {profile} answer TEXT",
+            req.id,
+            profile = req.profile.as_deref().unwrap_or("PROFILE")
+        ),
+        _ => bail!("unexpected step"),
+    }
+    Ok(Move::Step(Box::new(action)))
 }

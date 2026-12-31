@@ -206,7 +206,7 @@ Without an open step, even `2` is an ordinary message.
 | --- | --- | --- |
 | Terminal room | **!**, then **Answer the open decision step** | type `stop` to close the step. Esc leaves it open |
 | Mattermost thread | `!glad step 2`, `!glad step ok`, `!glad step your text` | `!glad step stop` |
-| Command line | `--step answer` in place of `--step begin`, with the answer as text | `gladsheim forseti ROOM --answer stop` |
+| Command line | `--step answer` in place of `--step begin`, with the answer as text | `gladsheim forseti ROOM --answer stop`, or `--step answer` with `stop` |
 
 Limits and errors:
 
@@ -255,7 +255,8 @@ In an open room preview a sequence with one native profile per seat.
 Review the room, input sources, recipients, questions and maximum turns.
 Repeat the command with the returned --approve HASH to run the sequence once.
 The client waits between rounds. Leave it open. Pause the room to prevent
-new starts. An incomplete delivery or another incoming turn stops the plan.
+new starts. An incomplete delivery, another incoming turn or a change of
+participants stops the plan.
 At most ten questions can be authorized. During an approved series,
 questions from participants stay in their answers and get no extra turns.
 The owner still makes the decision.

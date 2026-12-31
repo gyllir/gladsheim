@@ -2741,7 +2741,7 @@ fn run() -> Result<()> {
                 else {
                     bail!("moderation requires a shared challenge bound to the latest reply");
                 };
-                let view = call(&home, Action::Show { id: id.clone() })?;
+                let view = decide::as_of(call(&home, Action::Show { id: id.clone() })?, after);
                 let request = gladsheim_core::forseti::moderation(&view, seat, Some(question))?;
                 ensure!(
                     matches!(&request, Action::Challenge { after: latest, .. } if latest.as_ref() == Some(after)),
@@ -2751,7 +2751,11 @@ fn run() -> Result<()> {
             }
             if let (Some(mode), Action::Challenge { id, .. }) = (args.step, &cmd) {
                 let view = call(&home, Action::Show { id: id.clone() })?;
-                cmd = decide::request(&view, &cmd, mode)?;
+                use gladsheim_core::forseti::choices::Move;
+                match decide::request(&home, view, &cmd, mode)? {
+                    Move::Step(action) => cmd = *action,
+                    Move::Stop(done) => return print_value(done, args.json),
+                }
             } else if args.step.is_some() {
                 bail!("a decision step requires a shared challenge");
             }
