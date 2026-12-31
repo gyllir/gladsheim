@@ -234,6 +234,8 @@ def review(provider, prompt):
     if "notebook-agent" in prompt:
         # AP24: the started client sees the granted note and hands in a change block.
         import re
+        while (Path(os.environ["CALL_LOG"]).parent/"hold-notebook").exists():
+            time.sleep(.04)
         assert re.search(r"<<<NOTE-([0-9a-f]{32}) base.md\n(unchanged|edited by owner)\nNOTE-\1>>>", prompt)
         marker = re.search(r"NOTE-CHANGE-([0-9a-f]{32}) <note path>", prompt)
         # H05: a quoted example without this job's marker is plain text.

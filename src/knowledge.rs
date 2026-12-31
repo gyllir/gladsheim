@@ -1,6 +1,7 @@
 //! An explicit Markdown exchange directory. No crawler and no ambient writes.
 use super::*;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 pub mod exchange;
 
 #[derive(Default, Deserialize, serde::Serialize)]
@@ -146,7 +147,6 @@ pub fn run(home: &Path, cmd: Operation) -> Result<Value> {
             ensure!(!path.try_exists()?, "choose a new note name");
             let body = call(home, Action::Export { id: id.clone() })?;
             let header = if let Some(previous) = supersedes {
-                use sha2::{Digest, Sha256};
                 let old = access.read(&previous)?;
                 let first = old.lines().next().context("empty predecessor")?;
                 let version = first
@@ -178,7 +178,8 @@ fn publish(path: &Path, id: &str, text: &str, approve: Option<String>) -> Result
         tmp.write_all(text.as_bytes())?;
         tmp.as_file().sync_all()?;
         tmp.persist_noclobber(path)?;
-        Ok(json!({"written":path,"sha256":digest}))
+        let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
+        Ok(json!({"written":path,"sha256":sha256}))
     } else {
         preview["approve"] = json!(digest);
         Ok(preview)
@@ -186,8 +187,16 @@ fn publish(path: &Path, id: &str, text: &str, approve: Option<String>) -> Result
 }
 
 fn summary(v: &Value) -> Result<String> {
+    let jobs = v["jobs"].as_array().context("missing answers")?;
     ensure!(
-        matches!(v["phase"].as_str(), Some("open" | "superseded" | "decided")),
+        match v["phase"].as_str() {
+            Some("open" | "superseded" | "decided") => true,
+            // The room view has answers after a stop only if they were published before.
+            Some("stopped") => jobs
+                .iter()
+                .any(|j| j["shared"] == true && j["answer"].is_string()),
+            _ => false,
+        },
         "reveal answers first"
     );
     let mut body = format!(
@@ -204,12 +213,7 @@ fn summary(v: &Value) -> Result<String> {
         body += "No decision recorded.\n"
     }
     body += "\n## Published excerpts\n\n";
-    for (i, j) in v["jobs"]
-        .as_array()
-        .context("missing answers")?
-        .iter()
-        .enumerate()
-    {
+    for (i, j) in jobs.iter().enumerate() {
         if j["shared"] != true {
             continue;
         }

@@ -1,7 +1,8 @@
 //! Review-local ordering is independent of interleaving with other reviews.
 use super::*;
 
-pub(super) fn public(db: &Connection, id: &str) -> Result<bool> {
+/// Whether the answers of this room were published, also if it was stopped later.
+pub fn public(db: &Connection, id: &str) -> Result<bool> {
     Ok(db.prepare("SELECT 1 FROM reviews WHERE id=?1 AND (phase IN ('open','decided','superseded')
         OR (phase='stopped' AND (EXISTS(SELECT 1 FROM events WHERE review=?1 AND kind IN ('reveal','partial reveal'))
         OR EXISTS(SELECT 1 FROM jobs JOIN round_turns USING(job) WHERE review=?1))))")?.exists([id])?)

@@ -730,6 +730,8 @@ def prepare(bridge, p, root, room, op, question, send, signature, reaction=None,
             changes.append(t("Base"))
         if "request" in pin["changed"]:
             changes.append(t("Question"))
+        if "material" in pin["changed"]:
+            changes.append(t("Attached material"))
         if "test" in pin["changed"]:
             changes.append(t("Project test or approval"))
         if "choice" in pin["changed"]:

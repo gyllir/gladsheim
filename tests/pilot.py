@@ -1,4 +1,5 @@
 """Offline executable acceptance checks using only synthetic text and a local repository."""
+import hashlib
 import json
 import re
 from contextlib import closing
@@ -5974,6 +5975,19 @@ exec "{git}" "$@"
                 shown = json.dumps(shown["points"] if command == "show" else shown)
                 self.assertNotIn(token,shown)
                 self.assertIn("[removed]",shown)
+        self.add_open_point(room["id"])
+        self.ok("defer",room["id"],"1","Later "+token)
+        shown = json.dumps(self.ok("--channel-report","catch-up",room["id"]))
+        self.assertIn("Later [removed]",shown)
+        self.assertNotIn(token,shown)
+
+    def test_room_setup_masks_secrets(self):
+        token = "gl" + "pat-" + "L7cp"*5
+        room = self.ok("new","Check","--criteria","No "+token)["id"]
+        shown = self.ok("room-setup",room)
+        self.assertNotIn(token,json.dumps(shown))
+        self.assertIn("criteria",shown["secret_notice"])
+        self.assertEqual(shown["secrets"]["count"],1)
 
     def test_selected_adr(self):
         room=self.ok("new","Retention policy","--budget","8")
@@ -7165,7 +7179,54 @@ esac
             time.sleep(.05)
         self.assertEqual(self.ok("trace",c["job"])["state"],"done")
 
-    def notebook_turn(self, permission, odd=None, owner_edit=False):
+    @unittest.skipUnless(os.name=="posix", "requires local adapters")
+    def test_notebook_change_before_reveal(self):
+        calls,store,note,i,a,b,grant,started,agent=self.notebook_setup()
+        i=self.ok("new","notebook-agent lineup-receipt")["id"]
+        for seat,client,right in (("a","claude","append"),("b","codex","read")):
+            self.ok("knowledge","grant",i,seat,client+":fixture:low","base.md",right)
+        self.ok("pair",i,"--a","claude:fixture:low","--b","codex:fixture:low")
+        self.ok("wait",i,"--seconds","8")
+        self.assertIn("may append text; before reveal the owner reviews it first",
+                      (self.root/(self.ok("show",i)["jobs"][0]["job"]+".receipt")).read_text())
+        self.assertEqual(note.read_text(),"unchanged")
+        self.ok("reveal",i)
+        change,=self.ok("knowledge","rights",i)["changes"]
+        preview=self.ok("knowledge","inspect",change["ticket"])
+        self.assertEqual(preview["after"],"unchangedClaude proposal")
+        self.ok("knowledge","inspect",change["ticket"],"--approve",preview["approve"])
+        self.assertEqual(note.read_text(),"unchangedClaude proposal")
+
+    @unittest.skipUnless(os.name=="posix", "requires local adapters")
+    def test_notebook_change_while_paused(self):
+        note,i,answer=self.notebook_turn("write",pause=True)
+        self.assertIn("handed in for owner review",answer)
+        self.assertEqual(note.read_text(),"unchanged")
+        change,=self.ok("knowledge","rights",i)["changes"]
+        self.assertEqual(self.ok("knowledge","inspect",change["ticket"])["after"],"Claude proposal")
+        # The proposal stays available after the published room is stopped.
+        self.ok("stop",i)
+        self.assertEqual(self.ok("knowledge","rights",i)["changes"],[change])
+        self.assertEqual(self.ok("knowledge","inspect",change["ticket"])["after"],"Claude proposal")
+        self.ok("knowledge","inspect",change["ticket"],"--reject")
+        self.assertEqual(self.ok("knowledge","rights",i)["changes"][0]["status"],"rejected")
+
+    def test_notebook_seat_change(self):
+        (self.home/"config.toml").write_text('[knowledge]\nroot='+json.dumps(str(self.repo))+'\nread=true\n')
+        i=self.ok("chat","Opening")["id"]
+        grant=("knowledge","grant",i,"a","claude:fixture:low","note.md","read")
+        def right():
+            return self.ok("knowledge","rights",i)["grants"][0]["permission"]
+        (self.repo/"note.md").write_text("text")
+        self.ok(*grant)
+        self.assertEqual(right(),"read")
+        self.ok("seat",i,"b")
+        self.ok("seat",i,"b","--release")
+        self.assertEqual(right(),"disabled")
+        self.ok(*grant)
+        self.assertEqual(right(),"read")
+
+    def notebook_turn(self, permission, odd=None, owner_edit=False, pause=False):
         calls,store,note,i,a,b,grant,started,agent=self.notebook_setup()
         grant("a","base.md",permission)
         if owner_edit:
@@ -7178,7 +7239,13 @@ esac
         self.ok("reveal",i)
         self.ok("discuss",i,"notebook-agent")
         j=self.ok("prompt",i,"a")
+        if pause:
+            (self.root/"hold-notebook").touch()
         self.ok("run",j["job"],"claude","--model","fixture","--effort","low")
+        if pause:
+            started(j)
+            self.ok("pause",i)
+            (self.root/"hold-notebook").unlink()
         for _ in range(200):
             if self.ok("trace",j["job"])["state"]!="reserved":
                 break
@@ -7468,6 +7535,9 @@ esac
             self.reject(*args,"--omit","1")
             self.reject(*args,"--approve",omitted["approve"])
             self.assertNotIn("private",json.dumps(preview))
+            src.write_text(json.dumps(data).replace("private","\\u001b[31mred"))
+            self.assertEqual(self.ok(*args[:-1],"1-2","--omit","1")["preview"],"idea")
+            self.reject(*args[:-1],"1-2")
             src.write_text(json.dumps(data).replace("idea","changed"))
             self.reject(*args,"--approve",preview["approve"])
             src.write_text(json.dumps(data))
@@ -7480,9 +7550,10 @@ esac
     def test_supersede(self):
         (self.home/"config.toml").write_text('[knowledge]\nroot='+json.dumps(str(self.repo))+'\nread=true\nwrite=true\n')
         cmd=["knowledge","publish",self.decided_note(),"first.md"]
-        self.ok(*cmd,"--approve",self.ok(*cmd)["approve"])
+        receipt=self.ok(*cmd,"--approve",self.ok(*cmd)["approve"])
         original=self.repo/"first.md"
         text=original.read_bytes()
+        self.assertEqual(receipt["sha256"],hashlib.sha256(text).hexdigest())
         cmd=["knowledge","publish",self.decided_note("revised"),"second.md","--supersedes","first.md"]
         proposal=self.ok(*cmd)
         self.assertIn("ADR v2",proposal["text"])
@@ -7506,6 +7577,12 @@ esac
             text=self.ok("knowledge","digest",i,"digest.md")["text"]
             self.assertNotIn("private answer",text)
             self.assertIn("opening-"+seats[-1].lower(),text)
+            self.ok("stop",i)
+            self.assertIn("opening-a",self.ok("knowledge","digest",i,"digest.md")["text"])
+        room=self.ok("new","Opening")
+        self.ok("reply",room["jobs"][0]["job"],"sealed")
+        self.ok("stop",room["id"])
+        self.reject("knowledge","digest",room["id"],"digest.md")
 
     def test_digest(self):
         (self.home/"config.toml").write_text('[knowledge]\nroot='+json.dumps(str(self.repo))+'\nwrite=true\n')
@@ -9732,6 +9809,17 @@ os.execv({shutil.which("git")!r},sys.argv)
         self.assertNotIn(token,json.dumps(hidden))
         self.assertEqual(take(hidden,"Check "+token+"x"),"changed")
         self.assertIsNone(take(hidden,"Check "+token))
+        config.write_text(text+f'[[templates]]\nname="Custom"\na="Architect"\nb="Skeptic"\ncriteria="{token}"\n')
+        self.assertEqual(offer("preview","Check","--template","Custom")["secrets"]["count"],1)
+        self.assertEqual(offer("preview","Check","--template","Custom","--criteria","Tests pass")["secrets"]["count"],0)
+        config.write_text(text)
+        def attach(content,*args):
+            p=sp.run([BIN,"--json","offer","preview","--scope","s","--source",json.dumps(spec),"--files",*args,"--","Read"],
+                     input=json.dumps([dict(label="notes.txt",text=content)]),cwd=self.repo,env=self.env,
+                     text=True,capture_output=True,timeout=10)
+            self.assertEqual(p.returncode,0,p.stderr)
+            return json.loads(p.stdout)["data"]
+        self.assertEqual(attach("two","--before",json.dumps(attach("one")))["changed"],["material"])
         pin=offer("preview","Check","--template",name)
         template=pin["choice"]["template"]
         self.assertEqual((template["name"],template["a"],template["b"]),(name,"Requirements","Project rules"))
@@ -9775,6 +9863,9 @@ os.execv({shutil.which("git")!r},sys.argv)
             answer("a","from a")
             self.reject("chat-preview",i)
             answer("b","from b")
+            (self.home/"config.toml").write_text("broken")
+            self.assertIn("config.toml",self.exec("chat-preview",i).stderr)
+            (self.home/"config.toml").unlink()
             preview=self.ok("chat-preview",i)
             self.assertEqual(preview["pair"],["",""])
             self.assertIn("A Hugin (session)",preview["header"])
@@ -10537,6 +10628,10 @@ b="Entwicklung"
             b.export_desktop()
             self.assertEqual(len(wire.posts),1)
             self.assertEqual(len(calls.read_text().splitlines()),4)
+            # Both clients are known. Broken settings do not matter.
+            (self.home/"config.toml").write_text("broken")
+            self.ok("chat-preview",i,"--bind-digest",self.ok("chat-preview",i)["digest"])
+            self.assertEqual(self.ok("show",i)["mattermost"],b.scope)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_snapshot_choice(self):

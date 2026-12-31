@@ -87,6 +87,9 @@ pub(super) fn record(db: &Connection, id: &str, opening: &Opening) -> Result<()>
     settings["pair"] = json!(opening.profiles);
     settings["turns"] = json!(opening.budget);
     settings["hours"] = json!(opening.seconds.div_euclid(3600).max(1));
+    if opening.seconds % 3600 != 0 {
+        settings["seconds"] = json!(opening.seconds);
+    }
     db.execute(
         "INSERT INTO launches(room,settings) VALUES(?,?)",
         params![id, settings.to_string()],
@@ -297,6 +300,16 @@ mod tests {
             (&view["launch"]["turns"], &view["launch"]["hours"]),
             (&json!(7), &json!(2))
         );
+        assert!(view["launch"]["seconds"].is_null());
+        db.execute("DELETE FROM launches WHERE room='s'", [])?;
+        let short = Opening {
+            seconds: 5400,
+            ..opening(&["Architect"])
+        };
+        record(&db, "s", &short)?;
+        let mut other = json!({"id":"s","participants":[{"seat":"a"},{"seat":"b"}],"jobs":[]});
+        annotate(&db, "s", &mut other)?;
+        assert_eq!(other["launch"]["seconds"], 5400);
         shared(
             &db,
             &view,

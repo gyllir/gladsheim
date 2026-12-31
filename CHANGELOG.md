@@ -65,6 +65,18 @@ Second opinions and follow-ups
 - A saved second opinion can be fetched after you stopped the room. A room opened by a follow-up is shown again without a signed-in client.
 - When a client is signed out, `second --test` pauses the room and its project test instead of leaving the test running.
 
+Notes and sharing
+
+- A note change from a turn that finishes before reveal or during a pause becomes a proposal for you. Before, it was lost.
+- Giving a seat to a session or back turns the note grants of the room off until you grant them again.
+- Proposals and `knowledge digest` stay available after you stop a revealed room.
+- `knowledge publish` returns the SHA-256 of the written file.
+- `import --omit` can leave out lines with control characters.
+- `room-setup` masks likely secrets in criteria, roles and guide questions. The channel report of `catch-up` masks them in the history of points.
+- Broken settings stop the sharing of a conversation before anything is posted. They no longer matter when both clients are known.
+- A new project preview in Mattermost names changed attachments and issues. It no longer warns about template criteria you replaced.
+- The settings of a room show a time limit such as 90 minutes exactly.
+
 ## v0.1.0-alpha.4
 
 Restart the engine and the bridge together (protocol 28). No database migration is needed. The bridge extends its own database when it starts.

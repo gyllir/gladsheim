@@ -93,6 +93,12 @@ impl Selection {
         };
         let question = omit(&question, &self.lines, &self.omit)?;
         ensure!(
+            !question
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t')),
+            "select plain text without control characters"
+        );
+        ensure!(
             !question.trim().is_empty() && question.len() <= 65536,
             "select 1 to 65536 bytes"
         );
@@ -157,12 +163,6 @@ pub fn read(
 }
 
 fn omit(text: &str, lines: &str, omit: &str) -> Result<String> {
-    ensure!(
-        !text
-            .chars()
-            .any(|c| c.is_control() && !matches!(c, '\n' | '\t')),
-        "select plain text without control characters"
-    );
     if omit.trim().is_empty() {
         return Ok(text.into());
     }

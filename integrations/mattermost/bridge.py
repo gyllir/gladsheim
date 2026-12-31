@@ -1126,6 +1126,8 @@ class Bridge:
         if choice.get("turns"):
             turns = t("1 turn") if choice["turns"] == 1 else t("{turns} turns", turns=choice["turns"])
             hours = t("1 hour") if choice["hours"] == 1 else t("{hours} hours", hours=choice["hours"])
+            if choice.get("seconds"):
+                hours = t("{minutes} minutes", minutes=-(-choice["seconds"] // 60))
             label += f" · {turns} · {hours}"
         return label
 

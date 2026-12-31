@@ -41,11 +41,16 @@ pub fn preview(home: &Path, id: String, bind_digest: Option<String>) -> Result<V
         )
     };
     let data = share(&catalog, None)?;
-    if bind_digest.is_none() {
-        return Ok(data);
-    }
     // A seat held by a running session has no profile of its own. The default
-    // stands in for one-off reviewers and once the seat is released.
+    // stands in for one-off reviewers and once the seat is released. Settings
+    // that cannot be read must stop the preview, before anything is published.
+    let known = |pair: &Vec<Value>| pair.iter().all(|p| p != "");
+    if data["pair"].as_array().is_some_and(known) {
+        return match bind_digest {
+            None => Ok(data),
+            digest => share(&catalog, digest),
+        };
+    }
     let project = data["project"]["name"]
         .as_str()
         .and_then(|name| catalog["projects"][name]["path"].as_str())
@@ -58,5 +63,8 @@ pub fn preview(home: &Path, id: String, bind_digest: Option<String>) -> Result<V
             .map(|seat| config.profile(seat, String::new()))
             .collect::<Vec<_>>()
     );
-    share(&catalog, bind_digest)
+    match bind_digest {
+        None => Ok(data),
+        digest => share(&catalog, digest),
+    }
 }

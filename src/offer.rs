@@ -131,6 +131,7 @@ impl Source {
         &self,
         home: &Path,
         template: Option<&str>,
+        own_criteria: bool,
         scan: &mut gladsheim_core::secrets::Scan,
     ) -> Result<Value> {
         let config = self.config(home)?;
@@ -143,6 +144,9 @@ impl Source {
                 }
             }
             let mut criteria = setup["criteria"].clone();
+            // Replaced criteria are not sent. Mask them without a warning.
+            let mut unsent = Default::default();
+            let scan = if own_criteria { &mut unsent } else { scan };
             scan.field("criteria", &mut criteria);
             choice["template"] = json!({
                 "name":name, "a":setup["a"]["name"], "b":setup["b"]["name"],
@@ -266,7 +270,7 @@ pub fn run(home: &Path, op: Op, issues: &[String]) -> Result<Value> {
             let shown_request = scan.redact("question", &request);
             let (config, request) = facts(&source, &request)?;
             let mut pin = json!({"config":config,"request":request,
-                "choice":spec.choice(home, template.as_deref(), &mut scan)?,
+                "choice":spec.choice(home, template.as_deref(), criteria.is_some(), &mut scan)?,
                 "valid":VALID,"renewable":RENEWABLE});
             if scan.count > 0 {
                 pin["shown_request"] = json!(shown_request);
@@ -320,7 +324,7 @@ pub fn run(home: &Path, op: Op, issues: &[String]) -> Result<Value> {
             if let Some(old) = before {
                 let old: Value = serde_json::from_str(&old).context("invalid pin")?;
                 pin["changed"] = json!(
-                    ["revision", "base", "request", "choice", "test"]
+                    ["revision", "base", "request", "choice", "test", "material"]
                         .into_iter()
                         .filter(|k| old[*k] != pin[*k])
                         .collect::<Vec<_>>()
@@ -378,6 +382,7 @@ pub fn run(home: &Path, op: Op, issues: &[String]) -> Result<Value> {
                 let mut choice = spec.choice(
                     home,
                     pin["choice"]["template"]["name"].as_str(),
+                    false,
                     &mut Default::default(),
                 )?;
                 if let Some(value) = pin["choice"].get("criteria") {
@@ -514,7 +519,8 @@ fn approval_covers_role_instructions_without_showing_them() -> Result<()> {
     let profiles = "[profiles]\na='claude:fixture:low'\nb='codex:fixture:low'\n";
     std::fs::write(&config, profiles)?;
     let name = Some("Requirements and rules");
-    let mut pin = json!({"choice":source.choice(dir.path(), name, &mut Default::default())?});
+    let mut pin =
+        json!({"choice":source.choice(dir.path(), name, false, &mut Default::default())?});
     let original = binding(&pin)?;
     let roles = pin["choice"]["template"].clone();
     assert!(roles["criteria"].is_string());
@@ -527,7 +533,7 @@ fn approval_covers_role_instructions_without_showing_them() -> Result<()> {
         config,
         format!("{profiles}[[roles]]\nname='Requirements'\nbrief='Private brief'"),
     )?;
-    pin["choice"] = source.choice(dir.path(), name, &mut Default::default())?;
+    pin["choice"] = source.choice(dir.path(), name, false, &mut Default::default())?;
     assert!(!pin.to_string().contains("Private brief"));
     assert_ne!(original, binding(&pin)?);
     Ok(())

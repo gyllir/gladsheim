@@ -299,6 +299,8 @@ class Fresh(pilot.Pilot):
         launch = self.ok("show", room)["launch"]
         self.assertEqual((launch["pair"], launch["turns"], launch["hours"]), (pair, 9, 3))
         self.assertEqual(launch["project"], dict(name="demo", revision="0123456789ab"))
+        self.assertIn("3 Stunden", self.bridge.describe(launch))
+        self.assertIn("90 Minuten", self.bridge.describe(dict(launch, hours=1, seconds=5400)))
         self.assertEqual(self.ok("show", plan)["launch"]["advice"], base)
         self.assertFalse(self.bridge.one("SELECT 1 FROM sqlite_master WHERE name='choices'"))
 

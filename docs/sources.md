@@ -225,7 +225,8 @@ hands in a change only as a block with this turn's marker at the end of its
 answer; quoted or unmarked blocks are ordinary text, a broken block saves
 nothing. If `config.toml` cannot be read at that moment, the change is refused
 and the answer stays. If the note changed after the client read it, append and write
-become a proposal for owner review. The engine handles changes to each
+become a proposal for owner review. The same happens to an answer that
+arrives before reveal or while the room is paused. The engine handles changes to each
 note one at a time. If two clients read the same version, the second
 change goes to the owner for review.
 Grants do not unlock shell tools inside a read-only model client or isolate
@@ -236,7 +237,9 @@ uses a new file, so keep external ACLs and synchronization in mind.
 
 For CLI review, use `knowledge inspect TICKET` from the owner terminal. Repeat
 with `--reject` or `--approve HASH`. Check `knowledge rights ID` after a lost
-response. An uncertain change needs manual inspection of the file. The engine
+response. An uncertain change needs manual inspection of the file. Changes stay
+listed after you stop a revealed room. Giving a seat to a session or back
+disables the grants of the room until you grant them again. The engine
 accepts one submission per job and note. Changing the original or revoking the
 grant invalidates approval. Job receipts and submitted text stay in local state.
 

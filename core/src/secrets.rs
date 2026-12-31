@@ -49,6 +49,15 @@ impl Scan {
         }
     }
 
+    /// Mask every text in a record, however deep.
+    pub fn fields(&mut self, file: &str, value: &mut Value) {
+        match value {
+            Value::Array(list) => list.iter_mut().for_each(|v| self.fields(file, v)),
+            Value::Object(map) => map.values_mut().for_each(|v| self.fields(file, v)),
+            _ => self.field(file, value),
+        }
+    }
+
     fn visit(&mut self, file: &str, text: &str, first: usize, mut hit: impl FnMut(usize, usize)) {
         let mut pos = 0;
         let mut line = first;

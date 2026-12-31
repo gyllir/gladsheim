@@ -2871,11 +2871,7 @@ fn run() -> Result<()> {
                         .into_iter()
                         .flatten()
                     {
-                        for key in ["question", "answer", "excerpt", "place_note"] {
-                            if let Some(value) = item.get_mut(key) {
-                                scan.field("history", value);
-                            }
-                        }
+                        scan.fields("history", item);
                     }
                 }
             }
@@ -2885,6 +2881,11 @@ fn run() -> Result<()> {
                 for source in data["sources"].as_array_mut().into_iter().flatten() {
                     let name = source["label"].as_str().unwrap_or("source").to_owned();
                     scan.field(&name, &mut source["text"]);
+                }
+                for (name, value) in data.as_object_mut().into_iter().flatten() {
+                    if name != "sources" {
+                        scan.fields(name, value);
+                    }
                 }
                 scan.preview(&mut data);
                 return print_value(data, args.json);

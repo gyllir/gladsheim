@@ -26,7 +26,7 @@ pub use catch_up::first_unread;
 mod compare;
 pub mod github;
 pub mod guide;
-mod history;
+pub mod history;
 pub mod inbox;
 pub mod launch;
 mod lineup;
@@ -3012,6 +3012,7 @@ fn apply_room(
                     WHERE jobs.review=? AND seat=? AND state!='done' AND json_type(body,'$.profile') IS NOT NULL")?
                     .exists(params![id,seat])?, "Finish the recheck before taking this seat.");
             }
+            let people = participants::roster(&tx, &id)?;
             // A session that died keeps its seat until `seat --release`; whether one
             // listens right now is participants::hear.
             // The number is the seat's last finished turn: what the session answers after
@@ -3030,6 +3031,11 @@ fn apply_room(
                 )? == 1,
                 "unknown participant"
             );
+            // A note grant is for the audience it was given to. It stays off when
+            // the seat goes back to its earlier holder.
+            if participants::roster(&tx, &id)? != people {
+                tx.execute("UPDATE note_grants SET scope='' WHERE review=?", [&id])?;
+            }
             event(&tx, &id, &format!("seat {seat}"), None, "owner")?;
             state(&tx, &id)?
         }
