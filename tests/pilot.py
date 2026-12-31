@@ -5286,6 +5286,64 @@ exec "{git}" "$@"
         self.assertIn("environment evidence",self.ok("adr",i,"--point","1"))
         self.assertEqual(self.ok("show",i)["phase"],"open")
 
+    def test_a_revised_review_keeps_private_text_and_old_names_out(self):
+        def round(room,*texts):
+            for j,text in zip(room["jobs"],texts):
+                self.ok("start",j["job"])
+                self.ok("answer",j["job"],text)
+            return self.ok("reveal",room["id"])
+        def revise(i,*extra):
+            cmd=("revise",i,*extra)
+            preview=self.ok(*cmd)
+            return self.ok(*cmd,"--approve",preview["code"]) if "code" in preview else preview
+        first=self.ok("new","Holds?","--budget","12")
+        i=first["id"]
+        round(first,"FINDING high example:1 keep","FINDING low example:2 noise")
+        self.ok("resolve",i,"2","rejected","not a defect")
+        cmd=["recheck",i,"1","--seat","a","--criterion","Windows","--material","PRIVATE NOTE"]
+        check=self.ok(*cmd,"--approve",self.ok(*cmd)["approve"])["jobs"][-1]["job"]
+        self.ok("start",check)
+        self.ok("answer",check,"Holds.")
+        second=revise(i,"--again")
+        round(second,"Nothing.","Nothing.")
+        # The next check starts without the note. The history keeps it.
+        preview=self.ok("recheck",second["id"],"1","--seat","b","--criterion","macOS")
+        self.assertEqual(preview["proposed"]["material"],"")
+        self.assertIn("PRIVATE NOTE",json.dumps(self.ok("show",second["id"])["points"][0]["past"]))
+        self.assertIn("Windows",self.ok("why",second["id"]))
+        third=revise(second["id"],"--again")
+        view=round(third,"FINDING low example:2 noise","Nothing.")
+        self.assertIn(f"P2 in {i}",view["points"][-1]["place_note"])
+        self.ok("decide",third["id"],"Keep","checked")
+        reader=self.ok("reading-copy",third["id"])
+        self.assertNotIn(i,reader)
+        self.assertIn("[earlier room]",reader)
+        # Stopping the room later does not hide what was revealed.
+        shown=self.ok("new","Stopped?")
+        round(shown,"FINDING high example:1 kept","Nothing.")
+        before=self.ok("why",shown["id"])
+        self.ok("stop",shown["id"])
+        self.assertEqual(self.ok("why",shown["id"]),before)
+        self.assertIn("example:1 kept",before)
+        blind=self.ok("new","Hidden?")["id"]
+        self.ok("stop",blind)
+        self.reject("why",blind)
+
+    def test_points_approval_ends_when_the_seat_changes_hands(self):
+        room=self.ok("new","Seats","--budget","9")
+        i=room["id"]
+        for j in room["jobs"]:
+            self.ok("start",j["job"])
+            self.ok("answer",j["job"],"FINDING high example:1 present")
+        self.ok("reveal",i)
+        args=["check",i,"P1,P2","a"]
+        self.ok("seat",i,"a")
+        code=self.ok(*args)["approve"]
+        self.ok("seat",i,"a","--release")
+        self.ok("seat",i,"a")
+        self.reject(*args,"--approve",code)
+        self.assertEqual(len(self.ok(*args,"--approve",self.ok(*args)["approve"])["jobs"]),3)
+
     def test_revisit(self):
         today=time.strftime("%Y-%m-%d")
         room=self.ok("new","Why?","--template","Diagnosis")

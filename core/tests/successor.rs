@@ -594,6 +594,22 @@ fn both_statements_and_every_shared_source_can_be_taken_along() -> Result<()> {
             ]
         );
     }
+    // A credential in a label stays out of the preview. The shown name selects it.
+    db.execute(
+        "UPDATE room_settings SET body=json_set(body,'$.sources[1].label','https://ana:Secret42@example.org/report')",
+        [],
+    )?;
+    let shown = preview(&mut db, &request(&origin, "Next?"))?;
+    assert!(!shown.to_string().contains("Secret42"));
+    req.take.sources = vec![shown["available"]["sources"][1].as_str().unwrap().into()];
+    let shown = preview(&mut db, &req)?;
+    assert!(!shown.to_string().contains("Secret42"));
+    assert_eq!(shown["secrets"]["count"], 1);
+    assert_eq!(shown["items"][2]["text"], "SECOND_TEXT");
+    db.execute(
+        "UPDATE room_settings SET body=json_set(body,'$.sources[1].label','Decision')",
+        [],
+    )?;
     // The longest label still has room for its number.
     db.execute(
         "UPDATE room_settings SET body=replace(body,'\"Decision\"',?)",

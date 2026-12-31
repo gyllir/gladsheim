@@ -90,13 +90,18 @@ pub(super) fn draft(view: &Value, numbers: &[usize]) -> Result<String> {
         view["revision"].as_str().unwrap(),
         block(&view["question"])
     );
+    let undecided = if view["phase"] == "decided" {
+        "Decision expired"
+    } else {
+        "Pending human decision"
+    };
     for (heading, value, missing) in [
         (
             "Decision owner (declared)",
             &view["record"]["owner"],
             "Unassigned",
         ),
-        ("Decision", &view["decision"], "Pending human decision"),
+        ("Decision", &view["decision"], undecided),
         ("Rationale", &view["evidence"], "Pending"),
         (
             "Consequences and follow-up",
@@ -224,13 +229,6 @@ pub(super) fn draft(view: &Value, numbers: &[usize]) -> Result<String> {
 /// The decision, owner additions, selected excerpts and human findings.
 /// No provider sessions, workspace paths or private scratch notes.
 pub(super) fn reasons(view: &Value) -> Result<String> {
-    ensure!(
-        matches!(
-            view["phase"].as_str(),
-            Some("open" | "superseded" | "decided")
-        ),
-        "reveal the review first"
-    );
     let mut out = String::new();
     if let Some(rev) = view["material"]["project_revision"].as_str() {
         out += &format!("Reviewed commit {rev}\n\n");
@@ -242,6 +240,11 @@ pub(super) fn reasons(view: &Value) -> Result<String> {
             block(&view["evidence"])
         );
         out += &basis(view);
+    } else if view["phase"] == "decided" {
+        out += "Decision expired\n\n";
+        if view["evidence"].is_string() {
+            out += &format!("Evidence\n{}\n", block(&view["evidence"]));
+        }
     } else {
         out += "Pending human decision\n\n";
     }
@@ -282,12 +285,13 @@ pub(super) fn reasons(view: &Value) -> Result<String> {
             );
         }
         out += &block(&p["question"]);
-        for entry in p["past"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .chain(std::iter::once(p))
-        {
+        let past = p["past"].as_array().map_or(&[][..], Vec::as_slice);
+        // Versions start again in each review.
+        let rechecked = past
+            .iter()
+            .chain([p])
+            .any(|a| a["version"].as_u64() > Some(1));
+        for entry in past.iter().chain([p]) {
             if let Some(previous) = entry["revision"]
                 .as_str()
                 .filter(|_| entry["review"].is_string())
@@ -296,7 +300,12 @@ pub(super) fn reasons(view: &Value) -> Result<String> {
             } else if entry["decisions"].is_array() && p["past"].is_array() {
                 out += "Current assessment\n";
             }
-            if p["version"].as_u64().unwrap_or_default() > 1 {
+            if rechecked {
+                let at = if entry["review"].is_string() {
+                    &entry["revision"]
+                } else {
+                    recheck::seen_at(view, p)
+                };
                 let b = if entry["basis"].is_object() {
                     &entry["basis"]
                 } else {
@@ -305,7 +314,7 @@ pub(super) fn reasons(view: &Value) -> Result<String> {
                 out += &format!(
                     "v{} at {}\n{}",
                     entry["version"],
-                    entry["revision"].as_str().unwrap_or_default(),
+                    at.as_str().unwrap_or_default(),
                     block(&b["question"])
                 );
                 if b["criterion"].as_str().is_some_and(|s| !s.is_empty()) {
@@ -375,6 +384,55 @@ mod basis_tests {
         let last = recheck::checked(&view["points"][0], &view);
         assert_eq!(last["revision"], "room");
         assert_eq!(last["unanswered"]["revision"], "room");
+    }
+
+    #[test]
+    fn a_waiting_recheck_is_no_evidence() {
+        let mut view = json!({"id":"r","revision":"a","phase":"open","question":"q","jobs":[
+            {"job":"f","state":"done","answer":"checked"},{"job":"s","state":"ready"}],
+            "points":[{"number":1,"status":"open","author":"b","revision":"b","excerpt":"claim",
+            "question":"ok?","version":2,"material":"original","input_revision":"b","check_job":"s",
+            "past":[{"review":"r","version":1,"revision":"a","answer":"checked","check_job":"f",
+                "basis":{"commit":"a","question":"ok?"}}],"decisions":[]}]});
+        let text = draft(&view, &[1]).unwrap();
+        assert!(
+            text.contains("Evidence revision a (room revision)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("P1 · last check without an answer · b"),
+            "{text}"
+        );
+        view["jobs"][1] = json!({"job":"s","state":"done","answer":"no"});
+        let text = draft(&view, &[1]).unwrap();
+        assert!(text.contains("Evidence revision b (rechecked"), "{text}");
+    }
+
+    #[test]
+    fn an_expired_decision_is_named_and_keeps_its_evidence() {
+        let view =
+            json!({"id":"r","revision":"a","question":"q","phase":"decided","evidence":"kept"});
+        let text = reasons(&view).unwrap();
+        assert!(
+            text.contains("Decision expired\n\nEvidence\n    kept"),
+            "{text}"
+        );
+        assert!(draft(&view, &[]).unwrap().contains("Decision expired"));
+        assert!(!text.contains("Pending human decision"));
+    }
+
+    #[test]
+    fn an_earlier_criterion_stays_after_the_point_is_carried() {
+        let view = json!({"phase":"open","revision":"new","points":[{"number":1,"status":"open",
+            "version":1,"revision":"old","question":"Now?","decisions":[],"past":[
+            {"review":"r","version":2,"revision":"old","decisions":[],
+             "basis":{"question":"Portable?","criterion":"Windows"}}]}]});
+        let text = reasons(&view).unwrap();
+        assert!(
+            text.contains("v2 at old\n    Portable?\nCriterion\n    Windows"),
+            "{text}"
+        );
+        assert!(text.contains("Current assessment\nv1 at new"), "{text}");
     }
 
     #[test]

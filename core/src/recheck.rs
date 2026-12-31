@@ -77,6 +77,19 @@ fn fold_case_and_trim_only_the_edges() {
     assert_ne!(folded("i"), folded("ı"));
 }
 
+#[test]
+fn a_review_with_the_answered_criterion_is_a_repeat() {
+    let mut view = json!({"id":"r","revision":"a","participants":[{},{}],
+        "jobs":[{"job":"o"},{"job":"p"},{"job":"c","answer":"yes","state":"done"}],
+        "points":[{"number":1,"version":2,"excerpt":"claim","question":"Holds?","criterion":"Windows",
+            "check_job":"c","material":"original","input_revision":"b","revision":"b"}]});
+    assert_eq!(repeated_review(&view, Some(1), None, "b"), Some(3));
+    assert_eq!(repeated_review(&view, Some(1), None, "c"), None);
+    // The new reviewers do not get the private text, so this is another question.
+    view["points"][0]["supplement"] = json!("note");
+    assert_eq!(repeated_review(&view, Some(1), None, "b"), None);
+}
+
 fn answered(view: &Value, excerpt: &str, other: &Value, wanted: &Value) -> Option<usize> {
     let jobs = view["jobs"].as_array()?;
     let mut latest = None;
@@ -185,7 +198,7 @@ pub fn repeated_review(
             view,
             p["excerpt"].as_str()?,
             &p["against"]["excerpt"],
-            &json!({"question":question.unwrap_or(p["question"].as_str()?),"commit":sha}),
+            &json!({"question":question.unwrap_or(p["question"].as_str()?),"criterion":p["criterion"],"commit":sha}),
         ) {
             return Some(turn);
         }
@@ -294,8 +307,10 @@ pub(super) fn checked(point: &Value, view: &Value) -> Value {
     let mut last =
         json!({"point":point["number"],"revision":revision,"material":point["material"]});
     if view["jobs"].as_array().is_some_and(|jobs| {
-        jobs.iter()
-            .any(|j| j["job"] == point["check_job"] && j["omission"].is_string())
+        jobs.iter().any(|j| {
+            j["job"] == point["check_job"]
+                && (j["omission"].is_string() || j["state"].as_str().is_some_and(|s| s != "done"))
+        })
     }) {
         last["unanswered"] = json!({"revision":revision,"material":point["material"]});
         let done = past.iter().rev().find_map(|a| looked_at(a, view));

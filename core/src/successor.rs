@@ -201,7 +201,8 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
         .flatten()
         .map(|p| p["number"].clone())
         .collect();
-    let labels: Vec<&String> = shared.iter().map(|(name, _)| name).collect();
+    let masked = |name: &str| crate::secrets::Scan::default().redact("label", name);
+    let labels: Vec<String> = shared.iter().map(|(name, _)| masked(name)).collect();
     let mut sources = vec![meeting::Source {
         label: "Decision".into(),
         text: view["decision"].as_str().unwrap().to_owned(),
@@ -309,7 +310,7 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
         ensure!(labels.insert(label), "duplicate source {label}");
         let (name, source) = shared
             .iter()
-            .find(|(name, _)| name == label)
+            .find(|(name, _)| name == label || masked(name) == *label)
             .with_context(|| format!("The origin shares no source named {label}"))?;
         let label = distinct(name, |name| sources.iter().any(|s| s.label == name));
         sources.push(meeting::Source {
@@ -345,7 +346,10 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
     let items: Vec<Value> = setup
         .sources
         .iter()
-        .map(|s| json!({"label":s.label,"sha256":sha(s.text.as_bytes()),"text":scan.redact(&s.label, &s.text)}))
+        .map(|s| {
+            let label = scan.redact("source label", &s.label);
+            json!({"label":label,"sha256":sha(s.text.as_bytes()),"text":scan.redact(&label, &s.text)})
+        })
         .collect();
     let stand = sha(&serde_json::to_vec(&json!([
         view["decision"],

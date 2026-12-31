@@ -10,6 +10,14 @@ pub(super) fn render(db: &Connection, mut view: Value) -> Result<String> {
     if let Some(id) = view["previous"]["id"].as_str() {
         labels.insert(id.into(), "[previous room]".into());
     }
+    // A note on a rejected place can name any earlier review.
+    let mut older = db.prepare(
+        "WITH RECURSIVE older(id) AS (SELECT previous FROM lineage WHERE review=?1
+         UNION SELECT previous FROM lineage JOIN older ON review=id) SELECT id FROM older",
+    )?;
+    for id in older.query_map([view["id"].as_str()], |r| r.get::<_, String>(0))? {
+        labels.entry(id?).or_insert_with(|| "[earlier room]".into());
+    }
     for (index, j) in view["jobs"].as_array().unwrap().iter().enumerate() {
         labels.insert(
             j["job"].as_str().unwrap().into(),

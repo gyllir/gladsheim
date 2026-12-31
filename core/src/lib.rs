@@ -1496,10 +1496,13 @@ fn room_state(db: &Connection, id: &str, live: bool) -> Result<Value> {
             }
         }
     }
-    view["awaiting_answer"] = json!(
-        view["phase"] == "open" && mention::latest(&jobs).is_some_and(phrases::awaiting_answer)
-    );
     view["jobs"] = json!(jobs);
+    view["awaiting_answer"] = json!(
+        view["phase"] == "open"
+            && mention::latest(&jobs).is_some_and(
+                |j| phrases::awaiting_answer(j) && !forseti::choices::handed_back(&view, j)
+            )
+    );
     launch::annotate(db, id, &mut view)?;
     rights::annotate(&mut view)?;
     Ok(view)
@@ -2140,10 +2143,13 @@ fn apply_room(
         };
         valid(&question)?;
         let rejected = points::rejected(db, old.clone())?;
-        let (block, included) =
-            points::rejection_block(&rejected.iter().collect::<Vec<_>>(), omit_rejected);
         let mut scan = secrets::Scan::default();
         let shown_question = scan.redact("Question", &question);
+        let (block, included) = points::rejection_block(
+            &rejected.iter().collect::<Vec<_>>(),
+            omit_rejected,
+            &mut scan,
+        );
         let shown_block = scan.redact("Rejected points", &block);
         let scope = format!("revise-{previous}");
         let binding = sources::digest(&json!([
@@ -2508,7 +2514,11 @@ fn apply_room(
             ensure!(view["phase"] == "decided", "human decision required");
             json!(reader::render(&tx, view)?)
         }
-        Why { id } => json!(adr::reasons(&state(&tx, &id)?)? + &work::acceptances(&tx, &id)?),
+        Why { id } => {
+            // A stopped room keeps what was revealed before.
+            ensure!(history::public(&tx, &id)?, "reveal the review first");
+            json!(adr::reasons(&state(&tx, &id)?)? + &work::acceptances(&tx, &id)?)
+        }
         Adr { id, points } => json!(adr::draft(&state(&tx, &id)?, &points)?),
         Lineups => lineup::list(&tx)?,
         SourceList => json!(sources::list(&tx)?),

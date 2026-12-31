@@ -44,6 +44,15 @@ Rooms and points
 - The history of a carried point names the commit that was checked, also when the quotation comes from another one.
 - An answer that a client finished while it still saves its session is kept when you interrupt or stop.
 - `wait` no longer counts reports of a session as answers.
+- Private text for a recheck stays behind when a point moves into a revised review. The next recheck no longer offers it to another reviewer.
+- A password at the cut of a long rejection reason no longer appears in the preview or in the request to the new reviewers.
+- `revise` asks for `--again` when the point was already answered with the same criterion on that commit.
+- A recheck that waits for its answer is no longer named as evidence in an ADR draft.
+- `why` works in a review you stopped after its reveal, names an expired decision and keeps its evidence. It shows the criteria of checks from earlier reviews.
+- The numbers of two compared statements stay known after `revise --point`.
+- The reader copy no longer contains the ID of an older review.
+- Two decision questions that differ only in `<`, `>` or `=` count as different.
+- `rounds` stops at once when a client cannot start, and its preview says when the time of the room is over.
 - A one-off request the provider refused no longer counts as withdrawn by you.
 
 Follow-up rooms
@@ -54,6 +63,7 @@ Follow-up rooms
 - A newer preview also replaces one whose room failed to open.
 - `continue --approve` in the terminal names a client that could not start.
 - `--room-profiles` works with broken home settings when the room knows its clients.
+- The preview masks known credentials in source labels.
 
 Assignments
 

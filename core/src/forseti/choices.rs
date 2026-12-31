@@ -266,6 +266,14 @@ fn latest(view: &Value) -> Option<&Value> {
     jobs.iter().rev().find(|j| j["forseti"] == "step")
 }
 
+/// The dialogue went back to the owner, so this step waits for no answer.
+pub(crate) fn handed_back(view: &Value, job: &Value) -> bool {
+    job["forseti"] == "step"
+        && job["job"]
+            .as_str()
+            .is_some_and(|id| matches!(step(view, id), Step::Handback { .. }))
+}
+
 /// The data a step was asked with.
 fn context(job: &Value) -> Option<Value> {
     if job["forseti"] != "step" {
@@ -279,13 +287,18 @@ fn entries(context: &Value) -> Vec<Entry> {
 }
 
 /// Letters, digits and single spaces in lower case: the same question in
-/// another case or punctuation is the same question. C, C++ and C# differ.
+/// another case or punctuation is the same question. C, C++ and C# differ,
+/// and so do "< 3" and "> 3".
 // ponytail: a reworded question passes. Compare meaning once owners see loops.
 fn plain(text: &str) -> String {
-    let lower = text.to_lowercase();
+    let compare = |c: char| matches!(c, '<' | '>' | '=' | '≤' | '≥' | '≠');
+    let mut lower = text.to_lowercase().replace("!=", "≠");
+    for c in ['<', '>', '=', '≤', '≥', '≠'] {
+        lower = lower.replace(c, &format!(" {c} "));
+    }
     let sign = |c: char| matches!(c, '+' | '#');
     let mut words = vec![];
-    for word in lower.split(|c: char| !c.is_alphanumeric() && !sign(c)) {
+    for word in lower.split(|c: char| !c.is_alphanumeric() && !sign(c) && !compare(c)) {
         // Only signs at the end belong to a name: "issue#42" is "issue 42".
         let stem = word.trim_end_matches(sign);
         let mut parts: Vec<_> = stem.split(sign).filter(|p| !p.is_empty()).collect();
@@ -1202,6 +1215,9 @@ mod tests {
         assert_eq!(plain(asked), plain("# do we support: **C**"));
         assert_eq!(plain("Fix issue#42?"), plain("Fix issue #42?"));
         assert_eq!(plain("Use a+b?"), plain("Use a + b?"));
+        assert_ne!(plain("Stop when n < 3?"), plain("Stop when n > 3?"));
+        assert_ne!(plain("Stop when n = 3?"), plain("Stop when n != 3?"));
+        assert_eq!(plain("Stop when n<3?"), plain("Stop when n < 3?"));
     }
 
     #[test]
