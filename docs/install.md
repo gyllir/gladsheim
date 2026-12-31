@@ -28,7 +28,7 @@ write `shasum -a 256` instead of `sha256sum`.
 
 ```sh
 file=gladsheim-linux-x86_64-musl.zip
-release=https://github.com/gyllir/gladsheim/releases/download/v0.1.0-alpha.5
+release=https://github.com/gyllir/gladsheim/releases/download/v0.1.0-beta.1
 mkdir -m 700 gladsheim && cd gladsheim
 curl -fLO "$release/$file" -fLO "$release/gladsheim-checksums.txt"
 grep " $file\$" gladsheim-checksums.txt | sha256sum -c && unzip "$file"
@@ -38,7 +38,7 @@ On Windows 11 run in PowerShell
 
 ```powershell
 $file = "gladsheim-windows-x86_64.zip"
-$release = "https://github.com/gyllir/gladsheim/releases/download/v0.1.0-alpha.5"
+$release = "https://github.com/gyllir/gladsheim/releases/download/v0.1.0-beta.1"
 mkdir gladsheim; cd gladsheim
 curl.exe -fLO "$release/$file" -fLO "$release/gladsheim-checksums.txt"
 (Get-FileHash $file).Hash; Select-String $file gladsheim-checksums.txt

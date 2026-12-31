@@ -336,7 +336,7 @@ dependencies = [
 
 [[package]]
 name = "gladsheim"
-version = "0.1.0-alpha.5"
+version = "0.1.0-beta.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -359,7 +359,7 @@ dependencies = [
 
 [[package]]
 name = "gladsheim-core"
-version = "0.1.0-alpha.5"
+version = "0.1.0-beta.1"
 dependencies = [
  "anyhow",
  "clap",

@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-beta.1
+
+The first beta. The planned functions are in place, from here on mainly fixes follow. Restart the engine, the clients and the bridge together. The protocol (28) and the databases stay as they are in alpha.5.
 
 - The first error now names what is missing: Git, a running engine, `codex` or `claude`, a profile, a repository or a commit.
 - `gladsheim doctor` recognizes a Git that is too old, shows why the Codex sandbox check failed and warns when working copies are in the temporary directory. Many systems empty it at a restart, and a room cannot go on without them.
