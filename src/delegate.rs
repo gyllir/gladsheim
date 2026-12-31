@@ -3,6 +3,13 @@ use super::*;
 use gladsheim_core::work::{Command, delegate::Request};
 use std::time::Instant;
 
+/// The verdicts on the latest commit. An earlier one says nothing about it.
+fn reviews(result: &Value) -> &[Value] {
+    let history = result["history"].as_array().map_or(&[][..], Vec::as_slice);
+    let last = history.iter().rposition(|h| h["role"] == "writer");
+    &history[last.map_or(0, |i| i + 1)..]
+}
+
 pub fn run(home: &Path, req: Request) -> Result<Value> {
     let wait = Duration::from_secs(req.seconds.into());
     let mut order = call(home, Action::Delegate(req))?;
@@ -52,10 +59,8 @@ pub fn run(home: &Path, req: Request) -> Result<Value> {
             .find(|h| h["role"] == role)
             .unwrap_or(&Value::Null)
     };
-    let review = latest("reviewer");
-    let history = result["history"].as_array().cloned().unwrap_or_default();
-    let last = history.iter().rposition(|h| h["role"] == "writer");
-    let reviews = &history[last.map_or(0, |i| i + 1)..];
+    let reviews = reviews(result);
+    let review = reviews.last().unwrap_or(&Value::Null);
     let state = order["state"]
         .as_str()
         .context("missing assignment state")?;
@@ -191,4 +196,15 @@ pub fn text(out: &Value) -> String {
         s("code")
     ));
     lines.join("\n")
+}
+
+#[test]
+fn a_verdict_belongs_to_the_latest_commit() {
+    let mut result = json!({"history":[{"role":"writer","revision":"one"},
+        {"role":"reviewer","revision":"one","verdict":"fix"}]});
+    assert_eq!(reviews(&result)[0]["verdict"], "fix");
+    let next = json!({"role":"writer","revision":"two","test_status":"failed"});
+    result["history"].as_array_mut().unwrap().push(next);
+    assert!(reviews(&result).is_empty());
+    assert!(reviews(&Value::Null).is_empty());
 }

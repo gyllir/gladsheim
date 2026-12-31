@@ -286,6 +286,16 @@ fn rules_ready(p: &Value, step: &Value) -> Result<()> {
     Ok(())
 }
 
+/// The profiles whose clients must be signed in for this step.
+fn needed<'a>(p: &'a Value, step: &'a Value) -> Result<Vec<&'a str>> {
+    let mut list = vec![strval(&step["profile"])?];
+    // A change nobody could review would waste the writer's call.
+    if step["role"] == "writer" {
+        list.push(strval(&p["reviewer"])?);
+    }
+    Ok(list)
+}
+
 /// `clients`: also check installation and sign-in (slow, never inside a write transaction).
 fn guard(
     home: &Path,
@@ -323,11 +333,7 @@ fn guard(
         );
     }
     if clients {
-        clients::required_all([
-            strval(&p["writer"])?,
-            strval(&p["reviewer"])?,
-            strval(&step["profile"])?,
-        ])?;
+        clients::required_all(needed(p, &step)?)?;
         // Broken rules hold the assignment before the step counts as a call.
         rules_ready(p, &step)?;
     }
@@ -637,9 +643,9 @@ fn tick(home: &Path, db: &mut Connection, stopping: &Mutex<bool>) -> Result<()> 
         {
             Err(e)
         }
-        Err(e) => Err(e.context(
-            "Client receipt uncertain. Owner must inspect the retained checkout. No retry",
-        )),
+        Err(e) => Err(e.context(format!(
+            "{UNCERTAIN}. Owner must inspect the retained checkout. No retry"
+        ))),
     };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (state, raw): (String, String) = tx.query_row(
@@ -741,7 +747,7 @@ fn tick(home: &Path, db: &mut Connection, stopping: &Mutex<bool>) -> Result<()> 
             r["message"] = json!(format!(
                 "{why}. Owner can inspect retained work or cancel and replan."
             ));
-            if known.is_none() && why.contains("uncertain") {
+            if known.is_none() && receipt_uncertain(&why) {
                 "uncertain"
             } else {
                 "held"
@@ -766,6 +772,12 @@ fn tick(home: &Path, db: &mut Connection, stopping: &Mutex<bool>) -> Result<()> 
     tx.commit()?;
     Ok(())
 }
+const UNCERTAIN: &str = "Client receipt uncertain";
+/// A failed check of a finished reply can name a file with the same word.
+fn receipt_uncertain(why: &str) -> bool {
+    why.starts_with(UNCERTAIN) || why == native::LINE_TOO_LARGE
+}
+
 /// The client finished, so nothing about the receipt is uncertain.
 fn no_answer(reason: &str, text: Option<&str>) -> String {
     let why = match reason {
@@ -1053,6 +1065,25 @@ Then {"verdict":"pass","finding":"ok"}."#;
         assert!(structured("No answer. {} {bad}", role).is_err());
     }
     Ok(())
+}
+
+#[test]
+fn a_review_needs_only_its_own_client() -> Result<()> {
+    let p = json!({"writer":"codex:w:low","reviewer":"claude:r:low"});
+    let step = json!({"role":"reviewer","profile":"claude:r:low"});
+    assert_eq!(needed(&p, &step)?, ["claude:r:low"]);
+    let step = json!({"role":"writer","profile":"codex:w:low"});
+    assert_eq!(needed(&p, &step)?, ["codex:w:low", "claude:r:low"]);
+    Ok(())
+}
+
+#[test]
+fn a_file_name_makes_no_receipt_uncertain() {
+    assert!(receipt_uncertain(&format!("{UNCERTAIN}. No retry")));
+    assert!(receipt_uncertain(native::LINE_TOO_LARGE));
+    assert!(!receipt_uncertain(
+        "tests/uncertain.json: JSON validation failed"
+    ));
 }
 
 #[test]

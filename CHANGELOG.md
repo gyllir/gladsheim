@@ -70,6 +70,11 @@ Assignments
 - An added comment or text with `#[ignore]` is no longer reported as a skipped Rust test.
 - A `work-policy.json` for another commit is named as such.
 - `retire` and quarantine keep a clean working copy for an assignment whose writer has not started. An edited or missing copy no longer counts.
+- With a `work-policy.json` for the commit of a point you can start a draft and then choose that point.
+- A review only needs the sign-in of its own client. An expired login of the writer no longer holds it.
+- A failed check of a file with "uncertain" in its name no longer counts as an uncertain receipt.
+- Stopping the room ends an open question of its assignment.
+- "Make sure that Codex does not implement this" is no assignment for Codex.
 
 Handing work over
 

@@ -272,12 +272,14 @@ fn status(db: &Connection, room: &str, task: &str) -> Result<Value> {
     );
     let mut result = serde_json::from_str::<Value>(&result)?;
     super::normalize_questions(&mut result);
-    if result["awaiting_answer"] == true
-        && answerable(&serde_json::from_str(&plan)?, &result).is_err()
-    {
+    let plan = serde_json::from_str(&plan)?;
+    if result["awaiting_answer"] == true && answerable(&plan, &result).is_err() {
         result["awaiting_answer"] = json!(false);
     }
-    Ok(json!({"sent":true,"room":room,"ticket":ticket,"state":state,"stamp":stamp,"result":result}))
+    let table = super::criterion_table(&plan, &result);
+    Ok(
+        json!({"criterion_table":table,"sent":true,"room":room,"ticket":ticket,"state":state,"stamp":stamp,"result":result}),
+    )
 }
 
 /// Save the room, used code, receipt and approved assignment in one transaction.
@@ -309,6 +311,23 @@ pub(crate) fn queue(
         Command::Approve { stamp },
         Some(plan["policy"].clone()),
     )?;
+    Ok(())
+}
+
+#[test]
+fn a_repeated_code_shows_unmet_criteria() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = crate::open(&dir.path().join("db"))?;
+    db.execute_batch("INSERT INTO reviews(id,question,revision,remaining,deadline,phase) VALUES('r','do it','abc',0,0,'open');")?;
+    let plan = json!({"criteria":"Help\nTests","reviewer":"b"});
+    let result = json!({"history":[{"role":"writer"},{"role":"reviewer","verdict":"pass",
+        "criteria":crate::criterion_verdicts("Help\nTests","C1 met: guide\nC2 not met: tests")}]});
+    db.execute(
+        "INSERT INTO work_orders(ticket,review,state,plan,stamp,result) VALUES('t','r','complete',?,'s',?)",
+        params![plan.to_string(), result.to_string()],
+    )?;
+    let table = status(&db, "r", "do it")?["criterion_table"].take();
+    assert!(text(&table).contains("C2 | not met"), "{table}");
     Ok(())
 }
 

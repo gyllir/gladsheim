@@ -375,6 +375,7 @@ fn clauses(phrase: &str) -> Vec<(usize, Vec<String>)> {
         .collect()
 }
 /// "fix the bug that does not save": describes the bug, does not refuse the work.
+/// "ensure that Codex does not implement this" refuses it.
 fn negated(clause: &[String]) -> bool {
     let end = clause
         .iter()
@@ -388,6 +389,11 @@ fn negated(clause: &[String]) -> bool {
     }) || clause[..end]
         .windows(2)
         .any(|p| p[0].ends_with('n') && p[1] == "t")
+        || (end + 2..clause.len()).any(|i| {
+            matches!(clause[i - 1].as_str(), "not" | "never" | "cannot" | "t")
+                && role(clause, i).is_some()
+                && clause[end..i].iter().any(|x| MODELS.contains(&x.as_str()))
+        })
 }
 const MODELS: &[&str] = &["claude", "codex"];
 /// A question about what the participants can see or access, answered locally
@@ -862,6 +868,12 @@ fn plan(view: &Value, instruction: String, direct: bool) -> Result<Value> {
         if choices.len() == 1 {
             let key = choices.keys().next().unwrap().clone();
             choose(&mut result, &key)?;
+        } else if choices
+            .values()
+            .any(|c| c["revision"].is_string() && c["revision"] != view["revision"])
+        {
+            // The base follows from the choice.
+            result["base"] = Value::Null;
         }
         if !text(&view["record"]["scope"]).trim().is_empty() {
             result["scope"] = view["record"]["scope"].clone();
@@ -1868,13 +1880,14 @@ pub fn apply_with_policy(
     if data.is_null() {
         return Ok(json!({"state":"none"}));
     }
+    // Stopping the room also ends a held assignment.
+    if stage != "held"
+        && let Some(obj) = result.as_object_mut()
+    {
+        obj.remove("awaiting_answer");
+        obj.remove("answer_stamp");
+    }
     if changed {
-        if stage != "held"
-            && let Some(obj) = result.as_object_mut()
-        {
-            obj.remove("awaiting_answer");
-            obj.remove("answer_stamp");
-        }
         if stage == "draft" {
             if !text(&data["criteria"]).is_empty() {
                 points::validate_criteria(text(&data["criteria"]))?;
@@ -2311,6 +2324,12 @@ mod tests {
             assert_eq!(order["result"]["awaiting_answer"], possible);
             assert_eq!(notice(&plan, &result)["awaiting_answer"], possible);
         }
+        // Stopping the room only sets the state.
+        db.execute("UPDATE work_orders SET state='cancelled'", [])?;
+        let order = apply(&db, "r", Command::Status, None)?;
+        assert!(!text(&order["summary"]).contains("Use answer TEXT"));
+        assert!(order["result"].get("answer_stamp").is_none());
+        assert_eq!(order["result"]["history"][0]["finding"], "Which?");
         Ok(())
     }
 
@@ -2723,11 +2742,15 @@ mod tests {
             "Codex should not implement this and Claude should not review it.",
             "Codex implementiere das nicht, Claude prüft.",
             "Kein Auftrag: Codex implementiert, Claude prüft.",
+            "Please ensure that Codex does not implement this, Claude should review it.",
+            "Make sure that Codex doesn't fix this, Claude should review it.",
         ] {
             assert!(!intent(phrase), "{phrase}");
         }
         for phrase in [
             "Codex fix the bug that does not save files, Claude review it.",
+            "Codex fix the parser that does not build, Claude review it.",
+            "Codex fix it so that Claude does not crash, Claude review it.",
             "Codex implementiert den Parser, aber ändert die Tests nicht, Claude prüft.",
             "Codex implement the parser and do not touch the tests, Claude review it.",
         ] {
@@ -3023,8 +3046,11 @@ mod tests {
             source(&view)?["p1"]["task"],
             "P1 v1 · Which holds?\nStatement 1 from B: Zero fails.\nStatement 2 from A: Zero passes.\nThe second statement is correct."
         );
-        // The request of a check in the previous room is not at hand.
+        // Carried into a review of this point alone, its opening round asks about both.
         view["points"][0]["check_job"] = Value::Null;
+        assert!(text(&source(&view)?["p1"]["task"]).contains("Statement 1 from B: Zero fails."));
+        // The request of a check in the previous room is not at hand.
+        view["jobs"][0]["question"] = json!("Review it.");
         assert_eq!(
             source(&view)?["p1"]["task"],
             "P1 v1 · Which holds?\nStatement from A: Zero passes.\nOpposing statement from B: Zero fails.\nThe second statement is correct."
@@ -3096,6 +3122,25 @@ mod tests {
         set("reference", "p1", &ruled)?;
         let err = set("base", "room", &json!({"test":[]})).unwrap_err();
         assert!(err.to_string().contains("configured project test"));
+        Ok(())
+    }
+
+    #[test]
+    fn several_references_on_different_commits_leave_the_base_open() -> Result<()> {
+        let mut view = decided();
+        let point = json!({"number":1,"version":1,"status":"confirmed","author":"a","question":"Holds?",
+            "excerpt":"claim","revision":view["revision"],"decisions":[{"evidence":"yes"}]});
+        view["points"] = json!([point]);
+        let same = plan(&view, "Fix it".into(), false)?;
+        assert_eq!(
+            (&same["base"], &same["reference"]),
+            (&view["revision"], &json!(""))
+        );
+        view["points"][0]["revision"] = json!("point");
+        let mut open = plan(&view, "Fix it".into(), false)?;
+        assert!(open["base"].is_null());
+        change(&view, &mut open, "reference", "decision")?;
+        assert_eq!(open["base"], view["revision"]);
         Ok(())
     }
 
