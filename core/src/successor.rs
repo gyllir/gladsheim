@@ -727,9 +727,14 @@ pub fn describe(preview: &Value) -> String {
         );
     }
     out += &format!(
-        "Limit: up to {} answers within {}. Approving starts the first round at once.\n",
+        "Limit: up to {} answers within {}. {}\n",
         preview["budget"],
-        span(preview["seconds"].as_i64().unwrap_or_default())
+        span(preview["seconds"].as_i64().unwrap_or_default()),
+        if profiles.is_empty() {
+            "Approving only opens the room."
+        } else {
+            "Approving starts the first round at once."
+        }
     );
     if preview["destination"] == "channel" {
         out += "The new room belongs to the same private channel.\n";

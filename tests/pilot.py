@@ -5907,6 +5907,25 @@ exec "{git}" "$@"
         self.assertIn(b"A   Open   claude:fixture:low",page)
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_private_passage_names_a_session_in_a_manual_room(self):
+        i=self.ok("chat","hello","--order","together")["id"]
+        for job in self.ok("show",i)["jobs"]:
+            self.ok("reply",job["job"],"x")
+        self.ok("seat",i,"b")
+        record=dict(type="assistant",message=dict(role="assistant",content=[dict(type="text",text="idea")]))
+        source=self.root/"session.jsonl"
+        source.write_text(json.dumps(record)+"\n")
+        ui,step,master=self.open_room()
+        step(b"Ask both",b"m")
+        step(b"F6 context",b"Next\x1bOS")
+        step(b"Room setup",b"i")
+        step(b"Claude Code",b"\x1b[B\r")
+        step(b"Local JSONL file",os.fsencode(source)+b"\r\r\r\r\r")
+        page=step(b"Recipients after sending")
+        self.assertIn("B   Open   Running session · if it ends first: manual handoff".encode(),page)
+        self.assertIn(b"A   Open   manual handoff",page)
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_pass_keeps_profile(self):
         rid=self.native_conversation()
         (self.home/"config.toml").write_text('[profiles]\nb="claude:fixture:low"\n')
@@ -12426,12 +12445,38 @@ b="Entwicklung"
         page=step(b"nothing is opened or started yet",b"\r")
         self.assertIn(b"hand its turns over manually",page)
         self.assertNotIn(b"start its first round",page)
+        self.assertIn(b"Approving only opens the room.",page)
         step(b"Follow-up room opened")
         child=self.ok("show",self.ok("list")[0]["id"])
         self.assertNotEqual(child["id"],room)
         self.ok("stop",child["id"])
         for job in child["jobs"]:
             self.assertTrue(Path(self.ok("checkout",job["job"])["path"]).parent.samefile(self.work))
+
+    @unittest.skipUnless(os.name=="posix", "requires PTY")
+    def test_follow_up_without_a_signed_in_client(self):
+        rid=self.native_conversation()
+        self.ok("decide",rid,"Keep it","proof")
+        def approvals():
+            with closing(sqlite3.connect(self.home/"state.sqlite3")) as db:
+                return [r[0] for r in db.execute("SELECT state FROM approvals ORDER BY rowid")]
+        account=Path(self.env["CODEX_HOME"])/"auth.json"
+        away=account.with_suffix(".away")
+        account.rename(away)
+        ui,step,master=self.open_room()
+        step(b"Continue from decision",b"C")
+        step(b"What changed?",b"New facts\r")
+        step(b"Your question stays",b"\r")
+        step((b"What changed?",b"New facts"))
+        away.rename(account)
+        os.write(master,b"\r")
+        step(b"what to take along",b"\r")
+        step(b"nothing is opened or started yet")
+        self.assertIn("open",approvals())
+        account.rename(away)
+        os.write(master,b"\x1b")
+        step(b"Export Markdown")
+        self.assertNotIn("open",approvals())
 
     @unittest.skipUnless(os.name=="posix", "requires PTY")
     def test_follow_up_after_a_pass_keeps_the_last_client(self):

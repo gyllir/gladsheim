@@ -834,10 +834,11 @@ impl Editor<'_> {
     }
     /// Who gets the message at a seat, as the owner approves it.
     fn receiver(&self, index: usize, values: &[String]) -> String {
-        if !self.native {
-            return "manual handoff".into();
-        }
-        let profile = values.get(index + 1).map_or("", String::as_str);
+        let profile = if self.native {
+            values.get(index + 1).map_or("", String::as_str)
+        } else {
+            "manual handoff"
+        };
         if self.held_profile(index + 1) {
             session_or(profile)
         } else if profile.is_empty() {

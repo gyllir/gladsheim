@@ -43,26 +43,34 @@ fn profiles(home: &Path, view: &Value, native_enabled: bool) -> Result<Vec<Strin
     })
 }
 
+fn refused(hint: &str, e: &anyhow::Error) -> Result<()> {
+    setup::read("Continue from decision", hint, &format!("{e:#}"))
+}
+
 pub(super) fn open(
     home: &Path,
     view: &Value,
     native_enabled: bool,
 ) -> Result<Option<(String, String)>> {
-    let Some(v) = form(
-        "Continue from decision",
-        "A new linked room opens after a preview. The decision is taken along; you do not retype it.",
-        &[(
-            "What changed? Your question for the new room",
-            String::new(),
-        )],
-    )?
-    else {
-        return Ok(None);
-    };
-    let question = v[0].trim();
     let profiles = profiles(home, view, native_enabled)?;
-    // The first preview only tells what this decision recorded.
-    let offer = call(home, request(view, question, json!({}), &profiles)?)?["available"].take();
+    let mut typed = String::new();
+    let offer = loop {
+        let Some(v) = form(
+            "Continue from decision",
+            "A new linked room opens after a preview. The decision is taken along; you do not retype it.",
+            &[("What changed? Your question for the new room", typed)],
+        )?
+        else {
+            return Ok(None);
+        };
+        typed = v[0].trim().to_owned();
+        // The first preview only tells what this decision recorded.
+        match call(home, request(view, &typed, json!({}), &profiles)?) {
+            Ok(mut preview) => break preview["available"].take(),
+            Err(e) => refused("No preview. Your question stays.", &e)?,
+        }
+    };
+    let question = typed.as_str();
     let mut items: Vec<(&str, String, Value, bool)> = Vec::new();
     for (key, label) in [
         ("evidence", "Reason or evidence"),
@@ -93,10 +101,11 @@ pub(super) fn open(
             false,
         ));
     }
+    // Needs neither a client nor the working folder.
     let cancel = || {
-        let mut action = serde_json::to_value(request(view, question, json!({}), &profiles)?)?;
-        action["Continue"]["cancel"] = json!(true);
-        let _ = call(home, serde_json::from_value(action)?);
+        let action =
+            json!({"Continue":{"id":view["id"],"cancel":true,"budget":20,"seconds":86400}});
+        call(home, serde_json::from_value(action)?)?;
         Ok(None)
     };
     let mut cursor = items.len();
@@ -132,11 +141,7 @@ pub(super) fn open(
         }
         match call(home, request(view, question, take.clone(), &profiles)?) {
             Ok(preview) => break (take, preview),
-            Err(e) => setup::read(
-                "Continue from decision",
-                "No preview. Your question and selection stay.",
-                &format!("{e:#}"),
-            )?,
+            Err(e) => refused("No preview. Your question and selection stay.", &e)?,
         }
     };
     if !setup::follow_up(field(&preview["text"]), !profiles.is_empty())? {
