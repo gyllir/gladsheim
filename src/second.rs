@@ -140,6 +140,21 @@ fn opening_question(view: &Value) -> Option<&str> {
     }
 }
 
+/// The text a topic was opened with. B finds it in the working copy.
+fn proposal(home: &Path, view: &Value) -> Result<Option<String>> {
+    if view["purpose"] != "topic" {
+        return Ok(None);
+    }
+    let checkout: String = read_db(home)?.query_row(
+        "SELECT path FROM jobs WHERE review=? AND seat='b' AND path<>'' ORDER BY rowid LIMIT 1",
+        [view["id"].as_str()],
+        |r| r.get(0),
+    )?;
+    let text = std::fs::read_to_string(Path::new(&checkout).join("BRIEF.md"))
+        .context("The proposal of this room is missing")?;
+    Ok(Some(text))
+}
+
 fn context(
     home: &Path,
     view: &Value,
@@ -154,6 +169,9 @@ fn context(
     }
     if let Some(question) = opening_question(view) {
         scan.inspect("opening question", question);
+        if let Some(text) = proposal(home, view)?.filter(|text| text != question) {
+            scan.inspect("proposal", &text);
+        }
     }
     if let Some(role) = setup["b"]["brief"].as_str() {
         scan.inspect("role", role);
@@ -527,6 +545,7 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
             json!({"id":v["id"],"turns":v["jobs"].as_array().map_or(0, Vec::len),
                 "channel":v["mattermost"].is_string(),"exchanges":v["exchanges"],
                 "opening":opening_question(&v).map(|q| Scan::default().redact("opening question", q)),
+                "proposal":v["purpose"] == "topic",
                 "sources":v["material"]["shared_sources"],
                 "revision":v["material"]["project_revision"]})
         });
@@ -648,11 +667,22 @@ pub fn run(home: &Path, req: Request, issues: &[String]) -> Result<Value> {
         }
     }
     let show = || call(home, Action::Show { id: id.clone() });
+    let own = &turn(&opened, "a", None)?["state"];
+    // A closed room cancels turns that never started. Only the answer is left to fetch.
     if req.room.is_none()
-        && (turn(&opened, "a", None)?["state"] != "done" || other["state"] == "ready")
+        && (!matches!(own.as_str(), Some("done" | "cancelled")) || other["state"] == "ready")
+        && let Err(error) = open(home, &req, &id, job, &spec)
     {
-        open(home, &req, &id, job, &spec)
-            .with_context(|| format!("Room {id} is open. Check it with gladsheim show {id}"))?;
+        // Nobody will start a test whose client was refused.
+        if let Ok(view) = show()
+            && view["project_test"]["running"] == true
+            && turn(&view, "b", None)?["state"] == "ready"
+        {
+            call(home, Action::Pause { id: id.clone() })?;
+        }
+        return Err(error.context(format!(
+            "Room {id} is open. Check it with gladsheim show {id}"
+        )));
     }
     let begun = Instant::now();
     let mut steps = json!(0);
@@ -776,6 +806,11 @@ fn open(home: &Path, req: &Request, id: &str, job: &str, spec: &str) -> Result<(
             return Ok(());
         }
         ensure!(req.challenge || !own_answer(&view)?, independent_retry(job));
+        let own = &turn(&view, "a", None)?["answer"];
+        ensure!(
+            own.is_null() || own.as_str() == req.view.as_deref(),
+            "Your answer in the room is not the approved one. Withdraw the turn with gladsheim pass {job} and preview again in a new room."
+        );
         call(home, run_request(job, spec, None)?)?;
         Ok(())
     };
@@ -866,6 +901,9 @@ pub fn text(out: &Value) -> String {
         ));
         if let Some(opening) = room["opening"].as_str() {
             lines.push(format!("Opening question:\n{opening}"));
+        }
+        if room["proposal"] == true {
+            lines.push("Also the proposal this room was opened with (BRIEF.md).".into());
         }
         if let Some(revision) = room["revision"].as_str() {
             lines.push(format!(

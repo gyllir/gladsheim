@@ -169,8 +169,20 @@ pub fn follow_up(
         Action::Continue { profiles, .. } => profiles.clone(),
         _ => vec![],
     };
-    ensure!(enabled || profiles.is_empty(), "native execution disabled");
-    clients::required_all(profiles.iter().map(String::as_str))?;
+    let received = match &cmd {
+        Action::Continue {
+            approve: Some(code),
+            ..
+        } => db
+            .prepare("SELECT 1 FROM sent_messages WHERE token=?")?
+            .exists([format!("successor:{code}")])?,
+        _ => false,
+    };
+    // A repeated approval only shows the room it opened. It needs no client.
+    if !received {
+        ensure!(enabled || profiles.is_empty(), "native execution disabled");
+        clients::required_all(profiles.iter().map(String::as_str))?;
+    }
     let mut answer = gladsheim_core::successor::command(db, cmd)?;
     if answer["fresh"] == true {
         start(home, db, &mut answer["room"], &profiles, None, None);

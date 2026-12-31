@@ -3196,6 +3196,19 @@ esac
         self.assertIn("Verify [removed]",page)
         self.assertNotIn(token,page)
 
+    def test_second_proposal_preview(self):
+        self.launch_fixture_pair()
+        token="gh"+"p_"+"Z7ka"*9
+        room=self.ok("topic","Is this ready?","Use "+token)
+        for job in room["jobs"]:
+            self.ok("reply",job["job"],"Fine")
+        self.ok("reveal",room["id"])
+        args=["second","Again?","--client","codex:fixture:low","--room",room["id"]]
+        self.assertIn("proposal:1 GitHub",self.ok(*args)["secret_notice"])
+        page=sp.check_output([BIN,*args],cwd=self.repo,env=self.env,text=True)
+        self.assertIn("Also the proposal",page)
+        self.assertNotIn(token,page)
+
     def test_second_review_material(self):
         preview=self.ok(*self.second_review())
         self.assertIn("criteria",preview["secret_notice"])
@@ -3252,6 +3265,18 @@ esac
         done=self.ok(*self.tested_second("--with-edits"))
         self.assertIn("private change",(self.root/(done["job"]+".receipt")).read_text())
 
+    def test_second_signed_out(self):
+        send=self.tested_second()
+        mode=self.root/"codex-auth-mode"
+        mode.write_text("failed")
+        self.assertIn("codex login",self.exec(*send).stderr)
+        room,=self.ok("list")
+        self.assertTrue(room["paused"])
+        self.assertFalse(self.ok("show",room["id"])["project_test"].get("running"))
+        mode.unlink()
+        self.ok("resume",room["id"])
+        self.assertEqual(self.ok(*send)["room"],room["id"])
+
     def test_second_vm_unavailable(self):
         send=self.tested_second("--vm")
         self.fake_vm()
@@ -3265,10 +3290,10 @@ esac
         self.ok("resume",room["id"])
         self.assertEqual(self.ok(*send)["room"],room["id"])
 
-    def failed_vm_switch(self):
+    def failed_vm_switch(self,*extra):
         self.launch_fixture_pair()
         self.fake_vm()
-        ask=["second","Check","--repo",".","--vm","--client","codex:fixture:low","--view","My answer"]
+        ask=["second","Check","--repo",".","--vm","--client","codex:fixture:low","--view","My answer",*extra]
         send=[*ask,"--approve",self.ok(*ask)["code"]]
         (self.root/"no-sbx").touch()
         self.reject(*send)
@@ -3282,6 +3307,13 @@ esac
         a,b=self.ok("show",rid)["jobs"]
         self.assertEqual(a["answer"],"My answer")
         self.assertTrue(b["vm"])
+
+    def test_second_changed_view(self):
+        rid,send=self.failed_vm_switch("--challenge")
+        self.ok("reply",self.ok("show",rid)["jobs"][0]["job"],"Private answer")
+        self.assertIn("not the approved one",self.exec(*send).stderr)
+        self.assertEqual(self.ok("show",rid)["jobs"][1]["state"],"ready")
+        self.assertFalse((self.root/"calls").exists())
 
     def test_second_vm_off(self):
         rid,send=self.failed_vm_switch()
@@ -3343,6 +3375,17 @@ exit 1
         result=self.ok(*send)
         self.assertEqual((result["client"],result["answer"]),("manual","Typed answer"))
         self.assertEqual(result["requested_client"],"codex:fixture:low")
+
+    def test_second_stopped_with_answer(self):
+        rid,send=self.failed_vm_switch()
+        self.ok("run",self.ok("show",rid)["jobs"][1]["job"],"codex","--model","fixture","--effort","low")
+        for _ in range(120):
+            if self.ok("show",rid)["jobs"][1]["state"]=="done":
+                break
+            time.sleep(.05)
+        self.ok("stop",rid)
+        self.assertEqual(self.ok("show",rid)["jobs"][0]["state"],"cancelled")
+        self.assertEqual(self.ok(*send)["answer"],"Codex fixture")
 
     def test_second_actual_client(self):
         rid,send=self.interrupted_second()
@@ -11756,6 +11799,19 @@ b="Entwicklung"
         self.reject(*approve)
         self.assertEqual(self.ok("linked",room)["successors"],[])
         self.assertEqual(len(self.ok("list")),1)
+
+    @unittest.skipUnless(os.name=="posix", "uses executable stand-ins")
+    def test_continue_receipt_when_signed_out(self):
+        self.launch_fixture_pair()
+        room=self.decided_note()
+        cmd=["--send-id","next","--profile","claude:fixture:low","--profile","codex:fixture:low",
+             "continue",room,"What changed?"]
+        code=self.ok(*cmd)["code"]
+        child=self.ok(*cmd,"--approve",code)["room"]["id"]
+        self.ok("wait",child,"--seconds","8")
+        (self.root/"auth-mode").write_text("failed")
+        self.assertEqual(self.ok(*cmd,"--approve",code)["room"]["id"],child)
+        self.assertIn("claude auth login",self.exec(*cmd,"--approve","0"*64).stderr)
 
     def test_continue_root(self):
         room=self.decided_note()

@@ -58,6 +58,12 @@ Handing work over
 - `delegate` names the assignment in its adoption command, the way to continue after a usage limit, and when an answer cannot continue the work.
 - The next adoption command always names the assignment you previewed. The suggested branch for a conflict avoids names Git would refuse.
 - The handover hides IPv4 addresses next to punctuation. Its title skips blank lines.
+Second opinions and follow-ups
+
+- The preview of a second opinion in a topic room also checks the proposal for likely secrets and names it.
+- Repeating an approved second opinion no longer sends an answer of yours that differs from the approved one.
+- A saved second opinion can be fetched after you stopped the room. A room opened by a follow-up is shown again without a signed-in client.
+- When a client is signed out, `second --test` pauses the room and its project test instead of leaving the test running.
 
 ## v0.1.0-alpha.4
 
