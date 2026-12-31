@@ -248,7 +248,10 @@ Each other revealed `FINDING` paragraph counts once for the profile that reporte
 it. A recheck or `revise` updates the verdict and keeps the original turn
 time. Fixed findings also count as confirmed. Points marked by the owner
 and points still under blind review stay out. Running sessions share a
-findings-only row. Erasing a room removes its contributions.
+findings-only row. Answers given after a session left its seat count as
+yours. Alpha.4 and earlier did not record that a session left, so later
+answers in those rooms still count for the session. Erasing a room removes
+its contributions.
 
 **Alone** counts confirmed findings in rooms with at least two participants.
 Another profile reporting the same file at overlapping or adjacent lines

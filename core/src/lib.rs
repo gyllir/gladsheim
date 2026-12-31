@@ -2631,7 +2631,8 @@ fn apply_room(
                   CASE WHEN phase='open' THEN substr(rtrim(turn.answer, char(9,10,13,32)),-1)='?' END,
                   EXISTS(SELECT 1 FROM points WHERE check_job=last.job),
                   EXISTS(SELECT 1 FROM jobs j JOIN omissions o USING(job) WHERE j.review=reviews.id
-                     AND o.reason='missing' AND j.question=turn.question AND j.job NOT IN (SELECT job FROM repeated))
+                     AND o.reason='missing' AND j.question=turn.question AND NOT EXISTS(SELECT 1 FROM jobs k
+                     WHERE k.review=j.review AND k.seat=j.seat AND k.question=j.question AND k.rowid>j.rowid))
                  FROM reviews
                  LEFT JOIN events last ON last.seq=(SELECT max(seq) FROM events WHERE review=reviews.id
                      AND kind IN ('done','manual_recovery','pass','no answer'))

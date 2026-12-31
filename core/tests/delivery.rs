@@ -2345,6 +2345,34 @@ fn held_seat_needs_no_client_and_shows_who_listens() -> Result<()> {
 }
 
 #[test]
+fn a_question_answered_the_second_time_is_not_missing() -> Result<()> {
+    let (_d, mut db, id, _) = fixture()?;
+    db.execute("UPDATE jobs SET state='done',answer='yes'", [])?;
+    apply(&mut db, Reveal { id: id.clone() })?;
+    for (job, missing) in [("first", true), ("second", false)] {
+        db.execute(
+            "INSERT INTO jobs(job,review,seat,path,question,state,answer)
+             VALUES(?1,?2,'a','','Again?','done',CASE WHEN ?3 THEN NULL ELSE 'yes' END)",
+            rusqlite::params![job, id, missing],
+        )?;
+        if missing {
+            db.execute("INSERT INTO omissions VALUES(?,'missing')", [job])?;
+        }
+        db.execute(
+            "INSERT INTO events(review,kind,job) VALUES(?,?,?)",
+            [id.as_str(), if missing { "no answer" } else { "done" }, job],
+        )?;
+        let browse = Browse {
+            around: None,
+            before: None,
+        };
+        let shown = apply(&mut db, browse)?;
+        assert_eq!(shown["items"][0]["notice"]["missing"], missing, "{job}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_session_keeps_the_history_after_a_turn_it_never_answered() -> Result<()> {
     let (_d, mut db, id, _) = fixture()?;
     db.execute("UPDATE jobs SET state='done',answer='EARLIER-'||seat", [])?;

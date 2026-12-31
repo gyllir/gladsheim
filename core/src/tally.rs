@@ -173,7 +173,7 @@ pub(super) fn report(db: &Connection, days: Option<u32>) -> Result<Value> {
              ORDER BY kind='reserved' DESC, seq DESC LIMIT 1)>=?1
          UNION ALL
          SELECT profile,role,usage,tool_issue,0,
-                json_extract(result,'$.history['||(seq-1-refused)||'].verdict'),
+                CASE WHEN NOT limited THEN json_extract(result,'$.history['||(seq-1-refused)||'].verdict') END,
                 outcome IN ('uncertain','cancelled') OR limited OR (outcome='held'
                     AND json_array_length(result,'$.history')<seq-refused), NULL
          FROM (SELECT *,min(deadline) OVER (PARTITION BY ticket) AS first_deadline,

@@ -75,7 +75,7 @@ pub fn shown(
 pub fn as_of(mut view: Value, after: &str) -> Value {
     if let Some(jobs) = view["jobs"].as_array_mut()
         && let Some(at) = jobs.iter().position(|j| j["job"] == after)
-        && gladsheim_core::mention::latest(&jobs[at + 1..]).is_some()
+        && at + 1 < jobs.len()
     {
         jobs.truncate(at + 1);
         // The saved turn already paid for itself.
@@ -100,9 +100,9 @@ pub fn request(home: &std::path::Path, view: Value, cmd: &Action, mode: Mode) ->
         bail!("a decision step requires a shared challenge bound to the latest reply");
     };
     let view = as_of(view, after);
-    let latest = gladsheim_core::mention::latest(view["jobs"].as_array().context("missing turns")?);
+    let jobs = view["jobs"].as_array().context("missing turns")?;
     ensure!(
-        latest.is_some_and(|j| j["job"] == *after),
+        jobs.last().is_some_and(|j| j["job"] == *after),
         "Conversation changed. Check the latest replies before sending."
     );
     let action = match mode {
@@ -126,4 +126,27 @@ pub fn request(home: &std::path::Path, view: Value, cmd: &Action, mode: Mode) ->
         _ => bail!("unexpected step"),
     }
     Ok(Move::Step(Box::new(action)))
+}
+
+#[test]
+fn a_step_is_bound_to_the_named_turn() {
+    let view = json!({"id":"r","phase":"open","paused":false,"remaining":3,
+        "participants":[{"seat":"a"},{"seat":"b"}],"jobs":[
+        {"job":"answer","seat":"a","state":"done","shared":true,"question":"q","answer":"x"},
+        {"job":"report","seat":"a","asked_by":"a","state":"done","shared":true,"question":"r","answer":"y"}]});
+    for after in ["answer", "report"] {
+        let cmd = Action::Challenge {
+            id: "r".into(),
+            seat: "b".into(),
+            question: "Next?".into(),
+            criterion: false,
+            shared_context: true,
+            after: Some(after.into()),
+        };
+        let home = std::path::Path::new("");
+        let Move::Step(action) = request(home, view.clone(), &cmd, Mode::Begin).unwrap() else {
+            panic!()
+        };
+        assert!(matches!(*action, Action::Challenge { after: Some(bound), .. } if bound == after));
+    }
 }

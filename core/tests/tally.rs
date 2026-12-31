@@ -127,8 +127,10 @@ fn assignment_steps_keep_their_verdict_and_start() -> Result<()> {
         INSERT INTO work_steps(job,ticket,seq,role,profile,path,base,deadline,outcome) VALUES
           ('limited','t',1,'writer','claude:one:high','','',unixepoch()-172800,'held'),
           ('w','t',2,'writer','claude:one:high','','',unixepoch()-172800,'queued'),
-          ('r','t',3,'reviewer','codex:two:low','','',unixepoch()+600,'complete');
-        INSERT INTO provider_limits(review,job,provider,window,status) VALUES('r','limited','claude','usage','rejected');
+          ('refused','t',3,'reviewer','codex:two:low','','',unixepoch()-172800,'held'),
+          ('r','t',4,'reviewer','codex:two:low','','',unixepoch()+600,'complete');
+        INSERT INTO provider_limits(review,job,provider,window,status) VALUES
+          ('r','limited','claude','usage','rejected'),('r','refused','codex','usage','rejected');
     "#,
     )?;
     let rows = apply(&mut db, Action::Tally { days: None })?["rows"].take();
@@ -138,7 +140,7 @@ fn assignment_steps_keep_their_verdict_and_start() -> Result<()> {
     );
     assert_eq!(
         (&rows[1]["pass"], &rows[1]["unanswered"]),
-        (&json!(1), &json!(0))
+        (&json!(1), &json!(1))
     );
     // The later deadline includes the wait for the owner's answer.
     assert_eq!(
