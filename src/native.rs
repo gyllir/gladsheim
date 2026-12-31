@@ -1473,8 +1473,14 @@ pub fn launch_one(
                 issue = !record_tool_issue(&worker, &job).unwrap_or(false);
             }
             let booked = early.unwrap_or_else(|| saved.book(&mut worker, true));
-            if issue && let Err(error) = record_tool_issue(&worker, &job) {
-                eprintln!("Could not record the failed tool call of {job}: {error}");
+            match issue.then(|| record_tool_issue(&worker, &job)) {
+                Some(Ok(false)) => {
+                    eprintln!("Could not record the failed tool call of {job}: database busy")
+                }
+                Some(Err(error)) => {
+                    eprintln!("Could not record the failed tool call of {job}: {error}")
+                }
+                _ => {}
             }
             drop(adapter.vm.take());
             if let Err(error) = finish_worker(&worker) {
