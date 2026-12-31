@@ -200,7 +200,9 @@ fn scrub(db: &Connection, id: &str, expired: &[&str]) -> Result<()> {
         let mut rows = points.query([id])?;
         while let Some(row) = rows.next()? {
             let mut body: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
-            for record in body["past"].as_array_mut().into_iter().flatten() {
+            // Only read: indexing would add the missing field as null.
+            let past = body.get_mut("past").and_then(Value::as_array_mut);
+            for record in past.into_iter().flatten() {
                 for decision in record["decisions"].as_array_mut().into_iter().flatten() {
                     if category == "decision" {
                         *decision = json!({"verdict":"removed","evidence":decision["evidence"]});
@@ -580,6 +582,13 @@ fn earlier_decisions_outlive_their_evidence() -> Result<()> {
         body()?["past"][0]["decisions"],
         json!([{"verdict":"removed","evidence":"[removed]"}])
     );
+    // A point that was never carried has no history. Its room must stay readable.
+    db.execute(
+        "UPDATE kept_points SET body='{\"number\":1,\"excerpt\":\"quote\"}'",
+        [],
+    )?;
+    scrub(&db, "r", &["decision"])?;
+    assert_eq!(body()?, json!({"number":1,"excerpt":"quote"}));
     Ok(())
 }
 
