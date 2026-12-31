@@ -61,10 +61,10 @@ pub struct Request {
     #[serde(default)]
     pub release_local: bool,
 }
-fn turns() -> i64 {
+pub(crate) fn turns() -> i64 {
     20
 }
-fn day() -> i64 {
+pub(crate) fn day() -> i64 {
     86400
 }
 fn round_robin() -> Order {
@@ -108,6 +108,31 @@ fn text(v: &Value) -> Option<&str> {
     v.as_str().filter(|s| !s.trim().is_empty())
 }
 
+/// A label nobody else has: the label itself or a numbered one.
+fn distinct(label: &str, taken: impl Fn(&str) -> bool) -> String {
+    std::iter::once(label.to_owned())
+        .chain((2..).map(|n| format!("{label} ({n})")))
+        .find(|name| !taken(name))
+        .expect("numbers do not run out")
+}
+
+/// A length of time without rounding.
+fn span(seconds: i64) -> String {
+    match seconds {
+        s if s % 3600 == 0 => format!("{} h", s / 3600),
+        s if s % 60 == 0 => format!("{} min", s / 60),
+        s => format!("{s} s"),
+    }
+}
+
+/// End what was claimed and never opened. An opened room keeps its receipt.
+fn drop_claims(db: &Connection, surface: &str) -> Result<usize> {
+    Ok(db.execute(
+        "DELETE FROM successors WHERE surface=? AND token NOT IN (SELECT token FROM sent_messages)",
+        [surface],
+    )?)
+}
+
 struct Plan {
     message: Action,
     preview: Value,
@@ -149,17 +174,30 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
             "Parts of this decision were recorded locally. Release them for the channel first."
         );
     }
+    // Two shared sources can have the same label. Each one gets its own name here.
+    let mut shared: Vec<(String, meeting::Source)> = vec![];
+    for source in meeting::latest(db, &req.origin)?.sources {
+        let known = shared.iter().any(|(name, _)| *name == source.label);
+        let labels = &view["setup"]["sources"];
+        let name = distinct(&source.label, |name| {
+            shared.iter().any(|(n, _)| n == name)
+                || known
+                    && labels
+                        .as_array()
+                        .is_some_and(|l| l.iter().any(|s| s["label"] == *name))
+        });
+        shared.push((name, source));
+    }
     // Without the owner's release a channel learns no source label, point
     // number or commit of the origin, not even as an offer.
     let guarded = req.scope.is_some() && !req.release_local;
-    let offered = |list: &Value, key: &str| -> Vec<Value> {
-        list.as_array()
-            .into_iter()
-            .flatten()
-            .filter(|_| !guarded)
-            .map(|item| item[key].clone())
-            .collect()
-    };
+    let numbers: Vec<Value> = view["points"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| p["number"].clone())
+        .collect();
+    let labels: Vec<&String> = shared.iter().map(|(name, _)| name).collect();
     let mut sources = vec![meeting::Source {
         label: "Decision".into(),
         text: view["decision"].as_str().unwrap().to_owned(),
@@ -198,8 +236,8 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
         "objection": text(&record["objection"]).is_some(),
         "follow_up": text(&record["follow_up"]).is_some(),
         "revision": !basis.is_empty() && !guarded,
-        "points": offered(&view["points"], "number"),
-        "sources": offered(&view["setup"]["sources"], "label"),
+        "points": if guarded { json!([]) } else { json!(numbers) },
+        "sources": if guarded { json!([]) } else { json!(labels) },
     });
     for (wanted, label, value) in [
         (req.take.evidence, "Evidence", text(&view["evidence"])),
@@ -229,10 +267,15 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
     for &n in &req.take.points {
         ensure!(seen.insert(n), "duplicate point P{n}");
         let p = points::find(&view, n)?;
+        let excerpt = p["excerpt"].as_str().unwrap_or_default();
+        // The findings refer to the statements by number.
+        let claim = match p["against"]["excerpt"].as_str() {
+            Some(other) => format!("Statement 1: {excerpt}\nStatement 2: {other}"),
+            None => excerpt.to_owned(),
+        };
         findings += &format!(
-            "P{n} · {}\n{}\nQuestion: {}\n",
+            "P{n} · {}\n{claim}\nQuestion: {}\n",
             p["status"].as_str().unwrap_or("open"),
-            p["excerpt"].as_str().unwrap_or_default(),
             p["question"].as_str().unwrap_or_default()
         );
         for d in p["decisions"].as_array().into_iter().flatten() {
@@ -253,17 +296,18 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
             text: findings,
         });
     }
-    let shared = meeting::latest(db, &req.origin)?.sources;
     let mut labels = std::collections::BTreeSet::new();
     for label in &req.take.sources {
         ensure!(labels.insert(label), "duplicate source {label}");
-        sources.push(
-            shared
-                .iter()
-                .find(|s| &s.label == label)
-                .with_context(|| format!("The origin shares no source named {label}"))?
-                .clone(),
-        );
+        let (name, source) = shared
+            .iter()
+            .find(|(name, _)| name == label)
+            .with_context(|| format!("The origin shares no source named {label}"))?;
+        let label = distinct(name, |name| sources.iter().any(|s| s.label == name));
+        sources.push(meeting::Source {
+            label,
+            text: source.text.clone(),
+        });
     }
     let setup = meeting::Setup {
         prior_context: Some(format!("Successor of decision {}", req.origin)),
@@ -277,11 +321,13 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
         &req.seconds.div_euclid(3600).max(1).to_string(),
         &setup,
     )?;
-    let seats = if req.members.is_empty() {
-        2
+    let members: Vec<&str> = if req.members.is_empty() {
+        vec!["A", "B"]
     } else {
-        req.members.len()
+        req.members.iter().map(|s| s.trim()).collect()
     };
+    let seats = members.len();
+    validate_people(&members, req.budget, req.seconds)?;
     ensure!(
         req.profiles.is_empty() || req.profiles.len() == seats,
         "expected {seats} profiles"
@@ -331,7 +377,7 @@ fn plan(db: &Connection, req: &Request) -> Result<Plan> {
         preview: json!({
             "origin": req.origin, "stand": stand, "question":question,"items":items,"secrets":scan,"secret_notice":scan.notice(),
             "available": available, "members": seats, "profiles": req.profiles,
-            "labels": if req.members.is_empty() { vec!["A".to_owned(), "B".to_owned()] } else { req.members.clone() },
+            "labels": members,
             "budget": req.budget, "seconds": req.seconds,
             "destination": if req.scope.is_some() { "channel" } else { "local" },
             // Shown so nobody assumes otherwise.
@@ -346,10 +392,13 @@ pub fn apply(db: &mut Connection, op: Op) -> Result<Value> {
     match op {
         Op::Preview { request, ttl } => {
             let plan = plan(db, &request)?;
+            let surface = approval_scope(&request.origin, request.scope.as_deref());
+            // The newest preview counts, also against one whose room failed to open.
+            drop_claims(db, &surface)?;
             let grant = approvals::apply(
                 db,
                 approvals::Op::Grant {
-                    scope: approval_scope(&request.origin, request.scope.as_deref()),
+                    scope: surface,
                     binding: plan.binding,
                     ttl,
                     replace: true,
@@ -454,11 +503,11 @@ pub fn apply(db: &mut Connection, op: Op) -> Result<Value> {
         // Cancel also ends what was claimed and never opened.
         Op::Withdraw { origin, scope } => {
             let surface = approval_scope(&origin, scope.as_deref());
-            db.execute(
-                "DELETE FROM successors WHERE surface=? AND token NOT IN (SELECT token FROM sent_messages)",
-                [&surface],
-            )?;
-            approvals::apply(db, approvals::Op::Withdraw { scope: surface })
+            let claims = drop_claims(db, &surface)?;
+            let mut done = approvals::apply(db, approvals::Op::Withdraw { scope: surface })?;
+            done["withdrawn"] =
+                json!(done["withdrawn"].as_u64().unwrap_or_default() + claims as u64);
+            Ok(done)
         }
         Op::Links { id, scope } => links(db, &id, scope.as_deref()),
     }
@@ -561,8 +610,27 @@ pub fn command(db: &mut Connection, cmd: Action) -> Result<Value> {
         return Ok(found);
     };
     if cancel {
-        let mut done = apply(db, Op::Withdraw { origin: id, scope })?;
-        done["text"] = json!("Cancelled. No room was opened and nothing was started.");
+        let mut done = apply(
+            db,
+            Op::Withdraw {
+                origin: id.clone(),
+                scope: scope.clone(),
+            },
+        )?;
+        let mut text = "Cancelled. No room was opened and nothing was started.".to_owned();
+        if done["withdrawn"] == 0 {
+            text = "No open preview to cancel.".into();
+            let found = apply(db, Op::Links { id, scope })?;
+            for room in found["successors"].as_array().into_iter().flatten() {
+                if matches!(room["phase"].as_str(), Some("blind" | "open")) {
+                    let room = room["id"].as_str().unwrap_or_default();
+                    text += &format!(
+                        "\nFollow-up room {room} is open. To stop it: gladsheim stop {room}"
+                    );
+                }
+            }
+        }
+        done["text"] = json!(text);
         return Ok(done);
     }
     let mut request = Request {
@@ -651,13 +719,9 @@ pub fn describe(preview: &Value) -> String {
         );
     }
     out += &format!(
-        "Limit: up to {} answers within {} h. Approving starts the first round at once.\n",
+        "Limit: up to {} answers within {}. Approving starts the first round at once.\n",
         preview["budget"],
-        preview["seconds"]
-            .as_i64()
-            .unwrap_or_default()
-            .div_euclid(3600)
-            .max(1)
+        span(preview["seconds"].as_i64().unwrap_or_default())
     );
     if preview["destination"] == "channel" {
         out += "The new room belongs to the same private channel.\n";

@@ -856,8 +856,10 @@ pub enum Action {
         #[serde(default)]
         members: Vec<String>,
         #[arg(long, default_value_t = 20)]
+        #[serde(default = "successor::turns")]
         budget: i64,
         #[arg(long, default_value_t = 86400)]
+        #[serde(default = "successor::day")]
         seconds: i64,
         #[arg(long)]
         #[serde(default)]
@@ -1116,6 +1118,23 @@ fn validate_names(labels: &[&str]) -> Result<()> {
                 && names.insert(name),
             "supply distinct participant names"
         );
+    }
+    Ok(())
+}
+
+/// What every new room asks of its participants and limits.
+fn validate_people(labels: &[&str], budget: i64, seconds: i64) -> Result<()> {
+    ensure!(
+        (1..=participants::SEATS.len()).contains(&labels.len()),
+        "choose one to eight participants"
+    );
+    ensure!(
+        (labels.len() as i64..=100).contains(&budget) && (1..=2592000).contains(&seconds),
+        "budget must cover all participants (max 100), duration 1..2592000 seconds"
+    );
+    validate_names(labels)?;
+    for label in labels {
+        ensure!(label.len() <= 80, "invalid reviewer label");
     }
     Ok(())
 }
@@ -2002,18 +2021,7 @@ fn apply_room(
         } else {
             reviewer.iter().map(|s| s.trim()).collect()
         };
-        ensure!(
-            (1..=participants::SEATS.len()).contains(&labels.len()),
-            "choose one to eight participants"
-        );
-        ensure!(
-            (labels.len() as i64..=100).contains(&budget) && (1..=2592000).contains(&seconds),
-            "budget must cover all participants (max 100), duration 1..2592000 seconds"
-        );
-        validate_names(&labels)?;
-        for label in &labels {
-            ensure!(label.len() <= 80, "invalid reviewer label");
-        }
+        validate_people(&labels, budget, seconds)?;
         let (sha, dirs, source) =
             workspace::prepare_source(&repo, &revision, root.as_deref(), labels.len())?;
         let base = match base {

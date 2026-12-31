@@ -81,7 +81,7 @@ def links(bridge, root, room, view, say):
 
 def cancel(bridge, root, room, view):
     bridge.db.execute("DELETE FROM continuations WHERE root=?", (root,))
-    bridge.call("--send-id", "mm-cancel-"+root, "--channel-origin", bridge.scope, "continue", room, "--cancel")
+    return bridge.call("--send-id", "mm-cancel-"+root, "--channel-origin", bridge.scope, "continue", room, "--cancel")
 
 
 def preview(bridge, root, msg, room, view, choice, question, say, stamp):
@@ -235,8 +235,11 @@ def command(bridge, p, root, msg, room, view, choice, question, say, signature):
     if not word:
         links(bridge, root, room, view, say)
     elif word in NO:
-        cancel(bridge, root, room, view)
-        say(t("Cancelled. No conversation opened. Nothing started."))
+        done = cancel(bridge, root, room, view)
+        if (done or {}).get("withdrawn") == 0:
+            say(t("No open preview to cancel. A conversation that is already open continues. End it there with `!glad stop`."))
+        else:
+            say(t("Cancelled. No conversation opened. Nothing started."))
     elif word in YES:
         confirm(bridge, p, root, msg, room, view, choice, say, signature)
     else:

@@ -1291,6 +1291,7 @@
 " Already open. Nothing restarted.": " Es war bereits eröffnet, nichts wurde erneut gestartet.",
 "No unique channel link. Continue in the terminal. Nothing shared or started.": "Kein eindeutig zugeordneter Kanal. Bitte am Rechner weiterberaten. Nichts geteilt oder gestartet.",
 "Cancelled. No conversation opened. Nothing started.": "Abgebrochen. Kein Gespräch eröffnet, nichts gestartet.",
+"No open preview to cancel. A conversation that is already open continues. End it there with `!glad stop`.": "Keine offene Vorschau zum Abbrechen. Ein schon eröffnetes Gespräch läuft weiter. Dort mit `!glad stop` beenden.",
 "Up to four files per message.": "Höchstens vier Dateien pro Nachricht.",
 "File {index}": "Datei {index}",
 "{label} · Maximum total size is 64 KiB.": "{label} · Zusammen sind höchstens 64 KiB erlaubt.",

@@ -373,6 +373,14 @@ fn wrong_changed_cancelled_or_expired_states_open_nothing() -> Result<()> {
     invalid.profiles = vec!["invalid".into()];
     refused(preview(&mut db, &invalid), "Invalid profile");
 
+    // Nothing gets an approval that no room could open with.
+    invalid.profiles = vec![];
+    invalid.budget = 1;
+    refused(preview(&mut db, &invalid), "budget must cover");
+    invalid.budget = 8;
+    invalid.members = vec!["Ann".into(), "ann".into()];
+    refused(preview(&mut db, &invalid), "distinct participant names");
+
     // Cancel, and a newer preview replacing an older one.
     let cancelled = preview(&mut db, &req)?;
     successor::apply(
@@ -449,6 +457,15 @@ fn wrong_changed_cancelled_or_expired_states_open_nothing() -> Result<()> {
         db.execute("DELETE FROM successors", [])?;
     }
 
+    // A newer preview also replaces an approval whose room failed to open.
+    let shown = preview(&mut db, &stuck)?;
+    assert!(confirm(&mut db, &shown["code"], &stuck).is_err());
+    preview(&mut db, &req)?;
+    std::fs::remove_file(home.path().join("never"))?;
+    std::fs::create_dir(home.path().join("never"))?;
+    refused(confirm(&mut db, &shown["code"], &stuck), "already used");
+    assert_eq!(count(&db, "reviews"), rooms);
+
     // Within the deadline the same delivery continues once; the approval is
     // not spent on nothing.
     let mut stuck = req.clone();
@@ -490,6 +507,77 @@ fn wrong_changed_cancelled_or_expired_states_open_nothing() -> Result<()> {
     let shown = preview(&mut db, &old)?;
     assert_eq!(shown["available"]["follow_up"], false);
     assert_eq!(confirm(&mut db, &shown["code"], &old)?["fresh"], true);
+    Ok(())
+}
+
+#[test]
+fn a_cancel_names_the_room_that_is_already_open() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut db = open(&home.path().join("test.db"))?;
+    let origin = decided(&mut db, home.path(), None, "terminal")?;
+    let mut req = request(&origin, "Next?");
+    req.root = Some(home.path().into());
+    let cancel = |db: &mut Connection| -> Result<String> {
+        let cancel =
+            serde_json::from_value(json!({"Continue":{"id":origin.clone(),"cancel":true}}))?;
+        let done = successor::command(db, cancel)?;
+        Ok(done["text"].as_str().unwrap().to_owned())
+    };
+    preview(&mut db, &req)?;
+    assert!(cancel(&mut db)?.contains("nothing was started"));
+    let shown = preview(&mut db, &req)?;
+    let room = confirm(&mut db, &shown["code"], &req)?["room"]["id"].clone();
+    let text = cancel(&mut db)?;
+    let stop = format!("gladsheim stop {}", room.as_str().unwrap());
+    assert!(
+        text.starts_with("No open preview") && text.contains(&stop),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[test]
+fn both_statements_and_every_shared_source_can_be_taken_along() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut db = open(&home.path().join("test.db"))?;
+    let origin = decided(&mut db, home.path(), None, "terminal")?;
+    let source: String = db.query_row("SELECT job FROM jobs WHERE answer='ANSWER_A'", [], |r| {
+        r.get(0)
+    })?;
+    db.execute(
+        "INSERT INTO counter_statements SELECT check_job,?,1,'OTHER_SIDE' FROM points",
+        [&source],
+    )?;
+    let twins: Vec<_> = ["FIRST_TEXT", "SECOND_TEXT"]
+        .map(|text| json!({"label":"Decision","text":text}))
+        .into();
+    db.execute(
+        "UPDATE room_settings SET body=json_set(body,'$.sources',json(?))",
+        [json!(twins).to_string()],
+    )?;
+    let mut req = request(&origin, "Next?");
+    let offered = preview(&mut db, &req)?["available"]["sources"].clone();
+    assert_eq!(offered, json!(["Decision", "Decision (2)"]));
+    req.take.points = vec![1];
+    req.take.sources = vec!["Decision (2)".into(), "Decision".into()];
+    for (seconds, limit) in [(900, "15 min"), (5400, "90 min"), (7200, "2 h")] {
+        req.seconds = seconds;
+        let shown = preview(&mut db, &req)?;
+        let text = successor::describe(&shown);
+        assert!(text.contains(&format!("within {limit}.")), "{text}");
+        assert!(text.contains("Statement 2: OTHER_SIDE"), "{text}");
+        let items: Vec<_> = shown["items"].as_array().unwrap()[2..]
+            .iter()
+            .map(|i| (i["label"].as_str().unwrap(), i["text"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                ("Decision (2)", "SECOND_TEXT"),
+                ("Decision (3)", "FIRST_TEXT")
+            ]
+        );
+    }
     Ok(())
 }
 

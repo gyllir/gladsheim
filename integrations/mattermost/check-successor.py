@@ -222,6 +222,7 @@ class Test(unittest.TestCase):
         self.assertTrue(any("Claude fixture" in text for text in said(child)))
         self.assertTrue(any("Codex fixture" in text for text in said(child)))
         self.assertEqual(engine("show", room), before)
+        self.assertIn("läuft weiter", send("!glad weiter nein", first))
         view = engine("show", new)
         self.assertEqual(view["question"], "Still one queue with mirroring?")
         self.assertEqual(view.get("mattermost"), before.get("mattermost"), "same private channel as the decision")

@@ -31,6 +31,13 @@ Rooms and points
 - A saved correction stays valid when participants ask each other or report in the same round.
 - A one-off request the provider refused no longer counts as withdrawn by you.
 
+Follow-up rooms
+
+- The preview names duplicate participant names and a budget that is too small before you approve. It shows the exact time limit.
+- A point that compares two statements takes both along. Shared sources with the same label can be chosen one by one.
+- `continue --cancel` says when there was nothing to cancel and names a follow-up room that is already open. In the terminal, **Esc** now withdraws the preview.
+- A newer preview also replaces one whose room failed to open.
+
 ## v0.1.0-alpha.4
 
 Restart the engine and the bridge together (protocol 28). No database migration is needed. The bridge extends its own database when it starts.

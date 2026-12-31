@@ -204,7 +204,8 @@ and you do not copy it, its objection or its source by hand.
 
 On the command line `gladsheim continue ROOM "Question" --recorded` prints the
 preview and a code. Repeat the command with `--approve CODE` to open the room,
-or with `--cancel`. `gladsheim linked ROOM` lists the decision a room continues
+or with `--cancel`. After the room opened, `--cancel` only names it and how to
+stop it. `gladsheim linked ROOM` lists the decision a room continues
 from and its follow-ups. The new working copies use `--root`, then
 `GLADSHEIM_WORK`, then the system temporary directory. The command line
 resolves relative paths where you run it.
