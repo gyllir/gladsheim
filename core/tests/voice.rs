@@ -864,7 +864,20 @@ fn a_series_is_bound_to_the_people_it_was_approved_for() -> Result<()> {
     apply(&mut db, seat(false))?;
     assert!(apply(&mut db, ask()).is_err());
     apply(&mut db, seat(true))?;
+    let vm = "INSERT INTO events(review,kind) VALUES(?,?)";
+    db.execute(vm, [&id, "vm on"])?;
+    assert!(apply(&mut db, ask()).is_err());
+    db.execute(vm, [&id, "vm off"])?;
     apply(&mut db, ask())?;
+    // Two running sessions that took the seat after the same turn are not the same.
+    apply(&mut db, seat(false))?;
+    let first = gladsheim_core::guide::recipients(&show(&mut db, &id)?);
+    apply(&mut db, seat(true))?;
+    apply(&mut db, seat(false))?;
+    assert_ne!(
+        first,
+        gladsheim_core::guide::recipients(&show(&mut db, &id)?)
+    );
     Ok(())
 }
 

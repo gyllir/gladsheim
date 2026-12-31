@@ -255,8 +255,9 @@ In an open room preview a sequence with one native profile per seat.
 Review the room, input sources, recipients, questions and maximum turns.
 Repeat the command with the returned --approve HASH to run the sequence once.
 The client waits between rounds. Leave it open. Pause the room to prevent
-new starts. An incomplete delivery, another incoming turn or a change of
-participants stops the plan.
+new starts. An incomplete delivery, another incoming turn, a change of
+participants or another VM setting stops the plan. So does a round that
+waits 15 minutes for a running session.
 At most ten questions can be authorized. During an approved series,
 questions from participants stay in their answers and get no extra turns.
 The owner still makes the decision.

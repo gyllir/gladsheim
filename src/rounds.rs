@@ -172,12 +172,12 @@ impl Plan {
         let remaining = view["remaining"].as_u64().unwrap_or_default();
         let short = remaining < max as u64;
         ensure!(!short || single && remaining >= count as u64, BUDGET);
-        let mut preview = json!({"id":self.id,"room":view["question"],"revision":view["revision"],"context":view["setup"],"participants":view["participants"],"profiles":self.participant,"template":self.template,"deferred":branch,"order":self.order,"questions":self.ask,"max_turns":max});
+        let mut preview = json!({"id":self.id,"room":view["question"],"revision":view["revision"],"context":view["setup"],"participants":view["participants"],"profiles":self.participant,"template":self.template,"deferred":branch,"order":self.order,"questions":self.ask,"max_turns":max,"vm":view["vm"]});
         preview["path"] = json!(path);
         preview["guide_sha256"] = json!(digest(&json!(template))?);
         preview["guard"] = json!(guide::guard(&view)?);
         let points = view["points"].clone();
-        let people = view["participants"].clone();
+        let recipients = guide::recipients(&view);
         let hash = digest(&preview)?;
         let Some(token) = self.approve else {
             preview["approve"] = json!(hash);
@@ -200,13 +200,9 @@ impl Plan {
                 view["points"] == points,
                 "guide branch changed. Preview again"
             );
-            let owners = |v: &Value| -> Vec<Value> {
-                let list = v.as_array().into_iter().flatten();
-                list.map(|p| json!([p["id"], p["owner"]])).collect()
-            };
             ensure!(
-                owners(&view["participants"]) == owners(&people),
-                "participants changed. Preview again"
+                guide::recipients(&view) == recipients,
+                "participants or VM setting changed. Preview again"
             );
             let previous = jobs(&view)?;
             let after = previous
@@ -241,7 +237,7 @@ impl Plan {
                 "plan interrupted. Check saved turns"
             );
             let expected = jobs(&next)?.last().unwrap()["job"].clone();
-            // A running turn ends by its own time limits. Only a round that stands still expires.
+            // A client's turn ends by its own time limits. A running session has none.
             let mut moved = std::time::Instant::now();
             loop {
                 view = show()?;
@@ -255,7 +251,7 @@ impl Plan {
                 }
                 if jobs(&view)?
                     .iter()
-                    .any(|j| matches!(j["state"].as_str(), Some("queued" | "reserved")))
+                    .any(|j| j["state"] != "done" && j["native"].is_object())
                 {
                     moved = std::time::Instant::now();
                 }

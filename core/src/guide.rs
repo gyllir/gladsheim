@@ -199,15 +199,16 @@ pub fn guard(view: &Value) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&data)?)))
 }
 
+/// Who answers an approved series, and whether their clients run in a VM.
+pub fn recipients(view: &Value) -> Value {
+    let people = view["participants"].as_array().into_iter().flatten();
+    let people = people.map(|p| json!([p["seat"], p["id"], p["owner"], p["taken"]]));
+    json!([people.collect::<Vec<_>>(), view["vm"]])
+}
+
 /// An approved series also belongs to the people it was approved for.
 pub fn series(view: &Value) -> Result<String> {
-    let people: Vec<_> = view["participants"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|p| json!([p["seat"], p["id"], p["owner"]]))
-        .collect();
-    work::digest(&json!([guard(view)?, people]))
+    work::digest(&json!([guard(view)?, recipients(view)]))
 }
 #[cfg(test)]
 mod tests {

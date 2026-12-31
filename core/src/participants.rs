@@ -87,6 +87,12 @@ pub fn list(db: &Connection, id: &str) -> Result<Vec<Value>> {
             person["owner"] = json!(offset);
             person["identified"] = json!(true);
         }
+        // Two sessions can take the seat at the same offset. The event tells them apart.
+        person["taken"] = json!(db.query_row(
+            "SELECT max(seq) FROM events WHERE review=? AND kind='seat '||?",
+            params![id, person["seat"].as_str()],
+            |r| r.get::<_, Option<i64>>(0),
+        )?);
         person["listening"] = json!(listening(id, person["seat"].as_str().unwrap_or_default()));
     }
     Ok(people)
