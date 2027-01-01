@@ -734,7 +734,7 @@ class Pilot(unittest.TestCase):
             # Several tokens: all of them belong to the repaint the test reads afterwards.
             tokens=token if isinstance(token,tuple) else (token,)
             data=b""
-            end=time.monotonic()+8
+            end=time.monotonic()+20  # a shared macOS runner can stall for several seconds
             while not all(t in data for t in tokens) and time.monotonic()<end:
                 if select.select([master],[],[],.2)[0]:
                     data+=os.read(master,65536)
