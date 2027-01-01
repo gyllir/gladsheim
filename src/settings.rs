@@ -29,7 +29,7 @@ pub fn setup(home: &Path) -> Result<()> {
     let dest = home.join("config.toml");
     ensure!(
         !dest.try_exists()?,
-        "config.toml exists. Edit your settings instead"
+        "config.toml exists. Change it with gladsheim configure"
     );
     let mut choices = Vec::new();
     for provider in ["claude", "codex"] {
@@ -338,7 +338,7 @@ pub fn edit(home: &Path, project: bool) -> Result<()> {
     let status = std::process::Command::new(editor)
         .arg(tmp.path())
         .status()
-        .context("set VISUAL to the editor executable")?;
+        .context("set VISUAL or EDITOR to the editor executable")?;
     ensure!(status.success(), "editor cancelled");
     ensure!(tmp.path().try_exists()?, "editor removed the draft");
     let check = || -> Result<Option<Vec<u8>>> {

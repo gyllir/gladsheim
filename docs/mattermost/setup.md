@@ -3,8 +3,17 @@
 These steps cover a **new** installation. For an existing service see
 [rollout](#roll-out-a-new-build-on-the-host). Use a normal account with
 user systemd, LoadCredential support, Git, Python 3.11+ and your chosen
-native clients on the service PATH. Sign in as the engine owner. Check
-that the services can run while you are away from the terminal.
+native clients on the service PATH. Sign in as the engine owner.
+
+The services stop when you log out. To keep them running and to start them at boot, allow it
+once with `loginctl enable-linger`. They also have a shorter PATH than your shell.
+`systemctl --user show-environment` shows it. If a client is missing there, add its directory with
+`systemctl --user edit gladsheim-engine.service`:
+
+```ini
+[Service]
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+```
 
 For Codex, run `gladsheim doctor` with the service environment. The engine
 needs a ChatGPT file login and a working permission profile. Each seat in
@@ -85,11 +94,24 @@ same as `gladsheim`, for example `ssh HOST gladsheim-room list`.
 
 ## Connect one private channel
 
-Create a private channel with only the owner and a separate service
-identity. Give that identity a limited-lifetime access token and store
-only the token in `$cfg/access` with mode 0600. Keep it out of Git, logs
-and command arguments. Save the following as `$cfg/room.json`. Replace
-the origin and IDs with your own immutable Mattermost IDs.
+The bridge needs a Mattermost server with HTTPS and a bot account of its own.
+
+1. Let an administrator create a [bot account](https://developers.mattermost.com/integrate/reference/bot-accounts/)
+   and give you its access token. The token does not expire by itself. Revoke it when you no
+   longer need it.
+2. Add the bot to your team. Create a **private** channel and add the bot there too. Nobody
+   else should be in the channel.
+3. Store only the token in `$cfg/access` with mode 0600. Keep it out of Git, logs and command
+   arguments.
+4. Create the settings. Use the channel name from the address in the browser and your own
+   user name.
+
+   ```sh
+   python3 "$lib/transport.py" --settings https://mattermost.example.org "$cfg/access" \
+     CHANNEL YOUR_NAME > "$cfg/room.json"
+   ```
+
+The address has no path. The file contains the immutable IDs, so later renames do no harm:
 
 ```json
 {
@@ -130,6 +152,12 @@ enabling the bridge.
 python3 "$lib/transport.py" "$cfg/room.json" "$cfg/access"
 ```
 
+If the server uses a CA of your own, set `SSL_CERT_FILE` to a file with this CA **and** the
+CAs of your system, otherwise the bridge can no longer reach GitHub. Set the same variable for
+the service with `systemctl --user edit gladsheim-mattermost.service`.
+
+A question can have up to 8192 bytes. Mattermost itself accepts longer messages.
+
 ## Start and check the services
 
 Enabling the bridge allows the owner to spend turns on these accounts.
@@ -158,13 +186,14 @@ records your conclusion. For missing replies, inspect
 
 ## Roll out a new build on the host
 
-From the root of a source checkout on the host that runs both units,
-run the rollout script. It is only available in the source tree.
+Download and [check](../install.md#start-from-a-pilot-zip) the new ZIP on the host that runs both
+units. Extract it into a new, empty directory and run the rollout script from there.
+From a source checkout the same command builds the program first.
 
-    scripts/rollout.sh
+    bash scripts/rollout.sh
 
-It builds the checkout with Nix if the host has it, otherwise with Cargo.
-With Cargo it uses `CARGO_TARGET_DIR` if set. It checks a private copy
+It takes the program from the ZIP. In a checkout it builds with Nix if the host has it,
+otherwise with Cargo. With Cargo it uses `CARGO_TARGET_DIR` if set. It checks a private copy
 of the engine and uses that same copy for the trial and installation.
 It stops the bridge and waits up to 15 minutes for the engine to become idle.
 Set `GLADSHEIM_ROLLOUT_WAIT` to change this limit in seconds.

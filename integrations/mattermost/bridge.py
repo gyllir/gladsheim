@@ -559,9 +559,20 @@ def turn_problem(job):
     return ""
 
 
-def refused():
+def stalled(view):
+    """After an interruption the turns behind it stay ready, but nothing starts them any more."""
+    jobs = [j for j in view["jobs"] if not j.get("voice")]
+    if Bridge.answering(view, jobs) or any(j["state"] in ("waiting", "uncertain") for j in jobs):
+        return ""
+    if not (seats := [j["seat"].upper() for j in jobs if j["state"] == "ready" and not j.get("not_sent")]):
+        return ""
+    return t("Not started: {seats}. If nothing happens, end this round with `!glad interrupt`, then use `!glad resume`.",
+             seats=", ".join(seats))
+
+
+def refused(view=None):
     return {
-        "busy": t("Message not queued. The current round is still running."),
+        "busy": view and stalled(view) or t("Message not queued. The current round is still running."),
         "paused": t("Paused. Resume with `!glad resume`."),
         "blind": t("Opinions hidden. Reveal together with `!glad reveal`."),
         "closed": t("Closed. Start a new topic with `!glad chat Question`."),
@@ -1988,7 +1999,7 @@ class Bridge:
             try:
                 choice = self.describe(self.defaults(project))
             except Blocked:
-                choice = t("Defaults unavailable. Check both profiles, project and limits with gladsheim defaults.")
+                choice = t("Defaults unavailable. Check both profiles, project and limits with `gladsheim-room defaults`.")
                 if op == "defaults":
                     say(choice)
                     return
@@ -2206,7 +2217,7 @@ class Bridge:
                 return
             if op == "change-group":
                 if busy:
-                    say(refused()["busy"])
+                    say(refused(view)["busy"])
                 else:
                     self.change_group(p, root, room, question, say)
                 return
@@ -2332,7 +2343,11 @@ class Bridge:
                 try:
                     self.call("pass", seats[0]["job"])
                 except Blocked:
-                    say(t("Check locally that the client has ended before recording a missing answer."))
+                    say(t(
+                        "First check on the engine host that the client has ended. Then run "
+                        "`gladsheim-room recover {job} --ended` there and repeat `!glad pass {seat}`.",
+                        job=seats[0]["job"], seat=seats[0]["seat"].upper(),
+                    ))
                     return
                 say(t("No answer received.") + " " + t("The booked turn still counts.")
                     + (" `!glad resume`" if can["edit"] == "ok" else ""))
@@ -2383,6 +2398,8 @@ class Bridge:
                 for job in view["jobs"]:
                     if job["job"] not in private and (reason := turn_problem(job)):
                         details += f"\n{addressing.name(job)} · {reason}"
+                if notice := stalled(view):
+                    details += "\n" + notice
                 checkpoint = self.checkpoint(self.call("progress",room))
                 if (test := view.get("project_test")) and not test.get("running"):
                     details += "\n" + self.test_status(test)
@@ -2457,7 +2474,8 @@ class Bridge:
                     try:
                         self.call(op, room)
                     except Blocked:
-                        say(t("Status change unconfirmed. Check locally."))
+                        say("\n".join(turn_problem(j) for j in view["jobs"] if j["state"] == "uncertain" and not j.get("voice"))
+                            or t("Status change unconfirmed. Check locally."))
                         return
                 if op == "pause":
                     self.advance(room)
@@ -2488,9 +2506,9 @@ class Bridge:
                         say(t("⏳ Your follow-up will run after this round."))
                         return
                     if held["reason"] in refused():
-                        say(refused()[held["reason"]])
+                        say(refused(view)[held["reason"]])
                         return
-                say(refused()["paused" if can["queue"]=="paused" else "busy"])
+                say(refused(view)["paused" if can["queue"]=="paused" else "busy"])
                 return
             answers = self.unpublished(view) if op == "reveal" and can["reveal"] == "revealed" else []
             if op == "reveal" and (can["reveal"] != "revealed" or answers) and not question:
@@ -2527,7 +2545,7 @@ class Bridge:
                 if not planned:
                     return
             if can["ask_one"] not in ("ok","budget"):
-                say(refused()[can["ask_one"]])
+                say(refused(view)[can["ask_one"]])
                 return
             if fresh.command(self, p, root, view, choice, op, question, say, signature):
                 return
@@ -2614,7 +2632,7 @@ class Bridge:
             elif op in ("next", "d20"):
                 count = len(profiles)
                 if can["ask"] != "ok":
-                    say(refused()[can["ask"]])
+                    say(refused(view)[can["ask"]])
                     return
                 action = ["discuss", room, "--after", view["jobs"][-1]["job"],
                           "--order", "d20" if op == "d20" else view["next_order"]]
@@ -2627,7 +2645,7 @@ class Bridge:
                 say(t("Use `!glad next Question` for the group or `!glad help` for an overview."))
                 return
             if can["ask_one"] != "ok":
-                say(refused()[can["ask_one"]])
+                say(refused(view)[can["ask_one"]])
                 return
             opts = [*special, "--room-profiles"]
         else:
@@ -2664,7 +2682,7 @@ class Bridge:
             try:
                 choice = self.defaults(spec, seats="" if group else "a" if op=="solo" else "ab")
             except Blocked:
-                say(t("Nothing started. Check profiles, project and limits with gladsheim defaults."))
+                say(t("Nothing started. Check profiles, project and limits with `gladsheim-room defaults`."))
                 return
             label = {}
             if group:
@@ -4330,6 +4348,12 @@ class Bridge:
         for args in self.db.execute("SELECT * FROM pending").fetchall():
             try:
                 self.deliver(*args)
+            except InvalidPost:
+                # The turn already runs, so its answer has no message to stand under.
+                self.tell(args[1], "changed-"+args[0], t(
+                    "Your message was changed or deleted after it was sent. New answers to it are not posted here. "
+                    "Read them on the host with `gladsheim-room show {room}`.",
+                    room=self.one("SELECT room FROM active_threads WHERE root=?", args[1])))
             except (Blocked, OSError) as error:
                 if any(gone in getattr(error, "detail", "") for gone in ("room was deleted", "not a round of this room")):
                     self.db.execute("DELETE FROM pending WHERE id=?", (args[0],))
@@ -4418,6 +4442,14 @@ def main():
     config = json.loads(args.config.read_text())
     texts.load(config.get("language", "en"))
     channel = Channel(config, args.credential)
+    if not args.follow:
+        # Two bridges on one state would answer every message twice. The lock ends with the process.
+        import fcntl
+        lock = os.open(f"{args.state}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("Another bridge already uses this state. Stop it first.")
     bridge = Bridge(channel, config, args.state)
     # Poll for reader approval after a membership change. A feed still needs approval.
     channel.check(None if args.follow else channel.members())

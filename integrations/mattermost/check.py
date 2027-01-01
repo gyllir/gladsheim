@@ -1383,7 +1383,8 @@ class Test(unittest.TestCase):
                     jobs[0]["state"] = "done"
                 b.tick()
                 self.assertFalse(b.one("SELECT 1 FROM pending"))
-                self.assertFalse(wire.out)
+                self.assertEqual(len(wire.out), 1)
+                self.assertIn("nach dem Senden geändert", wire.out[0][1])
 
     def test_failed_round_keeps_finished_answers(self):
         wire = Wire()
@@ -1928,6 +1929,31 @@ class Test(unittest.TestCase):
                 self.assertEqual(str(wire.out).count("Just finished"), 1)
                 self.assertFalse(b.one("SELECT 1 FROM pending"))
 
+    def test_a_message_edited_after_sending_is_named_once(self):
+        jobs = [dict(job="a", seat="a", state="reserved")]
+        wire, b, root = self.linked(lambda *args: dict(id="room", phase="open", jobs=jobs))
+        question = wire.post("Why?", root)
+        b.handled(question)
+        b.track(wire.get(question), root, jobs, "publish")
+        wire.posts[question].update(message="Why not?", edit_at=now())
+        jobs[0].update(state="done", answer="Because")
+        for _ in range(3):
+            b.tick()
+        self.assertNotIn("Because", str(wire.out))
+        self.assertEqual(str(wire.out).count("gladsheim-room show room"), 1)
+
+    def test_a_second_bridge_on_the_same_state_does_not_start(self):
+        with tempfile.TemporaryDirectory() as home:
+            config = Path(home, "room.json")
+            config.write_text('{"language":"de"}')
+            state = Path(home, "bridge.db")
+            import fcntl
+            with open(f"{state}.lock", "w") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                with patch.object(bridge_module, "Channel"), patch.object(sys, "argv", ["bridge.py", str(config), str(state), "x"]):
+                    self.assertRaisesRegex(SystemExit, "Another bridge", bridge_module.main)
+            self.assertFalse(state.exists())
+
     def test_pass_after_the_room_stopped(self):
         calls = []
         def call(*args):
@@ -1938,6 +1964,32 @@ class Test(unittest.TestCase):
         b.tick()
         self.assertIn(("pass", "a"), calls)
         self.assertNotIn("!glad resume", wire.out[-1][1])
+
+    def test_a_round_cut_off_by_the_engine_shows_the_way_out(self):
+        jobs = [dict(job="one", seat="a", state="uncertain"), dict(job="two", seat="b", state="ready")]
+        view = dict(id="room", phase="open", paused=True, jobs=jobs, checkpoint="c", remaining=3, step="next",
+                    deadline=now()//1000+120, revision="r")
+        def call(*args):
+            if args[0] in ("pass", "resume") and jobs[0]["state"] == "uncertain":
+                raise Blocked("client may still run")
+            if args[0] == "correction":
+                return None
+            return json.loads(json.dumps(view))
+        wire, b, root = self.linked(call)
+        def said(text):
+            before = len(wire.out)
+            wire.post(text, root)
+            b.tick()
+            return " ".join(str(x) for x in wire.out[before:])
+        self.assertIn("gladsheim-room recover one --ended", said("!glad pass A"))
+        self.assertIn("!glad pass A", said("!glad resume"))
+        jobs[0]["state"] = "done"
+        view["paused"] = False
+        self.assertIn("gestartet: B", said("!glad status"))
+        jobs[0]["state"] = "reserved"
+        self.assertNotIn("Noch nicht gestartet", said("!glad status"))
+        jobs[0]["state"] = jobs[1]["state"] = "done"
+        self.assertNotIn("Noch nicht gestartet", said("!glad status"))
 
     def test_an_old_limit_does_not_hide_a_held_assignment(self):
         calls = []
@@ -3597,7 +3649,7 @@ class Test(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp)/"config"
             config.write_text('{"language":"de"}')
-            with patch("sys.argv", ["bridge", str(config), "state", "credential"]), \
+            with patch("sys.argv", ["bridge", str(config), str(Path(tmp, "state")), "credential"]), \
                     patch("bridge.Channel", return_value=wire), patch("bridge.Bridge", return_value=b), \
                     patch("sources.refresh"), patch("bridge.time.sleep"), redirect_stderr(log):
                 self.assertRaises(KeyboardInterrupt, bridge_module.main)
@@ -5585,6 +5637,29 @@ class Test(unittest.TestCase):
             self.assertEqual([root for root, _ in wire.out], ids[::10])
             self.assertEqual(b.one("SELECT ts FROM cursor"), wire.get(ids[-1])["create_at"])
 
+    def test_setup_finds_the_ids_and_explains_a_failed_check(self):
+        import transport
+        team, room, bot, owner = (c*26 for c in "tcbo")
+        answers = {"/users/me/teams": [dict(id=team)], "/users/me": dict(id=bot, delete_at=0),
+                   f"/users/me/teams/{team}/channels": [dict(id=room, name="lab", type="P", team_id=team),
+                                                         dict(id="x"*26, name="town", type="O", team_id=team)],
+                   "/users/username/me": dict(id=owner)}
+        with tempfile.TemporaryDirectory() as home:
+            token = Path(home, "access")
+            token.write_text("fixture\n")
+            with patch.object(Channel, "api", lambda self, path, *a, **k: answers[path]):
+                found = transport.settings("https://chat.example", str(token), "lab", "@me")
+                self.assertEqual([found[k] for k in ("team", "channel", "owner", "bot")], [team, room, owner, bot])
+                self.assertRaisesRegex(Blocked, "Found 0", transport.settings, "https://chat.example", str(token), "town", "me")
+            saved = Path(home, "room.json")
+            for change, status, says in ((dict(owner="me"), None, "in owner"), (dict(url="http://chat.example"), None, "HTTPS"),
+                                         ({}, 401, "token is wrong"), ({}, 403, "Add it to the team")):
+                saved.write_text(json.dumps(dict(found, **change)))
+                with patch.object(Channel, "api", side_effect=Blocked(f"Mattermost HTTP {status}")):
+                    self.assertIn(says, transport.main(str(saved), str(token)))
+            token.write_text("")
+            self.assertIn("empty", transport.main(str(saved), str(token)))
+
     def test_file_transport(self):
         channel = Channel.__new__(Channel)
         channel.owner, channel.channel = Wire.owner, Wire.channel
@@ -6063,7 +6138,7 @@ class Test(unittest.TestCase):
             wire.posts[msg][change] = 1
             b.tick()
             self.assertFalse(b.one("SELECT count(*) FROM pending"))
-        self.assertFalse(wire.out)
+        self.assertNotIn("Held reply", str(wire.out))
 
     def test_recheck_tracks_returned_turn(self):
         from bridge import signature

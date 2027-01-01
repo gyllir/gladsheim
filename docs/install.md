@@ -136,6 +136,9 @@ it also lets your session [call in a second opinion](second-opinion.md#call-in-a
 
 ## Update or remove
 
+If the Mattermost bridge runs on this host, [use its rollout script](mattermost/setup.md#roll-out-a-new-build-on-the-host)
+instead. It updates engine and bridge together.
+
 Wait until no answer is running. Download the new ZIP and check it. Stop the engine, save its data and unpack the
 new ZIP over the old one. If no engine was running, `shutdown` says so and the rest goes on. Set `file` and `release` as in the first section, with the new
 version. On macOS write `shasum -a 256`.

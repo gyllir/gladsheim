@@ -326,6 +326,9 @@ with the newest answers first. It says how many it checked if any are left out.
 
 For uncertain delivery, check the client first. If seat A received no
 answer and its client has ended, use `!glad pass A`, then `!glad resume`.
+If the engine was restarted during the answer, it cannot know whether the client has ended.
+The bot then names the command that confirms it on the host. Participants who had not started
+stay behind. `!glad status` shows them, and `!glad interrupt` ends that round.
 The turn stays charged. A definite refusal is marked missing automatically.
 Finished answers from the other participants still appear in the thread.
 The thread and `!glad status` show the provider's message when available.

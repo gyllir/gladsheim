@@ -40,21 +40,27 @@ def identifier(value):
 
 
 class Channel:
-    def __init__(self, config, credential):
-        url = urlsplit(config["url"])
+    def connect(self, origin, credential):
+        url = urlsplit(origin)
         if (url.scheme != "https" or not url.hostname or url.username is not None
                 or url.path not in ("", "/") or url.query or url.fragment):
-            raise Blocked("Expected an HTTPS origin")
+            raise Blocked("Expected an HTTPS origin in url, without a path")
         self.host = url.hostname
         self.port = url.port or 443
         self.connection = http.client.HTTPSConnection(self.host, self.port, timeout=12,
                                                       context=ssl.create_default_context())
         self.token = Path(credential).read_text().strip()
-        self.team = identifier(config["team"])
-        self.channel = identifier(config["channel"])
-        self.owner = identifier(config["owner"])
-        self.bot = identifier(config["bot"])
-        if self.owner == self.bot or not self.token:
+        if not self.token:
+            raise Blocked("The file with the access token is empty")
+
+    def __init__(self, config, credential):
+        self.connect(config["url"], credential)
+        for name in ("team", "channel", "owner", "bot"):
+            try:
+                setattr(self, name, identifier(config[name]))
+            except Blocked as error:
+                raise Blocked(f"{error} in {name}. Use the 26 characters of the ID, not the name") from None
+        if self.owner == self.bot:
             raise Blocked("Missing service identity")
         self.desktop_origin = None
         self.route = f"/channels/{self.channel}"
@@ -306,10 +312,59 @@ class Channel:
         return identifier(post["id"])
 
 
-if __name__ == "__main__":
-    import sys
-    channel = Channel(json.loads(Path(sys.argv[1]).read_text()), sys.argv[2])
+def setup_problem(error):
+    """What to correct after a failed read check."""
+    if isinstance(error, ssl.SSLCertVerificationError):
+        return ("The certificate of the server is not trusted. For your own CA set SSL_CERT_FILE to a file "
+                "with this CA and the CAs of the system")
+    if isinstance(error, KeyError):
+        return f"Missing {error} in the settings"
+    return {
+        "Mattermost HTTP 401": "The access token is wrong, expired or revoked",
+        "Mattermost HTTP 403": "The service account cannot read the channel. Add it to the team and the channel",
+        "Mattermost HTTP 404": "Mattermost does not know this channel or user, or hides it from the service account",
+        "Channel or audience changed": "The settings do not match. The token must belong to bot, owner and bot "
+                                       "must be members and the channel must be private and in team",
+    }.get(str(error), str(error) or type(error).__name__)
+
+
+def settings(origin, credential, channel, owner):
+    """The settings for a private channel of this service account, found by their names."""
+    server = Channel.__new__(Channel)
+    server.connect(origin, credential)
+    names = [n.removeprefix("@").lower() for n in (channel, owner)]
+    if not all(re.fullmatch(r"[a-z0-9._-]+", n) for n in names):
+        raise Blocked("Use the names from the address of the channel and from your profile")
+    rooms = [c for team in server.api("/users/me/teams") for c in server.api(f"/users/me/teams/{identifier(team['id'])}/channels")
+             if c["name"] == names[0] and c["type"] == "P"]
+    if len({c["id"] for c in rooms}) != 1:
+        raise Blocked(f"Found {len(rooms)} private channels {names[0]} with this service account. Add it to the team and "
+                      "the channel, and use the name from the address of the channel")
+    return dict(url=origin, team=rooms[0]["team_id"], channel=rooms[0]["id"],
+                owner=server.api("/users/username/" + names[1])["id"], bot=server.api("/users/me")["id"],
+                language="en", conversation=False, shared_defaults=True)
+
+
+def main(*args):
+    try:
+        if args[:1] == ("--settings",) and len(args) == 5:
+            print(json.dumps(settings(*args[1:]), indent=2))
+            return
+        if len(args) != 2:
+            return "Usage: transport.py room.json TOKEN_FILE\n       transport.py --settings URL TOKEN_FILE CHANNEL YOUR_NAME"
+        return verify(*args)
+    except (Blocked, OSError, ValueError, KeyError) as error:
+        return "Not verified. " + setup_problem(error) + "."
+
+
+def verify(path, credential):
+    channel = Channel(json.loads(Path(path).read_text()), credential)
     channel.readers = channel.members()
     channel.check()
     list(channel.recent(int(time.time()*1000)))
     print(f"Private channel, operator, service identity and read access verified. Further members: {len(channel.readers)}.")
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(main(*sys.argv[1:]))

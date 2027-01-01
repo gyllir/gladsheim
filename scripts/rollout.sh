@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Roll this checkout out to the Gladsheim installation on this host:
-# build, wait until the engine is idle, back up, install, restart, verify.
+# Roll this checkout or extracted ZIP out to the Gladsheim installation on this host:
+# build or check, wait until the engine is idle, back up, install, restart, verify.
 # Test the new engine on a copy before it can start approved turns.
 #
 #   scripts/rollout.sh            run now, in this terminal
@@ -17,9 +17,18 @@ BRIDGE=gladsheim-mattermost.service
 ENGINE=gladsheim-engine.service
 WAIT=${GLADSHEIM_ROLLOUT_WAIT:-900}
 cd "$ROOT"
-COMMIT=$(git rev-parse HEAD)
-git diff --quiet "$COMMIT" || { echo "rollout: uncommitted changes, commit first" >&2; exit 1; }
-REV=$(git rev-parse --short=7 "$COMMIT")
+COMMIT=
+if [ -f build.json ]; then
+    # An extracted ZIP brings its program and has no Git history.
+    sha256sum --quiet -c SHA256SUMS || { echo "rollout: files differ from the ZIP, extract it again" >&2; exit 1; }
+    REV=$(./gladsheim --version)
+    REV=${REV##* }
+    [[ $REV =~ ^[0-9a-f]{7,40}$ ]] || { echo "rollout: ./gladsheim names no revision" >&2; exit 1; }
+else
+    COMMIT=$(git rev-parse HEAD)
+    git diff --quiet "$COMMIT" || { echo "rollout: uncommitted changes, commit first" >&2; exit 1; }
+    REV=$(git rev-parse --short=7 "$COMMIT")
+fi
 if [ "${1:-}" = --detach ]; then
     options=()
     for name in CARGO_TARGET_DIR GLADSHEIM_ROLLOUT_WAIT; do
@@ -29,7 +38,7 @@ if [ "${1:-}" = --detach ]; then
     done
     exec systemd-run --user --collect --unit "gladsheim-rollout-$REV-$(date +%H%M%S)" \
         --setenv=PATH="$PATH" --setenv=GLADSHEIM_LIB="$LIB" --setenv=GLADSHEIM_DATA="$DATA" \
-        "${options[@]}" --working-directory="$ROOT" "$ROOT/scripts/rollout.sh"
+        "${options[@]}" --working-directory="$ROOT" "$BASH" "$ROOT/scripts/rollout.sh"
 fi
 OUT=$HOME/.local/state/gladsheim-rollouts/$REV-$(date +%Y%m%dT%H%M%S)
 export GLADSHEIM_HOME=$DATA/home
@@ -40,7 +49,9 @@ NEXT=$(mktemp -d "$LIB.next.XXXXXX")
 trap 'rm -rf "$NEXT"' EXIT
 NEW=$NEXT/gladsheim
 STORE=
-if command -v nix >/dev/null; then
+if [ -z "$COMMIT" ]; then
+    install -m 755 gladsheim "$NEW"
+elif command -v nix >/dev/null; then
     STORE=$(nix --extra-experimental-features "nix-command flakes" build --no-link \
         --print-out-paths "git+file://$ROOT?rev=$COMMIT")
     install -m 755 "$STORE/bin/gladsheim" "$NEW"
@@ -160,12 +171,16 @@ with tempfile.TemporaryDirectory(prefix="glad-") as home:
             engine.wait()
 PY
 
-git ls-tree -z --name-only "$COMMIT:integrations/mattermost" |
-    while IFS= read -r -d '' file; do
-        [[ $file == *.py || $file == [a-z][a-z].json ]] || continue
-        git cat-file blob "$COMMIT:integrations/mattermost/$file" > "$NEXT/$file"
-        chmod 644 "$NEXT/$file"
-    done
+if [ -z "$COMMIT" ]; then
+    install -m 644 integrations/mattermost/*.py integrations/mattermost/[a-z][a-z].json "$NEXT/"
+else
+    git ls-tree -z --name-only "$COMMIT:integrations/mattermost" |
+        while IFS= read -r -d '' file; do
+            [[ $file == *.py || $file == [a-z][a-z].json ]] || continue
+            git cat-file blob "$COMMIT:integrations/mattermost/$file" > "$NEXT/$file"
+            chmod 644 "$NEXT/$file"
+        done
+fi
 # Keep local translations. Catalogs in the commit take precedence.
 for file in "$LIB"/[a-z][a-z].json; do
     if [[ -f $file && ! -e $NEXT/${file##*/} ]]; then

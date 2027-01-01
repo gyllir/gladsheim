@@ -24,7 +24,7 @@ ASSETS = ["README.md", "CHANGELOG.md", "docs/screenshots/conversation.png", "doc
           "skills/gladsheim-review/SKILL.md", "skills/gladsheim-ops/SKILL.md",
           "skills/gladsheim-ops/agents/openai.yaml", "Cargo.lock",
           "src/presets.toml", "docs/scope.md",
-          "docs/examples/quota-decision.md", "scripts/demo.py",
+          "docs/examples/quota-decision.md", "scripts/demo.py", "scripts/rollout.sh",
           "scripts/check-windows-room.py", "scripts/reader-trial.py",
           "scripts/check-update.py", "scripts/verify-update.py", "integrations/mattermost/check-recovery.py",
           "integrations/mattermost/assignment.py", "integrations/mattermost/sources.py",

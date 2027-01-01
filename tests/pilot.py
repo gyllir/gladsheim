@@ -2260,7 +2260,8 @@ esac
         p = self.exec(*args)
         # An answer can be visible just before its worker has passed it on.
         for _ in range(100):
-            if args!=("shutdown",) or "still starting the next turn" not in p.stderr: break
+            if not (args==("shutdown",) and "still starting the next turn" in p.stderr
+                    or args[0]=="prompt" and "must finish first" in p.stderr): break
             time.sleep(.05)
             p = self.exec(*args)
         self.assertEqual(p.returncode,0,p.stderr)

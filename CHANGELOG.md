@@ -4,6 +4,12 @@
 
 - On Windows a path can also start with `~\`.
 - A byte order mark that PowerShell puts before piped text is left out of the answer.
+- The ZIP contains the rollout script, so a host with the Mattermost bridge can update without a source checkout.
+- If the engine was restarted during an answer, the bot names the command that ends the uncertainty and `!glad status` shows participants who had not started.
+- `transport.py --settings` finds the Mattermost IDs from the names of the channel and the owner. A failed read check says what to correct.
+- If a message is edited or deleted after it was sent, the bot says that its answers stay out of the thread.
+- A second bridge on the same state refuses to start.
+- A Gladsheim home with a path that is too long for a socket is named as the cause.
 
 ## v0.1.0-beta.2
 
