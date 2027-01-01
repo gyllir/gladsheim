@@ -420,6 +420,10 @@ fn home() -> Result<PathBuf> {
     gladsheim_core::workspace::set_default_root(work);
     Ok(p)
 }
+const LONG_PATH: &str = "The path of GLADSHEIM_HOME is too long for a socket. Choose a shorter one";
+fn too_long(error: &impl ToString) -> bool {
+    error.to_string().contains("sun_path")
+}
 #[cfg(unix)]
 fn name(home: &Path) -> Result<Name<'static>> {
     Ok(home
@@ -948,9 +952,9 @@ fn request(home: &Path, mut cmd: Action) -> Result<(Value, bool, bool)> {
     };
     let mut conn =
         name(home).and_then(|n| Ok(Stream::connect(n)?)).map_err(|error| {
-            let too_long = error.to_string().contains("sun_path");
+            let too_long = too_long(&error);
             error.context(match &cmd {
-            _ if too_long => "The path of GLADSHEIM_HOME is too long for a socket. Choose a shorter one",
+            _ if too_long => LONG_PATH,
             // Only a second opinion asks this first, and it needs models.
             Action::LastProfiles => "No engine is running. Start one with gladsheim engine --enable-native in another terminal",
             Action::Shutdown => "No engine is running. Nothing to stop",
@@ -1075,7 +1079,16 @@ fn engine(home: &Path, enable_native: bool) -> Result<()> {
     let listener = ListenerOptions::new()
         .name(name(home)?)
         .try_overwrite(true)
-        .create_sync()?;
+        .create_sync()
+        .map_err(|e| {
+            let long = too_long(&e);
+            let error = anyhow::Error::from(e);
+            if long {
+                error.context(LONG_PATH)
+            } else {
+                error
+            }
+        })?;
     eprintln!("Gladsheim ready · native opt-in = {enable_native} · {BUILD}");
     // Block as usual when there are no scheduled starts. While armed, also
     // wake for the clock when no owner is connected.
