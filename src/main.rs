@@ -422,14 +422,9 @@ fn home() -> Result<PathBuf> {
 }
 #[cfg(unix)]
 fn name(home: &Path) -> Result<Name<'static>> {
-    let path = home.join("engine.sock");
-    let most = if cfg!(target_os = "macos") { 103 } else { 107 };
-    ensure!(
-        path.as_os_str().len() <= most,
-        "The path {} is too long for a socket. Choose a shorter GLADSHEIM_HOME",
-        home.display()
-    );
-    Ok(path.to_fs_name::<interprocess::local_socket::GenericFilePath>()?)
+    Ok(home
+        .join("engine.sock")
+        .to_fs_name::<interprocess::local_socket::GenericFilePath>()?)
 }
 #[cfg(windows)]
 fn name(home: &Path) -> Result<Name<'static>> {
@@ -951,14 +946,16 @@ fn request(home: &Path, mut cmd: Action) -> Result<(Value, bool, bool)> {
         | Action::Report { .. } => session_id(),
         _ => None,
     };
-    #[cfg(unix)]
-    name(home)?;
     let mut conn =
-        name(home).and_then(|n| Ok(Stream::connect(n)?)).with_context(|| match &cmd {
+        name(home).and_then(|n| Ok(Stream::connect(n)?)).map_err(|error| {
+            let too_long = error.to_string().contains("sun_path");
+            error.context(match &cmd {
+            _ if too_long => "The path of GLADSHEIM_HOME is too long for a socket. Choose a shorter one",
             // Only a second opinion asks this first, and it needs models.
             Action::LastProfiles => "No engine is running. Start one with gladsheim engine --enable-native in another terminal",
             Action::Shutdown => "No engine is running. Nothing to stop",
             _ => "No engine is running. Start one with gladsheim up, or gladsheim engine --enable-native for agent turns",
+            })
         })?;
     #[cfg(unix)]
     conn.set_recv_timeout(Some(Duration::from_secs(90)))?;

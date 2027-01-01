@@ -220,7 +220,7 @@ def mocked(call, pair):
                 "launch": dict(pair=pair, source="home", turns=12, hours=24),
                 "can": dict(ask=ask, ask_one=ask, queue=state, record=ask, continue_=state,
                             reveal="revealed" if state == "ok" else "busy" if busy else "ok" if state == "blind" else state,
-                            interrupt="ok" if busy else "idle", edit="closed" if state == "closed" else "ok",
+                            interrupt="paused" if view.get("paused") else "ok" if busy else "idle", edit="closed" if state == "closed" else "ok",
                             unrequest="none"), **view}
 
     def answer(*args, **options):
@@ -1942,6 +1942,18 @@ class Test(unittest.TestCase):
         self.assertNotIn("Because", str(wire.out))
         self.assertEqual(str(wire.out).count("gladsheim-room show room"), 1)
 
+    def test_a_deleted_opening_post_is_named_in_the_log(self):
+        jobs = [dict(job="a", seat="a", state="done", answer="Because")]
+        wire, b, root = self.linked(lambda *args: dict(id="room", phase="open", jobs=jobs))
+        b.track(wire.get(root), root, jobs, "publish")
+        wire.posts[root].update(delete_at=now())
+        wire.check_reply = lambda root, readers=None: wire.get(root)
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            b.tick()
+        self.assertIn("changed or deleted", log.getvalue())
+        self.assertFalse(wire.out)
+
     def test_a_second_bridge_on_the_same_state_does_not_start(self):
         with tempfile.TemporaryDirectory() as home:
             config = Path(home, "room.json")
@@ -1966,7 +1978,8 @@ class Test(unittest.TestCase):
         self.assertNotIn("!glad resume", wire.out[-1][1])
 
     def test_a_round_cut_off_by_the_engine_shows_the_way_out(self):
-        jobs = [dict(job="one", seat="a", state="uncertain"), dict(job="two", seat="b", state="ready")]
+        jobs = [dict(job="one", seat="a", state="uncertain"), dict(job="two", seat="b", state="ready"),
+                dict(job="three", seat="c", state="waiting")]
         view = dict(id="room", phase="open", paused=True, jobs=jobs, checkpoint="c", remaining=3, step="next",
                     deadline=now()//1000+120, revision="r")
         def call(*args):
@@ -1985,10 +1998,14 @@ class Test(unittest.TestCase):
         self.assertIn("!glad pass A", said("!glad resume"))
         jobs[0]["state"] = "done"
         view["paused"] = False
-        self.assertIn("gestartet: B", said("!glad status"))
+        self.assertIn("gestartet: B, C", said("!glad status"))
+        view["paused"] = True
+        self.assertNotIn("Noch nicht gestartet", said("!glad status"))
+        view["paused"] = False
         jobs[0]["state"] = "reserved"
         self.assertNotIn("Noch nicht gestartet", said("!glad status"))
-        jobs[0]["state"] = jobs[1]["state"] = "done"
+        for job in jobs:
+            job["state"] = "done"
         self.assertNotIn("Noch nicht gestartet", said("!glad status"))
 
     def test_an_old_limit_does_not_hide_a_held_assignment(self):

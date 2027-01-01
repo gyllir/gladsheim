@@ -562,10 +562,11 @@ def turn_problem(job):
 def stalled(view):
     """After an interruption the turns behind it stay ready, but nothing starts them any more."""
     jobs = [j for j in view["jobs"] if not j.get("voice")]
-    if Bridge.answering(view, jobs) or any(j["state"] in ("waiting", "uncertain") for j in jobs):
+    if ((view.get("can") or {}).get("interrupt") != "ok" or Bridge.answering(view, jobs)
+            or any(j["state"] == "uncertain" for j in jobs)
+            or not any(j["state"] == "ready" and not j.get("not_sent") for j in jobs)):
         return ""
-    if not (seats := [j["seat"].upper() for j in jobs if j["state"] == "ready" and not j.get("not_sent")]):
-        return ""
+    seats = [j["seat"].upper() for j in jobs if j["state"] in ("ready", "waiting")]
     return t("Not started: {seats}. If nothing happens, end this round with `!glad interrupt`, then use `!glad resume`.",
              seats=", ".join(seats))
 
@@ -4350,10 +4351,12 @@ class Bridge:
                 self.deliver(*args)
             except InvalidPost:
                 # The turn already runs, so its answer has no message to stand under.
-                self.tell(args[1], "changed-"+args[0], t(
+                told = self.tell(args[1], "changed-"+args[0], t(
                     "Your message was changed or deleted after it was sent. New answers to it are not posted here. "
                     "Read them on the host with `gladsheim-room show {room}`.",
                     room=self.one("SELECT room FROM active_threads WHERE root=?", args[1])))
+                if not told:
+                    print("Delivery held. The message it belongs to was changed or deleted.", file=sys.stderr)
             except (Blocked, OSError) as error:
                 if any(gone in getattr(error, "detail", "") for gone in ("room was deleted", "not a round of this room")):
                     self.db.execute("DELETE FROM pending WHERE id=?", (args[0],))
